@@ -48,13 +48,14 @@ explicitly. The authoring test starts with `withRegisteredGigRepos`, which runs
 `repo add` and supplies a separate in-memory task backend for each repository.
 The capture journey uses `withOpenTask`, which builds on the same registration
 setup, runs `task create`, and returns the created ID. The capture test does not
-reassert registration or authoring behavior. It shares a small in-memory worktree between
-its scripted agent and Git collaborator. The agent edits files; typed Git
-operations observe the working files, index, and commit snapshots. The real
-revision operations retain the baseline and output and admit the review. Set up
-file contents rather than scripting a dirty flag or a commit result. Native Git
-behavior (hooks, signing, object retention, and status rules) stays in Git adapter
-contracts.
+reassert registration or authoring behavior. Capture scenarios seed files on
+`origin/main`; real worktree preparation creates the checkout through typed Git
+and path operations. The scripted agent finds that checkout by its launch
+directory. Real revision operations use its working files, index, and commit
+snapshots to retain output and admit review. Arrange files or faults at that
+boundary rather than supplying a finished worktree or capture result. Native
+Git behavior (hooks, signing, object retention, and status rules) stays in Git
+adapter contracts.
 
 Use assertion helpers for named outcomes that require several checks, such as
 pending manual review or captured files. Keep the expected files and task IDs

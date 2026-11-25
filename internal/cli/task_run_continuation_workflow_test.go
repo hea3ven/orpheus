@@ -93,68 +93,60 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 	}
 }
 
-func TestIntegrationWorkflowTaskRunContinuesPersistedSuccessfulHandoffWithoutAnotherImplementer(t *testing.T) {
-	for _, repoRoot := range []bool{false, true} {
-		t.Run(fmt.Sprintf("repo_root_%t", repoRoot), func(t *testing.T) {
-			fixture := newTaskWorkflowFixture(t, anInProgressTask("op-continue"))
-			if repoRoot {
-				fixture.seedRepoRootAttempt("op-continue")
-			} else {
-				fixture.seedRunningAttempt("op-continue", 100, 101)
-			}
-			completion := aCompletion()
-			_, err := seedFixtureHandoff(fixture.taskStore, "alpha", "op-continue", 1, taskstate.CompleteRunOptions{CommitSubject: completion.CommitSubject, CommitBody: completion.CommitBody, PRDescription: completion.PRDescription, TechnicalExplanation: completion.TechnicalExplanation})
-			require.NoError(t, err)
-			_, err = seedFixtureExit(fixture.taskStore, "alpha", "op-continue", 1, 0)
-			require.NoError(t, err)
-			_, err = seedFixtureUsage(fixture.taskStore, "alpha", "op-continue", 1, aCapturedPiUsage())
-			require.NoError(t, err)
-			before, _ := fixture.loadFinalTask("op-continue")
-			fixture.withRealReviewPipeline()
-			inspection, _, err := fixture.execute("task", "show", "workflow", "op-continue", "--json")
-			require.NoError(t, err)
-			var view workflow.View
-			require.NoError(t, json.Unmarshal([]byte(inspection), &view))
-			assert.Equal(t, workflow.TaskRunActionFinishImplementation, view.Next.Action)
-			assert.Nil(t, view.Next.Recovery)
-			assert.Empty(t, fixture.git.captured)
+func TestIntegrationWorkflowTaskRunRepoRootContinuesPersistedSuccessfulHandoffWithoutAnotherImplementer(t *testing.T) {
+	fixture := newTaskWorkflowFixture(t, anInProgressTask("op-continue"))
+	fixture.seedRepoRootAttempt("op-continue")
+	completion := aCompletion()
+	_, err := seedFixtureHandoff(fixture.taskStore, "alpha", "op-continue", 1, taskstate.CompleteRunOptions{CommitSubject: completion.CommitSubject, CommitBody: completion.CommitBody, PRDescription: completion.PRDescription, TechnicalExplanation: completion.TechnicalExplanation})
+	require.NoError(t, err)
+	_, err = seedFixtureExit(fixture.taskStore, "alpha", "op-continue", 1, 0)
+	require.NoError(t, err)
+	_, err = seedFixtureUsage(fixture.taskStore, "alpha", "op-continue", 1, aCapturedPiUsage())
+	require.NoError(t, err)
+	before, _ := fixture.loadFinalTask("op-continue")
+	fixture.withRealReviewPipeline()
+	inspection, _, err := fixture.execute("task", "show", "workflow", "op-continue", "--json")
+	require.NoError(t, err)
+	var view workflow.View
+	require.NoError(t, json.Unmarshal([]byte(inspection), &view))
+	assert.Equal(t, workflow.TaskRunActionFinishImplementation, view.Next.Action)
+	assert.Nil(t, view.Next.Recovery)
+	assert.Empty(t, fixture.git.captured)
 
-			fixture.git.hasCandidateChanges = true
-			captureError := errors.New("capture interrupted after retention")
-			fixture.git.captureLeavesChanges, fixture.git.captureError = true, captureError
-			_, _, err = fixture.execute("task", "run", "op-continue")
-			require.ErrorIs(t, err, captureError)
-			interrupted, _ := fixture.loadFinalTask("op-continue")
-			assert.Empty(t, interrupted.Runs[0].Completion.Commit)
-			assert.Empty(t, interrupted.Reviews)
-			require.Len(t, fixture.git.captured, 1)
-			assert.True(t, fixture.git.hasCandidateChanges)
+	fixture.git.hasCandidateChanges = true
+	captureError := errors.New("capture interrupted after retention")
+	fixture.git.captureLeavesChanges, fixture.git.captureError = true, captureError
+	_, _, err = fixture.execute("task", "run", "op-continue")
+	require.ErrorIs(t, err, captureError)
+	interrupted, _ := fixture.loadFinalTask("op-continue")
+	assert.Empty(t, interrupted.Runs[0].Completion.Commit)
+	assert.Empty(t, interrupted.Reviews)
+	require.Len(t, fixture.git.captured, 1)
+	assert.True(t, fixture.git.hasCandidateChanges)
 
-			fixture.git.captureError = nil
-			_, _, err = fixture.execute("task", "run", "op-continue")
-			require.ErrorContains(t, err, "uncommitted changes")
-			recovered, _ := fixture.loadFinalTask("op-continue")
-			assert.Equal(t, "output-1", recovered.Runs[0].Completion.Commit, "retained recovery persists despite later checkout changes")
-			assert.Empty(t, recovered.Reviews)
-			assert.True(t, fixture.git.hasCandidateChanges)
-			require.Len(t, fixture.git.captured, 1, "recovery must not commit leftovers")
-			assert.Empty(t, fixture.agent.launches)
-			fixture.git.hasCandidateChanges = false
-			_, stderr, err := fixture.execute("task", "run", "op-continue")
+	fixture.git.captureError = nil
+	_, _, err = fixture.execute("task", "run", "op-continue")
+	require.ErrorContains(t, err, "uncommitted changes")
+	recovered, _ := fixture.loadFinalTask("op-continue")
+	assert.Equal(t, "output-1", recovered.Runs[0].Completion.Commit, "retained recovery persists despite later checkout changes")
+	assert.Empty(t, recovered.Reviews)
+	assert.True(t, fixture.git.hasCandidateChanges)
+	require.Len(t, fixture.git.captured, 1, "recovery must not commit leftovers")
+	assert.Empty(t, fixture.agent.launches)
+	fixture.git.hasCandidateChanges = false
+	_, stderr, err := fixture.execute("task", "run", "op-continue")
 
-			require.NoError(t, err, "stderr: %s", stderr)
-			final, item := fixture.loadFinalTask("op-continue")
-			require.Len(t, final.Runs, 1)
-			assert.Equal(t, before.Runs[0].Execution, final.Runs[0].Execution)
-			assertCompletionRecorded(t, completion, final.Runs[0].Completion)
-			assert.Equal(t, before.Runs[0].Completion.CompletedAt, final.Runs[0].Completion.CompletedAt)
-			assert.NotEmpty(t, final.Runs[0].Completion.Commit)
-			assert.Len(t, fixture.git.captured, 1)
-			assert.Empty(t, fixture.agent.launches)
-			assertWaitingForManualReview(t, final)
-			assertTaskNotPublished(t, final, item)
-		})
-	}
+	require.NoError(t, err, "stderr: %s", stderr)
+	final, item := fixture.loadFinalTask("op-continue")
+	require.Len(t, final.Runs, 1)
+	assert.Equal(t, before.Runs[0].Execution, final.Runs[0].Execution)
+	assertCompletionRecorded(t, completion, final.Runs[0].Completion)
+	assert.Equal(t, before.Runs[0].Completion.CompletedAt, final.Runs[0].Completion.CompletedAt)
+	assert.NotEmpty(t, final.Runs[0].Completion.Commit)
+	assert.Len(t, fixture.git.captured, 1)
+	assert.Empty(t, fixture.agent.launches)
+	assertWaitingForManualReview(t, final)
+	assertTaskNotPublished(t, final, item)
 }
 
 func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion(t *testing.T) {

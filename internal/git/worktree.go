@@ -361,11 +361,16 @@ func ExpectedRepoRootTaskBranch(opts TaskWorktreeOptions) (TaskWorktreeSetupResu
 // does not already exist, reuses an existing matching worktree, and refuses existing
 // paths or Git state that do not match the deterministic task plan.
 func SetupTaskWorktree(ctx context.Context, opts TaskWorktreeOptions) (TaskWorktreeSetupResult, error) {
+	return SetupTaskWorktreeWithCommands(ctx, opts, nativeWorktreeCommands{})
+}
+
+// SetupTaskWorktreeWithCommands prepares a task worktree using the supplied native effects.
+func SetupTaskWorktreeWithCommands(ctx context.Context, opts TaskWorktreeOptions, commands WorktreeCommands) (TaskWorktreeSetupResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	plan, err := newTaskWorktreePlan(opts)
+	plan, err := planTaskWorktree(opts, commands.CanonicalPath)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, err
 	}
@@ -374,46 +379,50 @@ func SetupTaskWorktree(ctx context.Context, opts TaskWorktreeOptions) (TaskWorkt
 		WorktreePath: plan.WorktreePath,
 	}
 
-	repoRoot, repoCommonDir, err := validateTaskWorktreeRepo(ctx, plan)
+	repoRoot, repoCommonDir, err := validateTaskWorktreeRepo(ctx, commands, plan)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, err
 	}
 
-	branchExists, err := localBranchExists(ctx, repoRoot, plan.Branch)
+	branchExists, err := commands.LocalBranchExists(ctx, repoRoot, plan.Branch)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
 	}
 
-	pathExists, err := deterministicPathExists(plan.WorktreePath)
+	pathExists, err := checkedWorktreePath(commands, plan.WorktreePath)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
 	}
 	if branchExists && !opts.OwnedContext {
-		remoteRef, err := prepareDefaultBranchRef(ctx, repoRoot, plan.DefaultBranch)
+		remoteRef, err := fetchDefaultBranchRef(ctx, commands, repoRoot, plan.DefaultBranch)
 		if err != nil {
 			return TaskWorktreeSetupResult{}, err
 		}
-		if err := validateInitialTaskBranch(ctx, repoRoot, plan.Branch, remoteRef); err != nil {
+		if err := checkInitialTaskBranch(ctx, commands, repoRoot, plan.Branch, remoteRef); err != nil {
 			return TaskWorktreeSetupResult{}, err
 		}
 	}
 	if pathExists {
-		return reuseTaskWorktree(ctx, plan, repoCommonDir, result)
+		if err := checkExistingTaskWorktree(ctx, commands, plan.WorktreePath, plan.Branch, repoCommonDir); err != nil {
+			return TaskWorktreeSetupResult{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
+		}
+		result.Lifecycle = TaskWorktreeLifecycleReused
+		return observePreparedTaskContext(ctx, commands, result)
 	}
 	if branchExists {
-		if err := recreateTaskWorktree(ctx, repoRoot, plan); err != nil {
+		if err := commands.AddWorktree(ctx, repoRoot, plan.WorktreePath, plan.Branch); err != nil {
 			return TaskWorktreeSetupResult{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
 		}
 		result.Lifecycle = TaskWorktreeLifecycleRecreated
-		return preparedTaskContext(ctx, result)
+		return observePreparedTaskContext(ctx, commands, result)
 	}
 
-	if err := createTaskWorktree(ctx, repoRoot, plan); err != nil {
+	if err := createTaskWorktree(ctx, commands, repoRoot, plan); err != nil {
 		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
 	}
 
 	result.Lifecycle = TaskWorktreeLifecycleCreated
-	return preparedTaskContext(ctx, result)
+	return observePreparedTaskContext(ctx, commands, result)
 }
 
 // SetupRepoRoot prepares the registered repo root on the registered default branch.
@@ -857,8 +866,8 @@ func beginFetchedTaskBranchConflictResolution(
 	return result, nil
 }
 
-func validateTaskWorktreeRepo(ctx context.Context, plan taskWorktreePlan) (string, string, error) {
-	repoRoot, err := worktreeRoot(ctx, plan.RepoPath)
+func validateTaskWorktreeRepo(ctx context.Context, commands WorktreeCommands, plan taskWorktreePlan) (string, string, error) {
+	repoRoot, err := commands.WorktreeRoot(ctx, plan.RepoPath)
 	if err != nil {
 		return "", "", fmt.Errorf(
 			"prepare task worktree %s for repo %s (%s): inspect registered repo root %q: %w",
@@ -880,14 +889,14 @@ func validateTaskWorktreeRepo(ctx context.Context, plan taskWorktreePlan) (strin
 		)
 	}
 
-	if err := validateBranchRef(ctx, repoRoot, "task branch", plan.Branch); err != nil {
+	if err := checkBranchRef(ctx, commands, repoRoot, "task branch", plan.Branch); err != nil {
 		return "", "", fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
 	}
-	if err := validateBranchRef(ctx, repoRoot, "default branch", plan.DefaultBranch); err != nil {
+	if err := checkBranchRef(ctx, commands, repoRoot, "default branch", plan.DefaultBranch); err != nil {
 		return "", "", fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
 	}
 
-	repoCommonDir, err := gitCommonDir(ctx, repoRoot)
+	repoCommonDir, err := commands.CommonDir(ctx, repoRoot)
 	if err != nil {
 		return "", "", fmt.Errorf(
 			"prepare task worktree %s for repo %s (%s): inspect registered repo common Git dir: %w",
@@ -897,7 +906,7 @@ func validateTaskWorktreeRepo(ctx context.Context, plan taskWorktreePlan) (strin
 			err,
 		)
 	}
-	if err := requireOriginRemote(ctx, repoRoot); err != nil {
+	if err := checkOriginRemote(ctx, commands, repoRoot, "deterministic task worktrees"); err != nil {
 		return "", "", fmt.Errorf(
 			"prepare task worktree %s for repo %s (%s): %w",
 			plan.TaskID,
@@ -909,44 +918,31 @@ func validateTaskWorktreeRepo(ctx context.Context, plan taskWorktreePlan) (strin
 	return repoRoot, repoCommonDir, nil
 }
 
-func reuseTaskWorktree(
-	ctx context.Context,
-	plan taskWorktreePlan,
-	repoCommonDir string,
-	result TaskWorktreeSetupResult,
-) (TaskWorktreeSetupResult, error) {
-	if err := validateExistingTaskWorktree(ctx, plan.WorktreePath, plan.Branch, repoCommonDir); err != nil {
-		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
-	}
-	result.Lifecycle = TaskWorktreeLifecycleReused
-	return preparedTaskContext(ctx, result)
-}
-
-func recreateTaskWorktree(ctx context.Context, repoRoot string, plan taskWorktreePlan) error {
-	return addWorktree(ctx, repoRoot, plan.WorktreePath, plan.Branch)
-}
-
-func createTaskWorktree(ctx context.Context, repoRoot string, plan taskWorktreePlan) error {
-	remoteRef, err := prepareDefaultBranchRef(ctx, repoRoot, plan.DefaultBranch)
+func createTaskWorktree(ctx context.Context, commands WorktreeCommands, repoRoot string, plan taskWorktreePlan) error {
+	remoteRef, err := fetchDefaultBranchRef(ctx, commands, repoRoot, plan.DefaultBranch)
 	if err != nil {
 		return err
 	}
-	if err := validateInitialTaskBranch(ctx, repoRoot, plan.Branch, remoteRef); err != nil {
+	if err := checkInitialTaskBranch(ctx, commands, repoRoot, plan.Branch, remoteRef); err != nil {
 		return err
 	}
-	if err := createBranch(ctx, repoRoot, plan.Branch, remoteRef); err != nil {
+	if err := commands.CreateBranch(ctx, repoRoot, plan.Branch, remoteRef); err != nil {
 		return err
 	}
-	return addWorktree(ctx, repoRoot, plan.WorktreePath, plan.Branch)
+	return commands.AddWorktree(ctx, repoRoot, plan.WorktreePath, plan.Branch)
 }
 
 func prepareDefaultBranchRef(ctx context.Context, repoRoot string, defaultBranch string) (string, error) {
-	if err := fetchDefaultBranch(ctx, repoRoot, defaultBranch); err != nil {
+	return fetchDefaultBranchRef(ctx, nativeWorktreeCommands{}, repoRoot, defaultBranch)
+}
+
+func fetchDefaultBranchRef(ctx context.Context, commands WorktreeCommands, repoRoot, defaultBranch string) (string, error) {
+	if err := commands.FetchDefaultBranch(ctx, repoRoot, defaultBranch); err != nil {
 		return "", err
 	}
 
 	remoteRef := "refs/remotes/origin/" + defaultBranch
-	if err := verifyRef(ctx, repoRoot, remoteRef); err != nil {
+	if err := commands.VerifyRef(ctx, repoRoot, remoteRef); err != nil {
 		return "", err
 	}
 	return remoteRef, nil
@@ -1145,6 +1141,10 @@ func syncCleanRepoRootWithOrigin(ctx context.Context, repoRoot string, defaultBr
 }
 
 func newTaskWorktreePlan(opts TaskWorktreeOptions) (taskWorktreePlan, error) {
+	return planTaskWorktree(opts, pathutil.CanonicalAbs)
+}
+
+func planTaskWorktree(opts TaskWorktreeOptions, canonicalPath func(string) (string, error)) (taskWorktreePlan, error) {
 	repoID, err := cleanPathComponent("repo id", opts.RepoID)
 	if err != nil {
 		return taskWorktreePlan{}, err
@@ -1154,7 +1154,7 @@ func newTaskWorktreePlan(opts TaskWorktreeOptions) (taskWorktreePlan, error) {
 		return taskWorktreePlan{}, err
 	}
 
-	repoPath, err := normalizeRegisteredRepoPath(opts.RepoPath)
+	repoPath, err := canonicalRegisteredRepoPath(opts.RepoPath, canonicalPath)
 	if err != nil {
 		return taskWorktreePlan{}, err
 	}
@@ -1237,6 +1237,10 @@ func newRepoRootPlan(opts RepoRootOptions) (repoRootPlan, error) {
 }
 
 func normalizeRegisteredRepoPath(repoPath string) (string, error) {
+	return canonicalRegisteredRepoPath(repoPath, pathutil.CanonicalAbs)
+}
+
+func canonicalRegisteredRepoPath(repoPath string, canonicalPath func(string) (string, error)) (string, error) {
 	repoPath = strings.TrimSpace(repoPath)
 	if repoPath == "" {
 		return "", errors.New("registered repo path is required")
@@ -1244,7 +1248,7 @@ func normalizeRegisteredRepoPath(repoPath string) (string, error) {
 	if !filepath.IsAbs(repoPath) {
 		return "", fmt.Errorf("registered repo path must be absolute, got %q", repoPath)
 	}
-	canonicalRepoPath, err := pathutil.CanonicalAbs(repoPath)
+	canonicalRepoPath, err := canonicalPath(repoPath)
 	if err != nil {
 		return "", fmt.Errorf("normalize registered repo path %q: %w", repoPath, err)
 	}
@@ -1339,6 +1343,10 @@ func validateTaskBranchSyncWorktree(ctx context.Context, plan taskBranchSyncPlan
 }
 
 func validateBranchRef(ctx context.Context, dir string, label string, branch string) error {
+	return checkBranchRef(ctx, nativeWorktreeCommands{}, dir, label, branch)
+}
+
+func checkBranchRef(ctx context.Context, commands WorktreeCommands, dir, label, branch string) error {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return fmt.Errorf("%s is required", label)
@@ -1348,9 +1356,8 @@ func validateBranchRef(ctx context.Context, dir string, label string, branch str
 	}
 
 	ref := "refs/heads/" + branch
-	output, err := runGitContext(ctx, dir, "check-ref-format", ref)
-	if err != nil {
-		return fmt.Errorf("%s %q is not a valid Git branch name: %w%s", label, branch, err, gitOutputSuffix(output))
+	if err := commands.CheckRefFormat(ctx, dir, ref); err != nil {
+		return fmt.Errorf("%s %q is not a valid Git branch name: %w", label, branch, err)
 	}
 	return nil
 }
@@ -1364,21 +1371,21 @@ func isPseudoRevision(branch string) bool {
 	}
 }
 
-func requireOriginRemote(ctx context.Context, repoRoot string) error {
-	return requireOriginRemoteFor(ctx, repoRoot, "deterministic task worktrees")
+func requireOriginRemoteFor(ctx context.Context, repoRoot string, purpose string) error {
+	return checkOriginRemote(ctx, nativeWorktreeCommands{}, repoRoot, purpose)
 }
 
-func requireOriginRemoteFor(ctx context.Context, repoRoot string, purpose string) error {
+func checkOriginRemote(ctx context.Context, commands WorktreeCommands, repoRoot, purpose string) error {
 	purpose = strings.TrimSpace(purpose)
 	if purpose == "" {
 		purpose = "task runs"
 	}
 
-	output, err := runGitContext(ctx, repoRoot, "remote", "get-url", "origin")
+	url, err := commands.RemoteURL(ctx, repoRoot, "origin")
 	if err != nil {
-		return fmt.Errorf("registered repository requires an origin remote for %s: %w%s", purpose, err, gitOutputSuffix(output))
+		return fmt.Errorf("registered repository requires an origin remote for %s: %w", purpose, err)
 	}
-	if strings.TrimSpace(output) == "" {
+	if url == "" {
 		return fmt.Errorf("registered repository requires an origin remote for %s", purpose)
 	}
 	return nil
@@ -1408,24 +1415,32 @@ func localBranchExists(ctx context.Context, repoRoot string, branch string) (boo
 }
 
 func deterministicPathExists(path string) (bool, error) {
-	info, err := os.Lstat(path)
+	return checkedWorktreePath(nativeWorktreeCommands{}, path)
+}
+
+func checkedWorktreePath(commands WorktreeCommands, path string) (bool, error) {
+	mode, err := commands.PathMode(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, fmt.Errorf("inspect deterministic worktree path %q: %w", path, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if mode&os.ModeSymlink != 0 {
 		return false, fmt.Errorf("deterministic worktree path %q exists as a symlink; refusing to use ambiguous path", path)
 	}
-	if !info.IsDir() {
+	if !mode.IsDir() {
 		return false, fmt.Errorf("deterministic worktree path %q exists but is not a directory", path)
 	}
 	return true, nil
 }
 
 func validateExistingTaskWorktree(ctx context.Context, path string, expectedBranch string, expectedCommonDir string) error {
-	root, err := worktreeRoot(ctx, path)
+	return checkExistingTaskWorktree(ctx, nativeWorktreeCommands{}, path, expectedBranch, expectedCommonDir)
+}
+
+func checkExistingTaskWorktree(ctx context.Context, commands WorktreeCommands, path, expectedBranch, expectedCommonDir string) error {
+	root, err := commands.WorktreeRoot(ctx, path)
 	if err != nil {
 		return fmt.Errorf("deterministic worktree path %q exists but is not a Git worktree: %w", path, err)
 	}
@@ -1433,7 +1448,7 @@ func validateExistingTaskWorktree(ctx context.Context, path string, expectedBran
 		return fmt.Errorf("deterministic worktree path %q resolves to Git root %q; expected the path itself to be a task worktree root", path, root)
 	}
 
-	branch, err := currentBranchAt(ctx, path)
+	branch, err := commands.CurrentBranch(ctx, path)
 	if err != nil {
 		return fmt.Errorf("deterministic worktree path %q is not on expected branch %q: %w", path, expectedBranch, err)
 	}
@@ -1441,7 +1456,7 @@ func validateExistingTaskWorktree(ctx context.Context, path string, expectedBran
 		return fmt.Errorf("deterministic worktree path %q is on branch %q; expected %q", path, branch, expectedBranch)
 	}
 
-	commonDir, err := gitCommonDir(ctx, path)
+	commonDir, err := commands.CommonDir(ctx, path)
 	if err != nil {
 		return fmt.Errorf("inspect deterministic worktree path %q common Git dir: %w", path, err)
 	}
@@ -2220,7 +2235,11 @@ func gitExitCode(err error) int {
 }
 
 func preparedTaskContext(ctx context.Context, result TaskWorktreeSetupResult) (TaskWorktreeSetupResult, error) {
-	commit, err := HeadCommit(ctx, result.WorktreePath)
+	return observePreparedTaskContext(ctx, nativeWorktreeCommands{}, result)
+}
+
+func observePreparedTaskContext(ctx context.Context, commands WorktreeCommands, result TaskWorktreeSetupResult) (TaskWorktreeSetupResult, error) {
+	commit, err := commands.HeadCommit(ctx, result.WorktreePath)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, fmt.Errorf("inspect prepared task starting commit: %w", err)
 	}
@@ -2231,15 +2250,19 @@ func preparedTaskContext(ctx context.Context, result TaskWorktreeSetupResult) (T
 // validateInitialTaskBranch refuses unrelated history before changing a checkout.
 // A matching ref is safe to reuse after a partial setup with no run history.
 func validateInitialTaskBranch(ctx context.Context, repoRoot, branch, startPoint string) error {
-	local, err := localBranchExists(ctx, repoRoot, branch)
+	return checkInitialTaskBranch(ctx, nativeWorktreeCommands{}, repoRoot, branch, startPoint)
+}
+
+func checkInitialTaskBranch(ctx context.Context, commands WorktreeCommands, repoRoot, branch, startPoint string) error {
+	local, err := commands.LocalBranchExists(ctx, repoRoot, branch)
 	if err != nil {
 		return err
 	}
-	remote, err := fetchTaskBranch(ctx, repoRoot, branch)
+	remote, err := commands.FetchTaskBranch(ctx, repoRoot, branch)
 	if err != nil {
 		return err
 	}
-	expected, err := gitRefCommit(ctx, repoRoot, startPoint)
+	expected, err := commands.RefCommit(ctx, repoRoot, startPoint)
 	if err != nil {
 		return err
 	}
@@ -2247,7 +2270,7 @@ func validateInitialTaskBranch(ctx context.Context, repoRoot, branch, startPoint
 		if !exists {
 			continue
 		}
-		commit, err := gitRefCommit(ctx, repoRoot, ref)
+		commit, err := commands.RefCommit(ctx, repoRoot, ref)
 		if err != nil {
 			return err
 		}

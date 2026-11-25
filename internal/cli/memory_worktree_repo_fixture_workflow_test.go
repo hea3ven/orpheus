@@ -1,0 +1,220 @@
+//go:build integration
+
+package cli_test
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path/filepath"
+
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/stretchr/testify/require"
+)
+
+// memoryWorktreeRepo shares refs and commits across virtual checkouts. Git adds
+// a checkout at the requested path from the selected branch's commit.
+type memoryWorktreeRepo struct {
+	root            string
+	remotes         map[string]string
+	originHeads     map[string]string
+	refs            map[string]string
+	commits         map[string]memoryCommit
+	worktrees       map[string]*memoryWorktree
+	afterNextCommit func(*memoryWorktree) error
+}
+
+func (f *taskWorkflowFixture) withMemoryWorktreeRepo(root string, originMain map[string]string) *memoryWorktreeRepo {
+	initial := memoryObjectID(memoryTreeID(originMain) + "origin/main")
+	repo := &memoryWorktreeRepo{
+		root: root, remotes: map[string]string{"origin": "git@example.com:org/alpha.git"},
+		originHeads: map[string]string{"main": initial},
+		refs:        make(map[string]string), commits: map[string]memoryCommit{initial: {files: maps.Clone(originMain)}},
+		worktrees: make(map[string]*memoryWorktree),
+	}
+	git := worktreeFixtureGit{repo: repo}
+	d := &f.options.Dependencies
+	d.DispatchGit, d.OutputGit, d.AgentGit, d.ReviewCandidateGit = git, git, git, git
+	f.wireWorktreeReview(git)
+	return repo
+}
+
+func (r *memoryWorktreeRepo) loseNextCommitResult(err error) {
+	r.afterNextCommit = func(*memoryWorktree) error { return err }
+}
+
+func (r *memoryWorktreeRepo) writeAfterNextCommit(path, contents string) {
+	r.afterNextCommit = func(checkout *memoryWorktree) error {
+		checkout.write(path, contents)
+		return nil
+	}
+}
+
+func (r *memoryWorktreeRepo) afterCommit(checkout *memoryWorktree) error {
+	effect := r.afterNextCommit
+	r.afterNextCommit = nil
+	if effect != nil {
+		return effect(checkout)
+	}
+	return nil
+}
+
+func (r *memoryWorktreeRepo) checkout(dir string) (*memoryWorktree, error) {
+	if checkout, ok := r.worktrees[dir]; ok {
+		return checkout, nil
+	}
+	return nil, fmt.Errorf("no fixture worktree at %q", dir)
+}
+
+func (f *taskWorkflowFixture) requireTaskWorktree(repo *memoryWorktreeRepo, taskID string) *memoryWorktree {
+	f.t.Helper()
+	_, dir := f.expectedTarget(taskID)
+	checkout, err := repo.checkout(dir)
+	require.NoError(f.t, err, "task %s has a prepared worktree", taskID)
+	return checkout
+}
+
+func (*memoryWorktreeRepo) CanonicalPath(path string) (string, error) {
+	return filepath.Clean(path), nil
+}
+
+func (r *memoryWorktreeRepo) WorktreeRoot(_ context.Context, dir string) (string, error) {
+	if dir == r.root {
+		return r.root, nil
+	}
+	_, err := r.checkout(dir)
+	return dir, err
+}
+
+func (r *memoryWorktreeRepo) CommonDir(ctx context.Context, dir string) (string, error) {
+	if _, err := r.WorktreeRoot(ctx, dir); err != nil {
+		return "", err
+	}
+	return filepath.Join(r.root, ".git"), nil
+}
+
+func (*memoryWorktreeRepo) CheckRefFormat(context.Context, string, string) error { return nil }
+
+func (r *memoryWorktreeRepo) RemoteURL(_ context.Context, dir, remote string) (string, error) {
+	if dir != r.root {
+		return "", fmt.Errorf("unknown fixture repository at %q", dir)
+	}
+	return r.remotes[remote], nil
+}
+
+func (r *memoryWorktreeRepo) LocalBranchExists(_ context.Context, dir, branch string) (bool, error) {
+	if dir != r.root {
+		return false, fmt.Errorf("unknown fixture repository at %q", dir)
+	}
+	return r.refs["refs/heads/"+branch] != "", nil
+}
+
+func (r *memoryWorktreeRepo) PathMode(path string) (fs.FileMode, error) {
+	if r.worktrees[path] != nil || r.root == path {
+		return fs.ModeDir, nil
+	}
+	return 0, fs.ErrNotExist
+}
+
+func (r *memoryWorktreeRepo) CurrentBranch(_ context.Context, dir string) (string, error) {
+	checkout, err := r.checkout(dir)
+	if err != nil {
+		return "", err
+	}
+	return checkout.branch, nil
+}
+
+func (r *memoryWorktreeRepo) HeadCommit(_ context.Context, dir string) (string, error) {
+	checkout, err := r.checkout(dir)
+	if err != nil {
+		return "", err
+	}
+	return checkout.head, nil
+}
+
+func (r *memoryWorktreeRepo) FetchDefaultBranch(ctx context.Context, dir, branch string) error {
+	found, err := r.FetchTaskBranch(ctx, dir, branch)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("origin has no branch %q", branch)
+	}
+	return nil
+}
+
+func (r *memoryWorktreeRepo) FetchTaskBranch(ctx context.Context, dir, branch string) (bool, error) {
+	url, err := r.RemoteURL(ctx, dir, "origin")
+	if err != nil {
+		return false, err
+	}
+	if url == "" {
+		return false, fmt.Errorf("no origin in %q", dir)
+	}
+	commit := r.originHeads[branch]
+	if commit == "" {
+		return false, nil
+	}
+	r.refs["refs/remotes/origin/"+branch] = commit
+	return true, nil
+}
+
+func (r *memoryWorktreeRepo) VerifyRef(ctx context.Context, dir, ref string) error {
+	_, err := r.RefCommit(ctx, dir, ref)
+	return err
+}
+
+func (r *memoryWorktreeRepo) RefCommit(ctx context.Context, dir, ref string) (string, error) {
+	if _, err := r.WorktreeRoot(ctx, dir); err != nil {
+		return "", err
+	}
+	commit, ok := r.refs[ref]
+	if !ok {
+		return "", fmt.Errorf("unknown fixture ref %q", ref)
+	}
+	return commit, nil
+}
+
+func (r *memoryWorktreeRepo) CreateBranch(ctx context.Context, dir, branch, startRef string) error {
+	commit, err := r.RefCommit(ctx, dir, startRef)
+	if err != nil {
+		return err
+	}
+	ref := "refs/heads/" + branch
+	if _, exists := r.refs[ref]; exists {
+		return fmt.Errorf("branch %q already exists", branch)
+	}
+	r.refs[ref] = commit
+	return nil
+}
+
+func (r *memoryWorktreeRepo) AddWorktree(ctx context.Context, dir, path, branch string) error {
+	commit, err := r.RefCommit(ctx, dir, "refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
+	if r.worktrees[path] != nil || path == r.root {
+		return fmt.Errorf("worktree path %q already exists", path)
+	}
+	checkout := newMemoryWorktree(path, branch, commit, r.commits, r.refs)
+	checkout.afterCommit = r.afterCommit
+	r.worktrees[path] = checkout
+	return nil
+}
+
+func (r *memoryWorktreeRepo) observeDestination(_ context.Context, _ string, branch string) (work.Destination, error) {
+	commit := r.originHeads[branch]
+	if commit == "" {
+		return work.Destination{}, fmt.Errorf("origin has no branch %q", branch)
+	}
+	return work.Destination{Remote: "origin", Branch: branch, Commit: commit}, nil
+}
+
+func (r *memoryWorktreeRepo) shortStatus(ctx context.Context, dir string) (string, error) {
+	checkout, err := r.checkout(dir)
+	if err != nil {
+		return "", err
+	}
+	return checkout.shortStatus(ctx, dir)
+}
