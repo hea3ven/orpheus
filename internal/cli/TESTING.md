@@ -16,8 +16,8 @@ fixtures own the memory storage, semantic task backend, and scripted agents.
 The shared `workflowFixture` owns memory paths, public command options,
 registry access, captured command streams, and cleanup checks that state roots
 stay off disk. Repo and task fixtures embed it but keep their scenario-specific
-collaborators separate. Repo registration still uses a real temporary directory
-because the production command validates that directory before Git inspection.
+collaborators separate. The virtual registration fixture supplies checkout facts
+to real Git inspection logic and runs `repo add` without a temporary checkout.
 
 Setup and final-state reads use exported registry/task-state APIs. Scripted agents
 execute `agent context` and `agent done` through fresh public commands, sharing
@@ -41,6 +41,24 @@ Review, repair, completion, publication, and sync workflows also use the public
 constructor and memory-backed stores. They run the real review pipeline and
 workflow services with semantic task, Git, PR, command, and agent collaborators.
 Do not substitute a terminal pipeline outcome for the real review path.
+
+Workflow setup composes real commands on fresh fixtures. The registration test
+supplies virtual Git facts with `withVirtualCheckouts` and calls `repo add`
+explicitly. The authoring test starts with `withRegisteredGigRepos`, which runs
+`repo add` and supplies a separate in-memory task backend for each repository.
+The capture journey uses `withOpenTask`, which builds on the same registration
+setup, runs `task create`, and returns the created ID. The capture test does not
+reassert registration or authoring behavior. It shares a small in-memory worktree between
+its scripted agent and Git collaborator. The agent edits files; typed Git
+operations observe the working files, index, and commit snapshots. The real
+revision operations retain the baseline and output and admit the review. Set up
+file contents rather than scripting a dirty flag or a commit result. Native Git
+behavior (hooks, signing, object retention, and status rules) stays in Git adapter
+contracts.
+
+Use assertion helpers for named outcomes that require several checks, such as
+pending manual review or captured files. Keep the expected files and task IDs
+in the scenario; let helpers handle nested state and readback wiring.
 
 Extend an existing command journey when a new assertion protects the same
 behavior. A private-helper test must protect a distinct regression the journey

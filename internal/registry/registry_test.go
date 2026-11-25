@@ -225,28 +225,22 @@ func TestRegistryAddValidatesBeadsModeAndPrefixTogether(t *testing.T) {
 	}
 }
 
-func TestNewRepoFromPathDerivesIdentityAndNormalizesPath(t *testing.T) {
-	root := testutil.CanonicalTempDir(t)
-	input := root + "/../" + filepath.Base(root) + "/my-repo/."
-
-	got, err := registry.NewRepoFromPath(input)
+func TestNewRepoFromRootDerivesIdentity(t *testing.T) {
+	const root = "/fixture/repos/my-repo"
+	got, err := registry.NewRepoFromRoot(root)
 	if err != nil {
-		t.Fatalf("new repo from path: %v", err)
+		t.Fatalf("new repo from root: %v", err)
 	}
-
-	wantPath := filepath.Join(root, "my-repo")
-	if got.ID != "my-repo" || got.Name != "my-repo" || got.Path != wantPath {
-		t.Fatalf("repo = %#v, want id/name my-repo path %q", got, wantPath)
+	if got.ID != "my-repo" || got.Name != "my-repo" || got.Path != root {
+		t.Fatalf("repo = %#v, want id/name my-repo path %q", got, root)
 	}
 }
 
-func TestNewRepoFromPathRejectsBlankAndRoot(t *testing.T) {
-	tests := []string{"", "   ", filepath.VolumeName(filepath.Clean(string(os.PathSeparator))) + string(os.PathSeparator)}
-	for _, input := range tests {
+func TestNewRepoFromRootRejectsInvalidRoot(t *testing.T) {
+	for _, input := range []string{"", "   ", "relative/repo", "/"} {
 		t.Run(input, func(t *testing.T) {
-			_, err := registry.NewRepoFromPath(input)
-			if err == nil {
-				t.Fatal("new repo from invalid path succeeded, want error")
+			if _, err := registry.NewRepoFromRoot(input); err == nil {
+				t.Fatal("new repo from invalid root succeeded, want error")
 			}
 		})
 	}

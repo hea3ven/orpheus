@@ -133,7 +133,7 @@ The integration lane has three human-reviewed categories. They do not change tes
 
 A workflow integration test is a fast, almost-E2E user journey through the in-process CLI. It lives in `internal/cli`, uses `package cli_test`, and reuses the shared workflow fixtures. Names begin `TestIntegrationWorkflow` and files end in `*_workflow_test.go`. Real command routing, services, review pipelines, and memory-backed stores compose the application; semantic collaborators replace external effects. Do not add a second service-level workflow layer. Focused owner logic belongs in unit tests, and concrete boundaries belong in owner-local adapter contracts.
 
-`TestIntegrationWorkflowTaskRunCompletionLeavesTaskAwaitingManualReview` is the reference example. It runs the real CLI routing and workflow services while task, Git, command, and agent behavior come from semantic collaborators.
+`TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview` is the reference example. It registers a repository and creates a task through real CLI commands, then runs the workflow with semantic task-source, Git, and agent collaborators.
 
 ### Adapter contract
 

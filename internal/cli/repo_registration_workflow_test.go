@@ -101,24 +101,28 @@ func TestIntegrationWorkflowRegistrationSelectsManagedSourceAndPrefix(t *testing
 }
 
 func TestIntegrationWorkflowRepoAddStoresDiscoveredRootForNestedPath(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
-	fixture := newRepoWorkflowFixture(t, repo)
-	fixture.withoutLocalBeads()
-	nested := filepath.Join(repo.path, "nested", "dir")
-	fixture.gitResults[nested] = fixture.gitResults[repo.path]
+	const root = "/fixture/repos/alpha"
+	const remote = "git@example.com:org/alpha.git"
+	checkout := virtualGitCheckout{
+		root:             root,
+		remotes:          []gitmeta.Remote{{Name: "upstream", URL: "git@example.com:org/upstream.git"}, {Name: "origin", URL: remote}},
+		currentBranch:    "feature",
+		originHEADBranch: "trunk",
+	}
+	fixture := newCommandWorkflow(t)
+	fixture.withVirtualCheckouts(checkout)
+	nested := filepath.Join(root, "nested", "dir")
 
-	added, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", nested)
-	require.NoError(t, err, "stderr: %s", stderr)
-	listed, stderr, err := fixture.execute("repo", "list")
-	require.NoError(t, err, "stderr: %s", stderr)
+	added, _ := fixture.mustExecute("repo", "add", nested)
+	listed, _ := fixture.mustExecute("repo", "list")
 
-	final := fixture.loadFinalRegistry()
-	assert.Equal(t, []registry.Repo{repo.registeredWithManagedBeads()}, final.Repos)
-	assertRepoAdded(t, added, repo.registeredWithManagedBeads())
-	assertRepoListed(t, listed, repo.registeredWithManagedBeads())
+	want := registry.Repo{ID: "alpha", Name: "alpha", Path: root, Remote: remote, DefaultBranch: "trunk",
+		TaskSource: "gig", TaskMode: "managed", TaskPrefix: "alpha"}
+	assert.Equal(t, []registry.Repo{want}, fixture.loadFinalRegistry().Repos)
+	assertRepoAdded(t, added, want)
+	assertRepoListed(t, listed, want)
 	assert.NotContains(t, added, nested)
 	assert.NotContains(t, listed, nested)
-	assert.Equal(t, []string{nested}, fixture.gitInspections)
 }
 
 func TestIntegrationWorkflowRepoAddWarnsWhenRemoteIsMissing(t *testing.T) {

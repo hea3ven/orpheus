@@ -26,12 +26,14 @@ import (
 type memoryTaskBackend struct {
 	mu        sync.Mutex
 	tasks     map[string]taskmodel.Task
+	prefix    string
+	nextID    int
 	markError error
 	markCalls []string
 }
 
 func newMemoryTaskBackend(tasks []taskmodel.Task) *memoryTaskBackend {
-	backend := &memoryTaskBackend{tasks: make(map[string]taskmodel.Task, len(tasks))}
+	backend := &memoryTaskBackend{tasks: make(map[string]taskmodel.Task, len(tasks)), prefix: "op"}
 	for _, item := range tasks {
 		backend.tasks[item.ID] = item.Clone()
 	}
@@ -63,8 +65,6 @@ func (b *memoryTaskBackend) List(context.Context) ([]taskmodel.Task, error) {
 	return items, nil
 }
 
-// Publication, task creation, and target relocation are outside this local
-// lifecycle stub's scenarios and fail closed.
 // The accepted dispatch states match the Beads MarkInProgress contract.
 func (b *memoryTaskBackend) MarkInProgress(_ context.Context, taskID, branch, worktree string) error {
 	b.mu.Lock()
@@ -123,8 +123,19 @@ func (*memoryTaskBackend) Close(context.Context, string) error {
 	return errors.New("unexpected Close: task closure is outside this dispatch stub")
 }
 
-func (*memoryTaskBackend) Create(context.Context, taskmodel.CreateOptions) (taskmodel.Task, error) {
-	return taskmodel.Task{}, errors.New("unexpected Create: task creation is outside this dispatch stub")
+func (b *memoryTaskBackend) Create(_ context.Context, opts taskmodel.CreateOptions) (taskmodel.Task, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for {
+		b.nextID++
+		id := fmt.Sprintf("%s-%d", b.prefix, b.nextID)
+		if _, exists := b.tasks[id]; exists {
+			continue
+		}
+		created := openTaskFromCreateOptions(id, opts)
+		b.tasks[id] = created.Clone()
+		return created, nil
+	}
 }
 
 type memoryGitTarget struct {
@@ -288,6 +299,7 @@ func (g *memoryDispatchGit) lastLifecycle() gitmeta.TaskWorktreeLifecycle {
 }
 
 type semanticAgentOutcome struct {
+	editWorktree          func(dir string) error
 	mutateCandidate       func()
 	review                bool
 	stdout, stderr        string
@@ -306,13 +318,12 @@ type semanticAgentLaunch struct {
 }
 
 type semanticAgentLauncher struct {
-	options         *cli.CommandOptions
-	outcomes        []semanticAgentOutcome
-	launches        []semanticAgentLaunch
-	contexts        []string
-	nextPID         int
-	afterStart      func() error
-	afterCompletion func() error
+	options    *cli.CommandOptions
+	outcomes   []semanticAgentOutcome
+	launches   []semanticAgentLaunch
+	contexts   []string
+	nextPID    int
+	afterStart func() error
 }
 
 func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command, opts agentexec.LaunchOptions) (runErr error) {
@@ -367,6 +378,11 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	if outcome.mutateCandidate != nil {
 		outcome.mutateCandidate()
 	}
+	if outcome.editWorktree != nil {
+		if err := outcome.editWorktree(opts.Dir); err != nil {
+			return err
+		}
+	}
 	if outcome.review {
 		for _, finding := range outcome.findings {
 			if err := l.recordFinding(opts, environment, finding); err != nil {
@@ -377,11 +393,6 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	if outcome.completion != nil {
 		if err := l.recordCompletion(opts, environment, *outcome.completion); err != nil {
 			return err
-		}
-		if l.afterCompletion != nil {
-			if err := l.afterCompletion(); err != nil {
-				return err
-			}
 		}
 	}
 	return outcome.err

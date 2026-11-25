@@ -163,12 +163,6 @@ func assertEventTypes(t *testing.T, events []taskstate.Event, want ...taskstate.
 	assert.Equal(t, want, got, "event order")
 }
 
-func (f *taskWorkflowFixture) assertAgentRanInTaskWorktree(taskID string) {
-	f.t.Helper()
-	require.Len(f.t, f.agent.launches, 1, "agent launches")
-	assert.Equal(f.t, taskWorkflowDataRoot+"/repos/alpha/worktrees/"+taskID, f.agent.launches[0].dir)
-}
-
 func (f *taskWorkflowFixture) assertIsTaskInAgentContext(taskID string) {
 	f.t.Helper()
 	seeded, ok := f.initialTasks[taskID]
@@ -219,13 +213,6 @@ func assertBootstrapPromptOmitsTaskDetails(t *testing.T, prompt, taskTitle strin
 	assert.Contains(t, prompt, "Run `orpheus agent context` now")
 	assert.Contains(t, prompt, "task instructions and execution contract")
 	assert.NotContains(t, prompt, taskTitle)
-}
-
-func assertStatusShowsManualReview(t *testing.T, stdout, taskID string) {
-	t.Helper()
-	assert.Contains(t, stdout, taskID)
-	assert.Contains(t, stdout, "Reviewing")
-	assert.Contains(t, stdout, "local review; run task run")
 }
 
 func aClosedTask(id string) taskmodel.Task {

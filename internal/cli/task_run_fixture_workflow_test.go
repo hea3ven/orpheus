@@ -44,6 +44,13 @@ type taskWorkflowFixture struct {
 
 func newTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflowFixture {
 	t.Helper()
+	fixture := newUnregisteredTaskWorkflowFixture(t, tasks...)
+	fixture.withRegisteredRepos(taskWorkflowRepository())
+	return fixture
+}
+
+func newUnregisteredTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflowFixture {
+	t.Helper()
 	base := newWorkflowFixture(t, taskWorkflowConfigRoot, taskWorkflowDataRoot)
 	base.mustRemainOffDisk(taskWorkflowRepoRoot)
 	backend := newMemoryTaskBackend(tasks)
@@ -82,8 +89,19 @@ func newTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflow
 		assert.Empty(t, launcher.outcomes, "all scripted agent outcomes must be consumed")
 	})
 
-	fixture.withRegisteredRepos(taskWorkflowRepository())
 	return fixture
+}
+
+// withOpenTask registers Alpha and creates a task through the CLI on a fresh fixture.
+func (f *taskWorkflowFixture) withOpenTask() string {
+	f.t.Helper()
+	f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+	f.mustExecute("task", "create", "--repo", "alpha", "--title", "An open task",
+		"--description", "Make the requested change.", "--acceptance", "The change is ready for review.")
+	tasks, err := f.backend.List(f.t.Context())
+	require.NoError(f.t, err)
+	require.Len(f.t, tasks, 1, "task create must provide one task to run")
+	return tasks[0].ID
 }
 
 func (f *taskWorkflowFixture) expectedTarget(taskID string) (string, string) {

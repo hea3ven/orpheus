@@ -60,33 +60,33 @@ func PackagePublicCommit(ctx context.Context, req PublicCommitRequest) (Revision
 // InspectPublicationCheckout verifies the actual clean task checkout without
 // requiring historical private objects or retention refs to remain available.
 func InspectPublicationCheckout(ctx context.Context, dir, branch string) (Revision, error) {
-	rev, err := inspectTaskCheckout(ctx, dir, branch)
+	rev, err := localRevisions.inspectTaskCheckout(ctx, dir, branch)
 	if err != nil {
 		return Revision{}, fmt.Errorf("inspect publication checkout: %w", err)
 	}
 	return rev, nil
 }
 
-func inspectTaskCheckout(ctx context.Context, dir, branch string) (Revision, error) {
-	root, err := worktreeRoot(ctx, dir)
+func (ops RevisionOperations) inspectTaskCheckout(ctx context.Context, dir, branch string) (Revision, error) {
+	root, err := ops.git.WorktreeRoot(ctx, dir)
 	if err != nil {
 		return Revision{}, err
 	}
 	if root != dir {
 		return Revision{}, errors.New("requires exact owned worktree root")
 	}
-	head, err := (CandidateOperations{}).CheckoutIdentity(ctx, dir)
+	head, err := ops.git.CheckoutIdentity(ctx, dir)
 	if err != nil {
 		return Revision{}, err
 	}
 	if head.Ref != "refs/heads/"+branch {
 		return Revision{}, errors.New("requires HEAD on the owned task branch")
 	}
-	tree, err := revisionTree(ctx, dir, head.Commit)
+	tree, err := ops.git.CommitTree(ctx, dir, head.Commit)
 	if err != nil {
 		return Revision{}, err
 	}
-	if err := CheckCheckout(ctx, dir, head); err != nil {
+	if err := ops.CheckCheckout(ctx, dir, head); err != nil {
 		return Revision{}, err
 	}
 	return Revision{Commit: head.Commit, Tree: tree}, nil

@@ -94,7 +94,13 @@ func (b *ownershipAuthoringBackend) Create(_ context.Context, opts taskmodel.Cre
 	if id == "" {
 		id = fmt.Sprintf("op-%d", len(b.creates))
 	}
-	created := taskmodel.Task{
+	created := openTaskFromCreateOptions(id, opts)
+	b.tasks[id] = created.Clone()
+	return created, nil
+}
+
+func openTaskFromCreateOptions(id string, opts taskmodel.CreateOptions) taskmodel.Task {
+	return taskmodel.Task{
 		ID:                 id,
 		Title:              opts.Title,
 		Description:        opts.Description,
@@ -109,8 +115,6 @@ func (b *ownershipAuthoringBackend) Create(_ context.Context, opts taskmodel.Cre
 			DependencyIDs: append([]string(nil), opts.BlockingIDs...),
 		},
 	}
-	b.tasks[id] = created.Clone()
-	return created, nil
 }
 
 func (b *ownershipAuthoringBackend) Update(_ context.Context, opts taskmodel.UpdateOptions) (taskmodel.Task, error) {

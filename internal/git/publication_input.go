@@ -131,19 +131,22 @@ const (
 )
 
 func compareCommitHistory(ctx context.Context, dir, recorded, selected string) (commitHistoryRelation, error) {
-	base, err := runGitContext(ctx, dir, "merge-base", recorded, selected)
+	base, err := (nativeRevisionCommands{}).MergeBase(ctx, dir, recorded, selected)
 	if err != nil {
-		if gitExitCode(err) == 1 {
-			return historyUnrelated, nil
-		}
 		return "", err
 	}
-	switch strings.TrimSpace(base) {
+	return classifyCommitHistory(base, recorded, selected), nil
+}
+
+func classifyCommitHistory(base, recorded, selected string) commitHistoryRelation {
+	switch base {
+	case "":
+		return historyUnrelated
 	case recorded:
-		return historyAdvanced, nil
+		return historyAdvanced
 	case selected:
-		return historyEarlier, nil
+		return historyEarlier
 	default:
-		return historyRewritten, nil
+		return historyRewritten
 	}
 }

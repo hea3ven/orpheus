@@ -533,7 +533,7 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 		slog.String("default_branch_source", string(gitInspection.DefaultBranchSource)),
 	)
 
-	repo, err := registry.NewRepoFromPath(gitInspection.Root)
+	repo, err := registry.NewRepoFromRoot(gitInspection.Root)
 	if err != nil {
 		return err
 	}

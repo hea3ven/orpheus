@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/logging"
-	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskbranch"
@@ -148,36 +147,14 @@ func BeadsDir(paths state.Paths, repo Repo) (string, error) {
 	}
 }
 
-// NewRepoFromPath derives the minimal M1 repo identity from a path basename.
-func NewRepoFromPath(inputPath string) (Repo, error) {
-	normalizedPath, err := NormalizePath(inputPath)
-	if err != nil {
-		return Repo{}, err
+// NewRepoFromRoot derives the repository identity from an already canonical Git worktree root.
+func NewRepoFromRoot(root string) (Repo, error) {
+	path := filepath.Clean(root)
+	if !filepath.IsAbs(path) || filepath.Dir(path) == path {
+		return Repo{}, fmt.Errorf("derive repo identity from %q: path must name an absolute repository directory", root)
 	}
-
-	base := filepath.Base(normalizedPath)
-	if base == "." || filepath.Dir(normalizedPath) == normalizedPath {
-		return Repo{}, fmt.Errorf("derive repo identity from %q: path must name a repository directory", inputPath)
-	}
-
-	return Repo{
-		ID:   base,
-		Name: base,
-		Path: normalizedPath,
-	}, nil
-}
-
-// NormalizePath converts an input path into the canonical form used for duplicate detection.
-func NormalizePath(inputPath string) (string, error) {
-	if strings.TrimSpace(inputPath) == "" {
-		return "", errors.New("repo path is required")
-	}
-
-	canonicalPath, err := pathutil.CanonicalAbs(inputPath)
-	if err != nil {
-		return "", fmt.Errorf("normalize repo path %q: %w", inputPath, err)
-	}
-	return canonicalPath, nil
+	name := filepath.Base(path)
+	return Repo{ID: name, Name: name, Path: path}, nil
 }
 
 // ValidateSummaryGuidanceStyle checks whether style is one of the supported named styles.
