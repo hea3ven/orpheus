@@ -87,7 +87,7 @@ func (g *repositoryRemovalGit) RemoveClosedTaskWorktree(ctx context.Context, opt
 
 func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFixture, *repositoryRemovalGit, *ownershipAuthoringBackend) {
 	t.Helper()
-	f := newWorkflowFixture(t, repoWorkflowConfigRoot, repoWorkflowDataRoot)
+	f := newCommandWorkflow(t)
 	f.withRegisteredRepos(repo, aRegisteredRepo("beta"))
 	backend := newOwnershipAuthoringBackend(anOpenTask("a-open"), aClosedTask("a-closed"))
 	g := &repositoryRemovalGit{fixture: f, worktrees: map[string]gitmeta.ClosedTaskWorktreeOutcome{
@@ -192,8 +192,7 @@ func TestIntegrationWorkflowRepositoryRemovalDeletesOwnedDataAndAllowsFreshRegis
 			assert.Zero(t, backend.mutationCount(), "task-source tasks and relationships are not rewritten")
 			assertRemovalLockReleased(t, f)
 
-			discovery := withRepoDiscovery(f, gitRepositoryFixture{name: "alpha", path: repo.Path, defaultBranch: "main"})
-			discovery.withoutLocalBeads()
+			discovery := f.withRepoDiscovery(gitRepositoryFixture{name: "alpha", path: repo.Path, defaultBranch: "main"})
 			_, _, err = discovery.execute("repo", "add", repo.Path, "--prefix", "fresh")
 			require.NoError(t, err)
 			reg := f.loadFinalRegistry()
@@ -208,7 +207,7 @@ func TestIntegrationWorkflowRepositoryRemovalRefusesBeforeCleanupAndReleasesLock
 		t.Run(scenario, func(t *testing.T) {
 			repo := removableRepository()
 			if scenario == "checkout in data" {
-				repo.Path = repoWorkflowDataRoot + "/repos/alpha/checkout"
+				repo.Path = commandWorkflowRoot(t) + "/data" + "/repos/alpha/checkout"
 			}
 			f, g, backend := newRepositoryRemovalFixture(t, repo)
 			token := repo.ID

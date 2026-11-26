@@ -30,7 +30,26 @@ type WorktreeCommands interface {
 	AddWorktree(ctx context.Context, dir, path, branch string) error
 }
 
+// RepoRootCommands adds the effects needed to switch and inspect an existing checkout.
+type RepoRootCommands interface {
+	WorktreeCommands
+	CheckoutBranch(ctx context.Context, dir, branch string) error
+	checkoutChanges
+}
+
+type checkoutChanges interface {
+	HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error)
+}
+
 type nativeWorktreeCommands struct{}
+
+func (nativeWorktreeCommands) CheckoutBranch(ctx context.Context, dir, branch string) error {
+	return checkoutTaskBranch(ctx, dir, branch)
+}
+
+func (nativeWorktreeCommands) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
+	return HasWorkingTreeChanges(ctx, dir)
+}
 
 func (nativeWorktreeCommands) CanonicalPath(path string) (string, error) {
 	return pathutil.CanonicalAbs(path)

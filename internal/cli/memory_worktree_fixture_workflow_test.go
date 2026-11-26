@@ -196,8 +196,8 @@ func (g worktreeFixtureGit) SetupTaskWorktree(ctx context.Context, opts gitmeta.
 	return gitmeta.SetupTaskWorktreeWithCommands(ctx, opts, g.repo)
 }
 
-func (worktreeFixtureGit) SetupRepoRootTaskBranch(context.Context, gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	return gitmeta.TaskWorktreeSetupResult{}, fmt.Errorf("expected a dedicated worktree")
+func (g worktreeFixtureGit) SetupRepoRootTaskBranch(ctx context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
+	return gitmeta.SetupRepoRootTaskBranchWithCommands(ctx, opts, g.repo)
 }
 
 func (g worktreeFixtureGit) PrepareBaseline(ctx context.Context, dir, branch, ref string, recorded *gitmeta.Revision) (gitmeta.Revision, error) {

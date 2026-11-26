@@ -14,7 +14,8 @@ import (
 
 func TestIntegrationWorkflowRepoConfigUsesGlobalPublicationPolicyFallbacks(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	fixture.setConfig("publication", map[string]any{
@@ -70,7 +71,8 @@ func TestIntegrationWorkflowRepoConfigUsesGlobalPublicationPolicyFallbacks(t *te
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsBranchTemplateWithGlobalFallback(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	fixture.setConfig("tasks", map[string]any{"branch_template": "global/{{task_title}}"})
@@ -100,7 +102,8 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsBranchTemplateWithGlobalFallb
 }
 
 func TestIntegrationWorkflowRepoConfigPRDraftOverridesAndRestoresInheritance(t *testing.T) {
-	f := newRepoConfigFixture(t)
+	f := newCommandWorkflow(t)
+	f.withRegisteredGigRepos("/fixture/repos/alpha")
 	stdout, stderr, err := f.execute("repo", "config", "get", "alpha", "pr-draft")
 	require.NoError(t, err)
 	assert.Empty(t, stderr)
@@ -139,7 +142,8 @@ func TestIntegrationWorkflowRepoConfigPRDraftOverridesAndRestoresInheritance(t *
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsIncludePRReviewProcess(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	stdout, stderr, err := fixture.execute(
@@ -192,7 +196,8 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsIncludePRReviewProcess(t *tes
 
 func TestIntegrationWorkflowRepoConfigSetInvalidGlobalPublicationFlowDoesNotMutateRegistry(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	before := fixture.loadFinalRegistry()
@@ -209,7 +214,8 @@ func TestIntegrationWorkflowRepoConfigSetInvalidGlobalPublicationFlowDoesNotMuta
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineDefault(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	fixture.withReviewPipelines("standard", map[string][]map[string]any{
@@ -247,7 +253,8 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineDefault(t *test
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineAlias(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	fixture.withReviewPipelines("standard", map[string][]map[string]any{
@@ -288,7 +295,8 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineAlias(t *testin
 
 func TestIntegrationWorkflowRepoConfigRejectsUnknownReviewPipelineWithoutMutatingRegistry(t *testing.T) {
 	is := assert.New(t)
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	must := require.New(t)
 
 	fixture.withReviewPipelines("standard", map[string][]map[string]any{
@@ -323,7 +331,8 @@ func (f *workflowFixture) withReviewPipelines(defaultPipeline string, pipelines 
 func TestIntegrationWorkflowRepoConfigPublicationPolicyLifecycle(t *testing.T) {
 	for _, global := range []bool{false, true} {
 		t.Run(fmt.Sprintf("global_%t", global), func(t *testing.T) {
-			fixture := newRepoConfigFixture(t)
+			fixture := newCommandWorkflow(t)
+			fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 			fallbackGuidance, fallbackTitle := "typed", "completion summary"
 			if global {
 				fallbackGuidance, fallbackTitle = "Write a concise global release note.", "[GLOBAL] {{summary}}"
@@ -375,7 +384,8 @@ func TestIntegrationWorkflowRepoConfigPublicationPolicyLifecycle(t *testing.T) {
 }
 
 func TestIntegrationWorkflowRepoConfigRejectsInvalidPublicationSettingWithoutMutation(t *testing.T) {
-	fixture := newRepoConfigFixture(t)
+	fixture := newCommandWorkflow(t)
+	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	_, _, err := fixture.execute("repo", "config", "set", "alpha", "title-template", "[OPS] {{summary}}")
 	require.NoError(t, err)
 	before := fixture.loadFinalRegistry()

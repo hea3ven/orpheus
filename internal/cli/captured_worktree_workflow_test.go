@@ -14,7 +14,7 @@ import (
 )
 
 func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T) {
-	fixture := newUnregisteredTaskWorkflowFixture(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 
 	baseline := map[string]string{"filters.conf": "all\n", "obsolete.conf": "legacy\n"}
@@ -43,7 +43,7 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 	const file = "filters.conf"
 	const implemented = "alpha\n"
 	const operatorEdit = "operator's staged filter\n"
-	fixture := newUnregisteredTaskWorkflowFixture(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{file: "all\n"})
 	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, implemented) })
@@ -102,7 +102,7 @@ func TestIntegrationWorkflowTaskRunPreservesCheckoutChangesWhileAwaitingReview(t
 	const file = "filters.conf"
 	const reviewed = "alpha\n"
 	const staged = "operator's staged edit\n"
-	fixture := newUnregisteredTaskWorkflowFixture(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, reviewed) })

@@ -4,14 +4,20 @@ package cli_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,24 +28,44 @@ const noExecutablePath = "/nonexistent"
 type workflowFixture struct {
 	t             *testing.T
 	paths         state.Paths
+	dataRoot      string
 	options       cli.CommandOptions
 	registryStore registry.Store
 	config        map[string]any
 }
 
-func newWorkflowFixture(t *testing.T, configRoot, dataRoot string) *workflowFixture {
+func newCommandWorkflow(t *testing.T) *workflowFixture {
 	t.Helper()
-	paths, err := state.NewMemoryPaths(configRoot, dataRoot)
+	root := commandWorkflowRoot(t)
+	dataRoot := filepath.Join(root, "data")
+	paths, err := state.NewMemoryPaths(filepath.Join(root, "config"), dataRoot)
 	require.NoError(t, err, "create memory paths")
 	fixture := &workflowFixture{
-		t:             t,
-		paths:         paths,
-		options:       cli.CommandOptions{Paths: &paths, Environment: map[string]string{"PATH": noExecutablePath}},
+		t:        t,
+		paths:    paths,
+		dataRoot: dataRoot,
+		options: cli.CommandOptions{
+			Paths:                 &paths,
+			Environment:           map[string]string{"PATH": noExecutablePath, "HOME": root + "/home"},
+			AgentWorkingDirectory: root,
+			TaskWorkingDirectory:  root,
+		},
 		registryStore: registry.NewStore(paths),
 		config:        make(map[string]any),
 	}
-	fixture.mustRemainOffDisk(configRoot, dataRoot)
+	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+		return nil, fmt.Errorf("unexpected task backend for %s", source.Repository.ID)
+	}
+	fixture.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) { return agentexec.ProcessAbsent, nil }
+	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no supplied usage"}}
+	}
+	fixture.mustRemainOffDisk(root)
 	return fixture
+}
+
+func commandWorkflowRoot(t *testing.T) string {
+	return "/fixture/command-workflows/" + t.Name()
 }
 
 func (f *workflowFixture) execute(args ...string) (string, string, error) {
@@ -104,13 +130,6 @@ func (f *workflowFixture) withRegisteredRepos(repos ...registry.Repo) {
 
 func aRegisteredRepo(id string) registry.Repo {
 	return registry.Repo{ID: id, Name: id, Path: "/fixture/repos/" + id, DefaultBranch: "main", BeadsMode: registry.BeadsModeLocal, BeadsPrefix: id}
-}
-
-func newRepoConfigFixture(t *testing.T) *workflowFixture {
-	t.Helper()
-	fixture := newWorkflowFixture(t, repoWorkflowConfigRoot, repoWorkflowDataRoot)
-	fixture.withRegisteredRepos(aRegisteredRepo("alpha"))
-	return fixture
 }
 
 // holdMutationLock synchronizes a competing invocation without sleeps or subprocesses.

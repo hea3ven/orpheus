@@ -3,24 +3,14 @@
 package cli_test
 
 import (
-	"context"
-	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"testing"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
-	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-)
-
-const (
-	repoWorkflowConfigRoot = "/fixture/orpheus-memory/xdg-config/orpheus"
-	repoWorkflowDataRoot   = "/fixture/orpheus-memory/xdg-data/orpheus"
 )
 
 type gitRepositoryFixture struct {
@@ -30,11 +20,8 @@ type gitRepositoryFixture struct {
 	defaultBranch string
 }
 
-func aGitRepository(t *testing.T, name string) gitRepositoryFixture {
-	t.Helper()
-	path := filepath.Join(testutil.CanonicalTempDir(t), name)
-	// Repo registration validates the real directory; Git inspection is supplied.
-	require.NoError(t, os.MkdirAll(path, 0o755))
+func aGitRepository(name string) gitRepositoryFixture {
+	path := filepath.Join("/fixture/repos", name)
 	return gitRepositoryFixture{
 		name: name, path: path,
 		remote: "git@example.com:org/" + name + ".git", defaultBranch: "main",
@@ -49,91 +36,63 @@ func (r gitRepositoryFixture) registeredWithManagedBeads() registry.Repo {
 	}
 }
 
-type taskSourceInitialization struct {
-	dir    string
-	prefix string
-}
-
-type localBeadsResult struct {
-	inspection beads.LocalInspection
-	err        error
-}
-
 type repoWorkflowFixture struct {
 	*workflowFixture
-	gitInspections       []string
-	beadsInspections     []string
-	beadsInitializations []taskSourceInitialization
-	gigInitializations   []taskSourceInitialization
-	gitResults           map[string]gitmeta.Inspection
-	gitErrors            map[string]error
-	localBeads           map[string]localBeadsResult
-	initialize           func(string, string) error
+	beadsInspections []string
+	beadsStores      map[string]string
+	gigStores        map[string]string
+	localBeads       map[string]beads.LocalInspection
+	initialize       func(string, string) error
 }
 
-func newRepoWorkflowFixture(t *testing.T, repos ...gitRepositoryFixture) *repoWorkflowFixture {
-	t.Helper()
-	return withRepoDiscovery(newWorkflowFixture(t, repoWorkflowConfigRoot, repoWorkflowDataRoot), repos...)
-}
-
-func withRepoDiscovery(base *workflowFixture, repos ...gitRepositoryFixture) *repoWorkflowFixture {
+func (base *workflowFixture) withRepoDiscovery(repos ...gitRepositoryFixture) *repoWorkflowFixture {
 	base.t.Helper()
 	f := &repoWorkflowFixture{
 		workflowFixture: base,
-		gitResults:      make(map[string]gitmeta.Inspection), gitErrors: make(map[string]error), localBeads: make(map[string]localBeadsResult),
+		localBeads:      make(map[string]beads.LocalInspection),
+		beadsStores:     make(map[string]string),
+		gigStores:       make(map[string]string),
 	}
+	checkouts := make([]virtualGitCheckout, 0, len(repos))
 	for _, repo := range repos {
-		f.gitResults[repo.path] = gitmeta.Inspection{
-			Root: repo.path, RemoteCandidate: repo.remote, RemoteCandidateName: "origin",
-			DefaultBranchCandidate: repo.defaultBranch, DefaultBranchSource: gitmeta.DefaultBranchSourceOriginHEAD,
+		checkout := virtualGitCheckout{root: repo.path, currentBranch: repo.defaultBranch}
+		if repo.remote != "" {
+			checkout.remotes = []gitmeta.Remote{{Name: "origin", URL: repo.remote}}
+			checkout.originHEADBranch = repo.defaultBranch
 		}
+		checkouts = append(checkouts, checkout)
 	}
-	f.options.Dependencies.InspectGit = func(_ context.Context, path string) (gitmeta.Inspection, error) {
-		f.gitInspections = append(f.gitInspections, path)
-		if err := f.gitErrors[path]; err != nil {
-			return gitmeta.Inspection{}, err
-		}
-		result, ok := f.gitResults[filepath.Clean(path)]
-		if !ok {
-			return gitmeta.Inspection{}, fmt.Errorf("unexpected Git inspection: %s", path)
-		}
-		return result, nil
-	}
+	f.withVirtualCheckouts(checkouts...)
 	f.options.Dependencies.InspectLocalBeads = func(path string, _ ...slog.Attr) (beads.LocalInspection, error) {
 		f.beadsInspections = append(f.beadsInspections, path)
 		result, ok := f.localBeads[path]
 		if !ok {
-			return beads.LocalInspection{}, fmt.Errorf("local Beads inspection needs an explicit outcome for %s", path)
+			return beads.LocalInspection{}, beads.ErrNoLocal
 		}
-		return result.inspection, result.err
+		return result, nil
 	}
 	f.options.Dependencies.InitializeBeads = func(path, prefix string, _ ...slog.Attr) error {
-		f.beadsInitializations = append(f.beadsInitializations, taskSourceInitialization{dir: path, prefix: prefix})
-		if f.initialize != nil {
-			return f.initialize(path, prefix)
-		}
-		return nil
+		return f.initializeStore(f.beadsStores, path, prefix)
 	}
 	f.options.Dependencies.InitializeGig = func(path, prefix string) error {
-		f.gigInitializations = append(f.gigInitializations, taskSourceInitialization{dir: path, prefix: prefix})
-		if f.initialize != nil {
-			return f.initialize(path, prefix)
-		}
-		return nil
+		return f.initializeStore(f.gigStores, path, prefix)
 	}
 	return f
 }
 
-func (f *repoWorkflowFixture) withoutLocalBeads() {
-	f.t.Helper()
-	for _, repo := range f.gitResults {
-		f.localBeads[repo.Root] = localBeadsResult{err: beads.ErrNoLocal}
+func (f *repoWorkflowFixture) initializeStore(stores map[string]string, path, prefix string) error {
+	if f.initialize != nil {
+		if err := f.initialize(path, prefix); err != nil {
+			return err
+		}
 	}
+	stores[path] = prefix
+	return nil
 }
 
 func (f *repoWorkflowFixture) withLocalBeads(repo gitRepositoryFixture, prefix string) {
 	f.t.Helper()
-	f.localBeads[repo.path] = localBeadsResult{inspection: beads.LocalInspection{Prefix: prefix}}
+	f.localBeads[repo.path] = beads.LocalInspection{Prefix: prefix}
 }
 
 func assertRepoAdded(t *testing.T, output string, want registry.Repo) {

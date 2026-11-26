@@ -13,10 +13,12 @@ fixtures must explicitly replace the external effects their scenarios use.
 
 The repository and task-run workflows use this public constructor. Their
 fixtures own the memory storage, semantic task backend, and scripted agents.
-The shared `workflowFixture` owns memory paths, public command options,
-registry access, captured command streams, and cleanup checks that state roots
-stay off disk. Repo and task fixtures embed it but keep their scenario-specific
-collaborators separate. The virtual registration fixture supplies checkout facts
+Start with `newCommandWorkflow(t)` for memory paths, public command options,
+registry access, captured command streams, and cleanup checks that state stays
+off disk. Add setup through helpers such as `withRepoDiscovery` or
+`withTaskRunner` instead of introducing another constructor for the same base.
+The task-run helper wires the scripted agent; the scenario still chooses its
+repository, tasks, and Git fake. The virtual registration fixture supplies checkout facts
 to real Git inspection logic and runs `repo add` without a temporary checkout.
 
 Setup and final-state reads use exported registry/task-state APIs. Scripted agents
@@ -42,16 +44,18 @@ constructor and memory-backed stores. They run the real review pipeline and
 workflow services with semantic task, Git, PR, command, and agent collaborators.
 Do not substitute a terminal pipeline outcome for the real review path.
 
-Workflow setup composes real commands on fresh fixtures. The registration test
-supplies virtual Git facts with `withVirtualCheckouts` and calls `repo add`
-explicitly. The authoring test starts with `withRegisteredGigRepos`, which runs
-`repo add` and supplies a separate in-memory task backend for each repository.
-The capture journey uses `withOpenTask`, which builds on the same registration
-setup, runs `task create`, and returns the created ID. The capture test does not
-reassert registration or authoring behavior. Capture scenarios seed files on
-`origin/main`; real worktree preparation creates the checkout through typed Git
-and path operations. The scripted agent finds that checkout by its launch
-directory. Real revision operations use its working files, index, and commit
+Workflow setup composes real commands on fresh fixtures. Registration scenarios
+supply virtual Git facts and call `repo add` explicitly. For Beads scenarios,
+fixtures supply local-store facts and track successful managed initialization
+in memory. Repository configuration and authoring use `withRegisteredGigRepos`,
+which runs `repo add` and supplies a separate in-memory task backend per repo.
+Checkout preparation and capture use `withOpenTask`, which builds on the same
+registration setup, runs `task create`, and returns the created ID. The capture test does not
+reassert registration or authoring behavior. The repository fake starts with
+`main` and `origin/main` pointing at the seeded snapshot. Real preparation uses
+typed Git and path operations to add a dedicated worktree or switch the
+registered checkout to the task branch. The scripted agent finds its checkout
+by launch directory. Real revision operations use its working files, index, and commit
 snapshots to retain output and admit review. Arrange files or faults at that
 boundary rather than supplying a finished worktree or capture result. Native
 Git behavior (hooks, signing, object retention, and status rules) stays in Git

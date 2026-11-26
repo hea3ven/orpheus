@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/pullrequest"
-	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
@@ -19,10 +18,11 @@ import (
 func TestIntegrationWorkflowGigRegistrationFailureDoesNotPersistSource(t *testing.T) {
 	for _, source := range []string{"gig", "unknown"} {
 		t.Run(source, func(t *testing.T) {
-			repo := aGitRepository(t, "alpha")
-			fixture := newRepoWorkflowFixture(t, repo)
-			existing := aRegisteredRepo("legacy")
-			fixture.withRegisteredRepos(existing)
+			repo := aGitRepository("alpha")
+			legacy := aGitRepository("legacy")
+			fixture := newCommandWorkflow(t).withRepoDiscovery(repo, legacy)
+			fixture.mustExecute("repo", "add", "--task-source", "beads", legacy.path)
+			before := fixture.loadFinalRegistry()
 			initErr := errors.New("gig initialization failed")
 			fixture.options.Dependencies.InitializeGig = func(string, string) error { return initErr }
 			stdout, _, err := fixture.execute("repo", "add", repo.path, "--task-source", source)
@@ -33,8 +33,8 @@ func TestIntegrationWorkflowGigRegistrationFailureDoesNotPersistSource(t *testin
 				assert.ErrorContains(t, err, "unsupported task source")
 			}
 			assert.Empty(t, stdout)
-			assert.Equal(t, []registry.Repo{existing}, fixture.loadFinalRegistry().Repos)
-			assert.Empty(t, fixture.beadsInspections)
+			assert.Equal(t, before, fixture.loadFinalRegistry())
+			assert.Equal(t, []string{legacy.path}, fixture.beadsInspections, "only the Beads registration uses local discovery")
 		})
 	}
 }
@@ -44,13 +44,16 @@ func TestIntegrationWorkflowGigRegistrationToCompletionAndSyncInMixedWorkspace(t
 	f := newFinalizationFixture(t, id)
 	f.backend.tasks[id] = anOpenTask(id)
 	f.initialTasks[id] = f.backend.tasks[id].Clone()
-	f.withRegisteredRepos(aRegisteredRepo("legacy"))
-	repo := gitRepositoryFixture{name: "alpha", path: taskWorkflowRepoRoot, defaultBranch: "main"}
-	discovery := withRepoDiscovery(f.workflowFixture, repo)
+	f.withRegisteredRepos()
+	repo := aGitRepository("alpha")
+	repo.path = taskWorkflowRepoRoot
+	legacyRepo := aGitRepository("legacy")
+	discovery := f.withRepoDiscovery(repo, legacyRepo)
 	discovery.withLocalBeads(repo, "ignored")
+	discovery.withLocalBeads(legacyRepo, "legacy")
 	initialized := false
 	f.options.Dependencies.InitializeGig = func(dir, prefix string) error {
-		assert.Equal(t, taskWorkflowDataRoot+"/repos/alpha/gig", dir)
+		assert.Equal(t, f.dataRoot+"/repos/alpha/gig", dir)
 		assert.Equal(t, "alpha", prefix)
 		initialized = true
 		return nil
@@ -65,15 +68,16 @@ func TestIntegrationWorkflowGigRegistrationToCompletionAndSyncInMixedWorkspace(t
 		assert.Equal(t, "gig", source.Kind)
 		assert.Equal(t, "alpha", source.Repository.TaskIDPrefix)
 		assert.True(t, source.MaintenanceOwned)
-		assert.Equal(t, filepath.Join(taskWorkflowDataRoot, "repos", "alpha", "gig"), source.BackendDir)
+		assert.Equal(t, filepath.Join(f.dataRoot, "repos", "alpha", "gig"), source.BackendDir)
 		return f.mutations, nil
 	}
 	f.withCompletingAgent(aCompletion())
 
 	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+	f.run("", "repo", "add", "--task-source", "beads", legacyRepo.path)
 	f.run("", "repo", "add", repo.path)
 	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
-	assert.Empty(t, discovery.beadsInspections)
+	assert.Equal(t, []string{legacyRepo.path}, discovery.beadsInspections)
 	stdout, _ := f.run("", "task", "list")
 	assert.Contains(t, stdout, id)
 	assert.Contains(t, stdout, "legacy-work")

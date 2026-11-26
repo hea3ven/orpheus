@@ -17,11 +17,24 @@ type virtualGitCheckout struct {
 	remotes          []gitmeta.Remote
 	currentBranch    string
 	originHEADBranch string
+	rootError        error
+}
+
+func virtualCheckoutAt(root string) virtualGitCheckout {
+	return virtualGitCheckout{
+		root:             root,
+		remotes:          []gitmeta.Remote{{Name: "origin", URL: "git@example.com:org/" + filepath.Base(root) + ".git"}},
+		currentBranch:    "main",
+		originHEADBranch: "main",
+	}
 }
 
 func (c virtualGitCheckout) WorktreeRoot(_ context.Context, path string) (string, error) {
 	if !c.contains(path) {
 		return "", fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
+	}
+	if c.rootError != nil {
+		return "", c.rootError
 	}
 	return c.root, nil
 }
@@ -62,12 +75,7 @@ func (f *workflowFixture) withRegisteredGigRepos(roots ...string) map[string]*me
 	backends := make(map[string]*memoryTaskBackend, len(roots))
 	for _, root := range roots {
 		id := filepath.Base(root)
-		checkouts = append(checkouts, virtualGitCheckout{
-			root:             root,
-			remotes:          []gitmeta.Remote{{Name: "origin", URL: "git@example.com:org/" + id + ".git"}},
-			currentBranch:    "main",
-			originHEADBranch: "main",
-		})
+		checkouts = append(checkouts, virtualCheckoutAt(root))
 		backend := newMemoryTaskBackend(nil)
 		backend.prefix = id
 		backends[id] = backend

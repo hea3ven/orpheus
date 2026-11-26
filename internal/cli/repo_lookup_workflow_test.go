@@ -13,7 +13,7 @@ import (
 func TestIntegrationWorkflowRepoBeadsDirResolvesRegisteredSourceByIDNameOrPrefix(t *testing.T) {
 	for _, mode := range []string{registry.BeadsModeLocal, registry.BeadsModeManaged} {
 		t.Run(mode, func(t *testing.T) {
-			fixture := newRepoConfigFixture(t)
+			fixture := newCommandWorkflow(t)
 			repo := aRegisteredRepo("alpha-id")
 			repo.Name, repo.BeadsPrefix, repo.BeadsMode = "Alpha Repo", "alpha-prefix", mode
 			fixture.withRegisteredRepos(repo)
@@ -53,7 +53,7 @@ func TestIntegrationWorkflowTaskLookupRejectsMalformedAndUnknownPrefixes(t *test
 			{"zz-1", []string{"unknown task id prefix", "orpheus repo list", "register the repo"}},
 		} {
 			t.Run(command+"/"+test.id, func(t *testing.T) {
-				fixture := newRepoConfigFixture(t)
+				fixture := newCommandWorkflow(t)
 				repo := aRegisteredRepo("alpha")
 				repo.Name, repo.BeadsPrefix = "Alpha", "op"
 				fixture.withRegisteredRepos(repo)

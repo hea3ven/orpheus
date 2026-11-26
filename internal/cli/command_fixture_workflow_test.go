@@ -5,36 +5,14 @@ package cli_test
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/require"
 )
-
-func newCommandWorkflow(t *testing.T) *workflowFixture {
-	t.Helper()
-	root := "/fixture/command-workflows/" + t.Name()
-	fixture := newWorkflowFixture(t, filepath.Join(root, "config"), filepath.Join(root, "data"))
-	fixture.options.Environment["HOME"] = root + "/home"
-	fixture.options.AgentWorkingDirectory = root
-	fixture.options.TaskWorkingDirectory = root
-	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-		return nil, fmt.Errorf("unexpected task backend for %s", source.Repository.ID)
-	}
-	fixture.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) { return agentexec.ProcessAbsent, nil }
-	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no supplied usage"}}
-	}
-	fixture.mustRemainOffDisk(root)
-	return fixture
-}
 
 func (f *workflowFixture) mustExecute(args ...string) (string, string) {
 	f.t.Helper()

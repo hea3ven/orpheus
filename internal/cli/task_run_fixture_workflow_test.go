@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -25,11 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	taskWorkflowConfigRoot = "/fixture/task-workflow/xdg-config/orpheus"
-	taskWorkflowDataRoot   = "/fixture/task-workflow/xdg-data/orpheus"
-	taskWorkflowRepoRoot   = "/fixture/task-workflow/repos/alpha"
-)
+const taskWorkflowRepoRoot = "/fixture/task-workflow/repos/alpha"
 
 type taskWorkflowFixture struct {
 	*workflowFixture
@@ -44,37 +41,35 @@ type taskWorkflowFixture struct {
 
 func newTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflowFixture {
 	t.Helper()
-	fixture := newUnregisteredTaskWorkflowFixture(t, tasks...)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	fixture.backend = newMemoryTaskBackend(tasks)
+	fixture.git = newMemoryDispatchGit()
+	deps := &fixture.options.Dependencies
+	deps.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return fixture.backend, nil }
+	deps.DispatchGit = fixture.git
+	deps.OutputGit = fixture.git
+	deps.FinalizationGit = fixture.git
+	deps.AgentGit = fixture.git
+	deps.ReviewCandidateGit = fixture.git
+	for _, item := range tasks {
+		fixture.initialTasks[item.ID] = item.Clone()
+	}
 	fixture.withRegisteredRepos(taskWorkflowRepository())
 	return fixture
 }
 
-func newUnregisteredTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflowFixture {
-	t.Helper()
-	base := newWorkflowFixture(t, taskWorkflowConfigRoot, taskWorkflowDataRoot)
+func (base *workflowFixture) withTaskRunner() *taskWorkflowFixture {
+	base.t.Helper()
 	base.mustRemainOffDisk(taskWorkflowRepoRoot)
-	backend := newMemoryTaskBackend(tasks)
-	git := newMemoryDispatchGit()
 	fixture := &taskWorkflowFixture{
 		workflowFixture: base,
 		taskStore:       workfixture.NewStore(base.paths),
-		backend:         backend,
-		git:             git,
 		probedPIDs:      make(map[int]int),
-		initialTasks:    make(map[string]taskmodel.Task, len(tasks)),
-	}
-	for _, item := range tasks {
-		fixture.initialTasks[item.ID] = item.Clone()
+		initialTasks:    make(map[string]taskmodel.Task),
 	}
 	launcher := &semanticAgentLauncher{options: &fixture.options, nextPID: 4242}
 	fixture.agent = launcher
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
-	fixture.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
-	fixture.options.Dependencies.DispatchGit = git
-	fixture.options.Dependencies.OutputGit = git
-	fixture.options.Dependencies.FinalizationGit = git
-	fixture.options.Dependencies.AgentGit = git
-	fixture.options.Dependencies.ReviewCandidateGit = git
 	fixture.options.Dependencies.AgentLauncher = launcher
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "not supplied by scenario"}}
@@ -85,8 +80,8 @@ func newUnregisteredTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *
 	fixture.options.Dependencies.ReviewPipeline = func(review.PipelineRunOptions) (review.PipelineOutcome, error) {
 		return review.PipelineOutcome{}, errors.New("unexpected review pipeline invocation")
 	}
-	t.Cleanup(func() {
-		assert.Empty(t, launcher.outcomes, "all scripted agent outcomes must be consumed")
+	base.t.Cleanup(func() {
+		assert.Empty(base.t, launcher.outcomes, "all scripted agent outcomes must be consumed")
 	})
 
 	return fixture
@@ -96,12 +91,23 @@ func newUnregisteredTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *
 func (f *taskWorkflowFixture) withOpenTask() string {
 	f.t.Helper()
 	f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
-	f.mustExecute("task", "create", "--repo", "alpha", "--title", "An open task",
+	return f.createOpenTask("An open task")
+}
+
+func (f *taskWorkflowFixture) createOpenTask(title string) string {
+	f.t.Helper()
+	before := f.loadFinalTaskIDs()
+	f.mustExecute("task", "create", "--repo", "alpha", "--title", title,
 		"--description", "Make the requested change.", "--acceptance", "The change is ready for review.")
-	tasks, err := f.backend.List(f.t.Context())
-	require.NoError(f.t, err)
-	require.Len(f.t, tasks, 1, "task create must provide one task to run")
-	return tasks[0].ID
+	after := f.loadFinalTaskIDs()
+	require.Len(f.t, after, len(before)+1, "task create adds one task")
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			return id
+		}
+	}
+	f.t.Fatal("task create did not add a task ID")
+	return ""
 }
 
 func (f *taskWorkflowFixture) expectedTarget(taskID string) (string, string) {

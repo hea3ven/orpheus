@@ -30,7 +30,11 @@ func (ops RevisionOperations) CheckCheckout(ctx context.Context, dir string, exp
 			return fmt.Errorf("%w: checkout requires HEAD %s at %q, got %s at %q", ErrCheckoutIdentityMismatch, expected.Commit, expected.Ref, head.Commit, head.Ref)
 		}
 	}
-	dirty, err := ops.git.HasWorkingTreeChanges(ctx, dir)
+	return checkWorkingTreeClean(ctx, ops.git, dir)
+}
+
+func checkWorkingTreeClean(ctx context.Context, git checkoutChanges, dir string) error {
+	dirty, err := git.HasWorkingTreeChanges(ctx, dir)
 	if err != nil {
 		return err
 	}

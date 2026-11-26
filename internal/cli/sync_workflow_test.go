@@ -68,7 +68,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			f.mustRemainOffDisk(usageRoot)
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				_, dir := f.expectedTarget("op-sync")
-				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot}, opts.Env)
+				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot, "HOME": commandWorkflowRoot(t) + "/home"}, opts.Env)
 				assert.Equal(t, "codex", opts.Harness)
 				assert.Equal(t, dir, opts.ExecutionDir)
 				assert.Equal(t, "sync-conflict-op-sync", opts.SessionName)

@@ -30,7 +30,7 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 		},
 	})
 	fixture.withRealReviewPipeline()
-	const worktree = taskWorkflowDataRoot + "/repos/alpha/worktrees/op-profile"
+	worktree := fixture.dataRoot + "/repos/alpha/worktrees/op-profile"
 	const branch = "orpheus/op-profile"
 	const session = "Implementing op-profile Add search filters"
 	wantArgs := []string{"--literal", "keep this argument", "--name", session, "--prompt", agent.RenderBootstrapPrompt()}
@@ -47,8 +47,8 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 		"ORPHEUS_REPO_ID": "alpha", "ORPHEUS_TASK_ID": "op-profile",
 		"ORPHEUS_BRANCH": branch, "ORPHEUS_WORKTREE": worktree,
 		"ORPHEUS_AGENT_PROMPT": agent.RenderBootstrapPrompt(),
-		"XDG_CONFIG_HOME":      "/fixture/task-workflow/xdg-config",
-		"XDG_DATA_HOME":        "/fixture/task-workflow/xdg-data",
+		"XDG_CONFIG_HOME":      commandWorkflowRoot(t),
+		"XDG_DATA_HOME":        commandWorkflowRoot(t),
 	} {
 		is.Equal(want, launch.environment[key], "environment variable %s", key)
 	}

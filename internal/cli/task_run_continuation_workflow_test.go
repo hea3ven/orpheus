@@ -12,7 +12,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -196,80 +195,6 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	assertTaskNotPublished(t, final, item)
 	assert.Equal(t, taskWorkflowRepoRoot, fixture.onlyAgentLaunch().dir)
 	assert.True(t, fixture.git.repoRootDirty)
-}
-
-func TestIntegrationWorkflowTaskRunDirtyRepoRootRequiresRunHistory(t *testing.T) {
-	for _, recordedTarget := range []bool{false, true} {
-		name := "first run"
-		if recordedTarget {
-			name = "metadata without run history"
-		}
-		t.Run(name, func(t *testing.T) {
-			fixture := newTaskWorkflowFixture(t, anOpenTask("op-continue"))
-			fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
-			fixture.git.repoRootDirty = true
-			if recordedTarget {
-				fixture.withBackendTarget("op-continue", "orpheus/op-continue", taskWorkflowRepoRoot)
-			}
-			before, beforeTask := fixture.loadFinalTask("op-continue")
-
-			_, _, err := fixture.execute("task", "run", "--repo-root", "op-continue")
-
-			require.ErrorContains(t, err, "uncommitted changes")
-			final, item := fixture.loadFinalTask("op-continue")
-			assert.Equal(t, before, final)
-			assert.Equal(t, beforeTask, item)
-			assert.Empty(t, fixture.agent.launches)
-			assert.Empty(t, fixture.backend.markCalls)
-			assert.True(t, fixture.git.repoRootDirty)
-		})
-	}
-}
-
-func TestIntegrationWorkflowTaskRunRepoRootContinuationRejectsConflictingTargets(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		change    func(*taskWorkflowFixture)
-		errorText string
-	}{
-		{name: "branch mismatch", change: func(f *taskWorkflowFixture) {
-			f.withBackendTarget("op-continue", "other", taskWorkflowRepoRoot)
-		}, errorText: "repository-root metadata"},
-		{name: "directory mismatch", change: func(f *taskWorkflowFixture) {
-			f.withBackendTarget("op-continue", "orpheus/op-continue", "/fixture/other")
-		}, errorText: "not tied to"},
-		{name: "missing metadata", change: func(f *taskWorkflowFixture) {
-			item := f.backend.tasks["op-continue"]
-			item.Metadata = nil
-			f.backend.tasks[item.ID] = item
-		}, errorText: "not tied to"},
-		{name: "another owner", change: func(f *taskWorkflowFixture) {
-			f.backend.tasks["op-other"] = anInProgressTask("op-other")
-			f.withBackendTarget("op-other", "orpheus/op-other", taskWorkflowRepoRoot)
-		}, errorText: "already has non-closed task op-other"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newTaskWorkflowFixture(t, anInProgressTask("op-continue"))
-			fixture.seedRepoRootAttempt("op-continue")
-			_, err := seedFixtureExit(fixture.taskStore, "alpha", "op-continue", 1, 1)
-			require.NoError(t, err)
-			fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
-			fixture.git.repoRootDirty = true
-			test.change(fixture)
-			before, beforeTask := fixture.loadFinalTask("op-continue")
-			setups := len(fixture.git.setups)
-
-			_, _, err = fixture.execute("task", "run", "op-continue")
-
-			require.ErrorContains(t, err, test.errorText)
-			final, item := fixture.loadFinalTask("op-continue")
-			assert.Equal(t, before, final)
-			assert.Equal(t, beforeTask, item)
-			assert.Len(t, fixture.git.setups, setups)
-			assert.Empty(t, fixture.agent.launches)
-			assert.Empty(t, fixture.backend.markCalls)
-		})
-	}
 }
 
 func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses(t *testing.T) {

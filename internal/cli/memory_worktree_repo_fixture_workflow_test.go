@@ -30,9 +30,10 @@ func (f *taskWorkflowFixture) withMemoryWorktreeRepo(root string, originMain map
 	repo := &memoryWorktreeRepo{
 		root: root, remotes: map[string]string{"origin": "git@example.com:org/alpha.git"},
 		originHeads: map[string]string{"main": initial},
-		refs:        make(map[string]string), commits: map[string]memoryCommit{initial: {files: maps.Clone(originMain)}},
+		refs:        map[string]string{"refs/heads/main": initial}, commits: map[string]memoryCommit{initial: {files: maps.Clone(originMain)}},
 		worktrees: make(map[string]*memoryWorktree),
 	}
+	repo.addCheckout(root, "main", initial)
 	git := worktreeFixtureGit{repo: repo}
 	d := &f.options.Dependencies
 	d.DispatchGit, d.OutputGit, d.AgentGit, d.ReviewCandidateGit = git, git, git, git
@@ -197,9 +198,35 @@ func (r *memoryWorktreeRepo) AddWorktree(ctx context.Context, dir, path, branch 
 	if r.worktrees[path] != nil || path == r.root {
 		return fmt.Errorf("worktree path %q already exists", path)
 	}
+	r.addCheckout(path, branch, commit)
+	return nil
+}
+
+func (r *memoryWorktreeRepo) addCheckout(path, branch, commit string) {
 	checkout := newMemoryWorktree(path, branch, commit, r.commits, r.refs)
 	checkout.afterCommit = r.afterCommit
 	r.worktrees[path] = checkout
+}
+
+func (r *memoryWorktreeRepo) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
+	checkout, err := r.checkout(dir)
+	if err != nil {
+		return false, err
+	}
+	return checkout.HasWorkingTreeChanges(ctx, dir)
+}
+
+func (r *memoryWorktreeRepo) CheckoutBranch(ctx context.Context, dir, branch string) error {
+	checkout, err := r.checkout(dir)
+	if err != nil {
+		return err
+	}
+	commit, err := r.RefCommit(ctx, dir, "refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
+	checkout.branch, checkout.head = branch, commit
+	checkout.files, checkout.index = checkout.filesAt(commit), checkout.filesAt(commit)
 	return nil
 }
 

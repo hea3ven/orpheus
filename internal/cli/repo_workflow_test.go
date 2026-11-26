@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"fmt"
 	"testing"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -13,20 +14,21 @@ import (
 func TestIntegrationWorkflowRepoRegistrationSelectsStatusBackendAndMaintenanceOwnership(t *testing.T) {
 	for _, mode := range []string{"local", "managed"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := aGitRepository(t, "alpha")
-			fixture := newRepoWorkflowFixture(t, repo)
+			repo := aGitRepository("alpha")
+			fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 			wantDir := repo.path
 			if mode == "local" {
 				fixture.withLocalBeads(repo, "alpha")
 			} else {
-				fixture.withoutLocalBeads()
-				wantDir = repoWorkflowDataRoot + "/repos/alpha/beads"
+				wantDir = fixture.dataRoot + "/repos/alpha/beads"
 			}
 			item := anOpenTask("alpha-visible")
 			backend := newMemoryTaskBackend([]taskmodel.Task{item})
-			var sources []taskmodel.RepositorySource
 			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-				sources = append(sources, source)
+				if source.Kind != "beads" || source.Repository.ID != "alpha" || source.Repository.Path != repo.path ||
+					source.BackendDir != wantDir || source.MaintenanceOwned != (mode == "managed") {
+					return nil, fmt.Errorf("no fixture backend for %+v", source)
+				}
 				return backend, nil
 			}
 
@@ -38,13 +40,6 @@ func TestIntegrationWorkflowRepoRegistrationSelectsStatusBackendAndMaintenanceOw
 			assert.Empty(t, stderr)
 			assert.Contains(t, stdout, item.ID)
 			assert.Contains(t, stdout, item.Title)
-			require.NotEmpty(t, sources)
-			for _, source := range sources {
-				assert.Equal(t, "alpha", source.Repository.ID)
-				assert.Equal(t, repo.path, source.Repository.Path)
-				assert.Equal(t, wantDir, source.BackendDir)
-				assert.Equal(t, mode == "managed", source.MaintenanceOwned)
-			}
 		})
 	}
 }
