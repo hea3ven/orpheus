@@ -94,11 +94,12 @@ func (f *taskWorkflowFixture) withOpenTask() string {
 	return f.createOpenTask("An open task")
 }
 
-func (f *taskWorkflowFixture) createOpenTask(title string) string {
+func (f *taskWorkflowFixture) createOpenTask(title string, options ...string) string {
 	f.t.Helper()
 	before := f.loadFinalTaskIDs()
-	f.mustExecute("task", "create", "--repo", "alpha", "--title", title,
-		"--description", "Make the requested change.", "--acceptance", "The change is ready for review.")
+	args := []string{"task", "create", "--repo", "alpha", "--title", title,
+		"--description", "Make the requested change.", "--acceptance", "The change is ready for review."}
+	f.mustExecute(append(args, options...)...)
 	after := f.loadFinalTaskIDs()
 	require.Len(f.t, after, len(before)+1, "task create adds one task")
 	for _, id := range after {
@@ -202,6 +203,13 @@ func (f *taskWorkflowFixture) seedRunningAttempt(taskID string, supervisorPID, c
 	require.NoError(f.t, err, "seed running attempt")
 	_, err = seedFixtureChildPID(f.taskStore, "alpha", taskID, run.Attempt, childPID)
 	require.NoError(f.t, err, "seed child PID")
+}
+
+func (f *taskWorkflowFixture) withBackendTarget(id, branch, dir string) {
+	f.t.Helper()
+	item := f.backend.tasks[id]
+	item.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: branch, taskmodel.MetadataWorktree: dir}
+	f.backend.tasks[id] = item
 }
 
 func taskWorkflowRepository() registry.Repo {

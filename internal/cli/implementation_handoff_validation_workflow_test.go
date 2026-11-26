@@ -3,10 +3,9 @@
 package cli_test
 
 import (
-	"github.com/hea3ven/orpheus/internal/workfixture"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,69 +29,25 @@ func TestIntegrationWorkflowAgentDoneRejectsInvalidCompletionWithoutEffects(t *t
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			f := newAgentCompletionFixture(t, "op-main", false)
-			beforeState, _ := f.loadFinalTask("op-main")
-			before := f.backend.tasks["op-main"].Clone()
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			args := append([]string{"agent", "done", "--commit-subject", "Completion"}, test.args...)
+			f.withAttachedAgentCommands(func(options cli.CommandOptions) {
+				beforeState, before := f.loadFinalTask(taskID)
 
-			stdout, stderr, err := f.execute(args...)
+				stdout, stderr, err := executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
 
-			require.ErrorContains(t, err, test.want)
-			assert.Empty(t, stdout)
-			assert.Empty(t, stderr)
-			f.assertUnpublished("op-main")
-			state, item := f.loadFinalTask("op-main")
-			assert.Equal(t, beforeState, state)
-			assert.Equal(t, before, item)
+				require.ErrorContains(t, err, test.want)
+				assert.Empty(t, stdout)
+				assert.Empty(t, stderr)
+				state, item := f.loadFinalTask(taskID)
+				assert.Equal(t, beforeState, state)
+				assert.Equal(t, before, item)
+				assertTaskNotPublished(t, state, item)
+				assert.Len(t, repo.commits, 1, "invalid handoff does not create a commit")
+			})
+			f.mustExecute("task", "run", "--repo-root", taskID)
 		})
 	}
-}
-
-func completeAgentTestRun(t *testing.T, runStore workfixture.Store) taskstate.RunAttempt {
-	t.Helper()
-
-	latest, ok, err := runStore.LatestRun("alpha", "op-main")
-	require.NoError(t, err)
-	require.True(t, ok)
-	completed, err := seedFixtureHandoff(runStore, "alpha", "op-main", latest.Attempt, taskstate.CompleteRunOptions{
-		CommitSubject:        "First summary",
-		CommitBody:           "First details.",
-		PRDescription:        "Detailed PR body.",
-		TechnicalExplanation: "Technical explanation.",
-	})
-	require.NoError(t, err)
-	return completed
-}
-
-func assertRepeatedAgentDoneOutput(t *testing.T, stdout string) {
-	t.Helper()
-
-	is := assert.New(t)
-	is.Contains(stdout, "already recorded")
-	is.Contains(stdout, "Do not run `orpheus agent done` again")
-	is.Contains(stdout, "first completion remains authoritative")
-}
-
-func assertRepeatedAgentCompletion(t *testing.T, runStore workfixture.Store, attempt taskstate.RunAttempt) {
-	t.Helper()
-
-	is := assert.New(t)
-	must := require.New(t)
-	latest, ok, err := runStore.LatestRun("alpha", "op-main")
-	must.NoError(err)
-	must.True(ok)
-	must.NotNil(latest.Completion)
-	is.Equal("First summary", latest.Completion.CommitSubject)
-	is.Equal("First details.", latest.Completion.CommitBody)
-	snapshot, err := runStore.Load("alpha", "op-main")
-	must.NoError(err)
-	is.Equal("Detailed PR body.", snapshot.Work.Workflows[0].Publication.PRDescription)
-	is.Equal("Technical explanation.", latest.Completion.TechnicalExplanation)
-	events, err := runStore.Events("alpha", "op-main")
-	must.NoError(err)
-	must.NotEmpty(events)
-	last := events[len(events)-1]
-	is.Equal(taskstate.EventCompletionRecorded, last.Type)
-	is.Equal(attempt.Attempt, last.Attempt)
-	is.Len(events, 3, "preparation, admission and first handoff only; repeats append nothing")
 }

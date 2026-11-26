@@ -3,19 +3,15 @@
 package cli_test
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"testing"
-
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -225,27 +221,4 @@ func anOpenEpic(id string) taskmodel.Task {
 	item := anOpenTask(id)
 	item.IssueType = taskmodel.IssueTypeEpic
 	return item
-}
-
-func (f *taskWorkflowFixture) withCompletedRunAndPassedReview(taskID string) {
-	f.t.Helper()
-	f.seedRunningAttempt(taskID, 100, 101)
-	completion := aCompletion()
-	_, err := seedFixtureHandoff(f.taskStore, "alpha", taskID, 1, taskstate.CompleteRunOptions{
-		CommitSubject: completion.CommitSubject, CommitBody: completion.CommitBody,
-		PRDescription: completion.PRDescription, TechnicalExplanation: completion.TechnicalExplanation,
-	})
-	require.NoError(f.t, err)
-	_, err = seedFixtureExit(f.taskStore, "alpha", taskID, 1, 0)
-	require.NoError(f.t, err)
-	run, ok, err := f.taskStore.LatestRun("alpha", taskID)
-	require.NoError(f.t, err)
-	require.True(f.t, ok)
-	capture := implementation.Service{Paths: f.paths, Store: workstate.NewStore(f.paths), Git: f.git}
-	_, err = capture.Capture(context.Background(), run.Address)
-	require.NoError(f.t, err)
-	review, err := beginFixtureManualReview(f.taskStore, "alpha", taskID)
-	require.NoError(f.t, err)
-	_, err = f.taskStore.SeedManualDecision(review.Steps[len(review.Steps)-1].Address, taskstate.ReviewStatusPassed)
-	require.NoError(f.t, err)
 }

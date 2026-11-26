@@ -15,22 +15,24 @@ import (
 )
 
 func TestIntegrationWorkflowTaskRunStructuredCodexProfileBuildsAttachedCommand(t *testing.T) {
-	fixture := newTaskWorkflowFixture(t, anOpenTask("op-codex"))
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.withAgentExitingWithoutCompletion(1)
 	fixture.configureImplementer("codex-medium", agent.Profile{Harness: "codex", Model: "gpt-5.4", Thinking: "high", Interactive: true})
 
-	_, stderr, err := fixture.execute("task", "run", "op-codex")
+	_, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.NoError(t, err, "stderr: %s", stderr)
 	launch := fixture.onlyAgentLaunch()
-	prompt := "Implementing op-codex Task op-codex - " + agent.RenderBootstrapPrompt()
+	prompt := "Implementing " + taskID + " An open task - " + agent.RenderBootstrapPrompt()
 	args := []string{"--model", "gpt-5.4", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_reasoning_effort=high", prompt}
 	assert.Equal(t, "codex", launch.command.Command)
 	assert.Equal(t, args, launch.command.Args)
 	assert.Equal(t, prompt, launch.environment["ORPHEUS_AGENT_PROMPT"])
-	_, worktree := fixture.expectedTarget("op-codex")
+	_, worktree := fixture.expectedTarget(taskID)
 	assert.Equal(t, worktree, launch.dir)
-	final, _ := fixture.loadFinalTask("op-codex")
+	final, _ := fixture.loadFinalTask(taskID)
 	require.Len(t, final.Runs, 1)
 	execution := final.Runs[0].Execution
 	assert.Equal(t, "codex-medium", execution.Agent)
@@ -52,7 +54,9 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 		{"cancellation", context.Canceled, taskstate.RunStatusFailed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture := newTaskWorkflowFixture(t, anOpenTask("op-pi"))
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID := fixture.withOpenTask()
+			fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			fixture.withAgentExitingWithoutCompletion(1)
 			fixture.agent.outcomes[0].err = test.err
 			fixture.configureImplementer("pi-medium", agent.Profile{Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"})
@@ -63,19 +67,19 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 				return captured
 			}
 
-			_, stderr, err := fixture.execute("task", "run", "op-pi")
+			_, stderr, err := fixture.execute("task", "run", taskID)
 
 			if test.err == nil {
 				require.NoError(t, err, "stderr: %s", stderr)
 			} else {
 				require.ErrorIs(t, err, test.err)
 			}
-			final, _ := fixture.loadFinalTask("op-pi")
+			final, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 1)
 			execution := final.Runs[0].Execution
 			assert.Equal(t, test.status, execution.Status)
 			assert.Nil(t, final.Runs[0].Completion)
-			assert.Zero(t, fixture.reviewPipelineRuns)
+			assert.Empty(t, final.Reviews)
 			assert.Equal(t, "pi-medium", execution.Agent)
 			assert.False(t, execution.Interactive)
 			assert.Equal(t, "pi", execution.Harness)
@@ -86,13 +90,13 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 			assert.Equal(t, captured.UsageCapture, execution.UsageCapture)
 			require.Len(t, captures, 1)
 			capture := captures[0]
-			_, worktree := fixture.expectedTarget("op-pi")
+			_, worktree := fixture.expectedTarget(taskID)
 			assert.Equal(t, "pi", capture.Harness)
 			assert.Equal(t, worktree, capture.ExecutionDir)
 			assert.Equal(t, execution.SessionName, capture.SessionName)
 			assert.Equal(t, execution.StartedAt, capture.StartedAt)
 			assert.Equal(t, "alpha", capture.RepoID)
-			assert.Equal(t, "op-pi", capture.TaskID)
+			assert.Equal(t, taskID, capture.TaskID)
 			assert.Equal(t, 1, capture.Attempt)
 			assert.NotNil(t, capture.Logger)
 		})
@@ -100,37 +104,41 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 }
 
 func TestIntegrationWorkflowTaskRunAgentFlagOverridesConfiguredDefault(t *testing.T) {
-	fixture := newTaskWorkflowFixture(t, anOpenTask("op-selected"))
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.withAgentExitingWithoutCompletion(1)
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "default"}, map[string]agent.Profile{
 		"default": {Command: "must-not-run"},
 		"custom":  {Command: "selected-agent", Args: []string{"selected", "{{prompt}}"}},
 	})
 
-	_, stderr, err := fixture.execute("task", "run", "--agent", "custom", "op-selected")
+	_, stderr, err := fixture.execute("task", "run", "--agent", "custom", taskID)
 
 	require.NoError(t, err, "stderr: %s", stderr)
 	launch := fixture.onlyAgentLaunch()
 	assert.Equal(t, "custom", launch.command.Name)
 	assert.Equal(t, "selected-agent", launch.command.Command)
 	assert.Equal(t, []string{"selected", agent.RenderBootstrapPrompt()}, launch.command.Args)
-	final, _ := fixture.loadFinalTask("op-selected")
+	final, _ := fixture.loadFinalTask(taskID)
 	require.Len(t, final.Runs, 1)
 	assert.Equal(t, "custom", final.Runs[0].Execution.Profile)
 }
 
 func TestIntegrationWorkflowTaskRunUnknownProfilePreventsLaunch(t *testing.T) {
-	fixture := newTaskWorkflowFixture(t, anOpenTask("op-unknown"))
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.configureImplementer("known", agent.Profile{Command: "unused-agent"})
 
-	stdout, stderr, err := fixture.execute("task", "run", "--agent", "missing", "op-unknown")
+	stdout, stderr, err := fixture.execute("task", "run", "--agent", "missing", taskID)
 
 	assert.ErrorContains(t, err, "resolve agent profile")
 	assert.ErrorContains(t, err, `agent profile "missing" is not configured`)
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
 	assert.Empty(t, fixture.agent.launches)
-	final, _ := fixture.loadFinalTask("op-unknown")
+	final, _ := fixture.loadFinalTask(taskID)
 	assert.Empty(t, final.Runs)
 }
 

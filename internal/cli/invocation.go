@@ -66,6 +66,7 @@ type invocationDependencies struct {
 	processProbe         phaseexec.ProcessProbe
 	agentCWD             string
 	taskCWD              string
+	readAgentInputFile   func(string) ([]byte, error)
 	captureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 }
 
@@ -119,6 +120,7 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		reviewCandidateGit:   review.LocalReviewCandidateGit{},
 		reviewPipeline:       review.RunPipeline,
 		processProbe:         agentexec.ProbePID,
+		readAgentInputFile:   agentInputReader(overrides),
 		captureUsage:         agent.CaptureUsage,
 	}
 	deps.initializeGig = gig.Initialize
@@ -157,6 +159,13 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 	deps.taskStateStore = taskstate.NewStoreWithLogger(paths, logger)
 	overrides.applyTo(deps)
 	return deps
+}
+
+func agentInputReader(overrides Dependencies) func(string) ([]byte, error) {
+	if overrides.ReadAgentInputFile != nil {
+		return overrides.ReadAgentInputFile
+	}
+	return os.ReadFile
 }
 
 func invocationEnvironmentSnapshot() map[string]string {

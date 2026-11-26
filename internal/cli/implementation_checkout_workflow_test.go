@@ -366,6 +366,11 @@ func assertPreparationRefused(t *testing.T, fixture *taskWorkflowFixture, repo *
 	final, finalTask := fixture.loadFinalTask(taskID)
 	assert.Equal(t, before, final)
 	assert.Equal(t, item, finalTask)
+	assertInitialCheckoutUntouched(t, fixture, repo)
+}
+
+func assertInitialCheckoutUntouched(t *testing.T, fixture *taskWorkflowFixture, repo *memoryWorktreeRepo) {
+	t.Helper()
 	assert.Empty(t, fixture.agent.launches)
 	assert.Len(t, repo.worktrees, 1, "no dedicated checkout was prepared")
 }

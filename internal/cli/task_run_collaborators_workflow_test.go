@@ -143,29 +143,27 @@ type memoryGitTarget struct {
 }
 
 type memoryDispatchGit struct {
-	mu                   sync.Mutex
-	heads                map[string]string
-	trees                map[string]string
-	retained             map[string]gitmeta.Revision
-	captured             []gitmeta.RevisionCapture
-	startingCommit       string
-	targets              map[string]memoryGitTarget
-	setups               []gitmeta.TaskWorktreeSetupResult
-	hasCandidateChanges  bool
-	hasStagedChanges     bool
-	captureLeavesChanges bool
-	captureError         error
-	repoRootError        error
-	repoRootDirty        bool
-	repoRootSetups       []gitmeta.RepoRootOptions
-	worktreeSetups       []gitmeta.TaskWorktreeOptions
-	diffStats            map[[2]string]string
-	diffStatRequests     []diffStatRequest
-	resetResolutions     []gitmeta.WorkflowResetRequest
-	resetApplications    []gitmeta.WorkflowResetRequest
-	resetFetchError      error
-	resetApplyError      error
-	beforeResetApply     func(gitmeta.WorkflowResetRequest)
+	mu                  sync.Mutex
+	heads               map[string]string
+	trees               map[string]string
+	retained            map[string]gitmeta.Revision
+	captured            []gitmeta.RevisionCapture
+	startingCommit      string
+	targets             map[string]memoryGitTarget
+	setups              []gitmeta.TaskWorktreeSetupResult
+	hasCandidateChanges bool
+	hasStagedChanges    bool
+	repoRootError       error
+	repoRootDirty       bool
+	repoRootSetups      []gitmeta.RepoRootOptions
+	worktreeSetups      []gitmeta.TaskWorktreeOptions
+	diffStats           map[[2]string]string
+	diffStatRequests    []diffStatRequest
+	resetResolutions    []gitmeta.WorkflowResetRequest
+	resetApplications   []gitmeta.WorkflowResetRequest
+	resetFetchError     error
+	resetApplyError     error
+	beforeResetApply    func(gitmeta.WorkflowResetRequest)
 }
 
 type diffStatRequest struct {
@@ -299,6 +297,8 @@ func (g *memoryDispatchGit) lastLifecycle() gitmeta.TaskWorktreeLifecycle {
 }
 
 type semanticAgentOutcome struct {
+	runCommands           func(cli.CommandOptions) error
+	loseExitObservation   bool
 	editWorktree          func(dir string) error
 	mutateCandidate       func()
 	review                bool
@@ -332,7 +332,7 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	}
 	outcome := l.outcomes[0]
 	l.outcomes = l.outcomes[1:]
-	if outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
+	if outcome.runCommands == nil && !outcome.loseExitObservation && outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
 		return errors.New("agent outcome must explicitly specify completion, failure, or exit without completion")
 	}
 	environment := parseEnvironment(opts.Env)
@@ -345,7 +345,7 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	}
 	pid := l.nextPID
 	defer func() {
-		if opts.OnExit != nil {
+		if opts.OnExit != nil && !outcome.loseExitObservation {
 			code := 0
 			if runErr != nil {
 				code = 1
@@ -388,6 +388,11 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 			if err := l.recordFinding(opts, environment, finding); err != nil {
 				return err
 			}
+		}
+	}
+	if outcome.runCommands != nil {
+		if err := outcome.runCommands(l.childOptions(opts.Dir, environment)); err != nil {
+			return err
 		}
 	}
 	if outcome.completion != nil {
@@ -510,10 +515,6 @@ func (g *memoryDispatchGit) CaptureRevision(_ context.Context, opts gitmeta.Revi
 	g.hasCandidateChanges, g.hasStagedChanges = false, false
 	revision := gitmeta.Revision{Commit: commit, Tree: g.trees[commit], RetainedRef: opts.Ref + "/output", Reused: reused}
 	g.retained[revision.RetainedRef] = revision
-	g.hasCandidateChanges = g.captureLeavesChanges
-	if g.captureError != nil {
-		return gitmeta.Revision{}, g.captureError
-	}
 	return revision, nil
 }
 func (g *memoryDispatchGit) VerifyRetainedRevision(_ context.Context, _ string, revision gitmeta.Revision) error {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/stretchr/testify/assert"
@@ -39,62 +40,75 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 }
 
 func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting(t *testing.T) {
-	const file = "filters.conf"
-	const implemented = "alpha\n"
-	const operatorEdit = "operator's staged filter\n"
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{file: "all\n"})
-	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, implemented) })
-	lostResult := errors.New("lost Git commit result")
-	repo.loseNextCommitResult(lostResult)
+	for _, mode := range []string{"worktree", "repo-root"} {
+		t.Run(mode, func(t *testing.T) {
+			const file = "filters.conf"
+			const implemented = "alpha\n"
+			const operatorEdit = "operator's staged filter\n"
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID := fixture.withOpenTask()
+			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{file: "all\n"})
+			fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, implemented) })
+			lostResult := errors.New("lost Git commit result")
+			repo.loseNextCommitResult(lostResult)
+			_, dir := fixture.expectedTarget(taskID)
+			args := []string{"task", "run", taskID}
+			if mode == "repo-root" {
+				dir = taskWorkflowRepoRoot
+				args = append(args, "--repo-root")
+				captured := aCapturedPiUsage()
+				fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions { return captured }
+			}
 
-	_, _, err := fixture.execute("task", "run", taskID)
+			_, _, err := fixture.execute(args...)
 
-	require.ErrorIs(t, err, lostResult)
-	checkout := fixture.requireTaskWorktree(repo, taskID)
-	originalCommit := checkout.head
-	require.NotEqual(t, checkout.initial, originalCommit, "Git committed before the result was lost")
-	assert.Equal(t, map[string]string{file: "all\n"}, checkout.filesAt(checkout.initial), "worktree starts from origin/main")
-	interrupted := inspectTaskRunWorkflow(t, fixture, taskID)
-	assert.Equal(t, workflow.TaskRunActionFinishImplementation, interrupted.Next.Action)
-	assert.Nil(t, interrupted.Next.Recovery)
-	assert.Nil(t, interrupted.Revision, "the commit has not been recorded in the workflow")
-	assert.Nil(t, interrupted.Pending)
-	before, _ := fixture.loadFinalTask(taskID)
-	require.Len(t, before.Runs, 1)
-	require.Equal(t, taskstate.RunStatusSucceeded, before.Runs[0].Status)
-	assertCompletionRecorded(t, aCompletion(), before.Runs[0].Completion)
+			require.ErrorIs(t, err, lostResult)
+			checkout, err := repo.checkout(dir)
+			require.NoError(t, err)
+			originalCommit := checkout.head
+			require.NotEqual(t, checkout.initial, originalCommit, "Git committed before the result was lost")
+			assert.Equal(t, map[string]string{file: "all\n"}, checkout.filesAt(checkout.initial), "checkout starts from origin/main")
+			interrupted := inspectTaskRunWorkflow(t, fixture, taskID)
+			assert.Equal(t, workflow.TaskRunActionFinishImplementation, interrupted.Next.Action)
+			assert.Nil(t, interrupted.Next.Recovery)
+			assert.Nil(t, interrupted.Revision, "the commit has not been recorded in the workflow")
+			assert.Nil(t, interrupted.Pending)
+			before, _ := fixture.loadFinalTask(taskID)
+			require.Len(t, before.Runs, 1)
+			require.Equal(t, taskstate.RunStatusSucceeded, before.Runs[0].Status)
+			assertCompletionRecorded(t, aCompletion(), before.Runs[0].Completion)
 
-	checkout.write(file, operatorEdit)
-	checkout.stageWorkingFiles()
-	_, _, err = fixture.execute("task", "run", taskID)
+			checkout.write(file, operatorEdit)
+			checkout.stageWorkingFiles()
+			_, _, err = fixture.execute("task", "run", taskID)
 
-	require.ErrorContains(t, err, "uncommitted changes")
-	recovered := inspectTaskRunWorkflow(t, fixture, taskID)
-	assert.Equal(t, originalCommit, assertCapturedFiles(t, recovered, checkout, map[string]string{file: implemented}))
-	assert.Nil(t, recovered.Pending, "review waits for a clean checkout")
-	assert.Equal(t, operatorEdit, checkout.files[file], "the operator's edit remains in the worktree")
-	assert.Equal(t, operatorEdit, checkout.index[file], "the operator's edit remains staged")
+			require.ErrorContains(t, err, "uncommitted changes")
+			recovered := inspectTaskRunWorkflow(t, fixture, taskID)
+			assert.Equal(t, originalCommit, assertCapturedFiles(t, recovered, checkout, map[string]string{file: implemented}))
+			assert.Nil(t, recovered.Pending, "review waits for a clean checkout")
+			assert.Equal(t, operatorEdit, checkout.files[file], "the operator's edit remains in the worktree")
+			assert.Equal(t, operatorEdit, checkout.index[file], "the operator's edit remains staged")
 
-	checkout.write(file, implemented)
-	checkout.stageWorkingFiles()
-	review := runWithoutReviewDecision(t, fixture, taskID)
+			checkout.write(file, implemented)
+			checkout.stageWorkingFiles()
+			review := runWithoutReviewDecision(t, fixture, taskID)
 
-	requirePendingManualReview(t, review)
-	assert.Equal(t, recovered.Revision, review.Revision, "review uses the recovered revision")
-	assertReviewUsesRetainedOutput(t, fixture, taskID, checkout, originalCommit)
-	assert.Equal(t, originalCommit, checkout.head)
-	assert.Len(t, checkout.commits, 2, "neither retry creates another commit")
-	fixture.onlyAgentLaunch()
-	final, item := fixture.loadFinalTask(taskID)
-	require.Len(t, final.Runs, 1, "recovery does not replace the successful run")
-	wantRun := before.Runs[0]
-	wantCompletion := *wantRun.Completion
-	wantCompletion.Commit = originalCommit
-	wantRun.Completion = &wantCompletion
-	assert.Equal(t, wantRun, final.Runs[0], "recovery only adds the captured commit to the successful run")
-	assertTaskNotPublished(t, final, item)
+			requirePendingManualReview(t, review)
+			assert.Equal(t, recovered.Revision, review.Revision, "review uses the recovered revision")
+			assertReviewUsesRetainedOutput(t, fixture, taskID, checkout, originalCommit)
+			assert.Equal(t, originalCommit, checkout.head)
+			assert.Len(t, checkout.commits, 2, "neither retry creates another commit")
+			assert.Equal(t, dir, fixture.onlyAgentLaunch().dir)
+			final, item := fixture.loadFinalTask(taskID)
+			require.Len(t, final.Runs, 1, "recovery does not replace the successful run")
+			wantRun := before.Runs[0]
+			wantCompletion := *wantRun.Completion
+			wantCompletion.Commit = originalCommit
+			wantRun.Completion = &wantCompletion
+			assert.Equal(t, wantRun, final.Runs[0], "recovery only adds the captured commit to the successful run")
+			assertTaskNotPublished(t, final, item)
+		})
+	}
 }
 
 func assertReviewUsesRetainedOutput(t *testing.T, fixture *taskWorkflowFixture, taskID string, checkout *memoryWorktree, reviewCommit string) {

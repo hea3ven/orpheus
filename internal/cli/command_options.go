@@ -69,6 +69,7 @@ type Dependencies struct {
 	InitializeBeads      func(string, string, ...slog.Attr) error
 	InitializeGig        func(string, string) error
 	AgentLauncher        agentexec.Launcher
+	ReadAgentInputFile   func(string) ([]byte, error)
 	DispatchGit          preparation.Git
 	OutputGit            implementation.OutputGit
 	AgentGit             agent.GitStateReader
