@@ -116,18 +116,19 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 func TestIntegrationWorkflowReviewPipelinePassingCheckClearsRollingTailThroughCLI(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	fixture := newReviewWorkflowFixture(t, "op-check-pass", "Check pass", "Clear passing check output.")
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID, _ := fixture.withCapturedImplementation()
 	fixture.forceInteractiveReviewOutput(80)
-	check := fixture.check("check", checkResult{stdout: "passing stdout\n", stderr: "passing stderr\n"})
+	check := fixture.withReviewCommands().check("check", checkResult{stdout: "passing stdout\n", stderr: "passing stderr\n"})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}}})
 	var stdout bytes.Buffer
 	stderr := newCLIVisualTerminal(80)
 
-	err := fixture.runWithWriters("", &stdout, stderr, "task", "run", "op-check-pass")
+	err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
 
 	must.NoError(err)
 	is.NotContains(stdout.String(), "passing stdout")
-	is.Contains(stdout.String(), "Review passed for op-check-pass")
+	is.Contains(stdout.String(), "Review passed for "+taskID)
 	visible := stderr.Visible()
 	is.Contains(visible, "STEP · unit (check)")
 	is.NotContains(visible, "passing stdout")
@@ -138,18 +139,19 @@ func TestIntegrationWorkflowReviewPipelinePassingCheckClearsRollingTailThroughCL
 func TestIntegrationWorkflowReviewPipelineBlockedCheckExpandsRollingTailThroughCLI(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	fixture := newReviewWorkflowFixture(t, "op-check-blocked", "Check blocked", "Expand blocked check output.")
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID, _ := fixture.withCapturedImplementation()
 	fixture.forceInteractiveReviewOutput(80)
 	var builder strings.Builder
 	for i := 1; i <= 35; i++ {
 		fmt.Fprintf(&builder, "blocked stdout %02d\n", i)
 	}
-	check := fixture.check("check", checkResult{code: 7, stdout: builder.String()})
+	check := fixture.withReviewCommands().check("check", checkResult{code: 7, stdout: builder.String()})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}}})
 	var stdout bytes.Buffer
 	stderr := newCLIVisualTerminal(80)
 
-	err := fixture.runWithWriters("", &stdout, stderr, "task", "run", "op-check-blocked")
+	err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
 
 	must.NoError(err)
 	is.NotContains(stdout.String(), "blocked stdout")
@@ -157,8 +159,8 @@ func TestIntegrationWorkflowReviewPipelineBlockedCheckExpandsRollingTailThroughC
 	is.Contains(visible, "blocked stdout 06")
 	is.Contains(visible, "blocked stdout 35")
 	is.NotContains(visible, "blocked stdout 05")
-	is.NotContains(visible, "Review blocked for op-check-blocked by check \"unit\".")
-	latest := loadLatestReview(t, fixture, "op-check-blocked")
+	is.NotContains(visible, "Review blocked for "+taskID+" by check \"unit\".")
+	latest := loadLatestReview(t, fixture, taskID)
 	is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)
 	must.Len(latest.Findings, 1)
 }

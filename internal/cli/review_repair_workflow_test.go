@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
@@ -320,63 +321,6 @@ func TestIntegrationWorkflowTaskReviewResumedAutonomousFollowUpPreservesSelected
 	assertUnconsentedPublication(t, state)
 }
 
-func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newReviewWorkflowFixture(t, "op-main", "Review pause", "Resume the blocker decision.")
-	paths := fixture.paths
-	first := fixture.check("first", checkResult{})
-	blocked := fixture.check("blocked", checkResult{code: 7}, checkResult{code: 7})
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "first", "command": first}, {"kind": "check", "name": "blocked", "command": blocked}}})
-	firstStdout, firstStderr := fixture.run("p\n", "task", "run", "op-main")
-	is.Empty(firstStdout)
-	is.Contains(firstStderr, "Automated blocker decisions for op-main are paused; resume with `orpheus task run op-main`.")
-
-	stateStore := workfixture.NewStore(paths)
-	state, err := stateStore.Load("alpha", "op-main")
-	must.NoError(err)
-	paused, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Status)
-	must.Len(paused.Steps, 2)
-	must.Len(paused.Findings, 1)
-
-	secondStdout, secondStderr := fixture.run("r\np\n", "task", "run", "op-main")
-	is.Empty(secondStdout)
-	is.Contains(secondStderr, "Resuming review attempt 1 at automated blocker decision for step \"blocked\".")
-	is.Contains(secondStderr, "Finding 1:")
-	is.Contains(secondStderr, "Decision for finding 1 [k=keep, d=downgrade advisory, w=waive/cancel, r=restart step, p=pause]:")
-	is.Contains(secondStderr, "Automated blocker decisions for op-main are paused; resume with `orpheus task run op-main`.")
-
-	state, err = stateStore.Load("alpha", "op-main")
-	must.NoError(err)
-	pausedAgain, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(paused.Attempt, pausedAgain.Attempt)
-	is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, pausedAgain.Status)
-	must.Len(pausedAgain.Steps, 3)
-	must.Len(pausedAgain.Findings, 2)
-	is.True(pausedAgain.Findings[0].Superseded)
-
-	finalStdout, finalStderr := fixture.run("w\nAccepted for this task.\n", "task", "run", "op-main")
-	is.Contains(finalStdout, "Review passed for op-main")
-	is.Contains(finalStderr, "Resuming review attempt 1 at automated blocker decision for step \"blocked\".")
-	is.Contains(finalStderr, "Finding 1:")
-
-	state, err = stateStore.Load("alpha", "op-main")
-	must.NoError(err)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(paused.Attempt, latest.Attempt)
-	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-	must.Len(latest.Steps, 3)
-	is.Equal(paused.Steps[1], latest.Steps[1], "restart keeps the original failed attempt as audit history")
-	must.Len(latest.Findings, 2)
-	is.True(latest.Findings[0].Superseded)
-	is.Equal("Accepted for this task.", latest.Findings[1].Waiver)
-	is.Equal([]string{"first", "blocked", "blocked"}, fixture.checkCalls)
-}
-
 func assertUnconsentedPublication(t *testing.T, state taskstate.TaskState) {
 	t.Helper()
 	require.NotNil(t, state.Work)
@@ -386,4 +330,69 @@ func assertUnconsentedPublication(t *testing.T, state taskstate.TaskState) {
 	assert.Nil(t, plan.Consent, "approval is not publication authorization")
 	assert.Nil(t, plan.Delivery, "retaining local commits is not publication")
 	assert.Empty(t, taskstate.FinalizationFacts(state).Commit)
+}
+
+func TestIntegrationWorkflowTaskReviewManualContextShowsOriginalAndLatestFollowUpCompletion(t *testing.T) {
+	is := assert.New(t)
+	fixture := newReviewWorkflowFixture(t, "op-main", "Original implementation", "Implemented the main task.")
+	fixture.budget(3)
+	fixture.completingRepairs("repairer", 2, false)
+	fixture.agent.outcomes[0].completion.CommitSubject = "First fix"
+	fixture.agent.outcomes[0].completion.CommitBody = "Addressed the first review blocker."
+	fixture.agent.outcomes[1].completion.CommitSubject = "Latest fix"
+	fixture.agent.outcomes[1].completion.CommitBody = "Addressed the most recent review blocker."
+	stdout, stderr := fixture.run("b\nFirst blocker\nRepair one.\nFix one.\nf\nb\nSecond blocker\nRepair two.\nFix two.\nf\na\n", "task", "run", "op-main")
+
+	is.Contains(stderr, "○ ORIGINAL COMPLETION\nOriginal implementation")
+	is.Contains(stderr, "LOCAL COMMIT BODY\nImplemented the main task.")
+	is.Contains(stderr, "TECHNICAL EXPLANATION\nTechnical explanation.")
+	is.Contains(stderr, "● LATEST FIX COMPLETION\nLatest fix")
+	is.Contains(stderr, "LOCAL COMMIT BODY\nAddressed the most recent review blocker.")
+	is.Contains(stderr, "TECHNICAL EXPLANATION\nTechnical explanation.")
+	is.NotContains(stderr, "Latest completion: Latest fix")
+	is.NotContains(stderr, "Latest fix completion: First fix")
+	is.Contains(stdout, "Review passed for op-main")
+
+	message := fixture.candidate.commits[0]
+	is.Equal("Original implementation\n\nImplemented the main task.", message)
+}
+
+func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublication(t *testing.T) {
+	fixture := newReviewWorkflowFixture(t, "op-main", "Review pause", "Resume the same assessment and repair its findings.")
+	first := fixture.check("scope", checkResult{}, checkResult{})
+	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "scope", "command": first}, {"kind": "manual", "name": "approval"}}})
+	fixture.completingRepairs("recorder", 1, false)
+	stdout, stderr := fixture.run("b\nBug\nMust fix\nPatch it\nq\n", "task", "run", "op-main")
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "Review paused for op-main")
+	paused, item := fixture.loadFinalTask("op-main")
+	require.Len(t, paused.Reviews, 1)
+	require.Equal(t, taskstate.ReviewStatusWaitingForManual, paused.Reviews[0].Status)
+	require.Len(t, paused.Reviews[0].Steps, 2)
+	require.Empty(t, paused.Reviews[0].Findings, "pause does not submit the draft blocker")
+	owner := paused.Reviews[0].Steps[1].Address
+	manual := paused.Work.Workflows[0].Phases[owner.Phase].(*work.ReviewPhase).Steps[*owner.Step].(*work.ManualReviewStep)
+	assert.Nil(t, manual.Decision)
+	assert.Empty(t, fixture.agent.launches)
+	assert.Equal(t, []string{"scope"}, fixture.checkCalls)
+	assertTaskNotPublished(t, paused, item)
+
+	stdout, stderr = fixture.run("b\nBug\nMust fix\nPatch it\nf\na\n", "task", "run", "op-main")
+	assert.Contains(t, stdout, "Review passed for op-main")
+	assert.Contains(t, stderr, "Resuming review attempt 1 at manual step \"approval\"")
+	assert.NotContains(t, stderr, "Existing blocking findings")
+	final, item := fixture.loadFinalTask("op-main")
+	require.Len(t, final.Runs, 2)
+	require.Len(t, final.Reviews, 2)
+	assert.Equal(t, paused.Reviews[0].StartedAt, final.Reviews[0].StartedAt)
+	assert.True(t, owner.Equal(final.Reviews[0].Steps[1].Address))
+	assert.IsType(t, &work.RequestedChanges{}, final.Work.Workflows[0].Phases[owner.Phase].(*work.ReviewPhase).Steps[*owner.Step].(*work.ManualReviewStep).Decision)
+	assert.Equal(t, []int{0}, final.Runs[1].ReviewFollowUp.FindingIndexes)
+	assert.Equal(t, 2, final.Reviews[0].Findings[0].TargetedByRunAttempt)
+	assert.Equal(t, []string{"scope", "scope"}, fixture.checkCalls, "resumption skips completed scope check; repair starts a fresh pipeline")
+	assert.Len(t, fixture.agent.launches, 1)
+	assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+	assertUnconsentedPublication(t, final)
+	assert.Empty(t, fixture.candidate.pushes)
+	assert.Empty(t, fixture.tasks.closed)
 }

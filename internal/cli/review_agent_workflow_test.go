@@ -12,6 +12,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -395,4 +396,44 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assertTaskNotPublished(t, loaded, item)
 		})
 	}
+}
+
+func TestIntegrationWorkflowTaskReviewCreatesSeparateTaskAfterReviewerFindingDecision(t *testing.T) {
+	fixture := newReviewWorkflowFixture(t, "op-main", "Review follow-up", "Create follow-up task.")
+	prior := fixture.check("prior", checkResult{})
+	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{
+		{Type: taskstate.FindingTypeSeparateTask, Title: "Follow-up", Description: "Extract helper later", TaskProposal: taskstate.ReviewTaskProposal{Title: "Extract helper", Description: "Extract the helper later.", AcceptanceCriteria: "Helper extraction has tests."}},
+		aBlockingFinding(),
+	}})
+	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "prior", "command": prior}, {"kind": "agent_review", "name": "local-review"}}})
+	fixture.run("p\n", "task", "run", "op-main")
+	paused := loadLatestReview(t, fixture, "op-main")
+	require.Len(t, paused.Steps, 2)
+	assert.Empty(t, fixture.tasks.created)
+
+	stdout, stderr := fixture.run("w\nAccepted risk\n1\n", "task", "run", "op-main")
+
+	assert.Contains(t, stdout, "Review passed for op-main")
+	assert.Contains(t, stderr, "Create follow-up tasks [numbers, a=all, n=none]")
+	assert.Contains(t, stderr, "Created follow-up task op-41 for review finding 1.")
+	require.Len(t, fixture.tasks.created, 1)
+	assert.Equal(t, taskmodel.CreateOptions{Title: "Extract helper", Description: "Extract the helper later.\n\nProvenance:\nDiscovered during review of op-main in repository alpha (review attempt 1, finding 1). Review step: local-review.", AcceptanceCriteria: "Helper extraction has tests.", IssueType: taskmodel.IssueTypeTask}, fixture.tasks.created[0])
+	created, err := fixture.tasks.Get(context.Background(), "op-41")
+	require.NoError(t, err)
+	assert.Equal(t, taskmodel.StatusOpen, created.Status)
+	state, _ := fixture.loadFinalTask("op-main")
+	require.Len(t, state.Reviews, 1)
+	latest := state.Reviews[0]
+	assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
+	assert.Equal(t, paused.StartedAt, latest.StartedAt)
+	assert.Equal(t, paused.Steps[0], latest.Steps[0])
+	require.Len(t, latest.Findings, 2)
+	assert.Equal(t, "op-41", latest.Findings[0].CreatedTaskID)
+	assert.NotNil(t, latest.Findings[0].CreatedTaskAt)
+	assert.Equal(t, []string{"prior"}, fixture.checkCalls)
+	assert.Len(t, fixture.agent.launches, 1)
+	assertUnconsentedPublication(t, state)
+	_, stderr = fixture.run("", "task", "run", "op-main")
+	assert.NotContains(t, stderr, "Create follow-up tasks")
+	assert.Len(t, fixture.tasks.created, 1, "publication continuation cannot duplicate the selected task")
 }

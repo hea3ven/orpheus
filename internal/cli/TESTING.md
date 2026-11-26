@@ -72,6 +72,16 @@ boundary rather than supplying a finished worktree or capture result. Native
 Git behavior (hooks, signing, object retention, and status rules) stays in Git
 adapter contracts.
 
+For scenarios that start before the first review, `withCapturedImplementation`
+registers a repo, creates a task, and runs a real implementation and capture. It
+returns the task ID and checkout. Since `task run` normally enters review
+immediately, the fixture leaves an untracked file after the commit to stop
+admission, then removes it. The scenario configures its own pipeline and calls
+`task run` to enter review on the clean checkout. The fixture supports observing
+unchanged reviewed output for publication planning, not delivery. Use
+`withReviewCommands` to script check and manual-command observations (output,
+exit status, or Hunk notes). The real pipeline owns findings and decisions.
+
 Use assertion helpers for named outcomes that require several checks, such as
 pending manual review or captured files. Keep the expected files and task IDs
 in the scenario; let helpers handle nested state and readback wiring.

@@ -3,7 +3,6 @@
 package cli_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,9 +15,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 
-	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,14 +23,12 @@ import (
 	"github.com/hea3ven/orpheus/internal/workstate"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,30 +36,10 @@ import (
 // candidate contents, commands, agents and task-source mutations are supplied.
 type reviewWorkflowFixture struct {
 	*taskWorkflowFixture
-	tasks        *memoryReviewTasks
-	candidate    *memoryReviewCandidate
-	checks       map[string][]checkResult
-	hunkCommands map[string][]hunkCommandResult
-	checkCalls   []string
-	hunkCalls    []string
+	tasks     *memoryReviewTasks
+	candidate *memoryReviewCandidate
+	*reviewCommandScript
 }
-
-type checkResult struct {
-	code           int
-	err            error
-	stdout, stderr string
-}
-
-type hunkCommandResult struct {
-	code           int
-	err            error
-	notes          []review.HunkNote
-	stdout, stderr string
-}
-type checkExit int
-
-func (e checkExit) Error() string { return fmt.Sprintf("exit status %d", e) }
-func (e checkExit) ExitCode() int { return int(e) }
 
 func newReviewWorkflowFixture(t *testing.T, taskID, summary, description string) *reviewWorkflowFixture {
 	t.Helper()
@@ -80,7 +55,7 @@ func newReviewDispatchFixture(t *testing.T, taskID string) *reviewWorkflowFixtur
 	item.Title = "Ready for review"
 	item.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: "orpheus/" + taskID, taskmodel.MetadataWorktree: taskWorkflowRepoRoot}
 	base := newTaskWorkflowFixture(t, item)
-	f := &reviewWorkflowFixture{taskWorkflowFixture: base, checks: make(map[string][]checkResult), hunkCommands: make(map[string][]hunkCommandResult)}
+	f := &reviewWorkflowFixture{taskWorkflowFixture: base, reviewCommandScript: base.withReviewCommands()}
 	f.tasks = &memoryReviewTasks{memoryTaskBackend: base.backend}
 	f.candidate = &memoryReviewCandidate{memoryDispatchGit: base.git, head: "initial-commit", contents: "fail\n"}
 	base.git.targets[taskWorkflowRepoRoot] = memoryGitTarget{branch: "orpheus/" + taskID}
@@ -95,119 +70,8 @@ func newReviewDispatchFixture(t *testing.T, taskID string) *reviewWorkflowFixtur
 	f.options.Dependencies.PRProvider = &memoryReviewPR{}
 	f.options.Dependencies.ReviewStatus = f.candidate.ShortStatus
 	f.options.Dependencies.ReviewEffects = review.Effects{CaptureCandidate: f.candidate.capture, RestoreCandidate: f.candidate.restore, RunCommand: f.runCheck, RunHunkCommand: f.runHunkCommand}
-	t.Cleanup(func() {
-		for name, outcomes := range f.checks {
-			assert.Empty(t, outcomes, "unused check outcomes for %s", name)
-		}
-		for name, outcomes := range f.hunkCommands {
-			assert.Empty(t, outcomes, "unused Hunk command outcomes for %s", name)
-		}
-	})
+
 	return f
-}
-
-func (f *reviewWorkflowFixture) run(input string, args ...string) (string, string) {
-	f.t.Helper()
-	stdout, stderr, err := f.runError(input, args...)
-	require.NoError(f.t, err, "command %v; stderr: %s", args, stderr)
-	return stdout, stderr
-}
-func (f *reviewWorkflowFixture) runError(input string, args ...string) (string, string, error) {
-	f.t.Helper()
-	var stdout, stderr bytes.Buffer
-	err := f.runWithWriters(input, &stdout, &stderr, args...)
-	return stdout.String(), stderr.String(), err
-}
-func (f *reviewWorkflowFixture) runWithWriters(input string, stdout, stderr io.Writer, args ...string) error {
-	f.t.Helper()
-	command := cli.NewRootCommandWithOptions(f.options)
-	command.SetIn(strings.NewReader(input))
-	command.SetOut(stdout)
-	command.SetErr(stderr)
-	command.SetArgs(args)
-	return command.Execute()
-}
-func (f *reviewWorkflowFixture) forceInteractiveReviewOutput(width int) {
-	f.t.Helper()
-	f.options.Dependencies.Terminal = cli.TerminalCapabilities{
-		InputIsTerminal:  func(io.Reader) bool { return true },
-		OutputIsTerminal: func(io.Writer) bool { return true },
-		OutputWidth: func(io.Writer) (int, bool) {
-			return width, true
-		},
-	}
-}
-func (f *reviewWorkflowFixture) pipelines(name string, pipelines map[string][]map[string]any) {
-	f.t.Helper()
-	configured := map[string]any{}
-	for key, steps := range pipelines {
-		configured[key] = map[string]any{"steps": steps}
-	}
-	f.setConfig("reviews", map[string]any{"default_pipeline": name, "pipelines": configured})
-}
-func (f *reviewWorkflowFixture) budget(attempts int) {
-	f.t.Helper()
-	if f.config["reviews"] == nil {
-		f.pipelines("default", map[string][]map[string]any{"default": {{"kind": "manual", "name": "local-review"}}})
-	}
-	f.config["reviews"].(map[string]any)["max_autonomous_review_attempts"] = attempts
-	f.saveConfig()
-}
-func (f *reviewWorkflowFixture) check(name string, outcomes ...checkResult) string {
-	f.checks[name] = append(f.checks[name], outcomes...)
-	return name
-}
-func (f *reviewWorkflowFixture) runCheck(opts review.CommandOptions) (*int, error) {
-	name := opts.Step.Command
-	outcomes := f.checks[name]
-	if len(outcomes) == 0 {
-		return nil, fmt.Errorf("unexpected review command %q", name)
-	}
-	result := outcomes[0]
-	f.checks[name] = outcomes[1:]
-	f.checkCalls = append(f.checkCalls, name)
-	if result.err != nil {
-		return nil, result.err
-	}
-	if _, err := fmt.Fprint(opts.Stdout, result.stdout); err != nil {
-		return nil, err
-	}
-	if _, err := fmt.Fprint(opts.Stderr, result.stderr); err != nil {
-		return nil, err
-	}
-	if result.code != 0 {
-		return &result.code, checkExit(result.code)
-	}
-	return &result.code, nil
-}
-
-func (f *reviewWorkflowFixture) hunkCommand(name string, outcomes ...hunkCommandResult) string {
-	f.hunkCommands[name] = append(f.hunkCommands[name], outcomes...)
-	return name
-}
-
-func (f *reviewWorkflowFixture) runHunkCommand(opts review.HunkCommandOptions) (*int, []review.HunkNote, error) {
-	name := opts.Step.Command
-	outcomes := f.hunkCommands[name]
-	if len(outcomes) == 0 {
-		return nil, nil, fmt.Errorf("unexpected Hunk review command %q", name)
-	}
-	result := outcomes[0]
-	f.hunkCommands[name] = outcomes[1:]
-	f.hunkCalls = append(f.hunkCalls, name)
-	if result.err != nil {
-		return nil, nil, result.err
-	}
-	if _, err := fmt.Fprint(opts.Stdout, result.stdout); err != nil {
-		return nil, nil, err
-	}
-	if _, err := fmt.Fprint(opts.Stderr, result.stderr); err != nil {
-		return nil, nil, err
-	}
-	if result.code != 0 {
-		return &result.code, result.notes, checkExit(result.code)
-	}
-	return &result.code, result.notes, nil
 }
 
 type memoryReviewTasks struct {
@@ -483,15 +347,6 @@ func (*memoryReviewCandidate) MergeTaskBranchIntoDestination(context.Context, ta
 }
 func (*memoryReviewCandidate) ValidateRecordedDirectMerge(context.Context, taskmodel.Repository, string, string) (bool, error) {
 	return false, errors.New("unexpected direct merge retry")
-}
-
-func loadLatestReview(t *testing.T, fixture *reviewWorkflowFixture, taskID string) taskstate.ReviewAttempt {
-	t.Helper()
-	var state taskstate.TaskState
-	require.NoError(t, fixture.paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", taskID+".yaml"), &state))
-	latest, ok := taskstate.LatestReview(state)
-	require.True(t, ok)
-	return latest
 }
 
 func fixtureExitCode(code int) *int { return &code }

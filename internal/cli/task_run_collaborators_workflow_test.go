@@ -124,6 +124,10 @@ func (*memoryTaskBackend) Close(context.Context, string) error {
 }
 
 func (b *memoryTaskBackend) Create(_ context.Context, opts taskmodel.CreateOptions) (taskmodel.Task, error) {
+	opts, err := taskmodel.NormalizeCreateOptions(opts)
+	if err != nil {
+		return taskmodel.Task{}, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for {
