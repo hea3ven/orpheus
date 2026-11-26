@@ -3,7 +3,6 @@
 package cli_test
 
 import (
-	"errors"
 	"io"
 	"path/filepath"
 	"testing"
@@ -14,30 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestIntegrationWorkflowGigRegistrationFailureDoesNotPersistSource(t *testing.T) {
-	for _, source := range []string{"gig", "unknown"} {
-		t.Run(source, func(t *testing.T) {
-			repo := aGitRepository("alpha")
-			legacy := aGitRepository("legacy")
-			fixture := newCommandWorkflow(t).withRepoDiscovery(repo, legacy)
-			fixture.mustExecute("repo", "add", "--task-source", "beads", legacy.path)
-			before := fixture.loadFinalRegistry()
-			initErr := errors.New("gig initialization failed")
-			fixture.options.Dependencies.InitializeGig = func(string, string) error { return initErr }
-			stdout, _, err := fixture.execute("repo", "add", repo.path, "--task-source", source)
-			require.Error(t, err)
-			if source == "gig" {
-				assert.ErrorIs(t, err, initErr)
-			} else {
-				assert.ErrorContains(t, err, "unsupported task source")
-			}
-			assert.Empty(t, stdout)
-			assert.Equal(t, before, fixture.loadFinalRegistry())
-			assert.Equal(t, []string{legacy.path}, fixture.beadsInspections, "only the Beads registration uses local discovery")
-		})
-	}
-}
 
 func TestIntegrationWorkflowGigRegistrationToCompletionAndSyncInMixedWorkspace(t *testing.T) {
 	const id = "alpha-implementation"

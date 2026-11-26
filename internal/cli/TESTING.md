@@ -31,6 +31,17 @@ An explicit environment replaces the invocation's inherited environment. An empt
 map does not fall back to the process environment. Supplied paths override XDG
 resolution and determine the state roots passed to children.
 
+## Workflow file names
+
+Group scenarios by the behavior they assert, not by the command they happen to
+run or the fixture they use. Name scenario files
+`<area>_<outcome>_workflow_test.go`, for example
+`implementation_capture_workflow_test.go` or `review_admission_workflow_test.go`.
+Use `<resource>_fixture_workflow_test.go` for shared helpers and
+`<area>_<resource>_fixture_workflow_test.go` for helpers local to one area. Keep
+small, scenario-specific assertions beside the tests. Apply this convention as
+families are migrated rather than renaming untouched tests.
+
 ## Existing fixtures
 
 Repo registration/configuration/lookup and initial task dispatch use public

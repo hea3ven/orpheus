@@ -5,12 +5,10 @@ package cli_test
 import (
 	"log/slog"
 	"path/filepath"
-	"testing"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
-	"github.com/stretchr/testify/assert"
 )
 
 type gitRepositoryFixture struct {
@@ -93,32 +91,4 @@ func (f *repoWorkflowFixture) initializeStore(stores map[string]string, path, pr
 func (f *repoWorkflowFixture) withLocalBeads(repo gitRepositoryFixture, prefix string) {
 	f.t.Helper()
 	f.localBeads[repo.path] = beads.LocalInspection{Prefix: prefix}
-}
-
-func assertRepoAdded(t *testing.T, output string, want registry.Repo) {
-	t.Helper()
-	is := assert.New(t)
-	is.Contains(output, "Added repo "+want.ID)
-	is.Contains(output, want.Path)
-	is.Contains(output, want.Remote)
-	is.Contains(output, want.DefaultBranch)
-	is.Contains(output, want.Source())
-	is.Contains(output, want.StorageMode())
-	is.Contains(output, want.Prefix())
-}
-
-func assertRepoListed(t *testing.T, output string, want registry.Repo) {
-	t.Helper()
-	is := assert.New(t)
-	for _, header := range []string{"ID", "NAME", "PATH", "REMOTE", "DEFAULT_BRANCH", "TASK_SOURCE", "MODE", "PREFIX"} {
-		is.Contains(output, header)
-	}
-	is.Contains(output, want.ID)
-	is.Contains(output, want.Name)
-	is.Contains(output, want.Path)
-	is.Contains(output, want.Remote)
-	is.Contains(output, want.DefaultBranch)
-	is.Contains(output, want.Source())
-	is.Contains(output, want.StorageMode())
-	is.Contains(output, want.Prefix())
 }

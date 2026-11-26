@@ -14,13 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func (f *workflowFixture) mustExecute(args ...string) (string, string) {
-	f.t.Helper()
-	stdout, stderr, err := f.execute(args...)
-	require.NoError(f.t, err, "command %v; stderr: %s", args, stderr)
-	return stdout, stderr
-}
-
 func registerWorkflowRepo(t *testing.T, fixture *workflowFixture, id, name, prefix string) string {
 	t.Helper()
 	path := "/fixture/repos/" + id

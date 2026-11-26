@@ -3,7 +3,6 @@
 package cli_test
 
 import (
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -57,7 +56,7 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 	originalCommit := checkout.head
 	require.NotEqual(t, checkout.initial, originalCommit, "Git committed before the result was lost")
 	assert.Equal(t, map[string]string{file: "all\n"}, checkout.filesAt(checkout.initial), "worktree starts from origin/main")
-	interrupted := inspectCapturedWorktree(t, fixture, taskID)
+	interrupted := inspectTaskRunWorkflow(t, fixture, taskID)
 	assert.Equal(t, workflow.TaskRunActionFinishImplementation, interrupted.Next.Action)
 	assert.Nil(t, interrupted.Next.Recovery)
 	assert.Nil(t, interrupted.Revision, "the commit has not been recorded in the workflow")
@@ -72,7 +71,7 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 	_, _, err = fixture.execute("task", "run", taskID)
 
 	require.ErrorContains(t, err, "uncommitted changes")
-	recovered := inspectCapturedWorktree(t, fixture, taskID)
+	recovered := inspectTaskRunWorkflow(t, fixture, taskID)
 	assert.Equal(t, originalCommit, assertCapturedFiles(t, recovered, checkout, map[string]string{file: implemented}))
 	assert.Nil(t, recovered.Pending, "review waits for a clean checkout")
 	assert.Equal(t, operatorEdit, checkout.files[file], "the operator's edit remains in the worktree")
@@ -98,71 +97,6 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 	assertTaskNotPublished(t, final, item)
 }
 
-func TestIntegrationWorkflowTaskRunPreservesCheckoutChangesWhileAwaitingReview(t *testing.T) {
-	const file = "filters.conf"
-	const reviewed = "alpha\n"
-	const staged = "operator's staged edit\n"
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, reviewed) })
-	repo.writeAfterNextCommit("hook.txt", "keep hook output\n")
-
-	_, _, err := fixture.execute("task", "run", taskID)
-
-	require.ErrorContains(t, err, "uncommitted changes")
-	checkout := fixture.requireTaskWorktree(repo, taskID)
-	captured := inspectCapturedWorktree(t, fixture, taskID)
-	assertCapturedFiles(t, captured, checkout, map[string]string{file: reviewed})
-	assert.Nil(t, captured.Pending)
-	assert.Equal(t, "keep hook output\n", checkout.files["hook.txt"])
-
-	checkout.remove("hook.txt")
-	paused := runWithoutReviewDecision(t, fixture, taskID)
-	pausedReview := requirePendingManualReview(t, paused)
-	assert.Equal(t, captured.Revision, paused.Revision, "review uses the output captured before cleanup")
-
-	checkout.write(file, staged)
-	checkout.stageWorkingFiles()
-	checkout.write(file, reviewed) // Only the index differs from the reviewed commit.
-
-	_, _, err = fixture.execute("task", "run", taskID)
-
-	require.ErrorContains(t, err, "uncommitted changes")
-	assert.Equal(t, pausedReview, inspectCapturedWorktree(t, fixture, taskID).Pending)
-	assert.Equal(t, staged, checkout.index[file])
-	assert.Equal(t, reviewed, checkout.files[file])
-
-	checkout.stageWorkingFiles()
-	resumed := runWithoutReviewDecision(t, fixture, taskID)
-	resumedReview := requirePendingManualReview(t, resumed)
-	assert.True(t, pausedReview.ID.Owner.Equal(resumedReview.ID.Owner), "review resumes the same manual assessment")
-	assert.Equal(t, paused.Revision, resumed.Revision)
-	assert.Len(t, checkout.commits, 2, "retry must not create another commit")
-}
-
-// runWithoutReviewDecision lets the simulated terminal reach EOF without an assessment.
-func runWithoutReviewDecision(t *testing.T, fixture *taskWorkflowFixture, taskID string) workflow.View {
-	t.Helper()
-	fixture.mustExecute("task", "run", taskID)
-	return inspectCapturedWorktree(t, fixture, taskID)
-}
-
-func requirePendingManualReview(t *testing.T, view workflow.View) *workflow.Interaction {
-	t.Helper()
-	require.NotNil(t, view.Pending, "task is waiting for a review decision")
-	require.Equal(t, workflow.InteractionManualReview, view.Pending.ID.Kind)
-	return view.Pending
-}
-
-func assertCapturedFiles(t *testing.T, view workflow.View, checkout *memoryWorktree, want map[string]string) string {
-	t.Helper()
-	require.NotNil(t, view.Revision, "task has captured output")
-	commit := view.Revision.Code.Commit
-	assert.Equal(t, want, checkout.filesAt(commit), "captured files at %s", commit)
-	return commit
-}
-
 func assertReviewUsesRetainedOutput(t *testing.T, fixture *taskWorkflowFixture, taskID string, checkout *memoryWorktree, reviewCommit string) {
 	t.Helper()
 	saved, _ := fixture.loadFinalTask(taskID)
@@ -173,12 +107,4 @@ func assertReviewUsesRetainedOutput(t *testing.T, fixture *taskWorkflowFixture, 
 	output, err := active.Output(ref)
 	require.NoError(t, err)
 	assert.Equal(t, reviewCommit, checkout.refs[output.RetainedRef], "the pending review refers to retained output")
-}
-
-func inspectCapturedWorktree(t *testing.T, fixture *taskWorkflowFixture, taskID string) workflow.View {
-	t.Helper()
-	inspection, _ := fixture.mustExecute("task", "show", "workflow", taskID, "--json")
-	var view workflow.View
-	require.NoError(t, json.Unmarshal([]byte(inspection), &view))
-	return view
 }

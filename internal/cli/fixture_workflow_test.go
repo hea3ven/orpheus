@@ -73,6 +73,13 @@ func (f *workflowFixture) execute(args ...string) (string, string, error) {
 	return executeRootCommand(cli.NewRootCommandWithOptions(f.options), args...)
 }
 
+func (f *workflowFixture) mustExecute(args ...string) (string, string) {
+	f.t.Helper()
+	stdout, stderr, err := f.execute(args...)
+	require.NoError(f.t, err, "command %v; stderr: %s", args, stderr)
+	return stdout, stderr
+}
+
 func (f *workflowFixture) executeWithInput(input string, args ...string) (string, string, error) {
 	f.t.Helper()
 	var stdout, stderr bytes.Buffer
