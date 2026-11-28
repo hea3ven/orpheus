@@ -1,6 +1,6 @@
 //go:build integration
 
-//nolint:testpackage // Exercises private candidate and Hunk adapters directly.
+//nolint:testpackage // Exercises the private Hunk adapter directly.
 package review
 
 import (
@@ -14,123 +14,11 @@ import (
 	"strings"
 	"testing"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestIntegrationAdapterContractReviewCheckoutDetectionAndConfirmedRollback(t *testing.T) {
-	mutations := map[string]func(*testing.T, string){
-		"unstaged": func(t *testing.T, dir string) {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "candidate.txt"), []byte("unstaged\n"), 0o644))
-		},
-		"staged and unstaged": func(t *testing.T, dir string) {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "candidate.txt"), []byte("staged\n"), 0o644))
-			runReviewAdapterGit(t, dir, "add", "candidate.txt")
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "candidate.txt"), []byte("unstaged\n"), 0o644))
-		},
-		"untracked": func(t *testing.T, dir string) {
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0o644))
-		},
-		"committed": func(t *testing.T, dir string) {
-			runReviewAdapterGit(t, dir, "-c", "user.name=Reviewer", "-c", "user.email=r@example.test", "commit", "--allow-empty", "-m", "unwanted")
-		},
-		"other branch": func(t *testing.T, dir string) { runReviewAdapterGit(t, dir, "checkout", "-b", "other", "HEAD^") },
-		"detached":     func(t *testing.T, dir string) { runReviewAdapterGit(t, dir, "checkout", "--detach", "HEAD^") },
-	}
-	for name, mutate := range mutations {
-		t.Run(name, func(t *testing.T) {
-			dir, candidate := committedReviewAdapterCandidate(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			check, err := CaptureCommittedCandidate(ctx, dir, candidate.Identity, candidate.Revision, nil)
-			require.NoError(t, err)
-			require.NoError(t, check())
-			wrong := candidate.Identity
-			wrong.Ref = "refs/heads/wrong"
-			refused, err := CaptureCommittedCandidate(ctx, dir, wrong, candidate.Revision, nil)
-			require.Error(t, err)
-			require.Nil(t, refused)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "ignored.log"), []byte("keep ignored\n"), 0o644))
-			mutate(t, dir)
-			headBefore := runReviewAdapterGit(t, dir, "rev-parse", "HEAD")
-			statusBefore := runReviewAdapterGit(t, dir, "status", "--porcelain=v1")
-			diffBefore := runReviewAdapterGit(t, dir, "diff", "HEAD")
-			indexBefore := runReviewAdapterGit(t, dir, "diff", "--cached")
-			refsBefore := runReviewAdapterGit(t, dir, "for-each-ref", "--format=%(refname):%(objectname)", "refs/heads/other")
-			cancel() // Detection still observes the checkout after child cancellation.
-			require.ErrorContains(t, check(), "changes preserved")
-			assert.Equal(t, headBefore, runReviewAdapterGit(t, dir, "rev-parse", "HEAD"))
-			assert.Equal(t, statusBefore, runReviewAdapterGit(t, dir, "status", "--porcelain=v1"))
-			assert.Equal(t, diffBefore, runReviewAdapterGit(t, dir, "diff", "HEAD"))
-			assert.Equal(t, indexBefore, runReviewAdapterGit(t, dir, "diff", "--cached"))
-
-			require.NoError(t, RestoreCommittedCandidate(context.Background(), dir, candidate))
-			require.NoError(t, gitmeta.CheckCheckout(context.Background(), dir, candidate.Identity))
-			assert.Equal(t, "candidate\n", string(mustReadReviewAdapterFile(t, filepath.Join(dir, "candidate.txt"))))
-			assert.Equal(t, "keep ignored\n", string(mustReadReviewAdapterFile(t, filepath.Join(dir, "ignored.log"))))
-			assert.Equal(t, refsBefore, runReviewAdapterGit(t, dir, "for-each-ref", "--format=%(refname):%(objectname)", "refs/heads/other"))
-			assert.NoError(t, check())
-		})
-	}
-}
-
-func committedReviewAdapterCandidate(t *testing.T) (string, CommittedCandidate) {
-	t.Helper()
-	dir := testutil.CanonicalTempDir(t)
-	initReviewAdapterGitRepoWithCandidateChange(t, dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("*.log\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\n"), 0o644))
-	runReviewAdapterGit(t, dir, "add", "--all")
-	runReviewAdapterGit(t, dir, "-c", "user.name=Test", "-c", "user.email=t@example.test", "commit", "-m", "reviewed")
-	head := strings.TrimSpace(runReviewAdapterGit(t, dir, "rev-parse", "HEAD"))
-	revision := gitmeta.Revision{Commit: head, Tree: strings.TrimSpace(runReviewAdapterGit(t, dir, "rev-parse", "HEAD^{tree}")), RetainedRef: "refs/orpheus/revisions/reviewed"}
-	runReviewAdapterGit(t, dir, "update-ref", revision.RetainedRef, head)
-	return dir, CommittedCandidate{Identity: gitmeta.CheckoutIdentity{Commit: head, Ref: "refs/heads/main"}, Revision: revision}
-}
-
-func TestIntegrationAdapterContractReviewRollbackRefusesDataLossAndReportsFailure(t *testing.T) {
-	dir, candidate := committedReviewAdapterCandidate(t)
-	path := filepath.Join(dir, "candidate.txt")
-	require.NoError(t, os.WriteFile(path, []byte("inspect me\n"), 0o644))
-	lock := filepath.Join(dir, ".git", "index.lock")
-	require.NoError(t, os.WriteFile(lock, []byte("existing lock"), 0o644))
-	require.ErrorContains(t, RestoreCommittedCandidate(context.Background(), dir, candidate), "restore review checkout")
-	assert.Equal(t, "inspect me\n", string(mustReadReviewAdapterFile(t, path)))
-	assert.Equal(t, "existing lock", string(mustReadReviewAdapterFile(t, lock)))
-	require.NoError(t, os.Remove(lock))
-
-	outside := testutil.CanonicalTempDir(t)
-	outsidePath := filepath.Join(outside, "candidate.txt")
-	require.NoError(t, os.WriteFile(outsidePath, []byte("unrelated\n"), 0o644))
-	runReviewAdapterGit(t, dir, "config", "core.worktree", outside)
-	require.ErrorContains(t, RestoreCommittedCandidate(context.Background(), dir, candidate), "redirected")
-	assert.Equal(t, "unrelated\n", string(mustReadReviewAdapterFile(t, outsidePath)))
-	assert.Equal(t, "inspect me\n", string(mustReadReviewAdapterFile(t, path)))
-	runReviewAdapterGit(t, dir, "config", "--unset", "core.worktree")
-
-	// Resetting .gitignore must not turn an ignored file into clean's victim.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\ninspection.txt\nscratch/\n"), 0o644))
-	inspection := filepath.Join(dir, "inspection.txt")
-	require.NoError(t, os.WriteFile(inspection, []byte("preserve ignored output\n"), 0o644))
-	scratch := filepath.Join(dir, "scratch")
-	require.NoError(t, os.Mkdir(scratch, 0o755))
-	wildcard := filepath.Join(scratch, "[keep]*?.txt")
-	require.NoError(t, os.WriteFile(wildcard, []byte("literal filename\n"), 0o644))
-	require.ErrorContains(t, RestoreCommittedCandidate(context.Background(), dir, candidate), "uncommitted changes")
-	assert.Equal(t, "preserve ignored output\n", string(mustReadReviewAdapterFile(t, inspection)))
-	assert.Equal(t, "literal filename\n", string(mustReadReviewAdapterFile(t, wildcard)))
-	require.NoError(t, os.Remove(inspection))
-	require.NoError(t, os.RemoveAll(scratch))
-
-	runReviewAdapterGit(t, dir, "rm", "--force", "candidate.txt")
-	require.NoError(t, os.WriteFile(path, []byte("ignored operator data\n"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("candidate.txt\n"), 0o644))
-	require.ErrorContains(t, RestoreCommittedCandidate(context.Background(), dir, candidate), "ignored path")
-	assert.Equal(t, "ignored operator data\n", string(mustReadReviewAdapterFile(t, path)))
-}
 
 func TestIntegrationAdapterContractHunkManualCommandCapturesNotesAfterCommandExit(t *testing.T) {
 	workdir := testutil.CanonicalTempDir(t)
@@ -171,50 +59,6 @@ touch %s
 	if notes[0].NoteID != "user:late" {
 		t.Fatalf("captured note ID = %q, want user:late", notes[0].NoteID)
 	}
-}
-
-func initReviewAdapterGitRepoWithCandidateChange(t *testing.T, workdir string) string {
-	t.Helper()
-
-	initReviewAdapterGitRepo(t, workdir)
-	candidatePath := filepath.Join(workdir, "candidate.txt")
-	if err := os.WriteFile(candidatePath, []byte("base\n"), 0o644); err != nil {
-		t.Fatalf("write base candidate file: %v", err)
-	}
-	runReviewAdapterGit(t, workdir, "add", "candidate.txt")
-	runReviewAdapterGit(t, workdir,
-		"-c", "user.name=Orpheus Test",
-		"-c", "user.email=orpheus@example.com",
-		"commit", "-m", "add candidate file",
-	)
-	if err := os.WriteFile(candidatePath, []byte("candidate\n"), 0o644); err != nil {
-		t.Fatalf("write candidate change: %v", err)
-	}
-	return candidatePath
-}
-
-func initReviewAdapterGitRepo(t *testing.T, dir string) {
-	t.Helper()
-
-	runReviewAdapterGit(t, dir, "init")
-	runReviewAdapterGit(t, dir, "checkout", "-b", "main")
-	runReviewAdapterGit(t, dir,
-		"-c", "user.name=Orpheus Test",
-		"-c", "user.email=orpheus@example.com",
-		"commit", "--allow-empty", "-m", "initial",
-	)
-}
-
-func runReviewAdapterGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-
-	command := exec.Command("git", args...)
-	command.Dir = dir
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v failed: %v\n%s", args, err, output)
-	}
-	return string(output)
 }
 
 func mustReadReviewAdapterFile(t *testing.T, path string) []byte {

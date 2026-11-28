@@ -17,6 +17,7 @@ import (
 // a checkout at the requested path from the selected branch's commit.
 type memoryWorktreeRepo struct {
 	root            string
+	commonDirs      map[string]string
 	remotes         map[string]string
 	originHeads     map[string]string
 	refs            map[string]string
@@ -92,6 +93,9 @@ func (r *memoryWorktreeRepo) CommonDir(ctx context.Context, dir string) (string,
 	if _, err := r.WorktreeRoot(ctx, dir); err != nil {
 		return "", err
 	}
+	if common := r.commonDirs[dir]; common != "" {
+		return common, nil
+	}
 	return filepath.Join(r.root, ".git"), nil
 }
 
@@ -122,6 +126,9 @@ func (r *memoryWorktreeRepo) CurrentBranch(_ context.Context, dir string) (strin
 	checkout, err := r.checkout(dir)
 	if err != nil {
 		return "", err
+	}
+	if checkout.branch == "" {
+		return "", fmt.Errorf("HEAD is detached in %q", dir)
 	}
 	return checkout.branch, nil
 }

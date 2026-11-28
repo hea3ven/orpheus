@@ -157,6 +157,15 @@ A controlled executable is not sufficient justification for an adapter label. In
 
 When one file owns one category, use a descriptive suffix such as `_workflow_test.go`, `_adapter_test.go`, or `_binary_e2e_test.go`. The top-level category prefix remains the quickest way to identify mixed legacy files and select a family with `-run`.
 
+Call the lowest existing production seam that owns the external behavior. For
+example, test `WorktreeCommands.AddWorktree` against real Git for linked checkout
+creation and refusal, and test `SetupTaskWorktreeWithCommands` through a memory-backed
+workflow for target selection and reuse. Using a real repo to arrange another
+adapter's input is fine; use fixture Git commands rather than rerunning task setup.
+When an operation needs several native effects to protect files, refs, or the index,
+test that safety contract at the nearest adapter that owns it; don't split it into
+unrelated smoke tests of individual subprocesses.
+
 Recording-runner unit tests can verify exact arguments when command translation
 is the adapter's boundary contract. Do not prescribe an internal sequence of Git
 commands or script every response to claim that stateful safety is proven. Keep

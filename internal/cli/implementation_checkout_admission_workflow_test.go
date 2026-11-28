@@ -1,0 +1,122 @@
+//go:build integration
+
+package cli_test
+
+import (
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestIntegrationWorkflowTaskRunRefusesForeignOrDivergentCheckoutWithoutMutation(t *testing.T) {
+	for _, scenario := range []struct {
+		name, want string
+		repoRoot   bool
+	}{
+		{name: "missing origin", want: "requires an origin remote"},
+		{name: "wrong branch", want: "is on branch"},
+		{name: "foreign repository", want: "points at Git common dir"},
+		{name: "divergent worktree", want: "refusing to reuse divergent branch"},
+		{name: "divergent local branch", want: "refusing to reuse divergent branch"},
+		{name: "divergent remote branch", want: "refusing to reuse divergent branch"},
+		{name: "repo-root divergent local branch", want: "refusing to reuse divergent branch", repoRoot: true},
+		{name: "repo-root divergent remote branch", want: "refusing to reuse divergent branch", repoRoot: true},
+		{name: "repo-root unrelated checkout", want: "repo root is on unrelated branch", repoRoot: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id := f.withOpenTask()
+			f.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			branch, dir := f.expectedTarget(id)
+			root := repo.worktrees[repo.root]
+			var existing *memoryWorktree
+			switch scenario.name {
+			case "missing origin":
+				delete(repo.remotes, "origin")
+			case "wrong branch":
+				addOperatorWorktree(t, repo, dir, "operator/other")
+				existing = repo.worktrees[dir]
+			case "foreign repository":
+				addOperatorWorktree(t, repo, dir, branch)
+				repo.commonDirs = map[string]string{dir: "/fixture/other/.git"}
+				existing = repo.worktrees[dir]
+			case "repo-root unrelated checkout":
+				require.NoError(t, repo.CreateBranch(t.Context(), repo.root, "operator/other", "refs/heads/main"))
+				require.NoError(t, repo.CheckoutBranch(t.Context(), repo.root, "operator/other"))
+			default:
+				addOperatorWorktree(t, repo, dir, branch)
+				other := repo.worktrees[dir]
+				other.write("operator.txt", "unrelated history\n")
+				tip := f.commitOperatorChanges(other, "Existing operator work")
+				switch scenario.name {
+				case "divergent worktree":
+					existing = other
+				case "divergent remote branch", "repo-root divergent remote branch":
+					repo.originHeads[branch] = tip
+					delete(repo.refs, "refs/heads/"+branch)
+					fallthrough
+				default:
+					delete(repo.worktrees, dir)
+				}
+			}
+			if existing != nil {
+				existing.write("draft.txt", "staged draft\n")
+				existing.stageWorkingFiles()
+				existing.write("draft.txt", "unstaged draft\n")
+				existing.write("untracked.txt", "keep this\n")
+			}
+			before, item := f.loadFinalTask(id)
+			rootBefore := snapshotFixtureCheckout(root)
+			existingBefore := snapshotFixtureCheckout(existing)
+			localRefs := fixtureLocalBranches(repo.refs)
+			args := []string{"task", "run", id}
+			if scenario.repoRoot {
+				args = append(args, "--repo-root")
+			}
+
+			_, _, err := f.execute(args...)
+
+			require.ErrorContains(t, err, scenario.want)
+			after, afterItem := f.loadFinalTask(id)
+			assert.Equal(t, before, after)
+			assert.Equal(t, item, afterItem)
+			assert.Empty(t, f.agent.launches)
+			assert.Equal(t, rootBefore, snapshotFixtureCheckout(root))
+			assert.Equal(t, existingBefore, snapshotFixtureCheckout(repo.worktrees[dir]))
+			assert.Equal(t, localRefs, fixtureLocalBranches(repo.refs), "fetch may update remote-tracking refs, not local branches")
+		})
+	}
+}
+
+func addOperatorWorktree(t *testing.T, repo *memoryWorktreeRepo, dir, branch string) {
+	t.Helper()
+	require.NoError(t, repo.CreateBranch(t.Context(), repo.root, branch, "refs/heads/main"))
+	require.NoError(t, repo.AddWorktree(t.Context(), repo.root, dir, branch))
+}
+
+type fixtureCheckoutSnapshot struct {
+	branch, head string
+	files, index map[string]string
+}
+
+func snapshotFixtureCheckout(checkout *memoryWorktree) *fixtureCheckoutSnapshot {
+	if checkout == nil {
+		return nil
+	}
+	return &fixtureCheckoutSnapshot{branch: checkout.branch, head: checkout.head, files: maps.Clone(checkout.files), index: maps.Clone(checkout.index)}
+}
+
+func fixtureLocalBranches(refs map[string]string) map[string]string {
+	local := map[string]string{}
+	for ref, commit := range refs {
+		if strings.HasPrefix(ref, "refs/heads/") {
+			local[ref] = commit
+		}
+	}
+	return local
+}

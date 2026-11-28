@@ -111,39 +111,6 @@ func TestIntegrationAdapterContractDirectIntegrationSafetyPreservesLocalAndRemot
 	}
 }
 
-func TestIntegrationAdapterContractSyncCurrentAndUnpushedBranchesPreservesHeadAndPublishesOnlyNeededWork(t *testing.T) {
-	for _, remoteBehind := range []bool{false, true} {
-		name := "already current"
-		if remoteBehind {
-			name = "local work not pushed"
-		}
-		t.Run(name, func(t *testing.T) {
-			repo := newGitRepoWithLocalOrigin(t)
-			const branch = "orpheus/op-current"
-			worktree := addTaskBranchWorktree(t, repo, branch)
-			commitFile(t, worktree, "task.txt", "task\n", "Task work")
-			runGit(t, worktree, "push", "--set-upstream", "origin", branch)
-			wantStatus := gitmeta.TaskBranchSyncAlreadyCurrent
-			if remoteBehind {
-				commitFile(t, worktree, "local.txt", "local only\n", "Unpushed work")
-				wantStatus = gitmeta.TaskBranchSyncPushed
-			}
-			head := strings.TrimSpace(runGit(t, worktree, "rev-parse", "HEAD"))
-			origin := strings.TrimSpace(runGit(t, repo, "remote", "get-url", "origin"))
-
-			result, err := gitmeta.SyncTaskBranchWithDefault(context.Background(), gitmeta.TaskBranchSyncOptions{RepoPath: repo, Worktree: worktree, Branch: branch, DefaultBranch: "main", UpdatePolicy: gitmeta.TaskBranchUpdateAlways})
-
-			require.NoError(t, err)
-			assert.Equal(t, wantStatus, result.Status)
-			assert.Equal(t, head, result.PreviousHead)
-			assert.Equal(t, head, result.Head)
-			assert.Equal(t, head, strings.TrimSpace(runGit(t, worktree, "rev-parse", "HEAD")))
-			assert.Equal(t, head, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/"+branch)))
-			assert.Empty(t, strings.TrimSpace(runGit(t, worktree, "status", "--porcelain=v1")))
-		})
-	}
-}
-
 func TestIntegrationAdapterContractConflictCompletionRefusesUnsafeContentsWithoutPublishing(t *testing.T) {
 	for _, kind := range []string{"staged extra", "unstaged extra", "untracked extra", "unresolved deleted", "conflict markers"} {
 		t.Run(kind, func(t *testing.T) {
@@ -189,7 +156,7 @@ func TestIntegrationAdapterContractConflictCompletionRefusesUnsafeContentsWithou
 			beforeStatus := runGit(t, worktree, "status", "--porcelain=v1")
 			beforeIndex := runGit(t, worktree, "diff", "--cached", "--binary")
 
-			result, err := gitmeta.CompleteTaskBranchConflictResolution(context.Background(), gitmeta.TaskBranchSyncOptions{RepoPath: fixture.repoPath, Worktree: worktree, Branch: branch, DefaultBranch: "main"}, fixture.result.ConflictFiles)
+			result, err := gitmeta.CommitTaskBranchConflictResolution(context.Background(), gitmeta.TaskBranchSyncOptions{RepoPath: fixture.repoPath, Worktree: worktree, Branch: branch, DefaultBranch: "main"}, fixture.result.ConflictFiles)
 
 			assert.Equal(t, []string{conflictFile}, fixture.result.ConflictFiles)
 			assert.Equal(t, beforeLocal, runGit(t, worktree, "rev-parse", "HEAD"))

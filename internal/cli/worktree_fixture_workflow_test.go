@@ -234,6 +234,9 @@ func (g worktreeFixtureGit) VerifyRevision(ctx context.Context, dir string, iden
 }
 
 func (g worktreeFixtureGit) CheckCheckout(ctx context.Context, dir string, identity gitmeta.CheckoutIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	git, err := g.revisionsAt(dir)
 	if err != nil {
 		return err

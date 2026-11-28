@@ -50,9 +50,6 @@ type RepoRootOptions struct {
 	RepoName      string
 	RepoPath      string
 	DefaultBranch string
-	// AllowDirty reuses the current default-branch checkout without changing
-	// files or synchronizing with origin. The caller must establish task ownership.
-	AllowDirty bool
 }
 
 // TaskWorktreeSetupResult is the backend-neutral result of preparing a task execution target.
@@ -425,50 +422,6 @@ func SetupTaskWorktreeWithCommands(ctx context.Context, opts TaskWorktreeOptions
 	return observePreparedTaskContext(ctx, commands, result)
 }
 
-// SetupRepoRoot prepares the registered repo root on the registered default branch.
-//
-// It refuses to mutate the checkout until the repo root is clean, then fetches the
-// default branch from origin, switches to the local default branch, and fast-forwards
-// from origin using --ff-only. No task branch or deterministic task worktree is
-// created for this mode. With AllowDirty, it only validates the existing target.
-func SetupRepoRoot(ctx context.Context, opts RepoRootOptions) (TaskWorktreeSetupResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	plan, err := newRepoRootPlan(opts)
-	if err != nil {
-		return TaskWorktreeSetupResult{}, err
-	}
-	result := TaskWorktreeSetupResult{
-		Branch:       plan.DefaultBranch,
-		WorktreePath: plan.RepoPath,
-		Lifecycle:    TaskWorktreeLifecycleReused,
-	}
-
-	repoRoot, err := validateRepoRootRun(ctx, plan, opts.AllowDirty)
-	if err != nil {
-		return TaskWorktreeSetupResult{}, err
-	}
-	if opts.AllowDirty {
-		if err := requireCurrentBranch(ctx, repoRoot, plan.DefaultBranch, "default branch"); err != nil {
-			return TaskWorktreeSetupResult{}, fmt.Errorf("prepare repo-root task run: %w", err)
-		}
-		return result, nil
-	}
-	if _, err := prepareDefaultBranchRef(ctx, repoRoot, plan.DefaultBranch); err != nil {
-		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare repo-root task run: %w", err)
-	}
-	if err := ensureRepoRootOnDefaultBranch(ctx, repoRoot, plan.DefaultBranch); err != nil {
-		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare repo-root task run: %w", err)
-	}
-	if err := syncCleanRepoRootWithOrigin(ctx, repoRoot, plan.DefaultBranch); err != nil {
-		return TaskWorktreeSetupResult{}, fmt.Errorf("prepare repo-root task run: %w", err)
-	}
-
-	return result, nil
-}
-
 // SetupRepoRootTaskBranch prepares the registered repo root on the deterministic task branch.
 //
 // Initial setup requires a clean checkout. Owned dirty retries validate the
@@ -529,28 +482,6 @@ func SetupRepoRootTaskBranchWithCommands(ctx context.Context, opts TaskWorktreeO
 	}
 
 	return observePreparedTaskContext(ctx, commands, result)
-}
-
-// SyncTaskBranchWithDefault fetches origin branches and applies the requested update policy.
-func SyncTaskBranchWithDefault(ctx context.Context, opts TaskBranchSyncOptions) (TaskBranchSyncResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	plan, err := newTaskBranchSyncPlan(opts)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	result := newTaskBranchSyncResult(plan)
-
-	if err := prepareTaskBranchSync(ctx, plan); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if _, err := prepareDefaultBranchRef(ctx, plan.Worktree, plan.DefaultBranch); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-
-	return syncFetchedTaskBranchWithDefault(ctx, plan, result)
 }
 
 // BeginTaskBranchConflictResolution fetches origin branches and attempts to
@@ -657,64 +588,6 @@ func PushCommittedTaskBranchConflictResolution(ctx context.Context, opts TaskBra
 	return result, nil
 }
 
-// CompleteTaskBranchConflictResolution verifies an in-progress conflicted merge
-// is resolved, creates the merge commit, and pushes the task branch.
-func CompleteTaskBranchConflictResolution(
-	ctx context.Context,
-	opts TaskBranchSyncOptions,
-	conflictFiles []string,
-) (TaskBranchSyncResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	plan, err := newTaskBranchSyncPlan(opts)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	result := newTaskBranchSyncResult(plan)
-
-	if err := validateTaskBranchSyncCheckout(ctx, plan); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if err := requireMergeInProgress(ctx, plan.Worktree); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	resolutionState, err := mergeResolutionState(ctx, plan.Worktree, conflictFiles)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	unresolved, err := unmergedFiles(ctx, plan.Worktree)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if len(unresolved) > 0 {
-		result.Status = TaskBranchSyncConflicted
-		result.ConflictFiles = unresolved
-		return result, fmt.Errorf(
-			"complete conflict resolution for task branch %q: unresolved merge conflicts remain: %s",
-			plan.Branch,
-			strings.Join(unresolved, ", "),
-		)
-	}
-	if err := stageResolvedConflictFiles(ctx, plan.Worktree, conflictFiles); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if err := requireExpectedConflictResolutionChanges(ctx, plan.Worktree, resolutionState); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if err := rejectConflictMarkers(plan.Worktree, conflictFiles); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	head, err := commitAndPushResolvedMerge(ctx, plan.Worktree, plan.Branch)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	result.Status = TaskBranchSyncUpdated
-	result.Head = head
-	return result, nil
-}
-
 func newTaskBranchSyncResult(plan taskBranchSyncPlan) TaskBranchSyncResult {
 	return TaskBranchSyncResult{
 		Branch:        plan.Branch,
@@ -741,75 +614,6 @@ func prepareTaskBranchSync(ctx context.Context, plan taskBranchSyncPlan) error {
 		return err
 	}
 	return requireCleanRepoRootFor(ctx, plan.Worktree, "task sync branch update")
-}
-
-func syncFetchedTaskBranchWithDefault(
-	ctx context.Context,
-	plan taskBranchSyncPlan,
-	result TaskBranchSyncResult,
-) (TaskBranchSyncResult, error) {
-
-	previousHead, err := HeadCommit(ctx, plan.Worktree)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	result.PreviousHead = previousHead
-
-	remoteRef := "refs/remotes/origin/" + plan.DefaultBranch
-	containsDefault, err := branchContainsRef(ctx, plan.Worktree, "HEAD", remoteRef)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if containsDefault {
-		return finishCurrentTaskBranchSync(ctx, plan, result, previousHead)
-	}
-
-	if err := verifyMergeWouldBeClean(ctx, plan.Worktree, remoteRef); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if plan.UpdatePolicy == TaskBranchUpdateConflictsOnly {
-		result.Status = TaskBranchSyncConflictFree
-		result.Head = previousHead
-		return result, nil
-	}
-	if err := mergeDefaultIntoTaskBranch(ctx, plan.Worktree, plan.DefaultBranch, remoteRef); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if err := requireCleanRepoRootFor(ctx, plan.Worktree, "task sync branch update"); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if err := PushTaskBranch(ctx, plan.Worktree, plan.Branch); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-
-	head, err := HeadCommit(ctx, plan.Worktree)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	result.Status = TaskBranchSyncUpdated
-	result.Head = head
-	return result, nil
-}
-
-func finishCurrentTaskBranchSync(
-	ctx context.Context,
-	plan taskBranchSyncPlan,
-	result TaskBranchSyncResult,
-	head string,
-) (TaskBranchSyncResult, error) {
-	result.Status = TaskBranchSyncAlreadyCurrent
-	result.Head = head
-	if plan.UpdatePolicy != TaskBranchUpdateAlways {
-		return result, nil
-	}
-	pushed, err := pushTaskBranchIfRemoteBehind(ctx, plan.Worktree, plan.Branch, head)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	if pushed {
-		result.Status = TaskBranchSyncPushed
-	}
-	return result, nil
 }
 
 func beginFetchedTaskBranchConflictResolution(
@@ -953,51 +757,6 @@ func fetchDefaultBranchRef(ctx context.Context, commands WorktreeCommands, repoR
 	return remoteRef, nil
 }
 
-func validateRepoRootRun(ctx context.Context, plan repoRootPlan, allowDirty bool) (string, error) {
-	repoRoot, err := worktreeRoot(ctx, plan.RepoPath)
-	if err != nil {
-		return "", fmt.Errorf(
-			"prepare repo-root task run for repo %s (%s): inspect registered repo root %q: %w",
-			plan.RepoID,
-			plan.RepoName,
-			plan.RepoPath,
-			err,
-		)
-	}
-	if repoRoot != plan.RepoPath {
-		return "", fmt.Errorf(
-			"prepare repo-root task run for repo %s (%s): registered repo path %q resolves to Git root %q; register the repository root before running tasks",
-			plan.RepoID,
-			plan.RepoName,
-			plan.RepoPath,
-			repoRoot,
-		)
-	}
-
-	if err := validateBranchRef(ctx, repoRoot, "default branch", plan.DefaultBranch); err != nil {
-		return "", fmt.Errorf("prepare repo-root task run: %w", err)
-	}
-	if err := requireOriginRemoteFor(ctx, repoRoot, "repo-root task runs"); err != nil {
-		return "", fmt.Errorf(
-			"prepare repo-root task run for repo %s (%s): %w",
-			plan.RepoID,
-			plan.RepoName,
-			err,
-		)
-	}
-	if !allowDirty {
-		if err := requireCleanRepoRoot(ctx, repoRoot); err != nil {
-			return "", fmt.Errorf(
-				"prepare repo-root task run for repo %s (%s): %w",
-				plan.RepoID,
-				plan.RepoName,
-				err,
-			)
-		}
-	}
-	return repoRoot, nil
-}
-
 func validateRepoRootTaskBranchRun(ctx context.Context, commands RepoRootCommands, plan taskWorktreePlan, allowDirty bool) (string, error) {
 	repoRoot, err := commands.WorktreeRoot(ctx, plan.RepoPath)
 	if err != nil {
@@ -1050,10 +809,6 @@ func validateRepoRootTaskBranchRun(ctx context.Context, commands RepoRootCommand
 	return repoRoot, nil
 }
 
-func requireCurrentBranch(ctx context.Context, repoRoot string, expected string, label string) error {
-	return checkCurrentBranch(ctx, nativeWorktreeCommands{}, repoRoot, expected, label)
-}
-
 func checkCurrentBranch(ctx context.Context, commands WorktreeCommands, repoRoot, expected, label string) error {
 	current, err := commands.CurrentBranch(ctx, repoRoot)
 	if err != nil {
@@ -1061,36 +816,6 @@ func checkCurrentBranch(ctx context.Context, commands WorktreeCommands, repoRoot
 	}
 	if current != expected {
 		return fmt.Errorf("repo root is on branch %q; expected %s %q", current, label, expected)
-	}
-	return nil
-}
-
-func ensureRepoRootOnDefaultBranch(ctx context.Context, repoRoot string, defaultBranch string) error {
-	current, currentErr := currentBranchAt(ctx, repoRoot)
-	if currentErr != nil || current != defaultBranch {
-		if err := checkoutDefaultBranch(ctx, repoRoot, defaultBranch); err != nil {
-			if currentErr != nil {
-				return fmt.Errorf(
-					"switch to default branch %q (current branch could not be read: %w): %w",
-					defaultBranch,
-					currentErr,
-					err,
-				)
-			}
-			return fmt.Errorf("switch to default branch %q: %w", defaultBranch, err)
-		}
-	}
-
-	current, err := currentBranchAt(ctx, repoRoot)
-	if err != nil {
-		return fmt.Errorf("verify default branch checkout: %w", err)
-	}
-	if current != defaultBranch {
-		return fmt.Errorf(
-			"repo root is on branch %q after checkout; expected default branch %q",
-			current,
-			defaultBranch,
-		)
 	}
 	return nil
 }
@@ -1137,16 +862,6 @@ func ensureRepoRootOnTaskBranch(ctx context.Context, commands RepoRootCommands, 
 		)
 	}
 	return branchCreated, nil
-}
-
-func syncCleanRepoRootWithOrigin(ctx context.Context, repoRoot string, defaultBranch string) error {
-	if err := requireCleanRepoRoot(ctx, repoRoot); err != nil {
-		return err
-	}
-	if err := fastForwardFromOrigin(ctx, repoRoot, defaultBranch); err != nil {
-		return err
-	}
-	return requireCleanRepoRoot(ctx, repoRoot)
 }
 
 func newTaskWorktreePlan(opts TaskWorktreeOptions) (taskWorktreePlan, error) {
@@ -1509,10 +1224,6 @@ func fetchTaskBranch(ctx context.Context, repoRoot string, branch string) (bool,
 	return true, nil
 }
 
-func requireCleanRepoRoot(ctx context.Context, repoRoot string) error {
-	return requireCleanRepoRootFor(ctx, repoRoot, "repository-root work")
-}
-
 func requireCleanRepoRootFor(ctx context.Context, repoRoot string, usage string) error {
 	return checkCleanRepoRoot(ctx, nativeWorktreeCommands{}, repoRoot, usage)
 }
@@ -1550,28 +1261,6 @@ func checkoutTaskBranch(ctx context.Context, repoRoot string, branch string) err
 	output, err := runGitContext(ctx, repoRoot, "checkout", branch)
 	if err != nil {
 		return fmt.Errorf("checkout task branch %q: %w%s", branch, err, gitOutputSuffix(output))
-	}
-	return nil
-}
-
-func fastForwardFromOrigin(ctx context.Context, repoRoot string, defaultBranch string) error {
-	remoteRef := "refs/remotes/origin/" + defaultBranch
-	output, err := runGitContext(ctx, repoRoot, "merge-base", "--is-ancestor", "HEAD", remoteRef)
-	if err != nil {
-		if gitExitCode(err) == 1 {
-			return fmt.Errorf(
-				"fast-forward default branch %q from origin/%s: local branch is ahead of or divergent from origin/%s",
-				defaultBranch,
-				defaultBranch,
-				defaultBranch,
-			)
-		}
-		return fmt.Errorf("fast-forward default branch %q from origin/%s: inspect ancestry: %w%s", defaultBranch, defaultBranch, err, gitOutputSuffix(output))
-	}
-
-	output, err = runGitContext(ctx, repoRoot, "merge", "--ff-only", remoteRef)
-	if err != nil {
-		return fmt.Errorf("fast-forward default branch %q from origin/%s: %w%s", defaultBranch, defaultBranch, err, gitOutputSuffix(output))
 	}
 	return nil
 }
@@ -1626,26 +1315,6 @@ func verifyMergeWouldBeClean(ctx context.Context, dir string, remoteRef string) 
 		return fmt.Errorf("%w: merge default branch %s into task branch would conflict; no changes were pushed%s", ErrMergeConflict, remoteRef, gitOutputSuffix(output))
 	}
 	return fmt.Errorf("preflight merge default branch %s into task branch: %w%s", remoteRef, err, gitOutputSuffix(output))
-}
-
-func mergeDefaultIntoTaskBranch(ctx context.Context, dir string, defaultBranch string, remoteRef string) error {
-	output, err := runGitContext(ctx, dir, "merge", "--no-edit", remoteRef)
-	if err == nil {
-		return nil
-	}
-
-	abortOutput, abortErr := runGitContext(ctx, dir, "merge", "--abort")
-	if abortErr != nil {
-		return fmt.Errorf(
-			"merge default branch %q into task branch: %w%s; additionally failed to abort merge: %w%s",
-			defaultBranch,
-			err,
-			gitOutputSuffix(output),
-			abortErr,
-			gitOutputSuffix(abortOutput),
-		)
-	}
-	return fmt.Errorf("merge default branch %q into task branch: %w%s", defaultBranch, err, gitOutputSuffix(output))
 }
 
 func mergeDefaultIntoTaskBranchForResolution(
@@ -1960,36 +1629,6 @@ func commitResolvedMerge(ctx context.Context, dir string) error {
 		return fmt.Errorf("commit resolved merge: %w%s", err, gitOutputSuffix(output))
 	}
 	return nil
-}
-
-func commitAndPushResolvedMerge(ctx context.Context, dir string, branch string) (string, error) {
-	if err := commitResolvedMerge(ctx, dir); err != nil {
-		return "", err
-	}
-	if err := requireCleanRepoRootFor(ctx, dir, "resolved task branch merge push"); err != nil {
-		return "", err
-	}
-	if err := PushTaskBranch(ctx, dir, branch); err != nil {
-		return "", err
-	}
-
-	head, err := HeadCommit(ctx, dir)
-	if err != nil {
-		return "", err
-	}
-	return head, nil
-}
-
-func pushTaskBranchIfRemoteBehind(ctx context.Context, dir string, branch string, head string) (bool, error) {
-	remoteRef := "refs/remotes/origin/" + branch
-	output, err := runGitContext(ctx, dir, "rev-parse", "--verify", remoteRef)
-	if err == nil && strings.TrimSpace(output) == head {
-		return false, nil
-	}
-	if err := PushTaskBranch(ctx, dir, branch); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // CurrentBranch returns the current branch for dir without mutating the repository.

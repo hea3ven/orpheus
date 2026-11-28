@@ -13,11 +13,13 @@ import (
 )
 
 type virtualGitCheckout struct {
-	root             string
-	remotes          []gitmeta.Remote
-	currentBranch    string
-	originHEADBranch string
-	rootError        error
+	root               string
+	remotes            []gitmeta.Remote
+	currentBranch      string
+	originHEADBranch   string
+	rootError          error
+	originHEADError    error
+	currentBranchError error
 }
 
 func virtualCheckoutAt(root string) virtualGitCheckout {
@@ -49,11 +51,11 @@ func (c virtualGitCheckout) Remotes(context.Context, string) ([]gitmeta.Remote, 
 }
 
 func (c virtualGitCheckout) CurrentBranch(context.Context, string) (string, error) {
-	return c.currentBranch, nil
+	return c.currentBranch, c.currentBranchError
 }
 
 func (c virtualGitCheckout) OriginHEADBranch(context.Context, string) (string, error) {
-	return c.originHEADBranch, nil
+	return c.originHEADBranch, c.originHEADError
 }
 
 func (f *workflowFixture) withVirtualCheckouts(checkouts ...virtualGitCheckout) {

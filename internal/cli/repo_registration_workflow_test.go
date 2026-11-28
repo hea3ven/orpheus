@@ -147,6 +147,36 @@ func TestIntegrationWorkflowRepoAddWarnsWhenRemoteIsMissing(t *testing.T) {
 	assert.Equal(t, []registry.Repo{repo.registeredWithManagedBeads()}, final.Repos)
 }
 
+func TestIntegrationWorkflowRepoAddChoosesDefaultFromAvailableGitObservations(t *testing.T) {
+	for _, scenario := range []struct {
+		name, current, originHEAD, want string
+	}{
+		{"missing origin HEAD", "feature", "", "feature"},
+		{"malformed origin HEAD", "main", "", "main"},
+		{"detached checkout", "", "trunk", "trunk"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			const root = "/fixture/repos/alpha"
+			checkout := virtualCheckoutAt(root)
+			checkout.currentBranch, checkout.originHEADBranch = scenario.current, scenario.originHEAD
+			if scenario.name == "malformed origin HEAD" {
+				checkout.originHEADError = errors.New("origin/HEAD cannot be read as a symbolic ref")
+			}
+			if scenario.current == "" {
+				checkout.currentBranchError = errors.New("HEAD is detached")
+			}
+			fixture := newCommandWorkflow(t)
+			fixture.withVirtualCheckouts(checkout)
+
+			fixture.mustExecute("repo", "add", root)
+
+			repos := fixture.loadFinalRegistry().Repos
+			require.Len(t, repos, 1)
+			assert.Equal(t, scenario.want, repos[0].DefaultBranch)
+		})
+	}
+}
+
 func TestIntegrationWorkflowRepoAddRejectsGitInspectionFailureWithoutRegistration(t *testing.T) {
 	repo := aGitRepository("alpha")
 	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)

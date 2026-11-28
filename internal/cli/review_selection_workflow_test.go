@@ -62,6 +62,44 @@ func TestIntegrationWorkflowFreshReviewSelectsBranchTipAndPreparesPublication(t 
 	assert.NotContains(t, checkout.refs, "refs/remotes/origin/"+checkout.branch)
 }
 
+func TestIntegrationWorkflowFreshReviewRetainsAnAmendedOrEarlierBranchTip(t *testing.T) {
+	for _, amended := range []bool{true, false} {
+		name := "earlier commit"
+		if amended {
+			name = "amended or rewritten history"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout := f.withCapturedImplementation()
+			original := checkout.head
+			files := checkout.filesAt(original)
+			require.NoError(t, checkout.resetTo(checkout.branch, checkout.initial))
+			selected := checkout.head
+			if amended {
+				for path, content := range files {
+					checkout.write(path, content)
+				}
+				selected = f.commitOperatorChanges(checkout, "Amended implementation")
+			}
+			require.NotEqual(t, original, selected)
+
+			_, disclosure := f.run("", "task", "run", id)
+
+			assert.Contains(t, disclosure, name)
+			state, _ := f.loadFinalTask(id)
+			assert.Equal(t, original, state.Runs[0].Completion.Commit)
+			phase := state.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+			output, err := state.Work.ActiveWorkflow().Output(phase.Scope.RevisionRef(state.Reviews[0].Address.Phase))
+			require.NoError(t, err)
+			assert.Equal(t, selected, output.Commit)
+			assert.Equal(t, selected, checkout.refs[output.RetainedRef])
+			if amended {
+				assert.Equal(t, memoryTreeID(files), output.Tree)
+			}
+		})
+	}
+}
+
 func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout, selected := f.withOperatorReviewCommit()

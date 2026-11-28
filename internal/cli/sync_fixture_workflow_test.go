@@ -123,12 +123,6 @@ func (g *memorySyncGit) BeginTaskBranchConflictResolution(_ context.Context, opt
 	return g.result(opts, gitmeta.TaskBranchSyncAlreadyCurrent), nil
 }
 
-func (g *memorySyncGit) CompleteTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions, _ []string) (gitmeta.TaskBranchSyncResult, error) {
-	if err := g.validate(opts); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
-	}
-	return gitmeta.TaskBranchSyncResult{}, errors.New("durable sync must commit and push separately")
-}
 func (g *memorySyncGit) CommitTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions, files []string) (gitmeta.TaskBranchSyncResult, error) {
 	if err := g.validate(opts); err != nil {
 		return gitmeta.TaskBranchSyncResult{}, err

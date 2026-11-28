@@ -4,7 +4,6 @@ package git_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,33 +150,25 @@ func TestIntegrationAdapterContractRevisionCaptureReportsHookAndSigningFailuresW
 	}
 }
 
-func TestIntegrationAdapterContractInterruptedRevisionCaptureReconcilesWithoutAnotherCommit(t *testing.T) {
-	for _, loseObservation := range []bool{false, true} {
-		t.Run(map[bool]string{false: "lost command result", true: "lost result and reconciliation"}[loseObservation], func(t *testing.T) {
-			repo := newGitRepo(t)
-			runGit(t, repo, "config", "user.name", "Test")
-			runGit(t, repo, "config", "user.email", "test@example.test")
-			input := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
-			require.NoError(t, os.WriteFile(filepath.Join(repo, "feature.txt"), []byte("retained\n"), 0o644))
-			opts := orpheusgit.RevisionCapture{Directory: repo, Input: orpheusgit.CheckoutIdentity{Commit: input, Ref: "refs/heads/main"}, Ref: "refs/orpheus/revisions/task/0/1", Message: "feat: recover interrupted output"}
-			runner := &interruptedRevisionRunner{delegate: orpheusgit.NewCommandRunner(nil), loseObservation: loseObservation}
-			_, err := orpheusgit.CaptureRevision(orpheusgit.ContextWithRunner(context.Background(), runner), opts)
-			require.ErrorIs(t, err, context.Canceled)
-			head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
-			assert.NotEqual(t, input, head)
+func TestIntegrationAdapterContractRevisionCommitIndexRecordsRecoveryEvidence(t *testing.T) {
+	dir := newGitRepo(t)
+	commands := orpheusgit.NativeRevisionCommands{}
+	ctx := t.Context()
+	parent := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("retained output\n"), 0o644))
+	require.NoError(t, commands.StageAll(ctx, dir))
 
-			require.NoError(t, os.WriteFile(filepath.Join(repo, "feature.txt"), []byte("later leftovers\n"), 0o644))
-			runGit(t, repo, "add", "feature.txt")
-			revision, err := orpheusgit.CaptureRevision(context.Background(), opts)
-			require.NoError(t, err)
-			assert.Equal(t, head, revision.Commit)
-			assert.Equal(t, "2", strings.TrimSpace(runGit(t, repo, "rev-list", "--count", "HEAD")))
-			assert.Equal(t, head, strings.TrimSpace(runGit(t, repo, "rev-parse", revision.RetainedRef)))
-			assert.Equal(t, "retained\n", runGit(t, repo, "show", revision.Commit+":feature.txt"))
-			assert.Equal(t, "later leftovers\n", runGit(t, repo, "show", ":feature.txt"))
-			assert.Equal(t, "later leftovers\n", readRevisionTestFile(t, repo, "feature.txt"))
-		})
-	}
+	require.NoError(t, commands.CommitIndex(ctx, dir, "feat: captured output\n\nSecond paragraph.", "orpheus capture evidence"))
+
+	head := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+	assert.NotEqual(t, parent, head)
+	assert.Equal(t, "retained output\n", runGit(t, dir, "show", head+":feature.txt"))
+	parents, err := commands.CommitParents(ctx, dir, head)
+	require.NoError(t, err)
+	assert.Equal(t, []string{parent}, parents)
+	entry, err := commands.LatestReflogEntry(ctx, dir, "refs/heads/main")
+	require.NoError(t, err)
+	assert.Equal(t, orpheusgit.ReflogEntry{Commit: head, Message: "orpheus capture evidence: feat: captured output"}, entry)
 }
 
 func TestIntegrationAdapterContractRevisionCaptureRejectsUnrelatedMovementAndUnfinishedOperations(t *testing.T) {
@@ -329,24 +320,6 @@ func TestIntegrationAdapterContractCheckoutAdmissionRespectsCRLFConfiguration(t 
 			assert.Equal(t, "true", strings.TrimSpace(runGit(t, dir, "config", "--local", "core.autocrlf")))
 		})
 	}
-}
-
-type interruptedRevisionRunner struct {
-	delegate        orpheusgit.CommandRunner
-	committed       bool
-	loseObservation bool
-}
-
-func (r *interruptedRevisionRunner) Run(ctx context.Context, command orpheusgit.Command) (orpheusgit.CommandResult, error) {
-	if r.committed && r.loseObservation {
-		return orpheusgit.CommandResult{}, context.Canceled
-	}
-	result, err := r.delegate.Run(ctx, command)
-	if len(command.Args) > 0 && command.Args[0] == "commit" && err == nil {
-		r.committed = true
-		return result, errors.Join(context.Canceled, errors.New("lost commit process observation"))
-	}
-	return result, err
 }
 
 func readRevisionTestFile(t *testing.T, dir, path string) string {
