@@ -32,10 +32,11 @@ type DispatchBackend interface {
 // Dispatch selects implementation admission, reservation and attached execution.
 // Its frozen inputs are invocation-local, never a durable executable plan.
 type Dispatch struct {
-	Paths           state.Paths
-	history         taskstate.TaskState
-	Logger          *slog.Logger
-	UsageCaptureEnv map[string]string
+	Paths                state.Paths
+	history              taskstate.TaskState
+	Logger               *slog.Logger
+	UsageCaptureEnv      map[string]string
+	InspectResumeSession agent.ResumeSessionInspector
 	// Parents resolves authoritative parent facts, including across repositories.
 	// Nil uses the dispatch backend for repository-local parent reads.
 	Parents   task.Getter
@@ -130,6 +131,7 @@ func (s Dispatch) resolveCommandPhase(
 	}
 	if plan.followUp != nil {
 		preparation.RepairHistory = &s.history
+		preparation.InspectResumeSession = s.InspectResumeSession
 	}
 	prepared, err := agent.PrepareImplementation(config, preparation)
 	if err != nil {

@@ -68,6 +68,7 @@ type invocationDependencies struct {
 	taskCWD              string
 	readAgentInputFile   func(string) ([]byte, error)
 	captureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	inspectResumeSession agent.ResumeSessionInspector
 }
 
 func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, options CommandOptions) (*invocationDependencies, error) {
@@ -95,6 +96,7 @@ func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, opti
 	deps := newInvocationDependenciesWithPaths(paths, logger, environment, options.Dependencies)
 	deps.agentCWD = options.AgentWorkingDirectory
 	deps.taskCWD = options.TaskWorkingDirectory
+	deps.inspectResumeSession = options.Dependencies.InspectResumeSession
 	return deps, nil
 }
 

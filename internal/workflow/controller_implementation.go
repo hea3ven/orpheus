@@ -89,7 +89,7 @@ func (s Controller) runImplementation(ctx context.Context, inv *advanceInvocatio
 	if err != nil {
 		return implementation.ExecutionFinished{}, err
 	}
-	phase := implementation.Dispatch{Paths: s.Paths, Parents: s.Parents, Logger: s.Logger, UsageCaptureEnv: s.UsageCaptureEnv, Run: s.AgentRunner.RunImplementation, BeforeRun: func() error { return s.notifyImplementation(inv.base) }, Results: phaseexec.AgentResults{Commit: runner.Commit}}
+	phase := implementation.Dispatch{Paths: s.Paths, Parents: s.Parents, Logger: s.Logger, UsageCaptureEnv: s.UsageCaptureEnv, InspectResumeSession: s.InspectResumeSession, Run: s.AgentRunner.RunImplementation, BeforeRun: func() error { return s.notifyImplementation(inv.base) }, Results: phaseexec.AgentResults{Commit: runner.Commit}}
 	intent := implementation.DispatchIntent{Start: implementation.DispatchStartOptions{TaskID: inv.base.TaskID(), Source: inv.base.Source, Backend: backend, Task: inv.base.Task, AgentName: inv.agentName, RepoRootMode: inv.options.RepoRootMode && route.Action == TaskRunActionStartImplementation, CheckInvocation: implementationAdmission(&route)}}
 	for {
 		selected, err := phase.Next(current, intent)

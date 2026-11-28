@@ -78,6 +78,8 @@ type Dependencies struct {
 	ProcessProbe         phaseexec.ProcessProbe
 	// CaptureUsage reads session usage for implementation, review, sync conflict resolution, and doctor recovery.
 	CaptureUsage func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	// InspectResumeSession observes a prior session before preparing an implementation repair.
+	InspectResumeSession agent.ResumeSessionInspector
 }
 
 func (o CommandOptions) resolvePaths() (state.Paths, error) {

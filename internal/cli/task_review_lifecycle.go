@@ -272,14 +272,15 @@ func newTaskWorkflowController(
 		BackendFactory: func(source taskmodel.RepositorySource) (workflow.ReviewLifecycleBackend, error) {
 			return invocationTaskBackend[workflow.ReviewLifecycleBackend](deps, source)
 		},
-		CandidateGit:    deps.reviewCandidateGit,
-		DispatchGit:     deps.dispatchGit,
-		OutputGit:       deps.outputGit,
-		AgentLauncher:   deps.agentLauncher,
-		Environment:     environmentEntries(deps.environment),
-		UsageCaptureEnv: deps.usageCaptureEnvironment(),
-		Logger:          logger,
-		ProcessProbe:    deps.processProbe,
+		CandidateGit:         deps.reviewCandidateGit,
+		DispatchGit:          deps.dispatchGit,
+		OutputGit:            deps.outputGit,
+		AgentLauncher:        deps.agentLauncher,
+		Environment:          environmentEntries(deps.environment),
+		UsageCaptureEnv:      deps.usageCaptureEnvironment(),
+		InspectResumeSession: deps.inspectResumeSession,
+		Logger:               logger,
+		ProcessProbe:         deps.processProbe,
 		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
 			return deps.taskBackendFactory(source)
 		}},

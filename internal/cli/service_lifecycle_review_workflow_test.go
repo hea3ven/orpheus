@@ -4,7 +4,6 @@ package cli_test
 
 import (
 	"io"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,7 +14,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
@@ -79,11 +77,18 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "pi-impl"}, map[string]agent.Profile{
 		"pi-impl": {Harness: "pi", Model: "gpt-5"},
 	})
-	sessionPath := filepath.Join(testutil.CanonicalTempDir(t), "pi-session.jsonl")
-	sessionContent := `{"type":"session","version":3,"id":"session-1","timestamp":"2026-07-07T10:00:00Z","cwd":"` + taskWorkflowRepoRoot + `"}
-{"type":"message","id":"assistant","timestamp":"2026-07-07T10:00:01Z","message":{"role":"assistant","usage":{"input":10,"output":5,"totalTokens":15}}}
-`
-	must.NoError(os.WriteFile(sessionPath, []byte(sessionContent), 0o644))
+	session := taskstate.AgentSession{ID: "session-1", LogPath: "/fixture/pi/session-1.jsonl"}
+	fixture.mustRemainOffDisk(session.LogPath)
+	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, _ map[string]string) (agent.ResumeSessionSnapshot, error) {
+		must.Equal("pi", harness)
+		must.Equal(&session, recorded)
+		must.Equal(taskWorkflowRepoRoot, dir)
+		return agent.ResumeSessionSnapshot{
+			Session: session,
+			// The session's current totals can differ from the earlier capture.
+			Usage: &taskstate.AgentUsage{InputTokens: 10, OutputTokens: 8, TotalTokens: 18},
+		}, nil
+	}
 	captures := 0
 	fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		captures++
@@ -91,7 +96,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 			is.Equal("pi", opts.Harness)
 			is.Equal(taskWorkflowRepoRoot, opts.ExecutionDir)
 			return taskstate.RecordRunUsageOptions{
-				Session:      &taskstate.AgentSession{ID: "session-1", LogPath: sessionPath},
+				Session:      &session,
 				Usage:        &taskstate.AgentUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
 				UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session"},
 			}
@@ -127,7 +132,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		}
 	}
 	must.NotEqual(-1, sessionArg, "resumed command args: %#v", args)
-	is.Equal(sessionPath, args[sessionArg+1])
+	is.Equal(session.LogPath, args[sessionArg+1])
 	var state taskstate.TaskState
 	must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-resume-session.yaml"), &state))
 	must.Len(state.Runs, 2)
@@ -142,9 +147,9 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Equal(1, launch.SourceRunAttempt)
 	is.Equal(&state.Runs[0].Address, launch.SourceExecution)
 	must.NotNil(launch.SourceSession)
-	is.Equal("session-1", launch.SourceSession.ID)
+	is.Equal(session, *launch.SourceSession)
 	must.NotNil(launch.UsageBaseline)
-	is.Equal(15, launch.UsageBaseline.TotalTokens)
+	is.Equal(18, launch.UsageBaseline.TotalTokens, "resume uses the inspected total, not prior usage capture")
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
