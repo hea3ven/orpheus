@@ -3,15 +3,12 @@
 package cli_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -191,36 +188,31 @@ func TestIntegrationWorkflowTaskReviewUnknownPipelineIncludesRepoAliases(t *test
 func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshAndWaitingState(t *testing.T) {
 	for _, waiting := range []bool{false, true} {
 		t.Run(fmt.Sprintf("waiting_%t", waiting), func(t *testing.T) {
-			fixture := newReviewWorkflowFixture(t, "op-main", "Review preflight", "Validate before persistence.")
-			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}, {"kind": "manual", "name": "inspect"}}})
-			view, _ := fixture.loadFinalTask("op-main")
-			capture := implementation.Service{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), Git: fixture.candidate}
-			_, captureErr := capture.Capture(context.Background(), view.Runs[0].Address)
-			require.NoError(t, captureErr)
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			fixture.configureReviewPipeline("standard", []review.Step{
+				{Kind: review.KindAgentReview, Name: "ai-review"},
+				{Kind: review.KindManual, Name: "inspect"},
+				{Kind: review.KindAgentReview, Name: "later-reviewer"},
+			})
 			if waiting {
-				fixture.pipelines("standard", map[string][]map[string]any{"standard": {
-					{"kind": "agent_review", "name": "ai-review"},
-					{"kind": "manual", "name": "inspect"},
-					{"kind": "agent_review", "name": "later-reviewer"},
-				}})
-				attempt, err := beginConfiguredFixtureReview(fixture, fixture.taskStore, "op-main", review.Reservation{Pipeline: "standard"})
-				require.NoError(t, err)
-				_, err = fixture.taskStore.ObserveStep("alpha", "op-main", attempt.Attempt, review.StepObservation{Address: attempt.Address, Kind: "agent_review", Name: "ai-review", Execution: &taskstate.AgentExecution{Agent: "fixture-reviewer", Status: taskstate.RunStatusSucceeded, StartedAt: attempt.StartedAt, Process: &work.ExitedProcess{Code: fixtureExitCode(0), At: attempt.StartedAt}}})
-				require.NoError(t, err)
-				_, err = seedFixtureManualEntry(fixture.taskStore, "alpha", "op-main", attempt.Attempt, "inspect")
-				require.NoError(t, err)
+				fixture.reviewers(semanticAgentOutcome{})
+				fixture.run("q\n", "task", "run", taskID)
+				require.Equal(t, taskstate.ReviewStatusWaitingForManual, loadLatestReview(t, fixture, taskID).Status)
 			}
-			before, item := fixture.loadFinalTask("op-main")
+			fixture.setConfig("agents", "unreadable agent profile configuration")
+			before, item := fixture.loadFinalTask(taskID)
+			launches := len(fixture.agent.launches)
 
-			stdout, stderr, err := fixture.runError("", "task", "run", "op-main")
+			stdout, stderr, err := fixture.runError("", "task", "run", taskID)
 
 			require.ErrorContains(t, err, "load agent profiles")
 			assert.Empty(t, stdout)
 			assert.Empty(t, stderr)
-			after, got := fixture.loadFinalTask("op-main")
+			after, got := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)
-			assert.Empty(t, fixture.agent.launches)
+			assert.Len(t, fixture.agent.launches, launches)
 		})
 	}
 }

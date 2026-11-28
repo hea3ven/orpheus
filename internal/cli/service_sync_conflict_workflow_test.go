@@ -31,26 +31,25 @@ func (g *disappearingConflictGit) BeginTaskBranchConflictResolution(
 }
 
 func TestIntegrationWorkflowTaskSyncAllClearsConflictThatDisappearsAfterPreflight(t *testing.T) {
-	f := newSyncFixture(t)
+	f := newDeliveredSyncFixture(t)
 	f.syncGit.behind = true
 	f.syncGit.conflicts = []string{"conflict.txt"}
 	git := &disappearingConflictGit{memorySyncGit: f.syncGit}
 	f.options.Dependencies.SyncGit = git
-	head := f.candidate.head
+	head := f.checkout.head
 
 	stdout, stderr := f.run("", "task", "sync", "--all")
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "Open/in-review PRs (1):")
-	assert.Contains(t, stdout, "op-sync (alpha): PR "+f.pr.url+" is still open for review")
+	assert.Contains(t, stdout, f.taskID+" (alpha): PR "+fixturePRURL+" is still open for review")
 	assert.Equal(t, 1, git.beginCalls)
-	assert.Equal(t, head, f.candidate.head)
-	assert.Equal(t, head, f.publication.remote["orpheus/op-sync"])
-	assert.Empty(t, f.candidate.pushes)
-	assert.Empty(t, f.agent.launches)
+	assert.Equal(t, head, f.checkout.head)
+	assert.Equal(t, head, f.remoteHead())
+	assert.Len(t, f.agent.launches, 1)
 	assert.Zero(t, f.syncGit.commits)
 	assert.Zero(t, f.syncGit.rollbacks)
-	state, _ := f.loadFinalTask("op-sync")
+	state, _ := f.loadFinalTask(f.taskID)
 	assert.Nil(t, state.ActiveSyncConflict)
 	for _, event := range state.Events {
 		require.NotEqual(t, taskstate.EventSyncConflictFinished, event.Type)

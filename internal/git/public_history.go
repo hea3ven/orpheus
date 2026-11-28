@@ -23,6 +23,8 @@ type PublicationCommands interface {
 	ReadPublicHead(context.Context, string, string) (string, error)
 	PushNewPublicBranch(context.Context, string, string, string) error
 	TrackPublicBranch(context.Context, string, string, string) error
+	PublicationDiff(context.Context, string, string, string) (string, error)
+	VerifyDirectPublicationResult(context.Context, string, string, Revision, Revision) error
 }
 
 // PublicationOperations keeps packaging and push checks above native Git effects.

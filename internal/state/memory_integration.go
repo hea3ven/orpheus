@@ -19,6 +19,7 @@ func NewMemoryPaths(configRoot, dataRoot string) (Paths, error) {
 
 type memoryBackend struct {
 	mu          sync.Mutex
+	readError   func(string) error
 	writeError  func(string, []byte) error
 	removeError func(string) error
 	files       map[string][]byte
@@ -38,6 +39,11 @@ func (b *memoryBackend) readFile(path string) ([]byte, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if b.readError != nil {
+		if err := b.readError(path); err != nil {
+			return nil, err
+		}
+	}
 	data, ok := b.files[path]
 	if !ok {
 		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}

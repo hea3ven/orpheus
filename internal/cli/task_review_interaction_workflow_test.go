@@ -4,14 +4,10 @@ package cli_test
 
 import (
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	"path/filepath"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,43 +15,33 @@ import (
 func TestIntegrationWorkflowTaskRunReviewFollowUpAllowsDirtyTaskBranch(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	fixture := newReviewWorkflowFixture(t, "op-followup", "Review approval", "Finalize after approval.")
-	paths := fixture.paths
-	runStore := workfixture.NewStore(paths)
-	reviewAttempt, err := beginConfiguredFixtureReview(fixture, runStore, "op-followup", review.Reservation{})
-	must.NoError(err)
-	reviewAttempt, err = runStore.SeedManual(reviewAttempt.Address, "local-review")
-	must.NoError(err)
-	actor := reviewAttempt.Steps[len(reviewAttempt.Steps)-1].Address
-	_, err = seedFixtureManualFinding(paths, actor, work.Finding{Classification: work.FindingBlocking, Title: "Fix bug", Description: "The reviewed change still has a blocker.", SuggestedAction: "Patch the dirty candidate changes.", Dispositions: []work.FindingDisposition{&work.RepairRequired{}}})
-	must.NoError(err)
-	_, err = runStore.SeedManualDecision(actor, taskstate.ReviewStatusBlocked)
-	must.NoError(err)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID, checkout := fixture.withCapturedImplementation()
+	fixture.budget(1)
+	fixture.run("b\nFix bug\nThe reviewed change still has a blocker.\nPatch the dirty candidate changes.\nf\n", "task", "run", taskID)
+	fixture.budget(2)
 	// New operator changes are valid repair input, not a read-only review target.
-	fixture.candidate.contents = "operator changes awaiting repair\n"
-	fixture.candidate.hasCandidateChanges = true
-
+	checkout.write("filters.conf", "operator changes awaiting repair\n")
 	fixture.configureImplementer("followup", agent.Profile{Command: "unused-implementer"})
 	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 
-	stdout, stderr := fixture.run("", "task", "run", "op-followup")
+	stdout, stderr := fixture.run("", "task", "run", taskID)
 
-	is.Contains(stderr, "Autonomous review follow-up for op-followup targets review attempt 1 finding(s) 1.")
+	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
 	is.Empty(stdout)
-	is.Equal("operator changes awaiting repair\n", fixture.candidate.contents)
-	is.True(fixture.candidate.hasCandidateChanges)
-	must.Len(fixture.agent.launches, 1)
-	is.Equal(taskWorkflowRepoRoot, fixture.agent.launches[0].dir)
-	var state taskstate.TaskState
-	must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-followup.yaml"), &state))
+	is.Equal("operator changes awaiting repair\n", checkout.files["filters.conf"])
+	is.NotEqual(checkout.files, checkout.index)
+	must.Len(fixture.agent.launches, 2)
+	is.Equal(checkout.dir, fixture.agent.launches[1].dir)
+	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	must.Len(latest.Findings, 1)
 	is.Equal(2, latest.Findings[0].TargetedByRunAttempt)
 	must.Len(state.Runs, 2)
-	is.Equal("orpheus/op-followup", state.GitFacts.Branch)
-	is.Equal(taskWorkflowRepoRoot, state.GitFacts.Worktree)
-	is.Equal("Resolving issues in op-followup Ready for review", state.Runs[1].Execution.SessionName)
+	is.Equal(checkout.branch, state.GitFacts.Branch)
+	is.Equal(checkout.dir, state.GitFacts.Worktree)
+	is.Equal("Resolving issues in "+taskID+" An open task", state.Runs[1].Execution.SessionName)
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal([]int{0}, state.Runs[1].ReviewFollowUp.FindingIndexes)
 }
@@ -78,23 +64,22 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			is := assert.New(t)
 			must := require.New(t)
-			fixture := newReviewWorkflowFixture(t, "op-main", "Review agent", "Run attached reviewer.")
-			paths := fixture.paths
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, checkout := fixture.withCapturedImplementation()
 			fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "reviewer", Reviewer: "reviewer"}, map[string]agent.Profile{"reviewer": {Harness: test.harness, Model: test.model}})
 			fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{review: true})
 			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				if opts.Harness != test.harness || opts.ExecutionDir != taskWorkflowRepoRoot {
+				if opts.Harness != test.harness || opts.ExecutionDir != checkout.dir {
 					return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: fmt.Sprintf("unexpected capture request: %#v", opts)}}
 				}
 				return taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: test.sessionID, LogPath: test.logPath}, Usage: &taskstate.AgentUsage{TotalTokens: test.tokens}, UsageCost: test.usageCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: test.wantReason, CandidateCount: 1}}
 			}
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 
-			stdout, _ := fixture.run("", "task", "run", "op-main")
+			stdout, _ := fixture.run("", "task", "run", taskID)
 
-			is.Contains(stdout, "Review passed for op-main")
-			var state taskstate.TaskState
-			must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-main.yaml"), &state))
+			is.Contains(stdout, "Review passed for "+taskID)
+			state, _ := fixture.loadFinalTask(taskID)
 			latest, ok := taskstate.LatestReview(state)
 			must.True(ok)
 			must.Len(latest.Steps, 1)

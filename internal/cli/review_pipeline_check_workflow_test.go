@@ -16,18 +16,11 @@ func TestIntegrationWorkflowReviewPipelineRestartedStepRetainsFindingNumberThrou
 		t.Run(kind, func(t *testing.T) {
 			is := assert.New(t)
 			must := require.New(t)
-			var fixture *taskWorkflowFixture
-			var script *reviewCommandScript
-			var taskID string
-			if kind == "check" {
-				fixture = newCommandWorkflow(t).withTaskRunner()
-				taskID, _ = fixture.withCapturedImplementation()
-				script = fixture.withReviewCommands()
-			} else {
-				taskID = "op-retry-number"
-				legacy := newReviewWorkflowFixture(t, taskID, "Retry numbering", "Keep blocker numbering stable.")
-				fixture, script = legacy.taskWorkflowFixture, legacy.reviewCommandScript
-				legacy.reviewers(
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			script := fixture.withReviewCommands()
+			if kind == "agent_review" {
+				fixture.reviewers(
 					semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: "Stale blocker", Description: "Discard on restart.", SuggestedAction: "Restart the review."}}},
 					semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: "Current blocker", Description: "Keep the new result.", SuggestedAction: "Fix the current defect."}}},
 				)
@@ -43,16 +36,16 @@ func TestIntegrationWorkflowReviewPipelineRestartedStepRetainsFindingNumberThrou
 			if kind == "check" {
 				is.Empty(stdout)
 			} else {
-				is.Equal(2, strings.Count(stdout, "Recorded blocking review finding 1 for op-retry-number."))
+				is.Equal(2, strings.Count(stdout, "Recorded blocking review finding 1 for "+taskID+"."))
 			}
 			is.Equal(2, strings.Count(stderr, "Finding 1:"))
 			is.Contains(stderr, "Automated blocker decisions for "+taskID+" are paused; resume with `orpheus task run "+taskID+"`.")
 			if kind == "check" {
 				is.Equal([]string{"check", "check"}, script.checkCalls)
 			} else {
-				must.Len(fixture.agent.launches, 2)
-				is.Equal("review-agent", fixture.agent.launches[0].command.Command)
+				must.Len(fixture.agent.launches, 3)
 				is.Equal("review-agent", fixture.agent.launches[1].command.Command)
+				is.Equal("review-agent", fixture.agent.launches[2].command.Command)
 			}
 			latest := loadLatestReview(t, fixture, taskID)
 			is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)

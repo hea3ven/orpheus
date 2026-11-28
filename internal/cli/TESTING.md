@@ -82,6 +82,20 @@ unchanged reviewed output for publication planning, not delivery. Use
 `withReviewCommands` to script check and manual-command observations (output,
 exit status, or Hunk notes). The real pipeline owns findings and decisions.
 
+For external review and closure, `withDeliveredPR` runs capture, approval,
+separate publication consent, and verified delivery. Sync reuses that checkout
+and the hosted PR. Supply later PR states or Git faults at their boundaries.
+For direct merge, `withCapturedDirectInput` wires local synchronization and
+fast-forward effects, but leaves review and consent to the scenario. Keep
+native Git safety, PR command translation, XDG resolution, and evaluator
+workdir retention in their owning tests.
+
+Pure readers may take fixed historical snapshots when the dates, malformed
+records, or combination of facts is the input under test. Use real command
+setup for ordinary current workflows. For interrupted effects, replay normal
+prerequisites and seed only the durable checkpoint and missing receipt that
+distinguish the recovery case.
+
 Use assertion helpers for named outcomes that require several checks, such as
 pending manual review or captured files. Keep the expected files and task IDs
 in the scenario; let helpers handle nested state and readback wiring.

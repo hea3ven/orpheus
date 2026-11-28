@@ -22,32 +22,29 @@ import (
 )
 
 func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMerge(t *testing.T) {
-	f := newSyncFixture(t)
+	f := newDeliveredSyncFixture(t)
 	f.syncGit.behind = true
-	f.publication.pushError = errors.New("origin unavailable")
+	f.syncGit.pushError = errors.New("origin unavailable")
 
-	stdout, stderr, err := f.runError("", "task", "sync", "op-sync")
+	stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
 
-	require.ErrorIs(t, err, f.publication.pushError)
+	require.ErrorIs(t, err, f.syncGit.pushError)
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	head := f.candidate.head
-	assert.NotEqual(t, head, f.publication.remote["orpheus/op-sync"])
+	head := f.checkout.head
+	assert.NotEqual(t, head, f.remoteHead())
 	assert.Equal(t, 1, f.syncGit.commits)
-	f.publication.pushError = nil
-	stdout, stderr = f.run("", "task", "sync", "op-sync")
+	f.syncGit.pushError = nil
+	stdout, stderr = f.run("", "task", "sync", f.taskID)
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "already includes main")
-	assert.Equal(t, head, f.publication.remote["orpheus/op-sync"])
-	currentOut, currentErr := f.run("", "task", "sync", "op-sync")
+	assert.Equal(t, head, f.remoteHead())
+	currentOut, currentErr := f.run("", "task", "sync", f.taskID)
 	assert.Contains(t, currentErr, "EXTERNAL REVIEW")
 	assert.Contains(t, currentOut, "already includes main")
 	assert.Equal(t, 1, f.syncGit.commits)
-	assert.Len(t, f.candidate.pushes, 1)
-	assert.Empty(t, f.agent.launches)
-	assert.Empty(t, f.pr.created)
-	assert.Empty(t, f.tasks.closed)
-	branch, worktree := f.expectedTarget("op-sync")
+	assert.Len(t, f.agent.launches, 1)
+	branch, worktree := f.expectedTarget(f.taskID)
 	for _, call := range f.syncGit.calls {
 		assert.Equal(t, taskWorkflowRepoRoot, call.RepoPath)
 		assert.Equal(t, "main", call.DefaultBranch)
@@ -58,30 +55,29 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 }
 
 func TestIntegrationWorkflowTaskSyncAllLeavesConflictFreeBranchUnchanged(t *testing.T) {
-	f := newSyncFixture(t)
+	f := newDeliveredSyncFixture(t)
 	f.syncGit.behind = true
-	head := f.candidate.head
+	head := f.checkout.head
 
 	stdout, stderr := f.run("", "task", "sync", "--all")
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "conflict-only batch sync left it unchanged")
-	assert.Equal(t, head, f.candidate.head)
-	assert.Equal(t, head, f.publication.remote["orpheus/op-sync"])
-	assert.Empty(t, f.candidate.pushes)
+	assert.Equal(t, head, f.checkout.head)
+	assert.Equal(t, head, f.remoteHead())
 	assert.Zero(t, f.syncGit.commits)
 	require.Len(t, f.syncGit.calls, 1)
 	assert.Equal(t, gitmeta.TaskBranchUpdateConflictsOnly, f.syncGit.calls[0].UpdatePolicy)
-	f.run("", "task", "sync", "op-sync")
-	assert.NotEqual(t, head, f.candidate.head)
-	assert.Equal(t, f.candidate.head, f.publication.remote["orpheus/op-sync"])
+	f.run("", "task", "sync", f.taskID)
+	assert.NotEqual(t, head, f.checkout.head)
+	assert.Equal(t, f.checkout.head, f.remoteHead())
 	assert.Equal(t, 1, f.syncGit.commits)
 }
 
 func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testing.T) {
 	for _, failure := range []string{"resolver", "cancellation", "start failure", "unresolved files", "push"} {
 		t.Run(failure, func(t *testing.T) {
-			f := newSyncFixture(t)
+			f := newDeliveredSyncFixture(t)
 			cause := errors.New("repair unavailable")
 			if failure == "resolver" || failure == "cancellation" || failure == "start failure" {
 				if failure == "cancellation" {
@@ -89,25 +85,25 @@ func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testin
 				}
 				f.resolvingAgent(cause)
 				if failure == "start failure" {
-					f.agent.outcomes[0].err = nil
-					f.agent.outcomes[0].startFailure = &agentexec.StartError{Err: cause}
+					f.agent.outcomes[len(f.agent.outcomes)-1].err = nil
+					f.agent.outcomes[len(f.agent.outcomes)-1].startFailure = &agentexec.StartError{Err: cause}
 				}
 			} else if failure == "unresolved files" {
 				f.resolvingAgent(nil)
-				f.agent.outcomes[0].mutateCandidate = func() {}
+				f.agent.outcomes[len(f.agent.outcomes)-1].mutateCandidate = func() {}
 			} else {
 				f.resolvingAgent(nil)
-				f.publication.pushError = cause
+				f.syncGit.pushError = cause
 			}
 			captured := false
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				captured = true
-				assert.Equal(t, "sync-conflict-op-sync", opts.SessionName)
+				assert.Equal(t, "sync-conflict-"+f.taskID, opts.SessionName)
 				return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "failed execution has no usage record"}}
 			}
-			head := f.candidate.head
+			head := f.checkout.head
 
-			stdout, stderr, err := f.runError("", "task", "sync", "op-sync")
+			stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
 
 			if failure == "unresolved files" {
 				require.ErrorContains(t, err, "unresolved conflict files")
@@ -116,11 +112,11 @@ func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testin
 			}
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			assert.Equal(t, head, f.candidate.head)
-			assert.Equal(t, head, f.publication.remote["orpheus/op-sync"])
+			assert.Equal(t, head, f.checkout.head)
+			assert.Equal(t, head, f.remoteHead())
 			assert.False(t, f.syncGit.mergeActive)
 			assert.Equal(t, 1, f.syncGit.rollbacks)
-			state, item := f.loadFinalTask("op-sync")
+			state, item := f.loadFinalTask(f.taskID)
 			assert.Nil(t, state.ActiveSyncConflict)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			events := resolverEvents(state.Events)
@@ -152,24 +148,21 @@ func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testin
 				assert.Equal(t, "failed execution has no usage record", finished.Execution.UsageCapture.Reason)
 			}
 
-			f.publication.pushError = nil
+			f.syncGit.pushError = nil
 			f.resolvingAgent(nil)
 
-			stdout, stderr = f.run("", "task", "sync", "op-sync")
+			stdout, stderr = f.run("", "task", "sync", f.taskID)
 
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
-			assert.NotEqual(t, head, f.candidate.head)
-			assert.Equal(t, f.candidate.head, f.publication.remote["orpheus/op-sync"])
-			state, _ = f.loadFinalTask("op-sync")
+			assert.NotEqual(t, head, f.checkout.head)
+			assert.Equal(t, f.checkout.head, f.remoteHead())
+			state, _ = f.loadFinalTask(f.taskID)
 			assert.Nil(t, state.ActiveSyncConflict)
 			events = resolverEvents(state.Events)
 			assert.Equal(t, taskstate.EventSyncConflictFinished, events[len(events)-1].Type)
-			f.run("", "task", "sync", "op-sync")
-			assert.Len(t, f.agent.launches, 2)
-			assert.Len(t, f.candidate.pushes, 1)
-			assert.Empty(t, f.pr.created)
-			assert.Empty(t, f.tasks.closed)
+			f.run("", "task", "sync", f.taskID)
+			assert.Len(t, f.agent.launches, 3)
 		})
 	}
 }
@@ -181,43 +174,43 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 			name = "remote moved requires manual recovery"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newSyncFixture(t)
+			f := newDeliveredSyncFixture(t)
 			f.resolvingAgent(nil)
 			f.syncGit.remoteError = errors.New("remote inspection unavailable")
 
-			_, _, err := f.runError("", "task", "sync", "op-sync")
+			_, _, err := f.runError("", "task", "sync", f.taskID)
 
 			require.ErrorContains(t, err, "remote inspection unavailable")
-			state, _ := f.loadFinalTask("op-sync")
+			state, _ := f.loadFinalTask(f.taskID)
 			require.NotNil(t, state.ActiveSyncConflict)
 			assert.Equal(t, taskstate.SyncConflictPhaseLocalCompleted, state.ActiveSyncConflict.Phase)
-			assert.Equal(t, f.candidate.head, state.ActiveSyncConflict.LocalHead)
-			assert.Equal(t, f.candidate.head, f.publication.remote["orpheus/op-sync"])
+			assert.Equal(t, f.checkout.head, state.ActiveSyncConflict.LocalHead)
+			assert.Equal(t, f.checkout.head, f.remoteHead())
 			require.NotNil(t, state.ActiveSyncConflict.Execution)
 			assert.Equal(t, taskstate.RunStatusSucceeded, state.ActiveSyncConflict.Execution.Status, "native exit is retained while remote inspection is unavailable")
 			beforeRetry := state
 
 			f.syncGit.remoteError = nil
 			if moved {
-				f.publication.remote["orpheus/op-sync"] = "someone-elses-commit"
+				f.pr.repo.originHeads[f.checkout.branch] = "someone-elses-commit"
 			}
 
-			stdout, stderr, err := f.runError("", "task", "sync", "op-sync")
+			stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
 
 			if moved {
 				assert.Empty(t, stderr)
 			} else {
 				assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			}
-			state, _ = f.loadFinalTask("op-sync")
+			state, _ = f.loadFinalTask(f.taskID)
 			if moved {
 				require.ErrorContains(t, err, "remote task branch changed from the recorded checkpoint")
 				assert.Empty(t, stdout)
 				require.NotNil(t, state.ActiveSyncConflict)
 				assert.Equal(t, taskstate.SyncConflictPhaseLocalCompleted, state.ActiveSyncConflict.Phase)
-				assert.Equal(t, "someone-elses-commit", f.publication.remote["orpheus/op-sync"])
+				assert.Equal(t, "someone-elses-commit", f.remoteHead())
 				assert.Equal(t, beforeRetry, state, "remote uncertainty cannot rewrite a native exit or add an unresolved-status journal")
-				_, _, err = f.runError("", "task", "sync", "op-sync")
+				_, _, err = f.runError("", "task", "sync", f.taskID)
 				require.ErrorContains(t, err, "unresolved sync conflict recovery")
 			} else {
 				require.NoError(t, err)
@@ -228,11 +221,10 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 				assert.Equal(t, taskstate.EventSyncConflictFinished, events[1].Type)
 				first := state.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).BranchSyncs[0]
 				require.NotNil(t, first.Push)
-				assert.Equal(t, f.candidate.head, first.LocalCommit.Head)
+				assert.Equal(t, f.checkout.head, first.LocalCommit.Head)
 			}
-			assert.Len(t, f.agent.launches, 1)
+			assert.Len(t, f.agent.launches, 2)
 			assert.Equal(t, 1, f.syncGit.commits)
-			assert.Len(t, f.candidate.pushes, 1)
 			assert.Zero(t, f.syncGit.rollbacks)
 		})
 	}
@@ -245,23 +237,35 @@ func TestIntegrationWorkflowTaskSyncMergedPRRetriesFailedClosure(t *testing.T) {
 				continue
 			}
 			t.Run(string(flow)+"/"+failure, func(t *testing.T) {
-				var f *finalizationWorkflowFixture
+				f := newCommandWorkflow(t).withTaskRunner()
+				var id string
+				var checkout *memoryWorktree
+				var pr *memoryHostedPR
+				var repo *memoryWorktreeRepo
 				if flow == publication.IntegrationFlowPullRequest {
-					f = newSyncFixture(t).finalizationWorkflowFixture
-					f.pr.state = pullrequest.StateMerged
+					id, checkout, pr = f.withDeliveredPR()
+					pr.state = pullrequest.StateMerged
+					repo = pr.repo
+					f.withWorktreeCleanup(repo)
 				} else {
-					f = newFinalizationFixture(t, "op-sync")
-					f.setConfig("publication", map[string]any{"integration_flow": flow})
-					branch, dir := f.expectedTarget("op-sync")
-					f.completion("op-sync", branch, dir, "feat: deliver work", "Deliver once.", taskstate.RunStatusSucceeded)
-					f.passedReview("op-sync")
-					f.run("", "task", "run", "op-sync")
+					var direct *memoryDirectGit
+					id, checkout, direct = f.withCapturedDirectInput()
+					repo = direct.repo
+					f.run("a\n", "task", "run", id)
+					f.run("a\n", "task", "run", id)
 				}
-				before, _ := f.loadFinalTask("op-sync")
-				pushes, packages, syncs, merges := len(f.candidate.pushes), f.publication.packageCalls, f.publication.syncCalls, f.publication.merges
+				before, _ := f.loadFinalTask(id)
+				public := taskstate.FinalizationFacts(before).Commit
+				closes := 0
+				backend := &publicationSourceFault{memoryTaskBackend: f.backend}
+				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
 				injected := errors.New("injected finalization failure")
-				f.mutations.beforeClose = func() {
-					saved, err := f.taskStore.Load("alpha", "op-sync")
+				backend.beforeClose = func() {
+					prev, err := backend.memoryTaskBackend.Get(t.Context(), id)
+					require.NoError(t, err)
+					assert.NotEqual(t, taskmodel.StatusClosed, prev.Status, "closure must reconcile prior source success")
+					closes++
+					saved, err := f.taskStore.Load("alpha", id)
 					require.NoError(t, err)
 					w := &saved.Work.Workflows[0]
 					final := w.LastPhase().(*work.FinalizationPhase)
@@ -280,11 +284,11 @@ func TestIntegrationWorkflowTaskSyncMergedPRRetriesFailedClosure(t *testing.T) {
 				}
 				switch failure {
 				case "close rejected":
-					f.mutations.closeError = injected
+					backend.closeError = injected
 				case "ambiguous close":
-					f.mutations.afterCloseError = injected
+					backend.afterCloseError = injected
 				case "closure inspection":
-					f.mutations.closedReadError = injected
+					backend.closedReadError = injected
 				default:
 					require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
 						proposed, err := workstate.Decode(data)
@@ -305,10 +309,10 @@ func TestIntegrationWorkflowTaskSyncMergedPRRetriesFailedClosure(t *testing.T) {
 					}))
 				}
 
-				_, _, err := f.runError("", "task", "sync", "op-sync")
+				_, _, err := f.runError("", "task", "sync", id)
 
 				require.ErrorIs(t, err, injected)
-				pending, loadErr := f.taskStore.Load("alpha", "op-sync")
+				pending, loadErr := f.taskStore.Load("alpha", id)
 				require.NoError(t, loadErr)
 				assert.Equal(t, before.Runs, pending.Runs)
 				assert.Equal(t, before.Reviews, pending.Reviews)
@@ -318,10 +322,10 @@ func TestIntegrationWorkflowTaskSyncMergedPRRetriesFailedClosure(t *testing.T) {
 					require.NotNil(t, outcome)
 					assert.Equal(t, work.PRMerged, outcome.State)
 					// A terminal outcome, not another provider call, owns closure continuation.
-					f.pr.statusError = errors.New("provider no longer reachable")
+					pr.statusError = errors.New("provider no longer reachable")
 				}
-				f.mutations.closedReadError = nil
-				inspection := f.inspectWorkflow("op-sync")
+				backend.closedReadError = nil
+				inspection := inspectTaskRunWorkflow(t, f, id)
 				if failure != "terminal observation" && failure != "acceptance recording" && failure != "closure intent" {
 					assert.NotNil(t, inspection.ClosureIntentAt)
 				}
@@ -337,44 +341,56 @@ func TestIntegrationWorkflowTaskSyncMergedPRRetriesFailedClosure(t *testing.T) {
 					assert.Equal(t, work.PRMerged, inspection.Publication.PROutcome.State)
 				}
 				if failure == "closure intent" || failure == "acceptance recording" || failure == "terminal observation" || failure == "close rejected" {
-					assert.Empty(t, f.tasks.closed)
+					assert.Equal(t, taskmodel.StatusInProgress, inspection.SourceStatus)
 				}
-				f.mutations.closeError, f.mutations.afterCloseError, f.mutations.closedReadError = nil, nil, nil
+				backend.closeError, backend.afterCloseError, backend.closedReadError = nil, nil, nil
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
 				f.run("", "task", "sync", "--all")
 
-				settled, item := f.loadFinalTask("op-sync")
+				settled, item := f.loadFinalTask(id)
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.NotNil(t, taskstate.FinalizationFacts(settled).ClosedAt)
-				assert.Equal(t, []string{"op-sync"}, f.tasks.closed, "reconcile source success before attempting closure again")
 				assert.Equal(t, taskstate.EventWorktreeRemoved, settled.Events[len(settled.Events)-1].Type)
-				assert.Equal(t, pushes, len(f.candidate.pushes))
-				assert.Equal(t, packages, f.publication.packageCalls)
-				assert.Equal(t, syncs, f.publication.syncCalls)
-				assert.Equal(t, merges, f.publication.merges)
-				reads := f.pr.statusReads
-				f.run("", "task", "sync", "op-sync")
-				assert.Equal(t, reads, f.pr.statusReads)
-				assert.Equal(t, []string{"op-sync"}, f.tasks.closed)
+				assert.Equal(t, public, taskstate.FinalizationFacts(settled).Commit)
+				assert.NotContains(t, repo.worktrees, checkout.dir)
+				count := closes
+				reads := 0
+				if pr != nil {
+					reads = pr.statusReads
+				}
+				f.run("", "task", "sync", id)
+				assert.Equal(t, count, closes)
+				if pr != nil {
+					assert.Equal(t, reads, pr.statusReads)
+				}
 			})
 		}
 	}
 }
 
 func TestIntegrationWorkflowPublicationRetriesPRLookupWithoutRepublishing(t *testing.T) {
-	f := newFeatureFinalizationFixture(t, "op-retry", false)
-	f.pr.findError = errors.New("PR lookup unavailable")
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID, checkout, pr := f.withCapturedPRInput()
+	f.run("a\n", "task", "run", taskID)
+	pr.findError = errors.New("PR lookup unavailable")
 
-	_, _, err := f.runError("", "task", "run", "op-retry")
+	_, _, err := f.runError("a\n", "task", "run", taskID)
 
-	require.ErrorIs(t, err, f.pr.findError)
-	assert.Empty(t, f.pr.created)
-	assert.Empty(t, f.mutations.prURLs)
-	f.pr.findError = nil
-	f.run("", "task", "run", "op-retry")
-	f.assertPublishedPR("op-retry")
-	assert.Len(t, f.pr.created, 1)
-	assert.Len(t, f.candidate.commits, 1)
-	assert.Len(t, f.candidate.pushes, 1)
+	require.ErrorIs(t, err, pr.findError)
+	assert.Nil(t, pr.request)
+	pending, item := f.loadFinalTask(taskID)
+	assert.Empty(t, item.OrpheusMetadata().PRURL)
+	phase := pending.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	require.NotNil(t, phase.Operation.Public)
+	public := phase.Operation.Public.Commit
+	assert.Equal(t, public, pr.repo.originHeads[checkout.branch])
+	pr.findError = nil
+	f.run("", "task", "run", taskID)
+	final, item := f.loadFinalTask(taskID)
+	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+	assert.Equal(t, public, pr.repo.originHeads[checkout.branch])
+	assert.Equal(t, public, taskstate.FinalizationFacts(final).Commit)
+	assert.Equal(t, pending.Runs, final.Runs)
+	assert.Equal(t, pending.Reviews, final.Reviews)
 }

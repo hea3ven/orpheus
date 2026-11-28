@@ -16,12 +16,14 @@ import (
 func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 	for _, global := range []bool{false, true} {
 		t.Run(fmt.Sprintf("global_%t", global), func(t *testing.T) {
-			f := newFinalizationFixture(t, "op-trex-title")
-			item := anOpenTask("op-trex-title")
-			item.ExternalRef = "  TREX-1234 \n"
-			f.backend.tasks[item.ID] = item
+			f := newCommandWorkflow(t).withTaskRunner()
+			f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+			taskID := f.createOpenTask("Configure publication", "--external-ref", "  TREX-1234 ")
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			completion := agent.CompleteOptions{CommitSubject: "Replaced the config for abc", CommitBody: "Replaced the config used for publication validation.", PRDescription: "## Configured publication\n\nReplaced the config used for publication validation.", TechnicalExplanation: "Technical explanation."}
-			f.withCompletingAgent(completion)
+			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("config.txt", "replacement\n") })
+			f.agent.outcomes[0].completion = &completion
+			pr := f.withPRDelivery(repo)
 			if global {
 				f.setConfig("publication", map[string]any{"summary_guidance": "Write a concise global release note.", "summary_guidance_style": registry.SummaryGuidanceStyleCapitalized, "title_template": "[{{external_ref}}] {{summary}}", "pr_draft": true})
 			} else {
@@ -37,10 +39,10 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 				}
 
 			}
-			stdout, stderr := f.run("", "task", "run", item.ID)
+			stdout, stderr := f.run("", "task", "run", taskID)
 
-			assert.Contains(t, stderr, "Review for "+item.ID+" is waiting for manual step \"local-review\"")
-			assert.Contains(t, stdout, "Recorded completion for "+item.ID)
+			assert.Contains(t, stderr, "Review for "+taskID+" is waiting for manual step \"local-review\"")
+			assert.Contains(t, stdout, "Recorded completion for "+taskID)
 			require.Len(t, f.agent.contexts, 1)
 			assert.Contains(t, f.agent.contexts[0], "- External reference: TREX-1234")
 			if global {
@@ -52,21 +54,23 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			if !global {
 				assert.Contains(t, f.agent.contexts[0], "Replaced the config for abc")
 			}
-			state, _ := f.loadFinalTask(item.ID)
+			state, _ := f.loadFinalTask(taskID)
 			assertCompletionRecorded(t, completion, state.Runs[0].Completion)
-			f.passedReview(item.ID)
+			f.run("a\n", "task", "run", taskID)
 
-			stdout, stderr = f.run("", "task", "run", item.ID)
+			stdout, stderr = f.run("a\n", "task", "run", taskID)
 
 			assert.Contains(t, stderr, "TASK")
-			assert.Contains(t, stdout, "observed PR "+f.pr.url)
-			assert.Equal(t, []string{"Replaced the config for abc\n\nReplaced the config used for publication validation."}, f.candidate.commits)
-			require.Len(t, f.pr.created, 1)
-			assert.Equal(t, "[TREX-1234] Replaced the config for abc", f.pr.created[0].Title)
-			assert.Equal(t, global, f.pr.created[0].Draft, "repository false overrides global true; otherwise inherit global true")
-			assert.Contains(t, f.pr.created[0].Body, completion.PRDescription)
-			f.assertPublishedPR(item.ID)
-			state, _ = f.loadFinalTask(item.ID)
+			assert.Contains(t, stdout, "observed PR "+fixturePRURL)
+			public := repo.originHeads["orpheus/"+taskID]
+			assert.Equal(t, "Replaced the config for abc\n\nReplaced the config used for publication validation.", repo.commits[public].message)
+			require.NotNil(t, pr.request)
+			assert.Equal(t, "[TREX-1234] Replaced the config for abc", pr.request.Title)
+			assert.Equal(t, global, pr.request.Draft, "repository false overrides global true; otherwise inherit global true")
+			assert.Contains(t, pr.request.Body, completion.PRDescription)
+			_, item := f.loadFinalTask(taskID)
+			assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+			state, _ = f.loadFinalTask(taskID)
 			var publicationEvents []taskstate.EventType
 			for _, event := range state.Events {
 				if event.Type == taskstate.EventChangesPushed || event.Type == taskstate.EventPRObserved {
@@ -79,44 +83,47 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 }
 
 func TestIntegrationWorkflowMissingPublicationExternalReferenceBlocksDispatchAndPublicationEndToEnd(t *testing.T) {
-	f := newFinalizationFixture(t, "op-missing-title-ref")
-	item := anOpenTask("op-missing-title-ref")
-	f.backend.tasks[item.ID] = item
-	f.withCompletingAgent(aCompletion())
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "alpha\n") })
+	pr := f.withPRDelivery(repo)
 	f.run("", "repo", "config", "set", "alpha", "title-template", "[{{external_ref}}] {{summary}}")
 
-	stdout, stderr, err := f.runError("", "task", "run", item.ID)
+	stdout, stderr, err := f.runError("", "task", "run", taskID)
 
 	require.ErrorContains(t, err, "missing required external reference")
-	assert.ErrorContains(t, err, "orpheus task edit "+item.ID+" --external-ref <reference>")
+	assert.ErrorContains(t, err, "orpheus task edit "+taskID+" --external-ref <reference>")
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
 	assert.Empty(t, f.agent.launches)
-	assert.Empty(t, f.git.worktreeSetups)
-	state, _ := f.loadFinalTask(item.ID)
+	assert.Len(t, repo.worktrees, 1, "no task checkout before eligibility passes")
+	state, _ := f.loadFinalTask(taskID)
 	assert.Empty(t, state.Runs)
 	f.run("", "repo", "config", "set", "alpha", "title-template", "")
-	stdout, stderr = f.run("", "task", "run", item.ID)
+	stdout, stderr = f.run("", "task", "run", taskID)
 	assert.Contains(t, stderr, "is waiting for manual step")
-	assert.Contains(t, stdout, "Recorded completion for "+item.ID)
-	state, _ = f.loadFinalTask(item.ID)
+	assert.Contains(t, stdout, "Recorded completion for "+taskID)
+	state, _ = f.loadFinalTask(taskID)
 	_, ok := taskstate.LatestRun(state)
 	require.True(t, ok)
-	f.passedReview(item.ID)
+	f.run("a\n", "task", "run", taskID)
 	f.run("", "repo", "config", "set", "alpha", "title-template", "[{{external_ref}}] {{summary}}")
 
-	stdout, stderr, err = f.runError("", "task", "run", item.ID)
+	stdout, stderr, err = f.runError("a\n", "task", "run", taskID)
 
 	require.ErrorContains(t, err, "requires a task external reference")
-	assert.Empty(t, stdout)
-	f.assertUnpublished(item.ID)
-	item = f.backend.tasks[item.ID]
+	assert.NotContains(t, stdout, "Published "+taskID)
+	assert.Nil(t, pr.request)
+	assert.NotContains(t, repo.originHeads, "orpheus/"+taskID)
+	item := f.backend.tasks[taskID]
 	item.ExternalRef = "TREX-4321"
-	f.backend.tasks[item.ID] = item
-	stdout, stderr = f.run("", "task", "run", item.ID)
-	assert.Contains(t, stdout, "Published "+item.ID)
+	f.backend.tasks[taskID] = item
+	stdout, stderr = f.run("", "task", "run", taskID)
+	assert.Contains(t, stdout, "Published "+taskID)
 	assert.Contains(t, stderr, "TASK")
-	f.assertPublishedPR(item.ID)
-	require.Len(t, f.pr.created, 1)
-	assert.Equal(t, "[TREX-4321] feat: add search filters", f.pr.created[0].Title, "current title policy derives from locked authored subject")
+	_, item = f.loadFinalTask(taskID)
+	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+	require.NotNil(t, pr.request)
+	assert.Equal(t, "[TREX-4321] feat: add search filters", pr.request.Title, "current title policy derives from locked authored subject")
 }

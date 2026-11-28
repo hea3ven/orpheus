@@ -17,7 +17,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/revieweval"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -40,23 +39,18 @@ func TestIntegrationWorkflowEvalReviewContextSkipsNormalInvocationState(t *testi
 		{name: "unreadable global config", configDirectory: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := testutil.CanonicalTempDir(t)
-			configHome := filepath.Join(root, "config")
-			configPath := filepath.Join(configHome, state.AppName, "config.yaml")
-			require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o700))
-			if test.configDirectory {
-				require.NoError(t, os.Mkdir(configPath, 0o700))
-			} else {
-				require.NoError(t, os.WriteFile(configPath, []byte("agents: [\n"), 0o600))
+			f := newCommandWorkflow(t)
+			switch {
+			case test.relativeRoot:
+				f.options.Paths = nil
+				t.Setenv("XDG_CONFIG_HOME", "relative")
+			case test.configDirectory:
+				require.NoError(t, state.SetMemoryConfigReadError(f.paths, func(string) error { return os.ErrPermission }))
+			default:
+				f.setConfig("agents", "invalid configuration shape")
 			}
-			if test.relativeRoot {
-				configHome = "relative"
-			}
-			t.Setenv("XDG_CONFIG_HOME", configHome)
-			t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 
-			stdout, stderr, err := executeEvalCommand(t, cli.CommandOptions{}, "eval", "review-context", "--repetitions", "0")
-
+			stdout, stderr, err := f.execute("eval", "review-context", "--repetitions", "0")
 			require.ErrorContains(t, err, "repetitions must be positive, got 0")
 			require.NotContains(t, err.Error(), "XDG_CONFIG_HOME must be an absolute path")
 			require.Empty(t, stdout)
@@ -68,11 +62,15 @@ func TestIntegrationWorkflowEvalReviewContextSkipsNormalInvocationState(t *testi
 func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironmentFails(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
+	f := newCommandWorkflow(t)
 	launcher := &recordingEvalLauncher{}
 	provisionErr := errors.New("provision Codex auth/config: CODEX_HOME must be absolute")
 	var observed revieweval.Environment
 
 	effects := revieweval.Effects{
+		CreateRoot:      func() (string, error) { return f.dataRoot + "/eval", nil },
+		RemoveRoot:      func(string) error { return nil },
+		OpenRunState:    func(config, data, _ string) (state.Paths, error) { return state.NewMemoryPaths(config, data) },
 		PrepareFixture:  prepareEvalWorkflowFixture,
 		InitializeBeads: func(string, string) error { return nil },
 		SeedRepo:        func(context.Context, string, string) error { return nil },
@@ -87,7 +85,8 @@ func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironm
 		AgentLauncher: launcher,
 	}
 
-	stdout, stderr, err := executeEvalCommand(t, cli.CommandOptions{Dependencies: cli.Dependencies{EvaluationEffects: effects}},
+	f.options.Dependencies.EvaluationEffects = effects
+	stdout, stderr, err := f.execute(
 		"eval", "review-context",
 		"--harness", "codex",
 		"--variant", "exhaustive",
@@ -114,10 +113,19 @@ func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironm
 func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
+	f := newCommandWorkflow(t)
 	launcher := &recordingEvalLauncher{}
 	var operations []string
+	var stored state.Paths
 
 	effects := revieweval.Effects{
+		CreateRoot: func() (string, error) { return f.dataRoot + "/eval", nil },
+		RemoveRoot: func(string) error { return nil },
+		OpenRunState: func(config, data, _ string) (state.Paths, error) {
+			var err error
+			stored, err = state.NewMemoryPaths(config, data)
+			return stored, err
+		},
 		PrepareFixture: prepareEvalWorkflowFixture,
 		InitializeBeads: func(repoPath string, prefix string) error {
 			is.Equal("op", prefix)
@@ -160,7 +168,8 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 		},
 		AgentLauncher: launcher,
 	}
-	stdout, stderr, err := executeEvalCommand(t, cli.CommandOptions{Dependencies: cli.Dependencies{EvaluationEffects: effects}},
+	f.options.Dependencies.EvaluationEffects = effects
+	stdout, stderr, err := f.execute(
 		"eval", "review-context",
 		"--harness", "codex",
 		"--variant", "exhaustive",
@@ -198,7 +207,7 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 	is.Equal(revieweval.VariantExhaustive, run.Variant)
 	is.Equal(revieweval.ScenarioArchitecture, run.Scenario)
 	is.Equal("passed", run.ReviewStatus)
-	execution := loadEvalReviewExecution(t, run, "op-eval")
+	execution := loadEvalReviewExecution(t, stored, "op-eval")
 	is.Equal("Reviewing op-eval Review order architecture boundaries", execution.SessionName)
 	is.Equal(launch.command.Args, execution.Args)
 	is.Equal(run.RepoPath, launch.options.Dir)
@@ -215,19 +224,11 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 	is.Equal(int64(123), run.Cost.AmountMicroUSD)
 	is.Equal("eval fixture", run.Cost.Source)
 	is.True(report.IsolatedRootKept)
-	is.DirExists(report.IsolatedRoot)
-	t.Cleanup(func() { _ = os.RemoveAll(report.IsolatedRoot) })
+	is.Equal(f.dataRoot+"/eval", report.IsolatedRoot)
 }
 
-func executeEvalCommand(t *testing.T, options cli.CommandOptions, args ...string) (string, string, error) {
+func loadEvalReviewExecution(t *testing.T, paths state.Paths, taskID string) taskstate.AgentExecution {
 	t.Helper()
-	return executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
-}
-
-func loadEvalReviewExecution(t *testing.T, run revieweval.RunResult, taskID string) taskstate.AgentExecution {
-	t.Helper()
-	paths, err := state.NewPaths(run.ConfigRoot, run.DataRoot)
-	require.NoError(t, err)
 	loaded, err := taskstate.NewStore(paths).Load("review-eval", taskID)
 	require.NoError(t, err)
 	latest, ok := taskstate.LatestReview(loaded)

@@ -25,7 +25,11 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 			{name: "completed repair with staged changes", completed: true, staged: true},
 		} {
 			t.Run(kind+"/"+repairCase.name, func(t *testing.T) {
-				fixture := newReviewDispatchFixture(t, "op-fresh")
+				fixture := newCommandWorkflow(t).withTaskRunner()
+				taskID := fixture.withOpenTask()
+				repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+				script := fixture.withReviewCommands()
+				fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
 				fixture.budget(2)
 				profiles := map[string]agent.Profile{
 					"selected": {Command: "unused-implementer"},
@@ -34,19 +38,19 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 				}
 				fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "selected", Reviewer: "reviewer"}, profiles)
 				implementation, repair := aCompletion(), aRepairCompletion()
-				fixture.agent.outcomes = []semanticAgentOutcome{{completion: &implementation}}
+				fixture.agent.outcomes = []semanticAgentOutcome{{completion: &implementation, editWorktree: editFixtureCheckout(repo, func(checkout *memoryWorktree) { checkout.write("filters.conf", "initial implementation\n") })}}
 				firstResults := []checkResult{{}}
 				if repairCase.completed {
 					firstResults = append(firstResults, checkResult{})
 				}
-				first := fixture.check("first", firstResults...)
+				first := script.check("first", firstResults...)
 				findingStep := map[string]any{"kind": kind, "name": "correctness"}
 				if kind == "check" {
 					results := []checkResult{{code: 7}}
 					if repairCase.completed {
 						results = append(results, checkResult{})
 					}
-					findingStep["command"] = fixture.check("correctness", results...)
+					findingStep["command"] = script.check("correctness", results...)
 				} else {
 					findingStep["agent"] = "reviewer"
 					fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{review: true, findings: []taskstate.ReviewFinding{aBlockingFinding()}})
@@ -54,9 +58,14 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 				if repairCase.completed {
 					fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{
 						completion: &repair,
-						mutateCandidate: func() {
-							fixture.candidate.hasStagedChanges = repairCase.staged
-						},
+						editWorktree: editFixtureCheckout(repo, func(checkout *memoryWorktree) {
+							if repairCase.staged {
+								checkout.write("staged-repair.txt", "staged repair\n")
+								checkout.stageWorkingFiles()
+								checkout.remove("staged-repair.txt")
+							}
+							checkout.write("filters.conf", "repaired\n")
+						}),
 					})
 					if kind == "agent_review" {
 						fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{review: true})
@@ -68,35 +77,35 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 					{"kind": "check", "name": "first", "command": first}, findingStep,
 				}})
 
-				_, stderr := fixture.run("p\n", "task", "run", "--repo-root", "--agent", "selected", "op-fresh")
-				assert.Contains(t, stderr, "Automated blocker decisions for op-fresh are paused")
-				paused, item := fixture.loadFinalTask("op-fresh")
+				_, stderr := fixture.run("p\n", "task", "run", "--repo-root", "--agent", "selected", taskID)
+				assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")
+				paused, item := fixture.loadFinalTask(taskID)
 				require.Len(t, paused.Reviews, 1)
 				assert.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Reviews[0].Status)
 				assertTaskNotPublished(t, paused, item)
 				// Native PR metadata is not an independent continuation authority.
-				require.NoError(t, fixture.tasks.SetPRURL(context.Background(), "op-fresh", "https://example.test/pr/existing"))
+				require.NoError(t, fixture.backend.SetPRURL(context.Background(), taskID, "https://example.test/pr/existing"))
 				fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "other", Reviewer: "other"}, profiles)
 				inserted := "must-not-run-before-repair"
 				if repairCase.completed {
-					inserted = fixture.check("inserted-before", checkResult{})
+					inserted = script.check("inserted-before", checkResult{})
 				}
 				fixture.pipelines("standard", map[string][]map[string]any{"standard": {
 					{"kind": "check", "name": "inserted-before", "command": inserted},
 					{"kind": "check", "name": "first", "command": first}, findingStep,
 				}})
 				fixture.budget(2)
-				item = fixture.backend.tasks["op-fresh"]
+				item = fixture.backend.tasks[taskID]
 				item.Title = "Updated repair task"
 				item.Description = "Evaluate repaired output against current requirements."
 				item.AcceptanceCriteria = "Retain the original scope and capture this scope for the new review."
 				fixture.backend.tasks[item.ID] = item
 
-				stdout, stderr, err := fixture.runError("k\n", "task", "run", "op-fresh")
+				stdout, stderr, err := fixture.runError("k\n", "task", "run", taskID)
 				require.NoError(t, err, "stderr: %s", stderr)
 
 				assert.Contains(t, stderr, "Resuming review attempt 1 at automated blocker decision for step \"correctness\".")
-				final, item := fixture.loadFinalTask("op-fresh")
+				final, item := fixture.loadFinalTask(taskID)
 				require.Len(t, final.Runs, 2)
 				assert.Equal(t, "selected", final.Runs[1].Execution.Agent)
 				require.NotNil(t, final.Runs[1].ReviewFollowUp)
@@ -122,11 +131,10 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 					assert.Nil(t, final.Runs[1].Completion)
 					assert.Equal(t, "https://example.test/pr/existing", item.OrpheusMetadata().PRURL)
 					assert.Nil(t, final.Finalization)
-					assert.Empty(t, fixture.candidate.pushes)
-					assert.Equal(t, wantChecks, fixture.checkCalls)
+					assert.Equal(t, wantChecks, script.checkCalls)
 					return
 				}
-				assert.Contains(t, stdout, "Review passed for op-fresh")
+				assert.Contains(t, stdout, "Review passed for "+taskID)
 				assert.NotContains(t, stderr, "budget exhausted")
 				require.Len(t, final.Reviews, 2)
 				fresh := final.Reviews[1]
@@ -147,9 +155,10 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 				}
 				assertUnconsentedPublication(t, final)
 				assert.Equal(t, "https://example.test/pr/existing", item.OrpheusMetadata().PRURL)
-				assert.Empty(t, fixture.candidate.pushes)
-				assert.False(t, fixture.candidate.hasStagedChanges, "implementation capture committed its completed index before review")
-				assert.Equal(t, append(append(wantChecks, "inserted-before"), wantChecks...), fixture.checkCalls)
+				checkout := repo.worktrees[taskWorkflowRepoRoot]
+				assert.Equal(t, map[string]string{"filters.conf": "repaired\n"}, checkout.filesAt(final.Runs[1].Completion.Commit))
+				assert.Equal(t, checkout.files, checkout.index)
+				assert.Equal(t, append(append(wantChecks, "inserted-before"), wantChecks...), script.checkCalls)
 			})
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,18 +29,19 @@ func (f *taskWorkflowFixture) withCapturedImplementation() (string, *memoryWorkt
 	return taskID, f.captureImplementationBeforeReview(taskID, repo)
 }
 
-func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, repo *memoryWorktreeRepo) *memoryWorktree {
+func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, repo *memoryWorktreeRepo, options ...string) *memoryWorktree {
 	f.t.Helper()
 	// task run normally enters review immediately after capture. A post-commit
 	// edit lets capture finish but stops admission before any review starts.
 	const leftover = "review-setup.txt"
 	repo.writeAfterNextCommit(leftover, "untracked setup file\n")
-	_, stderr, err := f.execute("task", "run", taskID)
+	_, stderr, err := f.execute(append([]string{"task", "run", taskID}, options...)...)
 	require.ErrorContains(f.t, err, "uncommitted changes", "task run; stderr: %s", stderr)
-	checkout := f.requireTaskWorktree(repo, taskID)
-	checkout.remove(leftover)
-
 	view := inspectTaskRunWorkflow(f.t, f, taskID)
+	require.NotNil(f.t, view.Context)
+	checkout, err := repo.checkout(view.Context.Directory)
+	require.NoError(f.t, err)
+	checkout.remove(leftover)
 	require.Equal(f.t, workflow.TaskRunActionStartReview, view.Next.Action)
 	require.NotNil(f.t, view.Revision)
 	require.Equal(f.t, checkout.head, view.Revision.Code.Commit)
@@ -50,12 +52,12 @@ func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, r
 // reviewPublicationPreview supports reaching consent on the just-reviewed
 // checkout. Delivery, recovery, and changed input are outside this fixture.
 type reviewPublicationPreview struct {
-	*memoryDispatchGit
+	delivery.Git
 	worktree worktreeFixtureGit
 }
 
 func publicationPreviewFor(repo *memoryWorktreeRepo) reviewPublicationPreview {
-	return reviewPublicationPreview{memoryDispatchGit: newMemoryDispatchGit(), worktree: worktreeFixtureGit{repo: repo}}
+	return reviewPublicationPreview{worktree: worktreeFixtureGit{repo: repo}}
 }
 
 func (g reviewPublicationPreview) ObservePublicationInput(ctx context.Context, req gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {

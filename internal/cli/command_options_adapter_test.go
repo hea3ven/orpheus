@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowRootCommandCopiesExplicitStatePaths(t *testing.T) {
+func TestIntegrationAdapterContractRootCommandCopiesExplicitStatePaths(t *testing.T) {
 	t.Parallel()
 	paths, err := state.NewMemoryPaths("/fixture/config", "/fixture/data")
 	require.NoError(t, err)
@@ -31,7 +31,7 @@ func TestIntegrationWorkflowRootCommandCopiesExplicitStatePaths(t *testing.T) {
 	assert.NotContains(t, stdout, "beta")
 }
 
-func TestIntegrationWorkflowRootCommandCopiesExplicitEnvironmentForPathResolution(t *testing.T) {
+func TestIntegrationAdapterContractRootCommandCopiesExplicitEnvironmentForPathResolution(t *testing.T) {
 	t.Parallel()
 	root := testutil.CanonicalTempDir(t)
 	environment := map[string]string{
@@ -51,7 +51,7 @@ func TestIntegrationWorkflowRootCommandCopiesExplicitEnvironmentForPathResolutio
 	assert.Contains(t, stdout, "alpha")
 }
 
-func TestIntegrationWorkflowRootCommandUsesProcessEnvironmentOnlyWhenNotSupplied(t *testing.T) {
+func TestIntegrationAdapterContractRootCommandUsesProcessEnvironmentOnlyWhenNotSupplied(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "invalid-process-root")
 
 	_, _, defaultErr := executeRootCommand(cli.NewRootCommand(), "repo", "list")

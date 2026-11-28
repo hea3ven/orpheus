@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"testing"
+	"time"
 )
 
 func TestIntegrationWorkflowManualReviewCreatesOnlySelectedFollowUp(t *testing.T) {
@@ -63,6 +64,9 @@ func TestIntegrationWorkflowManualReviewCreatesOnlySelectedFollowUp(t *testing.T
 			assert.Equal(t, []string{"prior"}, script.checkCalls)
 			assert.Len(t, fixture.agent.launches, 1)
 			assertUnconsentedPublication(t, state)
+			shown, _ := fixture.mustExecute("task", "show", taskID)
+			assert.Contains(t, shown, latest.StartedAt.Format(time.RFC3339)+" Review attempt 1 started")
+			assert.Contains(t, shown, latest.Findings[0].CreatedTaskAt.Format(time.RFC3339)+" Review attempt 1 finding 1 created follow-up task "+followUp)
 
 			_, stderr = fixture.run("", "task", "run", taskID)
 			assert.NotContains(t, stderr, "Create follow-up tasks")

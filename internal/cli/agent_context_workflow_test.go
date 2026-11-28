@@ -128,24 +128,26 @@ func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidanceAfterPro
 }
 
 func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
-	fixture := newCommandWorkflow(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	id, _ := fixture.withCapturedImplementation()
+	fixture.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "ai-review"}})
+	fixture.reviewers(semanticAgentOutcome{captureContext: true})
+
+	fixture.run("", "task", "run", id)
+
+	require.Len(t, fixture.agent.contexts, 2)
+	stdout := fixture.agent.contexts[1]
 	is := assert.New(t)
-	_, repoPath, review := setupOwnershipActiveReview(t, fixture, "op-review")
-	writeOwnershipAgentProfileConfig(t, fixture, "recorder", false)
-
-	stdout, stderr := fixture.mustExecute("agent", "context")
-
-	is.Empty(stderr)
 	for _, want := range []string{
 		"# Orpheus Review Agent Context",
-		"- ID: op-review",
-		"- Title: Ready for review",
-		"- Registered root: " + repoPath,
+		"- ID: " + id,
+		"- Title: An open task",
+		"- Registered root: " + taskWorkflowRepoRoot,
 		"- Review attempt: 1",
 		"- Review step: ai-review",
 		"Latest completion:",
-		"- Local commit subject: Review summary",
-		"- Local commit body: Review description.",
+		"- Local commit subject: " + aCompletion().CommitSubject,
+		"- Local commit body: " + aCompletion().CommitBody,
 		"strict read-only review step",
 		"git status --short",
 		"orpheus agent review add",
@@ -158,77 +160,42 @@ func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
 	}
 	is.NotContains(stdout, "Interaction guidance:")
 	is.NotContains(stdout, "attached interactive implementation session")
-	is.Equal(1, review.Attempt)
-	require.NotEmpty(t, stdout)
 }
 
 func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	is := assert.New(t)
-	const taskID = "op-review-followup"
-	_, _, review := setupOwnershipActiveReview(t, fixture, taskID)
-	store := workfixture.NewStore(fixture.paths)
-	writeOwnershipAgentProfileConfig(t, fixture, "recorder", false)
+	f := newCommandWorkflow(t).withTaskRunner()
+	id := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	original, repair := aCompletion(), aRepairCompletion()
+	repair.PRDescription = "Follow-up detailed PR body."
+	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "implementation\n") })
+	checkout := f.captureImplementationBeforeReview(id, repo)
+	initial := checkout.head
+	f.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "correctness"}})
+	f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{aBlockingFinding()}})
+	f.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
 
-	fixture.mustExecute("agent", "review", "add", "--type", "blocking", "--title", "Repair requirement", "--description", "The feature needs a repair.", "--suggested-action", "Implement the fix.")
-	loaded, err := store.Load("alpha", taskID)
-	require.NoError(t, err)
-	actor := loaded.Reviews[0].Steps[0].Address
-	_, err = (phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: taskID}).Commit(context.Background(), reviewphase.ProcessChange(review.Attempt, "ai-review", reviewphase.ProcessObservation{Address: actor, Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}}))
-	require.NoError(t, err)
-	_, err = (phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: taskID}).Commit(context.Background(), reviewphase.FindingDecisionChange(actor, *loaded.Reviews[0].Findings[0].Address, &workmodel.RepairRequired{}))
-	require.NoError(t, err)
+	f.run("k\n", "task", "run", id)
 
-	followUp, err := store.SeedImplementation("alpha", taskID, implementation.Reservation{Context: &workmodel.WorkContext{Directory: ownershipAuthoringRepo().Path, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Agent:  "recorder",
-		Branch: "main", Worktree: ownershipAuthoringRepo().Path,
-		ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: review.Attempt, FindingIndexes: []int{0}},
-	})
-	require.NoError(t, err)
-	_, err = seedFixtureHandoff(store, "alpha", taskID, followUp.Attempt, taskstate.CompleteRunOptions{
-		CommitSubject:        "Follow-up summary",
-		CommitBody:           "Follow-up description.",
-		PRDescription:        "Follow-up detailed PR body.",
-		TechnicalExplanation: "Follow-up technical explanation.",
-	})
-	require.NoError(t, err)
-	_, err = seedFixtureExit(store, "alpha", taskID, followUp.Attempt, 0)
-	require.NoError(t, err)
-	captured, err := store.Load("alpha", taskID)
-	require.NoError(t, err)
-	captured.Work.Workflows[0].Phases[followUp.Address.Phase].(*workmodel.ImplementationPhase).Output = &workmodel.CodeOutput{CodeIdentity: workmodel.CodeIdentity{Commit: "followup-output", Tree: "followup-tree"}, RetainedRef: "refs/orpheus/fixture-followup"}
-	saveReaderHistory(t, fixture, *captured.Work)
-	nextReview, err := store.SeedReview("alpha", taskID, reviewphase.Reservation{Pipeline: "standard", Contract: captured.Work.Workflows[0].ReviewContracts[0], Scope: workmodel.ReviewScope{Requirements: "Follow-up task requirements", Output: workmodel.OutputRef{Phase: followUp.Address.Phase}, DeltaFrom: &workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}})
-	require.NoError(t, err)
-	execution := taskstate.AgentExecution{Agent: "reviewer", Status: taskstate.RunStatusRunning, StartedAt: nextReview.StartedAt, SupervisorPID: 10}
-	_, err = store.ObserveStep("alpha", taskID, nextReview.Attempt, reviewphase.StepObservation{Address: nextReview.Address, Kind: "agent_review", Name: "ai-review", Execution: &execution})
-	require.NoError(t, err)
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_PHASE", fmt.Sprint(nextReview.Address.Phase))
-
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_REVIEW_ATTEMPT", "2")
-
-	stdout, stderr := fixture.mustExecute("agent", "context")
-
-	is.Empty(stderr)
+	require.Len(t, f.agent.contexts, 3)
+	output := f.agent.contexts[2]
 	for _, want := range []string{
-		"Original completion:",
-		"- Local commit subject: Review summary",
-		"- Technical explanation: Technical explanation.",
-		"Latest fix completion:",
-		"- Local commit subject: Follow-up summary",
-		"- Local commit body: Follow-up description.",
-		"Workflow publication content:",
-		"Follow-up detailed PR body.",
-		"- Technical explanation: Follow-up technical explanation.",
+		"Original completion:", "- Local commit subject: " + original.CommitSubject,
+		"- Technical explanation: " + original.TechnicalExplanation,
+		"Latest fix completion:", "- Local commit subject: " + repair.CommitSubject,
+		"- Local commit body: " + repair.CommitBody,
+		"Workflow publication content:", repair.PRDescription,
+		"- Technical explanation: " + repair.TechnicalExplanation,
+		"- Full-task baseline: " + checkout.initial,
+		"- Reviewed output: " + checkout.head,
+		"- Repair-delta input: " + initial,
+		"- Repair-delta output: " + checkout.head,
+		"- Captured task requirements:\n  An open task\n  \n  Make the requested change.\n  \n  The change is ready for review.",
 	} {
-		is.Contains(stdout, want)
+		assert.Contains(t, output, want)
 	}
-	is.NotContains(stdout, "Latest completion:")
-	is.Contains(stdout, "- Full-task baseline: initial-commit")
-	is.Contains(stdout, "- Reviewed output: followup-output")
-	is.Contains(stdout, "- Repair-delta input: fixture-output")
-	is.Contains(stdout, "- Repair-delta output: followup-output")
-	is.Contains(stdout, "- Captured task requirements: Follow-up task requirements")
+	assert.NotContains(t, output, "Latest completion:")
 }
 
 func TestIntegrationWorkflowAgentReviewAddRecordsFindingTypesAndRejectsStaleAttempt(t *testing.T) {

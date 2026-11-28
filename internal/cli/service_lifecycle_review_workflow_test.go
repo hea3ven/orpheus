@@ -3,18 +3,15 @@
 package cli_test
 
 import (
-	"io"
-	"path/filepath"
-	"testing"
-
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-
 	"context"
+	"io"
+	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -24,31 +21,52 @@ import (
 func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipeline(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	fixture := newReviewWorkflowFixture(t, "op-main", "Review fresh dispositions", "Resolve old blockers first.")
-	paths := fixture.paths
-	check := fixture.check("fresh-check", checkResult{stdout: "fresh pipeline\n"})
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial\n") })
+	checkout := fixture.captureImplementationBeforeReview(taskID, repo)
+	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{
+		{Type: taskstate.FindingTypeBlocking, Step: "lint", Title: "Lint failure", Description: "The new filter breaks lint.", SuggestedAction: "Fix the lint failure."},
+		{Type: taskstate.FindingTypeBlocking, Step: "lint", Title: "Compatibility risk", Description: "Older configurations omit the filter.", SuggestedAction: "Provide a default filter."},
+	}})
+	fixture.configureReviewPipeline("prior", []review.Step{{Kind: review.KindAgentReview, Name: "lint"}})
+	fixture.run("p\n", "task", "run", taskID)
+	checkout.write("operator.txt", "direct operator repair\n")
+	// Seed the explicitly completed continuation that supersedes the paused
+	// reviewer. Moving HEAD alone cannot supersede a pending agent decision.
+	continuation, err := fixture.taskStore.SeedImplementation("alpha", taskID, implementation.Reservation{Agent: "operator"})
+	must.NoError(err)
+	_, err = fixture.taskStore.CompleteImplementation(continuation.Address, taskstate.CompleteRunOptions{CommitSubject: "Fix lint", CommitBody: "Repair the configuration", PRDescription: "Search filters", TechnicalExplanation: "Validate the configuration"})
+	must.NoError(err)
+	_, err = fixture.taskStore.ObserveProcess(continuation.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}, 0)
+	must.NoError(err)
+	capture := implementation.Service{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), Git: worktreeFixtureGit{repo: repo}}
+	_, err = capture.Capture(context.Background(), continuation.Address)
+	must.NoError(err)
+	script := fixture.withReviewCommands()
+	check := script.check("fresh-check", checkResult{stdout: "fresh pipeline\n"})
 	fixture.pipelines("standard", map[string][]map[string]any{
 		"standard": {{"kind": "check", "name": "unit", "command": check}},
+		"prior":    {{"kind": "agent_review", "name": "lint"}},
 	})
-	seedReviewBeforeCapturedContinuation(t, fixture)
-	before, _ := fixture.loadFinalTask("op-main")
+	before, _ := fixture.loadFinalTask(taskID)
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-	_, _, err := fixture.runError("a\nVerified\nw\nAccepted\n", "task", "run", "op-main")
+	_, _, err = fixture.runError("a\nVerified\nw\nAccepted\n", "task", "run", taskID)
 	must.ErrorIs(err, review.ErrInteractionRequired)
-	preserved, _ := fixture.loadFinalTask("op-main")
+	preserved, _ := fixture.loadFinalTask(taskID)
 	is.Equal(before, preserved)
-	is.Empty(fixture.checkCalls)
+	is.Empty(script.checkCalls)
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
 
-	stdout, stderr := fixture.run("a\nVerified direct repair.\nw\nAccepted compatibility risk.\n", "task", "run", "op-main")
+	stdout, stderr := fixture.run("a\nVerified direct repair.\nw\nAccepted compatibility risk.\n", "task", "run", taskID)
 
 	is.Contains(stdout, "fresh pipeline")
-	is.Contains(stdout, "Review passed for op-main")
+	is.Contains(stdout, "Review passed for "+taskID)
 	is.Contains(stderr, "Open blocking findings from the latest review")
 	is.Contains(stderr, "Manual address reason")
 	is.Contains(stderr, "Waiver reason")
-	var state taskstate.TaskState
-	must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-main.yaml"), &state))
+	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Reviews, 2)
 	prior := state.Reviews[0]
 	must.Len(prior.Findings, 2)
@@ -60,17 +78,23 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
 	is.Empty(latest.Findings)
 	assertUnconsentedPublication(t, state)
+	show, _ := fixture.mustExecute("task", "show", "review", taskID, "1", "1")
+	is.Contains(show, "Authoritative finding 1/1:")
+	is.Contains(show, "Disposition: addressed manually: Verified direct repair.")
 }
 
 func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSession(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	fixture := newReviewDispatchFixture(t, "op-resume-session")
-	paths := fixture.paths
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
+	script := fixture.withReviewCommands()
 	fixture.pipelines("standard", map[string][]map[string]any{
 		"standard": {
 			{"kind": "manual", "name": "approval"},
-			{"kind": "check", "name": "status", "command": fixture.candidateCheck()},
+			{"kind": "check", "name": "status", "command": script.check("status", checkResult{code: 7}, checkResult{})},
 		},
 	})
 	fixture.budget(4)
@@ -106,17 +130,17 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	implementation := aCompletion()
 	repair := aRepairCompletion()
 	fixture.agent.outcomes = append(fixture.agent.outcomes,
-		semanticAgentOutcome{completion: &implementation},
-		semanticAgentOutcome{completion: &repair, mutateCandidate: func() { fixture.candidate.contents = "pass\n" }},
+		semanticAgentOutcome{completion: &implementation, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial implementation\n") })},
+		semanticAgentOutcome{completion: &repair, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })},
 	)
 
-	runStdout, runStderr := fixture.run("", "task", "run", "--repo-root", "--agent", "pi-impl", "op-resume-session")
-	is.Contains(runStdout, "Recorded completion for op-resume-session")
-	is.Contains(runStderr, "Review for op-resume-session is waiting for manual step \"approval\"")
-	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", "op-resume-session")
+	runStdout, runStderr := fixture.run("", "task", "run", "--repo-root", "--agent", "pi-impl", taskID)
+	is.Contains(runStdout, "Recorded completion for "+taskID+"")
+	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
+	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)
 
-	is.Contains(reviewStdout, "Review passed for op-resume-session")
-	is.Contains(reviewStderr, "Autonomous review follow-up for op-resume-session targets review attempt 1 finding(s) 1.")
+	is.Contains(reviewStdout, "Review passed for "+taskID+"")
+	is.Contains(reviewStderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
 	must.Len(fixture.agent.launches, 2)
 	must.Len(fixture.agent.contexts, 2)
 	is.Contains(fixture.agent.contexts[0], "- Run attempt: 1")
@@ -133,8 +157,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	}
 	must.NotEqual(-1, sessionArg, "resumed command args: %#v", args)
 	is.Equal(session.LogPath, args[sessionArg+1])
-	var state taskstate.TaskState
-	must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-resume-session.yaml"), &state))
+	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Runs, 2)
 	is.Nil(state.Runs[0].Execution.Launch, "initial implementations must not select a prior session")
 	must.NotNil(state.Runs[0].Completion)
@@ -153,24 +176,4 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-}
-
-func seedReviewBeforeCapturedContinuation(t *testing.T, f *reviewWorkflowFixture) {
-	t.Helper()
-	capture := implementation.Service{Paths: f.paths, Store: workstate.NewStore(f.paths), Git: f.candidate}
-	view, _ := f.loadFinalTask("op-main")
-	_, err := capture.Capture(context.Background(), view.Runs[0].Address)
-	require.NoError(t, err)
-	prior, err := f.taskStore.SeedReview("alpha", "op-main", review.Reservation{Pipeline: "prior", Contract: work.ReviewContract{PipelineKey: "prior", Slots: []work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "lint"}}}, Scope: work.ReviewScope{Requirements: "Prior task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}})
-	require.NoError(t, err)
-	_, err = f.taskStore.ObserveStep("alpha", "op-main", prior.Attempt, review.StepObservation{Address: prior.Address, Kind: taskstate.ReviewStepKindCheck, Name: "lint", ExitCode: fixtureExitCode(7), ObservedAt: time.Now().UTC(), Findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Step: "lint", Title: "Lint failure", Description: "Fix the lint failure."}, {Type: taskstate.FindingTypeBlocking, Step: "lint", Title: "Second blocker", Description: "Waive with an explicit reason."}}})
-	require.NoError(t, err)
-	continuation, err := f.taskStore.SeedImplementation("alpha", "op-main", implementation.Reservation{Agent: "fixture-manual-continuation"})
-	require.NoError(t, err)
-	_, err = f.taskStore.CompleteImplementation(continuation.Address, taskstate.CompleteRunOptions{CommitSubject: "fix: direct operator repair", CommitBody: "An independently completed continuation before fresh review.", PRDescription: "Original feature content remains authoritative.", TechnicalExplanation: "Explicit synthetic continuation history."})
-	require.NoError(t, err)
-	_, err = f.taskStore.ObserveProcess(continuation.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}, 0)
-	require.NoError(t, err)
-	_, err = capture.Capture(context.Background(), continuation.Address)
-	require.NoError(t, err)
 }

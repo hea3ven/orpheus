@@ -28,18 +28,23 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 		t.Run(test.name, func(t *testing.T) {
 			is := assert.New(t)
 			must := require.New(t)
-			fixture := newReviewWorkflowFixture(t, "op-usage-fault", "Review usage fault", "Repair blockers even if usage persistence fails.")
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID := fixture.withOpenTask()
+			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial\n") })
+			fixture.captureImplementationBeforeReview(taskID, repo)
+			fixture.checkFixtureFile(repo, "filters.conf", "repaired\n")
 			paths := fixture.paths
 			fixture.pipelines("standard", map[string][]map[string]any{
-				"standard": {{"kind": "check", "name": "status", "command": fixture.candidateCheck()}},
+				"standard": {{"kind": "check", "name": "status", "command": "candidate-check"}},
 			})
 			fixture.budget(4)
-			fixture.completingRepairs("repairer", 1, true)
+			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
 			if test.runErr != nil {
 				fixture.agent.outcomes[0] = semanticAgentOutcome{err: test.runErr}
 			}
 			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				is.Contains(opts.SessionName, "op-usage-fault")
+				is.Contains(opts.SessionName, taskID)
 				return taskstate.RecordRunUsageOptions{
 					Session: &taskstate.AgentSession{ID: "follow-up-session", LogPath: "/fixture/follow-up-session.jsonl"},
 					Usage: &taskstate.AgentUsage{
@@ -53,7 +58,7 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 			terminalAttempted := false
 			terminalWriteErr := errors.New("injected terminal write failure")
 			must.NoError(state.SetMemoryDataWriteError(paths, func(relativeDataPath string, proposedYAML []byte) error {
-				if filepath.ToSlash(relativeDataPath) != "repos/alpha/tasks/op-usage-fault.yaml" {
+				if filepath.ToSlash(relativeDataPath) != "repos/alpha/tasks/"+taskID+".yaml" {
 					return nil
 				}
 				var proposed taskstate.TaskState
@@ -77,29 +82,28 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 			}))
 			t.Cleanup(func() { require.NoError(t, state.SetMemoryDataWriteError(paths, nil)) })
 
-			stdout, stderr, err := fixture.runError("k\n", "task", "run", "op-usage-fault")
+			stdout, stderr, err := fixture.runError("k\n", "task", "run", taskID)
 
 			must.Error(err)
 			is.ErrorIs(err, usageWriteErr)
 			is.Contains(err.Error(), "record implementation usage")
 			if test.runErr == nil {
-				is.Contains(stdout, "Recorded completion for op-usage-fault")
+				is.Contains(stdout, "Recorded completion for "+taskID)
 			} else {
 				is.ErrorIs(err, test.runErr)
-				is.NotContains(stdout, "Recorded completion for op-usage-fault")
+				is.NotContains(stdout, "Recorded completion for "+taskID)
 				is.True(terminalAttempted, "usage persistence failure must not skip terminal bookkeeping")
 				if test.failTerminal {
 					is.ErrorIs(err, terminalWriteErr)
 				}
 			}
-			is.NotContains(stdout, "Review passed for op-usage-fault")
-			is.Contains(stderr, "Review blocked for op-usage-fault by check \"status\".")
-			is.Contains(stderr, "Autonomous review follow-up for op-usage-fault targets review attempt 1 finding(s) 1.")
+			is.NotContains(stdout, "Review passed for "+taskID)
+			is.Contains(stderr, "Review blocked for "+taskID+" by check \"status\".")
+			is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
 			must.True(failOnce, "usage write fault was not consumed")
-			must.Len(fixture.agent.launches, 1)
+			must.Len(fixture.agent.launches, 2)
 
-			var taskState taskstate.TaskState
-			must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-usage-fault.yaml"), &taskState))
+			taskState, _ := fixture.loadFinalTask(taskID)
 			must.Len(taskState.Runs, 2)
 			latestRun, ok := taskstate.LatestRun(taskState)
 			must.True(ok)
@@ -139,7 +143,8 @@ func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalEr
 			name = "review failure write also fails"
 		}
 		t.Run(name, func(t *testing.T) {
-			fixture := newReviewWorkflowFixture(t, "op-review-fault", "Candidate", "Review this work.")
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
 			processErr := errors.New("reviewer failed")
 			usageErr := errors.New("execution usage write failed")
 			terminalErr := errors.New("review terminal write failed")
@@ -152,7 +157,7 @@ func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalEr
 			}
 			terminalAttempted := false
 			require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, func(path string, data []byte) error {
-				if filepath.ToSlash(path) != "repos/alpha/tasks/op-review-fault.yaml" {
+				if filepath.ToSlash(path) != "repos/alpha/tasks/"+taskID+".yaml" {
 					return nil
 				}
 				var proposed taskstate.TaskState
@@ -176,7 +181,7 @@ func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalEr
 			}))
 			t.Cleanup(func() { require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, nil)) })
 
-			_, _, err := fixture.runError("", "task", "run", "op-review-fault")
+			_, _, err := fixture.runError("", "task", "run", taskID)
 
 			require.ErrorIs(t, err, processErr)
 			require.ErrorIs(t, err, usageErr)
@@ -185,7 +190,7 @@ func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalEr
 			if failTerminal {
 				assert.ErrorIs(t, err, terminalErr)
 			}
-			loaded, task := fixture.loadFinalTask("op-review-fault")
+			loaded, task := fixture.loadFinalTask(taskID)
 			require.Len(t, loaded.Reviews, 1)
 			if failTerminal {
 				assert.Equal(t, taskstate.ReviewStatusRunning, loaded.Reviews[0].Status)

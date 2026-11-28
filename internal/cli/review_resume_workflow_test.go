@@ -14,24 +14,15 @@ func TestIntegrationWorkflowTaskRunRepeatedAutomatedPausePreservesDecisionTarget
 	for _, kind := range []string{"check", "agent_review"} {
 		for _, action := range []string{"keep", "downgrade", "waive", "restart"} {
 			t.Run(kind+"/"+action, func(t *testing.T) {
-				var fixture *taskWorkflowFixture
-				var script *reviewCommandScript
-				var taskID string
-				var implementerLaunches int
-				if kind == "check" {
-					fixture = newCommandWorkflow(t).withTaskRunner()
-					taskID, _ = fixture.withCapturedImplementation()
-					script = fixture.withReviewCommands()
-					implementerLaunches = 1
-				} else {
-					taskID = "op-resume"
-					legacy := newReviewWorkflowFixture(t, taskID, "Resume review", "Continue the existing decision.")
-					fixture, script = legacy.taskWorkflowFixture, legacy.reviewCommandScript
+				fixture := newCommandWorkflow(t).withTaskRunner()
+				taskID, _ := fixture.withCapturedImplementation()
+				script := fixture.withReviewCommands()
+				if kind == "agent_review" {
 					results := []semanticAgentOutcome{{findings: []taskstate.ReviewFinding{aBlockingFinding()}}}
 					if action == "restart" {
 						results = append(results, semanticAgentOutcome{})
 					}
-					legacy.reviewers(results...)
+					fixture.reviewers(results...)
 				}
 				first := script.check("first", checkResult{})
 				pending := map[string]any{"name": "pending", "kind": kind}
@@ -115,7 +106,7 @@ func TestIntegrationWorkflowTaskRunRepeatedAutomatedPausePreservesDecisionTarget
 					assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
 				}
 				assert.Equal(t, wantChecks, script.checkCalls)
-				assert.Len(t, fixture.agent.launches, implementerLaunches+wantReviews)
+				assert.Len(t, fixture.agent.launches, 1+wantReviews)
 			})
 		}
 	}

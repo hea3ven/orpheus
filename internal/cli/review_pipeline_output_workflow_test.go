@@ -20,7 +20,8 @@ import (
 func TestIntegrationWorkflowReviewPipelineAttachedReviewerPassesOutputThroughCLI(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	fixture := newReviewWorkflowFixture(t, "op-attached", "Attached review", "Stream attached reviewer output.")
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID, _ := fixture.withCapturedImplementation()
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl", Reviewer: "reviewer"}, map[string]agent.Profile{
 		"impl":     {Command: "impl"},
 		"reviewer": {Command: "review-agent", Interactive: true},
@@ -28,14 +29,14 @@ func TestIntegrationWorkflowReviewPipelineAttachedReviewerPassesOutputThroughCLI
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 	fixture.agent.outcomes = []semanticAgentOutcome{{review: true, stdout: "attached stdout\n", stderr: "attached stderr\n"}}
 
-	stdout, stderr := fixture.run("", "task", "run", "op-attached")
+	stdout, stderr := fixture.run("", "task", "run", taskID)
 
 	is.Contains(stdout, "attached stdout")
-	is.Contains(stdout, "Review passed for op-attached")
+	is.Contains(stdout, "Review passed for "+taskID)
 	is.Contains(stderr, "attached stderr")
 	is.NotContains(stderr, "\x1b[31mattached stderr")
-	must.Len(fixture.agent.launches, 1)
-	latest := loadLatestReview(t, fixture, "op-attached")
+	must.Len(fixture.agent.launches, 2)
+	latest := loadLatestReview(t, fixture, taskID)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
 }
 
@@ -51,7 +52,8 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 		{name: "failure expanded tail", failure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := newReviewWorkflowFixture(t, "op-tail", "Review tail", "Finalize reviewer output.")
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
 			fixture.forceInteractiveReviewOutput(80)
 			var builder strings.Builder
 			for i := 1; i <= 35; i++ {
@@ -73,7 +75,7 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 			if tc.findingType == taskstate.FindingTypeBlocking {
 				input = "p\n"
 			}
-			err := fixture.runWithWriters(input, &stdout, stderr, "task", "run", "op-tail")
+			err := fixture.runWithWriters(input, &stdout, stderr, "task", "run", taskID)
 
 			if tc.failure {
 				require.ErrorIs(t, err, outcome.err)
@@ -82,7 +84,7 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 			}
 			assert.NotContains(t, stdout.String(), "agent stdout")
 			visible := stderr.Visible()
-			latest := loadLatestReview(t, fixture, "op-tail")
+			latest := loadLatestReview(t, fixture, taskID)
 			switch {
 			case tc.failure:
 				assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
@@ -98,16 +100,17 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 			case tc.findingType == taskstate.FindingTypeAdvisory:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.Contains(t, visible, "agent stdout 35")
-				assert.Contains(t, visible, "Recorded advisory review finding 1 for op-tail.")
+				assert.Contains(t, visible, "Recorded advisory review finding 1 for "+taskID+".")
 				assert.NotContains(t, visible, "agent stdout 27")
 			default:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.NotContains(t, visible, "agent stdout")
 			}
 			if tc.failure || tc.findingType == taskstate.FindingTypeBlocking {
-				assert.Len(t, fixture.candidate.commits, 1)
+				state, item := fixture.loadFinalTask(taskID)
+				assertTaskNotPublished(t, state, item)
 			} else {
-				assert.Contains(t, stdout.String(), "Review passed for op-tail")
+				assert.Contains(t, stdout.String(), "Review passed for "+taskID)
 			}
 		})
 	}

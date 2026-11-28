@@ -7,6 +7,14 @@ import (
 
 type nativePublicationCommands struct{ nativeRevisionCommands }
 
+func (nativePublicationCommands) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
+	return runGitContext(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", from, to, "--")
+}
+
+func (nativePublicationCommands) VerifyDirectPublicationResult(ctx context.Context, dir, destination string, source, result Revision) error {
+	return verifyDirectIntegration(ctx, dir, destination, source, result)
+}
+
 func (nativePublicationCommands) ResetSoft(ctx context.Context, dir, parent string) error {
 	_, err := runGitContext(ctx, dir, "reset", "--soft", parent)
 	return err

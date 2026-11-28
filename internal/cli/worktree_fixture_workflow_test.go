@@ -60,14 +60,18 @@ func (f *taskWorkflowFixture) implementerEditsAndHandsOff(repo *memoryWorktreeRe
 	f.t.Helper()
 	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent", Interactive: true})
 	completion := aCompletion()
-	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: func(dir string) error {
+	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, edit)}}
+}
+
+func editFixtureCheckout(repo *memoryWorktreeRepo, edit func(*memoryWorktree)) func(string) error {
+	return func(dir string) error {
 		checkout, err := repo.checkout(dir)
 		if err != nil {
 			return err
 		}
 		edit(checkout)
 		return nil
-	}}}
+	}
 }
 
 func (w *memoryWorktree) write(path, content string) {
