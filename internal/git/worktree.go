@@ -745,7 +745,7 @@ func prepareDefaultBranchRef(ctx context.Context, repoRoot string, defaultBranch
 	return fetchDefaultBranchRef(ctx, nativeWorktreeCommands{}, repoRoot, defaultBranch)
 }
 
-func fetchDefaultBranchRef(ctx context.Context, commands WorktreeCommands, repoRoot, defaultBranch string) (string, error) {
+func fetchDefaultBranchRef(ctx context.Context, commands taskCheckoutCommands, repoRoot, defaultBranch string) (string, error) {
 	if err := commands.FetchDefaultBranch(ctx, repoRoot, defaultBranch); err != nil {
 		return "", err
 	}
@@ -809,7 +809,7 @@ func validateRepoRootTaskBranchRun(ctx context.Context, commands RepoRootCommand
 	return repoRoot, nil
 }
 
-func checkCurrentBranch(ctx context.Context, commands WorktreeCommands, repoRoot, expected, label string) error {
+func checkCurrentBranch(ctx context.Context, commands taskCheckoutCommands, repoRoot, expected, label string) error {
 	current, err := commands.CurrentBranch(ctx, repoRoot)
 	if err != nil {
 		return fmt.Errorf("verify current %s checkout: %w", label, err)
@@ -1070,7 +1070,7 @@ func validateBranchRef(ctx context.Context, dir string, label string, branch str
 	return checkBranchRef(ctx, nativeWorktreeCommands{}, dir, label, branch)
 }
 
-func checkBranchRef(ctx context.Context, commands WorktreeCommands, dir, label, branch string) error {
+func checkBranchRef(ctx context.Context, commands taskCheckoutCommands, dir, label, branch string) error {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return fmt.Errorf("%s is required", label)
@@ -1099,7 +1099,7 @@ func requireOriginRemoteFor(ctx context.Context, repoRoot string, purpose string
 	return checkOriginRemote(ctx, nativeWorktreeCommands{}, repoRoot, purpose)
 }
 
-func checkOriginRemote(ctx context.Context, commands WorktreeCommands, repoRoot, purpose string) error {
+func checkOriginRemote(ctx context.Context, commands taskCheckoutCommands, repoRoot, purpose string) error {
 	purpose = strings.TrimSpace(purpose)
 	if purpose == "" {
 		purpose = "task runs"
@@ -1886,7 +1886,7 @@ func gitExitCode(err error) int {
 	return -1
 }
 
-func observePreparedTaskContext(ctx context.Context, commands WorktreeCommands, result TaskWorktreeSetupResult) (TaskWorktreeSetupResult, error) {
+func observePreparedTaskContext(ctx context.Context, commands taskCheckoutCommands, result TaskWorktreeSetupResult) (TaskWorktreeSetupResult, error) {
 	commit, err := commands.HeadCommit(ctx, result.WorktreePath)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, fmt.Errorf("inspect prepared task starting commit: %w", err)
@@ -1897,7 +1897,7 @@ func observePreparedTaskContext(ctx context.Context, commands WorktreeCommands, 
 
 // checkInitialTaskBranch refuses unrelated history before changing a checkout.
 // A matching ref is safe to reuse after a partial setup with no run history.
-func checkInitialTaskBranch(ctx context.Context, commands WorktreeCommands, repoRoot, branch, startPoint string) error {
+func checkInitialTaskBranch(ctx context.Context, commands taskCheckoutCommands, repoRoot, branch, startPoint string) error {
 	local, err := commands.LocalBranchExists(ctx, repoRoot, branch)
 	if err != nil {
 		return err

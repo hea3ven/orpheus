@@ -9,6 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,8 +41,15 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 }
 
 func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting(t *testing.T) {
-	for _, mode := range []string{"worktree", "repo-root"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		repoRoot        bool
+		loseObservation bool
+	}{
+		{name: "worktree with only the input checkpoint", loseObservation: true},
+		{name: "repo-root with retained output", repoRoot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			const file = "filters.conf"
 			const implemented = "alpha\n"
 			const operatorEdit = "operator's staged filter\n"
@@ -50,10 +58,16 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{file: "all\n"})
 			fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, implemented) })
 			lostResult := errors.New("lost Git commit result")
-			repo.loseNextCommitResult(lostResult)
+			lostObservation := errors.New("could not observe checkout after commit")
+			repo.afterNextCommit = func(checkout *memoryWorktree) error {
+				if tc.loseObservation {
+					checkout.nextIdentityError = lostObservation
+				}
+				return lostResult
+			}
 			_, dir := fixture.expectedTarget(taskID)
 			args := []string{"task", "run", taskID}
-			if mode == "repo-root" {
+			if tc.repoRoot {
 				dir = taskWorkflowRepoRoot
 				args = append(args, "--repo-root")
 				captured := aCapturedPiUsage()
@@ -63,6 +77,9 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			_, _, err := fixture.execute(args...)
 
 			require.ErrorIs(t, err, lostResult)
+			if tc.loseObservation {
+				require.ErrorIs(t, err, lostObservation)
+			}
 			checkout, err := repo.checkout(dir)
 			require.NoError(t, err)
 			originalCommit := checkout.head
@@ -77,6 +94,13 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			require.Len(t, before.Runs, 1)
 			require.Equal(t, taskstate.RunStatusSucceeded, before.Runs[0].Status)
 			assertCompletionRecorded(t, aCompletion(), before.Runs[0].Completion)
+			namespace := phaseexec.RevisionNamespace(before.Runs[0].Address)
+			assert.Equal(t, checkout.initial, checkout.refs[namespace+"/input"])
+			if tc.loseObservation {
+				require.NotContains(t, checkout.refs, namespace+"/output", "retry must recover a commit with no retained output ref")
+			} else {
+				require.Equal(t, originalCommit, checkout.refs[namespace+"/output"])
+			}
 
 			checkout.write(file, operatorEdit)
 			checkout.stageWorkingFiles()
@@ -85,6 +109,7 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			require.ErrorContains(t, err, "uncommitted changes")
 			recovered := inspectTaskRunWorkflow(t, fixture, taskID)
 			assert.Equal(t, originalCommit, assertCapturedFiles(t, recovered, checkout, map[string]string{file: implemented}))
+			assert.Equal(t, originalCommit, checkout.refs[namespace+"/output"])
 			assert.Nil(t, recovered.Pending, "review waits for a clean checkout")
 			assert.Equal(t, operatorEdit, checkout.files[file], "the operator's edit remains in the worktree")
 			assert.Equal(t, operatorEdit, checkout.index[file], "the operator's edit remains staged")

@@ -28,6 +28,7 @@ type memoryWorktree struct {
 	refs                       map[string]string
 	reflog                     gitmeta.ReflogEntry
 	afterCommit                func(*memoryWorktree) error
+	nextIdentityError          error
 	restoreError               error
 }
 
@@ -96,6 +97,10 @@ func (w *memoryWorktree) WorktreeRoot(_ context.Context, dir string) (string, er
 }
 
 func (w *memoryWorktree) CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error) {
+	if err := w.nextIdentityError; err != nil {
+		w.nextIdentityError = nil
+		return gitmeta.CheckoutIdentity{}, err
+	}
 	_, err := w.WorktreeRoot(ctx, dir)
 	return gitmeta.CheckoutIdentity{Commit: w.head, Ref: "refs/heads/" + w.branch}, err
 }

@@ -43,7 +43,7 @@ func TestIntegrationWorkflowEvalReviewContextSkipsNormalInvocationState(t *testi
 			switch {
 			case test.relativeRoot:
 				f.options.Paths = nil
-				t.Setenv("XDG_CONFIG_HOME", "relative")
+				f.options.Environment["XDG_CONFIG_HOME"] = "relative"
 			case test.configDirectory:
 				require.NoError(t, state.SetMemoryConfigReadError(f.paths, func(string) error { return os.ErrPermission }))
 			default:

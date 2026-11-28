@@ -42,10 +42,6 @@ func (f *taskWorkflowFixture) withMemoryWorktreeRepo(root string, originMain map
 	return repo
 }
 
-func (r *memoryWorktreeRepo) loseNextCommitResult(err error) {
-	r.afterNextCommit = func(*memoryWorktree) error { return err }
-}
-
 func (r *memoryWorktreeRepo) writeAfterNextCommit(path, contents string) {
 	r.afterNextCommit = func(checkout *memoryWorktree) error {
 		checkout.write(path, contents)

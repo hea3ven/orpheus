@@ -10,16 +10,12 @@ import (
 	"github.com/hea3ven/orpheus/internal/pathutil"
 )
 
-// WorktreeCommands observes native Git and path state and applies individual
-// mutations. It does not choose whether a task checkout is safe to reuse.
-type WorktreeCommands interface {
+type taskCheckoutCommands interface {
 	CanonicalPath(path string) (string, error)
 	WorktreeRoot(ctx context.Context, dir string) (string, error)
-	CommonDir(ctx context.Context, dir string) (string, error)
 	CheckRefFormat(ctx context.Context, dir, ref string) error
 	RemoteURL(ctx context.Context, dir, remote string) (string, error)
 	LocalBranchExists(ctx context.Context, dir, branch string) (bool, error)
-	PathMode(path string) (fs.FileMode, error)
 	CurrentBranch(ctx context.Context, dir string) (string, error)
 	HeadCommit(ctx context.Context, dir string) (string, error)
 	FetchDefaultBranch(ctx context.Context, dir, branch string) error
@@ -27,12 +23,19 @@ type WorktreeCommands interface {
 	VerifyRef(ctx context.Context, dir, ref string) error
 	RefCommit(ctx context.Context, dir, ref string) (string, error)
 	CreateBranch(ctx context.Context, dir, branch, startRef string) error
+}
+
+// WorktreeCommands supplies the Git and path effects for preparing a linked checkout.
+type WorktreeCommands interface {
+	taskCheckoutCommands
+	CommonDir(ctx context.Context, dir string) (string, error)
+	PathMode(path string) (fs.FileMode, error)
 	AddWorktree(ctx context.Context, dir, path, branch string) error
 }
 
-// RepoRootCommands adds the effects needed to switch and inspect an existing checkout.
+// RepoRootCommands supplies the Git and path effects for preparing the registered checkout.
 type RepoRootCommands interface {
-	WorktreeCommands
+	taskCheckoutCommands
 	CheckoutBranch(ctx context.Context, dir, branch string) error
 	checkoutChanges
 }
