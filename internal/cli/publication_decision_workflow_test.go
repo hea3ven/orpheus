@@ -337,6 +337,11 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDistinctFromReviewAndRequi
 					assert.Equal(t, work.InputOperator, pending.Publication.Input.Provenance)
 					assert.Equal(t, actual, pending.Publication.Input.Code.Commit)
 					assert.Equal(t, actualTree, pending.Publication.Input.Code.Tree)
+					assert.NotEqual(t, reviewedCommit, pending.Publication.Input.Code.Commit)
+					if kind == "amended" {
+						assert.Equal(t, reviewed.Revision.Code.Tree, actualTree, "an identity-only change still needs consent")
+						assert.Contains(t, notice, "No tree differences; commit identity changed.")
+					}
 					assert.Equal(t, "main", pending.Publication.Destination.Branch)
 					assert.Equal(t, reviewed.Publication.Review, pending.Publication.Review)
 					assert.Nil(t, pr.request)

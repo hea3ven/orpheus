@@ -65,7 +65,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/agentexec: 0
         github.com/hea3ven/orpheus/internal/cli: 34.806
         github.com/hea3ven/orpheus/internal/doctor: 56.897
-        github.com/hea3ven/orpheus/internal/git: 7.349
+        github.com/hea3ven/orpheus/internal/git: 12.503
         github.com/hea3ven/orpheus/internal/logging: 11.556
         github.com/hea3ven/orpheus/internal/pathutil: 85.474
         github.com/hea3ven/orpheus/internal/publication: 88.683

@@ -60,14 +60,8 @@ func TestIntegrationAdapterContractPreparedDirectDeliverySyncsLocallyBeforeRecor
 					runGit(t, repo, "checkout", "-b", branch)
 				}
 				baseline := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-				prepared, err := orpheusgit.PrepareBaseline(context.Background(), dir, branch, "refs/orpheus/baselines/0", nil)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(filepath.Join(dir, "reviewed.txt"), []byte("reviewed output\n"), 0o644))
-				output, err := orpheusgit.CaptureRevision(context.Background(), orpheusgit.RevisionCapture{Directory: dir, Input: orpheusgit.CheckoutIdentity{Commit: baseline, Ref: "refs/heads/" + branch}, Ref: "refs/orpheus/revisions/aa/bb/0/1", Message: "feat: retained input"})
-				require.NoError(t, err)
-				repeatedBaseline, err := orpheusgit.PrepareBaseline(context.Background(), dir, branch, prepared.RetainedRef, &prepared)
-				require.NoError(t, err)
-				assert.Equal(t, prepared, repeatedBaseline)
+				commitFile(t, dir, "reviewed.txt", "reviewed output\n", "feat: retained input")
+				output := retainedPublicInput(t, dir, "refs/orpheus/revisions/aa/bb/0/1/output")
 				if !linked {
 					runGit(t, repo, "checkout", "main")
 				}
@@ -158,15 +152,17 @@ func TestIntegrationAdapterContractPreparedDirectDeliverySyncsLocallyBeforeRecor
 		repo := newGitRepoWithLocalOrigin(t)
 		baseline := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 		runGit(t, repo, "checkout", "-b", "task")
-		require.NoError(t, os.WriteFile(filepath.Join(repo, "feature.txt"), []byte("feature\n"), 0o644))
-		output, err := orpheusgit.CaptureRevision(context.Background(), orpheusgit.RevisionCapture{Directory: repo, Input: orpheusgit.CheckoutIdentity{Commit: baseline, Ref: "refs/heads/task"}, Ref: "refs/orpheus/revision", Message: "feat: reviewed"})
-		require.NoError(t, err)
+		commitFile(t, repo, "feature.txt", "feature\n", "feat: reviewed")
+		output := orpheusgit.Revision{
+			Commit: strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD")),
+			Tree:   strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD^{tree}")),
+		}
 		runGit(t, repo, "checkout", "main")
 		commitFile(t, repo, "unreviewed.txt", "destination changed\n", "Destination advanced")
 		runGit(t, repo, "push", "origin", "main")
 		remote := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 		runGit(t, repo, "checkout", "task")
-		_, err = orpheusgit.PrepareDirectIntegration(context.Background(), orpheusgit.DirectIntegrationRequest{Repository: task.Repository{Path: repo, DefaultBranch: "main"}, Directory: repo, Branch: "task", Destination: "main", DestinationCommit: baseline, Source: output})
+		_, err := orpheusgit.PrepareDirectIntegration(context.Background(), orpheusgit.DirectIntegrationRequest{Repository: task.Repository{Path: repo, DefaultBranch: "main"}, Directory: repo, Branch: "task", Destination: "main", DestinationCommit: baseline, Source: output})
 		require.ErrorContains(t, err, "destination advanced after sync")
 		recovery := orpheusgit.PublicCommitRequest{Directory: repo, Branch: "main", Input: orpheusgit.Revision{Commit: baseline}}
 		disclosure, err := orpheusgit.InspectPublicationRecovery(context.Background(), recovery)
