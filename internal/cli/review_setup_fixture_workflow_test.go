@@ -25,7 +25,11 @@ func (f *taskWorkflowFixture) withCapturedImplementation() (string, *memoryWorkt
 	f.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) {
 		checkout.write("filters.conf", "alpha\n")
 	})
+	return taskID, f.captureImplementationBeforeReview(taskID, repo)
+}
 
+func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, repo *memoryWorktreeRepo) *memoryWorktree {
+	f.t.Helper()
 	// task run normally enters review immediately after capture. A post-commit
 	// edit lets capture finish but stops admission before any review starts.
 	const leftover = "review-setup.txt"
@@ -39,10 +43,8 @@ func (f *taskWorkflowFixture) withCapturedImplementation() (string, *memoryWorkt
 	require.Equal(f.t, workflow.TaskRunActionStartReview, view.Next.Action)
 	require.NotNil(f.t, view.Revision)
 	require.Equal(f.t, checkout.head, view.Revision.Code.Commit)
-	f.options.Dependencies.FinalizationGit = reviewPublicationPreview{
-		memoryDispatchGit: newMemoryDispatchGit(), worktree: worktreeFixtureGit{repo: repo},
-	}
-	return taskID, checkout
+	f.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
+	return checkout
 }
 
 // reviewPublicationPreview supports reaching consent on the just-reviewed
@@ -50,6 +52,10 @@ func (f *taskWorkflowFixture) withCapturedImplementation() (string, *memoryWorkt
 type reviewPublicationPreview struct {
 	*memoryDispatchGit
 	worktree worktreeFixtureGit
+}
+
+func publicationPreviewFor(repo *memoryWorktreeRepo) reviewPublicationPreview {
+	return reviewPublicationPreview{memoryDispatchGit: newMemoryDispatchGit(), worktree: worktreeFixtureGit{repo: repo}}
 }
 
 func (g reviewPublicationPreview) ObservePublicationInput(ctx context.Context, req gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {

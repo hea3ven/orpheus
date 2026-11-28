@@ -115,8 +115,23 @@ func (b *memoryTaskBackend) Cancel(_ context.Context, id, reason string) error {
 	return nil
 }
 
-func (*memoryTaskBackend) SetPRURL(context.Context, string, string) error {
-	return errors.New("unexpected SetPRURL: publication is outside this dispatch stub")
+func (b *memoryTaskBackend) SetPRURL(_ context.Context, id, url string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	item, ok := b.tasks[id]
+	if !ok {
+		return taskmodel.ErrNotFound
+	}
+	metadata := item.OrpheusMetadata()
+	if item.Status != taskmodel.StatusInProgress || metadata.HasPRURL && metadata.PRURL != url {
+		return taskmodel.MutationConflictError{TaskID: id, Reason: "task status or existing PR prevents recording publication"}
+	}
+	if item.Metadata == nil {
+		item.Metadata = make(taskmodel.Metadata)
+	}
+	item.Metadata[taskmodel.MetadataPRURL] = url
+	b.tasks[id] = item
+	return nil
 }
 
 func (*memoryTaskBackend) Close(context.Context, string) error {
@@ -302,7 +317,6 @@ func (g *memoryDispatchGit) lastLifecycle() gitmeta.TaskWorktreeLifecycle {
 
 type semanticAgentOutcome struct {
 	runCommands           func(cli.CommandOptions) error
-	loseExitObservation   bool
 	editWorktree          func(dir string) error
 	mutateCandidate       func()
 	review                bool
@@ -336,7 +350,7 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	}
 	outcome := l.outcomes[0]
 	l.outcomes = l.outcomes[1:]
-	if outcome.runCommands == nil && !outcome.loseExitObservation && outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
+	if outcome.runCommands == nil && outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
 		return errors.New("agent outcome must explicitly specify completion, failure, or exit without completion")
 	}
 	environment := parseEnvironment(opts.Env)
@@ -349,7 +363,7 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	}
 	pid := l.nextPID
 	defer func() {
-		if opts.OnExit != nil && !outcome.loseExitObservation {
+		if opts.OnExit != nil {
 			code := 0
 			if runErr != nil {
 				code = 1

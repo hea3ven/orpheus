@@ -96,10 +96,9 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("draft.txt", "interrupted draft\n") })
-	fixture.agent.outcomes[0].loseExitObservation = true
-	_, _, err := fixture.execute("task", "run", "--repo-root", taskID)
-	require.ErrorContains(t, err, "without observing process exit")
+	handoff := aCompletion()
+	checkout := fixture.seedUnresolvedImplementation(taskID, repo, true, &handoff)
+	checkout.write("draft.txt", "interrupted draft\n")
 	before, _ := fixture.loadFinalTask(taskID)
 	require.Len(t, before.Runs, 1)
 	assertCompletionRecorded(t, aCompletion(), before.Runs[0].Completion)
@@ -139,9 +138,8 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	assertPersistedTaskTarget(t, final, item, "orpheus/"+taskID, taskWorkflowRepoRoot)
 	assertWaitingForManualReview(t, final)
 	assertTaskNotPublished(t, final, item)
-	require.Len(t, fixture.agent.launches, 2)
-	assert.Equal(t, taskWorkflowRepoRoot, fixture.agent.launches[1].dir)
-	assert.Equal(t, "interrupted draft\n", repo.worktrees[taskWorkflowRepoRoot].files["draft.txt"])
+	assert.Equal(t, taskWorkflowRepoRoot, fixture.onlyAgentLaunch().dir)
+	assert.Equal(t, "interrupted draft\n", checkout.files["draft.txt"])
 }
 
 func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses(t *testing.T) {
@@ -160,14 +158,9 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 				fixture := newCommandWorkflow(t).withTaskRunner()
 				taskID := fixture.withOpenTask()
 				repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-				fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("draft.txt", "preserve this draft\n") })
-				fixture.agent.outcomes[0].loseExitObservation = true
-				args := []string{"task", "run", taskID}
-				if repoRoot {
-					args = append(args, "--repo-root")
-				}
-				_, _, err := fixture.execute(args...)
-				require.ErrorContains(t, err, "without observing process exit")
+				handoff := aCompletion()
+				checkout := fixture.seedUnresolvedImplementation(taskID, repo, repoRoot, &handoff)
+				checkout.write("draft.txt", "preserve this draft\n")
 				before, beforeTask := fixture.loadFinalTask(taskID)
 				require.Len(t, before.Runs, 1)
 				assertCompletionRecorded(t, aCompletion(), before.Runs[0].Completion)
@@ -217,7 +210,8 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 				final, item := fixture.loadFinalTask(taskID)
 				assert.Equal(t, before, final)
 				assert.Equal(t, beforeTask, item)
-				assert.Len(t, fixture.agent.launches, 1)
+				assert.Empty(t, fixture.agent.launches)
+				assert.Equal(t, "preserve this draft\n", checkout.files["draft.txt"])
 				assert.Len(t, fixture.backend.markCalls, mutations)
 			})
 		}

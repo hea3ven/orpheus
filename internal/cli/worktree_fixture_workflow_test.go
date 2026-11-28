@@ -135,6 +135,10 @@ func (w *memoryWorktree) CommitIndex(_ context.Context, _, message, action strin
 	if maps.Equal(w.index, w.commits[w.head].files) {
 		return errors.New("nothing staged to commit")
 	}
+	return w.commitIndex(message, action)
+}
+
+func (w *memoryWorktree) commitIndex(message, action string) error {
 	commit := memoryObjectID(w.head + memoryTreeID(w.index) + message)
 	w.commits[commit] = memoryCommit{files: maps.Clone(w.index), parent: w.head, message: message}
 	subject, _, _ := strings.Cut(message, "\n")

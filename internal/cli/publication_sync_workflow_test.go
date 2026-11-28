@@ -21,57 +21,18 @@ func TestIntegrationWorkflowWorktreePublicationAndPRSyncEndToEnd(t *testing.T) {
 	item := anOpenTask("op-m5-sync")
 	item.Title = "M5 sync flow"
 	f.backend.tasks[item.ID] = item
-	completion := aCompletion()
-	completion.PublicationCommitSubject = "feat: validated task filters"
-	completion.PublicationCommitBody = "Cumulative public change rationale.\n"
-	f.withCompletingAgent(completion)
-
-	stdout, stderr := f.run("", "task", "run", item.ID)
-
-	assert.Contains(t, stderr, "Review for "+item.ID+" is waiting for manual step \"local-review\"")
-	assert.Contains(t, stdout, "Recorded completion for "+item.ID)
-	state, _ := f.loadFinalTask(item.ID)
-	require.Len(t, state.Runs, 1)
-	require.NotNil(t, state.Runs[0].Completion)
-	assert.Equal(t, "output-1", state.Runs[0].Completion.Commit)
-	assert.Equal(t, "initial-commit", state.BaselineCommit)
-	target, ok := taskstate.GitFactsFor(state)
-	require.True(t, ok)
-	branch, dir := f.expectedTarget(item.ID)
-	assert.Equal(t, branch, target.Branch)
-	assert.Equal(t, dir, target.Worktree)
+	f.withCompletingAgent(aCompletion())
+	f.run("", "task", "run", item.ID)
 	f.passedReview(item.ID)
-
-	stdout, stderr = f.run("", "task", "run", item.ID)
-
-	assert.Contains(t, stderr, "TASK")
-	assert.Contains(t, stdout, "Published "+item.ID)
-	assert.Contains(t, stdout, "authorized input output-1")
-	assert.Contains(t, stdout, "pushed "+branch)
-	assert.Contains(t, stdout, "observed PR "+f.pr.url)
-	assert.Contains(t, stdout, "Backend task remains open for PR review")
+	f.run("", "task", "run", item.ID)
 	f.assertPublishedPR(item.ID)
-	require.Len(t, f.pr.created, 1)
-	request := f.pr.created[0]
-	assert.Equal(t, taskWorkflowRepoRoot, request.RepositoryPath)
-	assert.Equal(t, branch, request.HeadBranch)
-	assert.Equal(t, "main", request.BaseBranch)
-	assert.Equal(t, "feat: validated task filters", request.Title)
-	assert.Contains(t, request.Body, completion.PRDescription)
-	assert.Contains(t, request.Body, "## Review process")
-	assert.NotContains(t, request.Body, completion.PublicationCommitBody)
-	require.Len(t, f.publication.packages, 1)
-	for _, packaged := range f.publication.packages {
-		assert.Equal(t, "feat: validated task filters\n\nCumulative public change rationale.\n", packaged.Message)
-		assert.NotContains(t, packaged.Message, "Search filters")
-		assert.NotContains(t, packaged.Message, completion.TechnicalExplanation)
-		assert.NotContains(t, packaged.Message, "Review process")
-	}
-	for _, unwanted := range []string{"Created by Orpheus.", "Ready for sync", item.ID + ":"} {
-		assert.NotContains(t, request.Body, unwanted)
-	}
+	_, dir := f.expectedTarget(item.ID)
+
+	// Publication mechanics and authored content are owned by
+	// TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDelivery.
+	// This journey owns the handoff from a delivered PR to sync and closure.
 	observations := f.pr.statusReads
-	stdout, stderr = f.run("", "status")
+	stdout, stderr := f.run("", "status")
 	assert.Empty(t, stderr)
 	for _, want := range []string{"Reviewing", item.ID, item.Title, f.pr.url} {
 		assert.Contains(t, stdout, want)
@@ -107,7 +68,7 @@ func TestIntegrationWorkflowWorktreePublicationAndPRSyncEndToEnd(t *testing.T) {
 	assert.Contains(t, stdout, "PR "+f.pr.url+" is merged")
 	assert.Contains(t, stdout, "Backend task was closed")
 	assert.Contains(t, stdout, "Worktree "+dir+" was removed")
-	state, item = f.loadFinalTask(item.ID)
+	state, item := f.loadFinalTask(item.ID)
 	assert.Equal(t, taskmodel.StatusClosed, item.Status)
 	assert.NotContains(t, f.git.targets, dir)
 	require.GreaterOrEqual(t, len(state.Events), 2)

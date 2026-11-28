@@ -84,10 +84,7 @@ func TestIntegrationWorkflowTaskRunAbsentProcessesInterruptPreviousAttemptBefore
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.withAgentExitingWithoutCompletion(1)
-	fixture.agent.outcomes[0].loseExitObservation = true
-	_, _, err := fixture.execute("task", "run", taskID)
-	require.ErrorContains(t, err, "without observing process exit")
+	checkout := fixture.seedUnresolvedImplementation(taskID, repo, false, nil)
 	before, _ := fixture.loadFinalTask(taskID)
 	require.Len(t, before.Runs, 1)
 	require.Equal(t, taskstate.RunStatusRunning, before.Runs[0].Status)
@@ -105,7 +102,8 @@ func TestIntegrationWorkflowTaskRunAbsentProcessesInterruptPreviousAttemptBefore
 	is.Equal(childPID, recovered.Runs[0].Execution.ChildPID)
 	is.Equal(2, recovered.Runs[1].Attempt)
 	is.Equal(taskstate.RunStatusSucceeded, recovered.Runs[1].Status)
-	is.Len(repo.worktrees, 2, "retry uses the original checkout")
+	is.Same(checkout, fixture.requireTaskWorktree(repo, taskID), "retry uses the original checkout")
+	is.Equal(checkout.dir, fixture.onlyAgentLaunch().dir)
 	require.GreaterOrEqual(t, len(recovered.Events), 2)
 	interruption := recovered.Events[2]
 	is.Equal(taskstate.EventRunInterrupted, interruption.Type)

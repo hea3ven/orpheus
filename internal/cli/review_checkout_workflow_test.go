@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -134,34 +135,28 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 				}
 				return fixtureExitCode(0), nil
 			}
-			if tc.onEntry {
+			if tc.onEntry && !tc.interrupted {
 				f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
 					if f.candidate.snapshots == 1 {
-						if tc.interrupted {
-							// Model a hard stop, not a returned pipeline error that would fail the review.
-							panic("interrupted before second step admission")
-						}
 						moveReviewFixtureHead(f, movedCommit)
 					}
 					return f.candidate.capture(ctx, dir, candidate, logger, attrs...)
 				}
 			}
 			if tc.interrupted {
-				require.PanicsWithValue(t, "interrupted before second step admission", func() {
-					_, _, _ = f.runError("", "task", "run", "op-selected")
-				})
-				f.options.Dependencies.ReviewEffects.CaptureCandidate = f.candidate.capture
-				paused, _ := f.loadFinalTask("op-selected")
-				require.Len(t, paused.Reviews, 1)
-				require.Equal(t, taskstate.ReviewStatusRunning, paused.Reviews[0].Status)
-				require.Len(t, paused.Reviews[0].Steps, 1)
-				require.Equal(t, fixtureExitCode(0), paused.Reviews[0].Steps[0].ExitCode)
+				// The first check result was saved before Orpheus stopped, but the
+				// next step was not admitted. The operator then moved HEAD.
+				seedSelectedReviewAfterFirstCheck(t, f)
 				moveReviewFixtureHead(f, movedCommit)
 			}
 
 			_, stderr, err := f.runError(tc.input, "task", "run", "op-selected")
 
-			assert.Equal(t, []string{"first"}, f.checkCalls)
+			if tc.interrupted {
+				assert.Empty(t, f.checkCalls, "resume must refuse before running a check")
+			} else {
+				assert.Equal(t, []string{"first"}, f.checkCalls)
+			}
 			assert.Equal(t, tc.finalHead, f.git.heads[taskWorkflowRepoRoot])
 			phase := assertSelectedReviewStops(t, f)
 			if tc.interrupted {
@@ -177,7 +172,7 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 				assert.Equal(t, taskstate.ReviewStatusFailed, retried.Reviews[0].Status)
 				assert.Len(t, retried.Reviews[0].Steps, 1)
 				assert.Equal(t, taskstate.ReviewStatusPassed, retried.Reviews[1].Status)
-				assert.Equal(t, []string{"first", "first", "next"}, f.checkCalls)
+				assert.Equal(t, []string{"first", "next"}, f.checkCalls)
 				return
 			}
 			if tc.onEntry {
@@ -198,6 +193,32 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedSelectedReviewAfterFirstCheck(t *testing.T, f *reviewWorkflowFixture) {
+	t.Helper()
+	state, _ := f.loadFinalTask("op-selected")
+	workflow := state.Work.ActiveWorkflow()
+	ref, ok := workflow.LatestOutput()
+	require.True(t, ok)
+	input, err := workflow.Output(ref)
+	require.NoError(t, err)
+	selected, err := f.candidate.SelectReviewRevision(context.Background(), gitmeta.ReviewRevisionRequest{
+		Directory: taskWorkflowRepoRoot, Branch: "orpheus/op-selected", Ref: "refs/orpheus/fixture-review",
+		Comparison: gitmeta.Revision{Commit: input.Commit, Tree: input.Tree, RetainedRef: input.RetainedRef},
+	})
+	require.NoError(t, err)
+	revision := selected.Revision
+	attempt, err := beginConfiguredFixtureReview(f, f.taskStore, "op-selected", review.Reservation{
+		Pipeline: "standard", Scope: work.ReviewScope{Selected: &work.CodeOutput{
+			CodeIdentity: work.CodeIdentity{Commit: revision.Commit, Tree: revision.Tree}, RetainedRef: revision.RetainedRef,
+		}},
+	})
+	require.NoError(t, err)
+	_, err = f.taskStore.ObserveStep("alpha", "op-selected", attempt.Attempt, review.StepObservation{
+		Address: attempt.Address, Kind: review.KindCheck, Name: "first", ExitCode: fixtureExitCode(0),
+	})
+	require.NoError(t, err)
 }
 
 func TestIntegrationWorkflowManualReviewCanRestartAfterResumeAdmissionFails(t *testing.T) {

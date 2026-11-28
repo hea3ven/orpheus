@@ -446,7 +446,9 @@ func beginConfiguredFixtureReview(f *reviewWorkflowFixture, store workfixture.St
 	for _, step := range pipeline.Steps {
 		opts.Contract.Slots = append(opts.Contract.Slots, work.ReviewSlot{Kind: work.ReviewStepKind(step.Kind), ConfigKey: step.Name})
 	}
-	opts.Scope = work.ReviewScope{Requirements: "Explicit fixture task requirements", Output: work.OutputRef{Phase: run.Address.Phase}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}
+	opts.Scope.Requirements = "Explicit fixture task requirements"
+	opts.Scope.Output = work.OutputRef{Phase: run.Address.Phase}
+	opts.Scope.Destination = &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}
 	return store.SeedReview("alpha", taskID, opts)
 }
 
