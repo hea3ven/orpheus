@@ -28,6 +28,7 @@ type memoryWorktree struct {
 	refs                       map[string]string
 	reflog                     gitmeta.ReflogEntry
 	afterCommit                func(*memoryWorktree) error
+	restoreError               error
 }
 
 type memoryCommit struct {
@@ -48,10 +49,10 @@ func (f *taskWorkflowFixture) wireWorktreeReview(git worktreeFixtureGit) {
 	d.ReviewPipeline = review.RunPipeline
 	d.ReviewStatus = git.repo.shortStatus
 	d.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (review.CandidateCheck, error) {
-		if err := git.VerifyRevision(ctx, dir, candidate.Identity, candidate.Revision); err != nil {
-			return nil, err
-		}
-		return func() error { return git.CheckCheckout(ctx, dir, candidate.Identity) }, nil
+		return review.CaptureCommittedCandidateWithGit(ctx, dir, candidate.Identity, candidate.Revision, git)
+	}
+	d.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
+		return review.RestoreCommittedCandidateWithGit(ctx, dir, candidate, git)
 	}
 }
 
@@ -153,14 +154,6 @@ func (w *memoryWorktree) CommitParents(_ context.Context, _ string, commit strin
 
 func (w *memoryWorktree) LatestReflogEntry(context.Context, string, string) (gitmeta.ReflogEntry, error) {
 	return w.reflog, nil
-}
-
-func (*memoryWorktree) MergeBase(context.Context, string, string, string) (string, error) {
-	return "", errors.New("the fixture does not model comparison with another review tip")
-}
-
-func (*memoryWorktree) CommitSummaries(context.Context, string, string, string) ([]string, error) {
-	return nil, errors.New("the fixture does not model review history summaries")
 }
 
 func (w *memoryWorktree) shortStatus(ctx context.Context, dir string) (string, error) {

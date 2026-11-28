@@ -74,6 +74,9 @@ func normalizePipelineRunOptions(opts PipelineRunOptions) PipelineRunOptions {
 	return opts
 }
 
+// localCommittedCandidateGit is the default for native review checkout effects.
+var localCommittedCandidateGit = LocalReviewCandidateGit{}
+
 func captureLocalCandidate(ctx context.Context, workdir string, candidate CommittedCandidate, logger *slog.Logger, _ ...slog.Attr) (CandidateCheck, error) {
 	return CaptureCommittedCandidate(ctx, workdir, candidate.Identity, candidate.Revision, logger)
 }

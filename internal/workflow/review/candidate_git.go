@@ -44,6 +44,18 @@ func (LocalReviewCandidateGit) VerifyRevision(ctx context.Context, dir string, i
 	return gitmeta.VerifyRevision(ctx, dir, identity, revision)
 }
 
+func (LocalReviewCandidateGit) CheckCheckout(ctx context.Context, dir string, expected gitmeta.CheckoutIdentity) error {
+	return gitmeta.CheckCheckout(ctx, dir, expected)
+}
+
+func (LocalReviewCandidateGit) VerifyRetainedRevision(ctx context.Context, dir string, revision gitmeta.Revision) error {
+	return gitmeta.VerifyRetainedRevision(ctx, dir, revision)
+}
+
+func (LocalReviewCandidateGit) RestoreCheckoutIdentity(ctx context.Context, dir string, identity gitmeta.CheckoutIdentity) error {
+	return (gitmeta.CandidateOperations{}).RestoreCheckoutIdentity(ctx, dir, identity)
+}
+
 func (LocalReviewCandidateGit) DiffStat(ctx context.Context, dir, baseline, revision string) (string, error) {
 	return gitmeta.DiffStat(ctx, dir, baseline, revision)
 }

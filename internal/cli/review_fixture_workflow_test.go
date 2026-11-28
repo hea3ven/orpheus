@@ -125,9 +125,6 @@ type memoryReviewCandidate struct {
 	head, contents       string
 	destinationHeads     map[string]string
 	observedDestinations []string
-	snapshots            int
-	restorations         int
-	restorationError     error
 	commits              []string
 	pushes               []string
 }
@@ -136,7 +133,6 @@ func (g *memoryReviewCandidate) capture(ctx context.Context, dir string, expecte
 	if err := g.VerifyRevision(ctx, dir, expected.Identity, expected.Revision); err != nil {
 		return nil, err
 	}
-	g.snapshots++
 	contents := g.contents
 	return func() error {
 		if contents != g.contents || g.head != expected.Identity.Commit {
@@ -146,10 +142,6 @@ func (g *memoryReviewCandidate) capture(ctx context.Context, dir string, expecte
 	}, nil
 }
 func (g *memoryReviewCandidate) restore(_ context.Context, dir string, candidate review.CommittedCandidate) error {
-	g.restorations++
-	if g.restorationError != nil {
-		return g.restorationError
-	}
 	g.contents = "reviewed\n"
 	g.head = candidate.Identity.Commit
 	g.heads[dir] = g.head
@@ -256,7 +248,7 @@ func recordReviewFollowUpCompletion(
 	}
 }
 
-func (f *reviewWorkflowFixture) reviewers(outcomes ...semanticAgentOutcome) {
+func (f *taskWorkflowFixture) reviewers(outcomes ...semanticAgentOutcome) {
 	f.t.Helper()
 	f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", Reviewer: "reviewer"}, map[string]agent.Profile{
 		"implementer": {Command: "unused-implementer"},
