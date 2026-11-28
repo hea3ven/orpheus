@@ -26,6 +26,7 @@ func newCheckpointedConflict(t *testing.T) (gitmeta.TaskBranchSyncOptions, gitme
 	runGit(t, worktree, "push", "--set-upstream", "origin", branch)
 	commitFile(t, repo, "conflict.txt", "default\n", "default conflict")
 	commitFile(t, repo, "removed.txt", "modified\n", "modify file on default branch")
+	commitFile(t, repo, "clean.txt", "clean default addition\n", "add unrelated default content")
 	runGit(t, repo, "push", "origin", "main")
 	opts := gitmeta.TaskBranchSyncOptions{RepoPath: repo, Worktree: worktree, Branch: branch, DefaultBranch: "main"}
 	checkpoint, err := gitmeta.InspectTaskBranchConflictCheckpoint(context.Background(), opts)
@@ -58,6 +59,7 @@ func TestIntegrationAdapterContractConflictRecoveryCommitsLocallyBeforeSeparateP
 	assert.Equal(t, checkpoint.LocalHead+" "+checkpoint.MergeSource, strings.TrimSpace(runGit(t, opts.Worktree, "show", "-s", "--format=%P", "HEAD")))
 	assert.Empty(t, runGit(t, opts.Worktree, "ls-tree", committed.Head, "--", "removed.txt"), "merge commit must preserve the deletion")
 	assert.Equal(t, "resolved\n", runGit(t, opts.Worktree, "show", committed.Head+":conflict.txt"))
+	assert.Equal(t, "clean default addition\n", runGit(t, opts.Worktree, "show", committed.Head+":clean.txt"))
 	remote, err := gitmeta.InspectRemoteTaskBranchHead(ctx, opts)
 	require.NoError(t, err)
 	assert.Equal(t, checkpoint.RemoteHead, remote, "local completion must not publish")

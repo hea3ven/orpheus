@@ -63,28 +63,32 @@ func TestIntegrationWorkflowTaskCancelUpdatesQueuesWithoutSatisfyingDependency(t
 }
 
 func TestIntegrationWorkflowTaskCancelWithoutRecordedGitTargetRequiresManualCleanup(t *testing.T) {
-	fixture := newTaskWorkflowFixture(t, anOpenTask("op-unrecorded"))
-	branch, worktree := fixture.expectedTarget("op-unrecorded")
-	fixture.withBackendTarget("op-unrecorded", branch, worktree)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	branch, worktree := fixture.expectedTarget(taskID)
+	fixture.withBackendTarget(taskID, branch, worktree)
 
-	out, warning, err := fixture.executeWithInput("y\n", "task", "cancel", "op-unrecorded")
+	out, warning, err := fixture.executeWithInput("y\n", "task", "cancel", taskID)
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "cancelled")
 	assert.Contains(t, warning, worktree)
 	assert.Contains(t, warning, "remove it manually")
 	assert.NotContains(t, warning, "doctor --fix")
-	_, retired := fixture.loadFinalTask("op-unrecorded")
+	_, retired := fixture.loadFinalTask(taskID)
 	assert.Equal(t, taskmodel.StatusCancelled, retired.Status)
 }
 
 func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.T) {
-	const id = "op-recovered"
-	f := newFeatureFinalizationFixture(t, id, false)
-	_, worktree := f.expectedTarget(id)
-	f.publication.packageError = errors.New("packaging interrupted")
-	_, _, err := f.runError("", "task", "run", id)
-	require.ErrorIs(t, err, f.publication.packageError)
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, checkout, pr := f.withCapturedPRInput()
+	f.withWorktreeCleanup(pr.repo)
+	f.run("a\n", "task", "run", id)
+	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+	interrupted := errors.New("packaging interrupted")
+	git.hook = func(*memoryWorktree) error { return interrupted }
+	_, _, err := f.runError("a\n", "task", "run", id)
+	require.ErrorIs(t, err, interrupted)
 	before, item := f.loadFinalTask(id)
 
 	_, _, err = f.runError("y\n", "task", "cancel", id)
@@ -93,14 +97,15 @@ func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.
 	assert.Equal(t, item, stillActive)
 	assert.Equal(t, before, busy)
 
-	f.publication.packageError = nil
-	selectOperatorCommit(f, worktree, "repaired", "operator-repaired contents\n", "amended or rewritten history")
+	git.hook = nil
+	checkout.write("filters.conf", "operator-repaired contents\n")
+	repaired := f.commitOperatorChanges(checkout, "Operator repair")
 	f.run("c\n", "task", "run", id)
 	f.run("p\n", "task", "run", id)
-	assert.Equal(t, "public-repaired", f.candidate.head)
+	assert.Equal(t, checkout.filesAt(repaired), checkout.filesAt(pr.repo.originHeads[checkout.branch]))
 	_, published := f.loadFinalTask(id)
-	assert.Equal(t, f.pr.url, published.OrpheusMetadata().PRURL)
-	f.pr.state = pullrequest.StateClosed
+	assert.Equal(t, fixturePRURL, published.OrpheusMetadata().PRURL)
+	pr.state = pullrequest.StateClosed
 	_, _, err = f.runError("", "task", "sync", id)
 	require.ErrorContains(t, err, "closed without merge")
 	observed, _ := f.loadFinalTask(id)
@@ -110,7 +115,7 @@ func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.
 	after, cancelled := f.loadFinalTask(id)
 	assert.Equal(t, taskmodel.StatusCancelled, cancelled.Status)
 	assert.Equal(t, observed, after, "recovery and cancellation must preserve the original operation")
-	assert.Equal(t, []string{worktree}, f.publication.cleanupAttempts)
+	assert.NotContains(t, pr.repo.worktrees, checkout.dir)
 }
 
 func checkCancellationAfterClosedPR(t *testing.T, f *syncWorkflowFixture, observed taskstate.TaskState, item taskmodel.Task) {
@@ -124,25 +129,23 @@ func checkCancellationAfterClosedPR(t *testing.T, f *syncWorkflowFixture, observ
 	afterDecline, unchanged := f.loadFinalTask(item.ID)
 	assert.Equal(t, observed, afterDecline)
 	assert.Equal(t, item, unchanged)
-	assert.Empty(t, f.publication.cleanupAttempts)
+	assert.Contains(t, f.pr.repo.worktrees, worktree)
 
-	f.publication.cleanupError = errors.New("fatal: worktree contains modified or untracked files")
+	f.checkout.write("untracked.txt", "operator content\n")
 	output, warning := f.run("y\n", "task", "cancel", item.ID)
 	assert.Contains(t, output, "cancelled")
 	assert.Contains(t, warning, worktree)
-	assert.Contains(t, warning, f.publication.cleanupError.Error())
+	assert.Contains(t, warning, "worktree contains modified or untracked files")
 	assert.Contains(t, warning, "orpheus doctor --fix")
-	assert.Equal(t, []string{worktree}, f.publication.cleanupAttempts)
 	afterFailure, cancelled := f.loadFinalTask(item.ID)
 	assert.Equal(t, taskmodel.StatusCancelled, cancelled.Status)
-	assert.Contains(t, f.git.targets, worktree)
+	assert.Contains(t, f.pr.repo.worktrees, worktree)
 	assert.Equal(t, observed, afterFailure, "cancellation must not impersonate delivery finalization")
 
-	f.publication.cleanupError = nil
+	f.checkout.remove("untracked.txt")
 	output, _ = f.run("", "doctor", "--fix")
 	assert.Contains(t, output, "removed")
-	assert.Equal(t, []string{worktree, worktree}, f.publication.cleanupAttempts)
-	assert.NotContains(t, f.git.targets, worktree)
+	assert.NotContains(t, f.pr.repo.worktrees, worktree)
 	_, stillCancelled := f.loadFinalTask(item.ID)
 	assert.Equal(t, taskmodel.StatusCancelled, stillCancelled.Status)
 }

@@ -28,16 +28,17 @@ type observedSyncConflictGit struct {
 	*memorySyncGit
 	t                                  *testing.T
 	store                              workfixture.Store
+	taskID                             string
 	begins, commits, pushes, rollbacks int
 }
 
 func observeSyncConflictGit(t *testing.T, f *syncWorkflowFixture) *observedSyncConflictGit {
 	t.Helper()
-	return &observedSyncConflictGit{memorySyncGit: f.syncGit, t: t, store: f.taskStore}
+	return &observedSyncConflictGit{memorySyncGit: f.syncGit, t: t, store: f.taskStore, taskID: f.taskID}
 }
 func (g *observedSyncConflictGit) recordedSync() *work.BranchSync {
 	g.t.Helper()
-	view, err := g.store.Load("alpha", "op-sync")
+	view, err := g.store.Load("alpha", g.taskID)
 	require.NoError(g.t, err)
 	require.NotNil(g.t, view.ActiveSyncConflict, "external mutation requires a recorded native checkpoint")
 	ref := view.ActiveSyncConflict.Address
@@ -46,8 +47,8 @@ func (g *observedSyncConflictGit) recordedSync() *work.BranchSync {
 }
 func (g *observedSyncConflictGit) BeginTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchSyncResult, error) {
 	observed := g.recordedSync()
-	require.Equal(g.t, g.head, observed.Checkpoint.LocalHead)
-	require.Equal(g.t, g.remote[opts.Branch], observed.Checkpoint.RemoteHead)
+	require.Equal(g.t, g.checkout.head, observed.Checkpoint.LocalHead)
+	require.Equal(g.t, g.repo.originHeads[opts.Branch], observed.Checkpoint.RemoteHead)
 	require.Equal(g.t, "default-head", observed.Checkpoint.MergeSource)
 	require.Nil(g.t, observed.ConflictResolution)
 	require.Nil(g.t, observed.LocalCommit)
@@ -68,7 +69,7 @@ func (g *observedSyncConflictGit) CommitTaskBranchConflictResolution(ctx context
 func (g *observedSyncConflictGit) PushCommittedTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchSyncResult, error) {
 	observed := g.recordedSync()
 	require.NotNil(g.t, observed.LocalCommit)
-	require.Equal(g.t, g.head, observed.LocalCommit.Head)
+	require.Equal(g.t, g.checkout.head, observed.LocalCommit.Head)
 	require.Nil(g.t, observed.Push, "a local commit is not an observed remote push")
 	g.pushes++
 	return g.memorySyncGit.PushCommittedTaskBranchConflictResolution(ctx, opts)
@@ -96,7 +97,7 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newSyncFixture(t)
+			f := newDeliveredSyncFixture(t)
 			observed := observeSyncConflictGit(t, f)
 			f.options.Dependencies.SyncGit = observed
 			f.syncGit.behind = true
@@ -118,25 +119,23 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 					return agentexec.ProcessLive, nil
 				}
 			}
-			consumed := injectSyncObservationWriteFailure(t, f.paths, tc.name)
-			before := f.publication.remote["orpheus/op-sync"]
+			consumed := injectSyncObservationWriteFailure(t, f.paths, f.taskID, tc.name)
+			before := f.remoteHead()
 
-			stdout, stderr, err := f.runError("", "task", "sync", "op-sync")
+			stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
 
 			require.ErrorIs(t, err, errInjectedSyncReceiptWrite)
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			require.True(t, *consumed, "the intended actual observation must reach the atomic boundary")
 			assert.Equal(t, tc.begins, observed.begins)
-			assert.Len(t, f.agent.launches, tc.launches)
+			assert.Len(t, f.agent.launches, 1+tc.launches)
 			assert.Equal(t, tc.commits, observed.commits)
 			assert.Equal(t, tc.pushes, observed.pushes)
 			assert.Equal(t, tc.rollbacks, observed.rollbacks)
-			view, item := f.loadFinalTask("op-sync")
+			view, item := f.loadFinalTask(f.taskID)
 			assert.Equal(t, tc.guarded, view.ActiveSyncConflict != nil, "uncertain effects must remain guarded, not erased")
-			assert.Equal(t, f.initial.TaskID, item.ID)
-			assert.Empty(t, f.tasks.closed)
-			assert.Empty(t, f.pr.created)
+			assert.Equal(t, f.taskID, item.ID)
 			require.Len(t, view.Work.Workflows[0].Phases, 5, "branch maintenance cannot invent task review, implementation output or consent")
 			syncs := view.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).BranchSyncs
 			if tc.name == "checkpoint" {
@@ -146,21 +145,21 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 			require.Len(t, syncs, 1)
 			owned := syncs[0]
 			if tc.pushes == 0 {
-				assert.Equal(t, before, f.publication.remote["orpheus/op-sync"])
+				assert.Equal(t, before, f.remoteHead())
 			} else {
-				assert.Equal(t, f.candidate.head, f.publication.remote["orpheus/op-sync"])
+				assert.Equal(t, f.checkout.head, f.remoteHead())
 				assert.Nil(t, owned.Push, "failed receipt persistence cannot claim remote delivery")
 			}
 			if tc.rollbacks > 0 {
 				require.NotNil(t, owned.Rollback)
 				assert.Equal(t, before, owned.Checkpoint.LocalHead)
-				assert.Equal(t, before, f.candidate.head)
+				assert.Equal(t, before, f.checkout.head)
 			}
 			if tc.name == "process outcome" {
 				require.ErrorContains(t, err, "sync conflict resolver is still live")
 				require.NotNil(t, view.ActiveSyncConflict.Execution)
 				assert.Contains(t, probed, view.ActiveSyncConflict.Execution.SupervisorPID, "immediate recovery uses the configured probe")
-				for _, target := range []string{"op-sync", "--all"} {
+				for _, target := range []string{f.taskID, "--all"} {
 					probed = nil
 					stdout, _, err := f.runError("", "task", "sync", target)
 					if target == "--all" {
@@ -170,7 +169,7 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 						require.ErrorContains(t, err, "sync conflict resolver is still live")
 					}
 					assert.Contains(t, probed, view.ActiveSyncConflict.Execution.SupervisorPID, "retry uses the configured probe")
-					after, _ := f.loadFinalTask("op-sync")
+					after, _ := f.loadFinalTask(f.taskID)
 					assert.Equal(t, view, after)
 					assert.Zero(t, observed.rollbacks)
 					assert.True(t, f.syncGit.mergeActive)
@@ -187,40 +186,40 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 }
 
 func TestIntegrationWorkflowTaskSyncConflictRecoversObservedPushWithoutRepeatingRepair(t *testing.T) {
-	f := newSyncFixture(t)
+	f := newDeliveredSyncFixture(t)
 	f.resolvingAgent(nil)
 	observed := observeSyncConflictGit(t, f)
 	f.options.Dependencies.SyncGit = observed
-	consumed := injectSyncObservationWriteFailure(t, f.paths, "remote observation")
+	consumed := injectSyncObservationWriteFailure(t, f.paths, f.taskID, "remote observation")
 
-	_, _, err := f.runError("", "task", "sync", "op-sync")
+	_, _, err := f.runError("", "task", "sync", f.taskID)
 
 	require.ErrorIs(t, err, errInjectedSyncReceiptWrite)
 	require.True(t, *consumed)
-	pending, _ := f.loadFinalTask("op-sync")
+	pending, _ := f.loadFinalTask(f.taskID)
 	require.NotNil(t, pending.ActiveSyncConflict)
 	require.NotNil(t, pending.ActiveSyncConflict.Execution)
 	assert.Equal(t, taskstate.RunStatusSucceeded, pending.ActiveSyncConflict.Execution.Status)
-	head := f.candidate.head
+	head := f.checkout.head
 	assert.Equal(t, head, pending.ActiveSyncConflict.LocalHead)
-	assert.Equal(t, head, f.publication.remote["orpheus/op-sync"])
+	assert.Equal(t, head, f.remoteHead())
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
-	stdout, stderr := f.run("", "task", "sync", "op-sync")
+	stdout, stderr := f.run("", "task", "sync", f.taskID)
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "is still open for review")
-	assert.Len(t, f.agent.launches, 1)
+	assert.Len(t, f.agent.launches, 2)
 	assert.Equal(t, 1, observed.commits)
 	assert.Equal(t, 1, observed.pushes)
 	assert.Zero(t, observed.rollbacks)
-	settled, _ := f.loadFinalTask("op-sync")
+	settled, _ := f.loadFinalTask(f.taskID)
 	assert.Nil(t, settled.ActiveSyncConflict)
 	first := settled.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).BranchSyncs[0]
 	require.NotNil(t, first.Push)
 	assert.Equal(t, head, first.LocalCommit.Head)
 	assert.Equal(t, 0, *first.ConflictResolution.Execution.Process.(*work.ExitedProcess).Code)
-	assert.Equal(t, head, f.candidate.head)
+	assert.Equal(t, head, f.checkout.head)
 }
 
 func configureSyncConflictResolverProfile(t *testing.T, f *syncWorkflowFixture) {
@@ -228,11 +227,11 @@ func configureSyncConflictResolverProfile(t *testing.T, f *syncWorkflowFixture) 
 	f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-codex", SyncConflictResolver: "sync-codex"}, map[string]agent.Profile{"impl-codex": {Harness: "codex", Model: "gpt-5"}, "sync-codex": {Harness: "codex", Model: "gpt-5"}})
 }
 
-func injectSyncObservationWriteFailure(t *testing.T, paths state.Paths, observation string) *bool {
+func injectSyncObservationWriteFailure(t *testing.T, paths state.Paths, taskID, observation string) *bool {
 	t.Helper()
 	consumed := false
 	require.NoError(t, state.SetMemoryDataWriteError(paths, func(path string, data []byte) error {
-		if consumed || filepath.ToSlash(path) != "repos/alpha/tasks/op-sync.yaml" {
+		if consumed || filepath.ToSlash(path) != "repos/alpha/tasks/"+taskID+".yaml" {
 			return nil
 		}
 		proposed, err := workstate.Decode(data)

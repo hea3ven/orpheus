@@ -14,44 +14,76 @@ type PublicCommitRequest struct {
 	Input                                   Revision
 }
 
+// PublicationCommands supplies Git observations and effects below publication policy.
+// Checkout and object observations are shared with revision capture.
+type PublicationCommands interface {
+	RevisionCommands
+	ResetSoft(context.Context, string, string) error
+	CommitPublicationIndex(context.Context, string, string) error
+	ReadPublicHead(context.Context, string, string) (string, error)
+	PushNewPublicBranch(context.Context, string, string, string) error
+	TrackPublicBranch(context.Context, string, string, string) error
+	PublicationDiff(context.Context, string, string, string) (string, error)
+	VerifyDirectPublicationResult(context.Context, string, string, Revision, Revision) error
+}
+
+// PublicationOperations keeps packaging and push checks above native Git effects.
+type PublicationOperations struct {
+	RevisionOperations
+	commands PublicationCommands
+}
+
+func NewPublicationOperations(commands PublicationCommands) PublicationOperations {
+	return PublicationOperations{RevisionOperations: NewRevisionOperations(commands), commands: commands}
+}
+
+var localPublication = NewPublicationOperations(nativePublicationCommands{})
+
 // RetainPublicationInput precedes durable operation intent and local rewriting.
 func RetainPublicationInput(ctx context.Context, req PublicCommitRequest) error {
+	return localPublication.RetainPublicationInput(ctx, req)
+}
+
+func (ops PublicationOperations) RetainPublicationInput(ctx context.Context, req PublicCommitRequest) error {
 	if !strings.HasPrefix(req.Ref, "refs/orpheus/") || !validObjectID(req.Parent) || strings.TrimSpace(req.Message) == "" {
 		return errors.New("publication requires owned intent, baseline and content")
 	}
-	if err := VerifyRevision(ctx, req.Directory, CheckoutIdentity{Commit: req.Input.Commit, Ref: "refs/heads/" + req.Branch}, req.Input); err != nil {
+	if err := ops.VerifyRevision(ctx, req.Directory, CheckoutIdentity{Commit: req.Input.Commit, Ref: "refs/heads/" + req.Branch}, req.Input); err != nil {
 		return err
 	}
-	return createRevisionRef(ctx, req.Directory, req.Ref+"/input", req.Input.Commit)
+	return ops.createRef(ctx, req.Directory, req.Ref+"/input", req.Input.Commit)
 }
 
 // PackagePublicCommit performs the initial squash in place using ordinary hooks
 // and signing. It never reconstructs an interrupted commit: without a durable
 // result, the controller must request explicit restoration or manual repair.
 func PackagePublicCommit(ctx context.Context, req PublicCommitRequest) (Revision, error) {
+	return localPublication.PackagePublicCommit(ctx, req)
+}
+
+func (ops PublicationOperations) PackagePublicCommit(ctx context.Context, req PublicCommitRequest) (Revision, error) {
 	saved := req.Input
 	saved.RetainedRef = req.Ref + "/input"
-	if err := VerifyRevision(ctx, req.Directory, CheckoutIdentity{Commit: saved.Commit, Ref: "refs/heads/" + req.Branch}, saved); err != nil {
+	if err := ops.VerifyRevision(ctx, req.Directory, CheckoutIdentity{Commit: saved.Commit, Ref: "refs/heads/" + req.Branch}, saved); err != nil {
 		return Revision{}, err
 	}
-	if err := requireNoGitOperation(ctx, req.Directory); err != nil {
+	if err := ops.commands.CheckNoOperation(ctx, req.Directory); err != nil {
 		return Revision{}, err
 	}
-	if _, err := runGitContext(ctx, req.Directory, "reset", "--soft", req.Parent); err != nil {
+	if err := ops.commands.ResetSoft(ctx, req.Directory, req.Parent); err != nil {
 		return Revision{}, err
 	}
-	output, err := runCommand(ctx, loggerFromContext(ctx), "package_publication", Command{Directory: req.Directory, Args: []string{"commit", "--allow-empty", "--file=-"}, Input: req.Message})
+	if err := ops.commands.CommitPublicationIndex(ctx, req.Directory, req.Message); err != nil {
+		return Revision{}, fmt.Errorf("publication packaging interrupted; use task run for restore-or-manual-repair recovery: %w", err)
+	}
+	result, err := ops.InspectPublicationCheckout(ctx, req.Directory, req.Branch)
 	if err != nil {
-		return Revision{}, fmt.Errorf("publication packaging interrupted; use task run for restore-or-manual-repair recovery: %w%s", err, gitOutputSuffix(output))
-	}
-	result, err := InspectPublicationCheckout(ctx, req.Directory, req.Branch)
-	if err != nil {
 		return Revision{}, err
 	}
-	if err := verifyPublicParent(ctx, req, result.Commit); err != nil {
+	if err := ops.verifyPublicParent(ctx, req, result.Commit); err != nil {
 		return Revision{}, err
 	}
-	if err := createRevisionRef(ctx, req.Directory, publicCheckpointNamespace(req)+"/"+result.Commit, result.Commit); err != nil {
+	if err := ops.createRef(ctx, req.Directory, publicCheckpointNamespace(req)+"/"+result.Commit, result.Commit); err != nil {
 		return Revision{}, err
 	}
 	return result, nil
@@ -60,44 +92,48 @@ func PackagePublicCommit(ctx context.Context, req PublicCommitRequest) (Revision
 // InspectPublicationCheckout verifies the actual clean task checkout without
 // requiring historical private objects or retention refs to remain available.
 func InspectPublicationCheckout(ctx context.Context, dir, branch string) (Revision, error) {
-	rev, err := inspectTaskCheckout(ctx, dir, branch)
+	return localPublication.InspectPublicationCheckout(ctx, dir, branch)
+}
+
+func (ops PublicationOperations) InspectPublicationCheckout(ctx context.Context, dir, branch string) (Revision, error) {
+	rev, err := ops.inspectTaskCheckout(ctx, dir, branch)
 	if err != nil {
 		return Revision{}, fmt.Errorf("inspect publication checkout: %w", err)
 	}
 	return rev, nil
 }
 
-func inspectTaskCheckout(ctx context.Context, dir, branch string) (Revision, error) {
-	root, err := worktreeRoot(ctx, dir)
+func (ops RevisionOperations) inspectTaskCheckout(ctx context.Context, dir, branch string) (Revision, error) {
+	root, err := ops.git.WorktreeRoot(ctx, dir)
 	if err != nil {
 		return Revision{}, err
 	}
 	if root != dir {
 		return Revision{}, errors.New("requires exact owned worktree root")
 	}
-	head, err := (CandidateOperations{}).CheckoutIdentity(ctx, dir)
+	head, err := ops.git.CheckoutIdentity(ctx, dir)
 	if err != nil {
 		return Revision{}, err
 	}
 	if head.Ref != "refs/heads/"+branch {
 		return Revision{}, errors.New("requires HEAD on the owned task branch")
 	}
-	tree, err := revisionTree(ctx, dir, head.Commit)
+	tree, err := ops.git.CommitTree(ctx, dir, head.Commit)
 	if err != nil {
 		return Revision{}, err
 	}
-	if err := CheckCheckout(ctx, dir, head); err != nil {
+	if err := ops.CheckCheckout(ctx, dir, head); err != nil {
 		return Revision{}, err
 	}
 	return Revision{Commit: head.Commit, Tree: tree}, nil
 }
 
-func verifyPublicParent(ctx context.Context, req PublicCommitRequest, commit string) error {
-	parents, err := runGitContext(ctx, req.Directory, "show", "--no-patch", "--format=%P", commit)
+func (ops PublicationOperations) verifyPublicParent(ctx context.Context, req PublicCommitRequest, commit string) error {
+	parents, err := ops.commands.CommitParents(ctx, req.Directory, commit)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(parents) != req.Parent {
+	if len(parents) != 1 || parents[0] != req.Parent {
 		return errors.New("public commit must have the recorded task baseline as its sole parent")
 	}
 	return nil
@@ -125,51 +161,41 @@ func ObservePublicHead(ctx context.Context, dir, branch string) (string, error) 
 // PushPublicCommit delivers only the durably recorded initial public commit.
 // A lease permits creation of an absent ref, never replacement of remote work.
 func PushPublicCommit(ctx context.Context, req PublicCommitRequest, public Revision) error {
-	current, err := InspectPublicationCheckout(ctx, req.Directory, req.Branch)
+	return localPublication.PushPublicCommit(ctx, req, public)
+}
+
+func (ops PublicationOperations) PushPublicCommit(ctx context.Context, req PublicCommitRequest, public Revision) error {
+	current, err := ops.InspectPublicationCheckout(ctx, req.Directory, req.Branch)
 	if err != nil {
 		return err
 	}
 	if current.Commit != public.Commit || current.Tree != public.Tree || public.Tree != req.Input.Tree {
 		return errors.New("public checkout differs from the recorded authorized publication")
 	}
-	if err := verifyPublicParent(ctx, req, public.Commit); err != nil {
+	if err := ops.verifyPublicParent(ctx, req, public.Commit); err != nil {
 		return err
 	}
-	remote, err := ObservePublicHead(ctx, req.Directory, req.Branch)
+	remote, err := ops.commands.ReadPublicHead(ctx, req.Directory, req.Branch)
 	if err != nil {
 		return err
 	}
 	if remote == public.Commit {
-		return configurePublicationUpstream(ctx, req.Directory, req.Branch, public.Commit)
+		return ops.commands.TrackPublicBranch(ctx, req.Directory, req.Branch, public.Commit)
 	}
 	if remote != "" {
 		return errors.New("unexpected public head; reconcile before publication")
 	}
-	output, err := runGitContext(ctx, req.Directory, "push", "--no-follow-tags", "--force-with-lease=refs/heads/"+req.Branch+":", "origin", public.Commit+":refs/heads/"+req.Branch)
-	if err != nil {
-		return fmt.Errorf("push initial public commit: %w%s", err, gitOutputSuffix(output))
+	if err := ops.commands.PushNewPublicBranch(ctx, req.Directory, req.Branch, public.Commit); err != nil {
+		return err
 	}
-	remote, err = ObservePublicHead(ctx, req.Directory, req.Branch)
+	remote, err = ops.commands.ReadPublicHead(ctx, req.Directory, req.Branch)
 	if err != nil {
 		return err
 	}
 	if remote != public.Commit {
 		return errors.New("public head changed before upstream setup; reconcile before publication")
 	}
-	return configurePublicationUpstream(ctx, req.Directory, req.Branch, public.Commit)
-}
-
-func configurePublicationUpstream(ctx context.Context, dir, branch, commit string) error {
-	// A disconnected push may have reached origin before its local tracking ref
-	// was written. Rebuild that cache from the independently verified remote head.
-	if _, err := runGitContext(ctx, dir, "update-ref", "--no-deref", "refs/remotes/origin/"+branch, commit); err != nil {
-		return fmt.Errorf("record verified publication tracking ref: %w", err)
-	}
-	output, err := runGitContext(ctx, dir, "branch", "--set-upstream-to=origin/"+branch, "--", branch)
-	if err != nil {
-		return fmt.Errorf("configure publication upstream: %w%s", err, gitOutputSuffix(output))
-	}
-	return nil
+	return ops.commands.TrackPublicBranch(ctx, req.Directory, req.Branch, public.Commit)
 }
 
 // publicCheckpointNamespace retains live output independently of private history.

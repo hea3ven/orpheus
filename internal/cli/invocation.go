@@ -66,7 +66,9 @@ type invocationDependencies struct {
 	processProbe         phaseexec.ProcessProbe
 	agentCWD             string
 	taskCWD              string
+	readAgentInputFile   func(string) ([]byte, error)
 	captureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	inspectResumeSession agent.ResumeSessionInspector
 }
 
 func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, options CommandOptions) (*invocationDependencies, error) {
@@ -94,6 +96,7 @@ func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, opti
 	deps := newInvocationDependenciesWithPaths(paths, logger, environment, options.Dependencies)
 	deps.agentCWD = options.AgentWorkingDirectory
 	deps.taskCWD = options.TaskWorkingDirectory
+	deps.inspectResumeSession = options.Dependencies.InspectResumeSession
 	return deps, nil
 }
 
@@ -119,6 +122,7 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		reviewCandidateGit:   review.LocalReviewCandidateGit{},
 		reviewPipeline:       review.RunPipeline,
 		processProbe:         agentexec.ProbePID,
+		readAgentInputFile:   agentInputReader(overrides),
 		captureUsage:         agent.CaptureUsage,
 	}
 	deps.initializeGig = gig.Initialize
@@ -157,6 +161,13 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 	deps.taskStateStore = taskstate.NewStoreWithLogger(paths, logger)
 	overrides.applyTo(deps)
 	return deps
+}
+
+func agentInputReader(overrides Dependencies) func(string) ([]byte, error) {
+	if overrides.ReadAgentInputFile != nil {
+		return overrides.ReadAgentInputFile
+	}
+	return os.ReadFile
 }
 
 func invocationEnvironmentSnapshot() map[string]string {

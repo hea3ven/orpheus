@@ -405,6 +405,10 @@ func buildSeparateTaskProposal(opts agentReviewAddOptions) (taskstate.ReviewTask
 }
 
 func resolveExactlyOneText(label string, inline string, filePath string) (string, error) {
+	return resolveText(label, inline, filePath, os.ReadFile)
+}
+
+func resolveText(label, inline, filePath string, readFile func(string) ([]byte, error)) (string, error) {
 	hasInline := strings.TrimSpace(inline) != ""
 	filePath = strings.TrimSpace(filePath)
 	hasFile := filePath != ""
@@ -417,7 +421,7 @@ func resolveExactlyOneText(label string, inline string, filePath string) (string
 		return inline, nil
 	}
 
-	data, err := os.ReadFile(filePath)
+	data, err := readFile(filePath)
 	if err != nil {
 		return "", fmt.Errorf("read %s file: %w", label, err)
 	}
@@ -455,44 +459,22 @@ func runAgentDone(
 	)
 	logger.DebugContext(command.Context(), "resolving active agent completion context")
 
-	commitBody, err := resolveDoneField(command, "commit-body", doneOpts.commitBody, doneOpts.commitBodyFile)
-	if err != nil {
-		return fmt.Errorf("agent done: %w", err)
-	}
-	publicationBody, err := resolveOptionalDoneText(command, "publication-commit-body", doneOpts.publicationCommitBody, doneOpts.publicationCommitBodyFile)
-	if err != nil {
-		return fmt.Errorf("agent done: %w", err)
-	}
-	prDescription, err := resolveOptionalDoneText(command, "pr-description", doneOpts.prDescription, doneOpts.prDescriptionFile)
-	if err != nil {
-		return fmt.Errorf("agent done: %w", err)
-	}
-	if command.Flags().Changed("publication-commit-subject") && strings.TrimSpace(doneOpts.publicationCommitSubject) == "" {
-		return errors.New("publication commit subject is required when supplied")
-	}
-	technicalExplanation, err := resolveDoneField(command, "technical-explanation", doneOpts.technicalExplanation, doneOpts.technicalExplanationFile)
-	if err != nil {
-		return fmt.Errorf("agent done: %w", err)
-	}
-
 	deps, err := opts.invocation(command)
 	if err != nil {
 		return err
 	}
+	completion, err := doneOpts.resolve(command, deps.readAgentInputFile)
+	if err != nil {
+		return err
+	}
+
 	taskCtx, err := loadTaskContextFromInvocation(deps)
 	if err != nil {
 		return err
 	}
 
 	service := newAgentCompletionService(deps, taskCtx)
-	completed, err := service.Complete(command.Context(), agent.CompleteOptions{
-		CommitSubject:            doneOpts.commitSubject,
-		CommitBody:               commitBody,
-		PublicationCommitSubject: doneOpts.publicationCommitSubject,
-		PublicationCommitBody:    publicationBody,
-		PRDescription:            prDescription,
-		TechnicalExplanation:     technicalExplanation,
-	})
+	completed, err := service.Complete(command.Context(), completion)
 	if err != nil {
 		return fmt.Errorf("agent done: %w", err)
 	}
@@ -505,6 +487,37 @@ func runAgentDone(
 		slog.Int("attempt", completed.Run.Attempt),
 	)
 	return renderAgentDoneResult(command, completed)
+}
+
+func (o agentDoneOptions) resolve(command *cobra.Command, readFile func(string) ([]byte, error)) (agent.CompleteOptions, error) {
+	commitBody, err := resolveDoneField(command, "commit-body", o.commitBody, o.commitBodyFile, readFile)
+	if err != nil {
+		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+	}
+	publicationBody, err := resolveOptionalDoneText(command, "publication-commit-body", o.publicationCommitBody, o.publicationCommitBodyFile, readFile)
+	if err != nil {
+		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+	}
+	prDescription, err := resolveOptionalDoneText(command, "pr-description", o.prDescription, o.prDescriptionFile, readFile)
+	if err != nil {
+		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+	}
+	if command.Flags().Changed("publication-commit-subject") && strings.TrimSpace(o.publicationCommitSubject) == "" {
+		return agent.CompleteOptions{}, errors.New("publication commit subject is required when supplied")
+	}
+	technicalExplanation, err := resolveDoneField(command, "technical-explanation", o.technicalExplanation, o.technicalExplanationFile, readFile)
+	if err != nil {
+		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+	}
+
+	return agent.CompleteOptions{
+		CommitSubject:            o.commitSubject,
+		CommitBody:               commitBody,
+		PublicationCommitSubject: o.publicationCommitSubject,
+		PublicationCommitBody:    publicationBody,
+		PRDescription:            prDescription,
+		TechnicalExplanation:     technicalExplanation,
+	}, nil
 }
 
 func newAgentCompletionService(deps *invocationDependencies, taskCtx taskContext) agent.CompletionService {
@@ -552,14 +565,14 @@ func renderAgentDoneResult(command *cobra.Command, completed agent.CompleteResul
 	return err
 }
 
-func resolveOptionalDoneText(command *cobra.Command, flag, inline, filePath string) (string, error) {
+func resolveOptionalDoneText(command *cobra.Command, flag, inline, filePath string, readFile func(string) ([]byte, error)) (string, error) {
 	if !command.Flags().Changed(flag) && !command.Flags().Changed(flag+"-file") {
 		return "", nil
 	}
-	return resolveDoneField(command, flag, inline, filePath)
+	return resolveDoneField(command, flag, inline, filePath, readFile)
 }
 
-func resolveDoneField(command *cobra.Command, flag, inline, filePath string) (string, error) {
+func resolveDoneField(command *cobra.Command, flag, inline, filePath string, readFile func(string) ([]byte, error)) (string, error) {
 	if command.Flags().Changed(flag) && command.Flags().Changed(flag+"-file") {
 		return "", fmt.Errorf("use exactly one of --%s or --%s-file", flag, flag)
 	}
@@ -567,7 +580,7 @@ func resolveDoneField(command *cobra.Command, flag, inline, filePath string) (st
 	if flag == "pr-description" {
 		label = "PR description"
 	}
-	return resolveExactlyOneText(label, inline, filePath)
+	return resolveText(label, inline, filePath, readFile)
 }
 
 func activeAgentContextResolver(

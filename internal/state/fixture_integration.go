@@ -21,6 +21,24 @@ func SeedMemoryConfigYAML(paths Paths, rel string, value any) error {
 	return writeYAML(paths.backend, "config", rel, path, value)
 }
 
+// SetMemoryConfigReadError injects an error when reading from the config root.
+func SetMemoryConfigReadError(paths Paths, fail func(string) error) error {
+	backend, ok := paths.backend.(*memoryBackend)
+	if !ok {
+		return errors.New("read fault requires memory-backed paths")
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.readError = func(path string) error {
+		rel, err := filepath.Rel(paths.configRoot, path)
+		if err != nil || !filepath.IsLocal(rel) || fail == nil {
+			return nil
+		}
+		return fail(rel)
+	}
+	return nil
+}
+
 // SetMemoryDataWriteError injects failures at the storage boundary while keeping
 // real serializers and stores in workflow tests. The callback receives a relative
 // data path and a copy of the proposed bytes. It must not reenter these Paths.

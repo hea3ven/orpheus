@@ -5,6 +5,7 @@ package cli_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -24,86 +25,103 @@ import (
 func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing.T) {
 	for _, repoRoot := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repo_root_%t", repoRoot), func(t *testing.T) {
-			f := newFinalizationFixture(t, "op-merge")
+			f := newCommandWorkflow(t).withTaskRunner()
 			f.setConfig("publication", map[string]any{"integration_flow": publication.IntegrationFlowDirectMerge})
-			branch, dir := f.expectedTarget("op-merge")
+			id := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			completion := aCompletion()
+			completion.PublicationCommitSubject = "feat: public cumulative outcome"
+			completion.PublicationCommitBody = "Public change rationale"
+			completion.PRDescription = "PR-only cumulative outcome"
+			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "alpha\n") })
+			f.agent.outcomes[0].completion = &completion
+			var options []string
 			if repoRoot {
-				dir = taskWorkflowRepoRoot
+				options = []string{"--repo-root"}
 			}
-			f.completion("op-merge", branch, dir, "feat: original intent", "Deliver the reviewed implementation.", taskstate.RunStatusSucceeded, work.PublicationContent{CommitSubject: "feat: public cumulative outcome", CommitBody: "Public change rationale", PRDescription: "PR-only cumulative outcome"})
-			f.passedReview("op-merge")
-			// Inject the two capabilities separately, with no direct operations on the general adapter.
-			f.options.Dependencies.FinalizationGit = struct{ delivery.Git }{f.publication}
-			f.options.Dependencies.DirectPublicationGit = f.publication
-			before, item := f.loadFinalTask("op-merge")
-			require.Equal(t, "output-1", before.Runs[0].Completion.Commit)
+			checkout := f.captureImplementationBeforeReview(id, repo, options...)
+			pr := f.withPRDelivery(repo)
+			f.withWorktreeCleanup(repo)
+			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+			direct := &memoryDirectGit{repo: repo}
+			f.options.Dependencies.FinalizationGit = struct{ delivery.Git }{git}
+			f.options.Dependencies.DirectPublicationGit = direct
+			f.run("a\n", "task", "run", id)
+			before, item := f.loadFinalTask(id)
+			branch, dir := checkout.branch, checkout.dir
+			reviewed := checkout.head
+			var public string
+			require.Equal(t, reviewed, before.Runs[0].Completion.Commit)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.Empty(t, f.publication.remote)
+			assert.Equal(t, checkout.initial, repo.originHeads["main"])
 			// The registered root is affected even when task work uses a dedicated directory.
-			owner := anInProgressTask("op-root-owner")
+			owner := anInProgressTask("alpha-root-owner")
 			owner.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: "unrelated-branch", taskmodel.MetadataWorktree: taskWorkflowRepoRoot}
 			f.backend.tasks[owner.ID] = owner
-			_, _, ownershipErr := f.runError("", "task", "run", "op-merge")
-			require.ErrorContains(t, ownershipErr, "op-root-owner owning repo-root metadata")
-			assert.Zero(t, f.publication.packageCalls)
+			_, _, ownershipErr := f.runError("a\n", "task", "run", id)
+			require.ErrorContains(t, ownershipErr, "alpha-root-owner owning repo-root metadata")
+			assert.Equal(t, reviewed, checkout.head)
 			delete(f.backend.tasks, owner.ID)
-			f.publication.pushError = errors.New("origin unavailable")
-			f.publication.beforeSync = func(opts gitmeta.TaskBranchSyncOptions, destination string) {
+			direct.pushError = errors.New("origin unavailable")
+			direct.beforeSync = func(opts gitmeta.TaskBranchSyncOptions, destination string) {
 				assert.Equal(t, taskWorkflowRepoRoot, opts.RepoPath)
 				assert.Equal(t, dir, opts.Worktree)
 				assert.Equal(t, branch, opts.Branch)
 				assert.Equal(t, "main", opts.DefaultBranch)
-				assert.Equal(t, "initial-commit", destination)
-				saved, _ := f.loadFinalTask("op-merge")
+				assert.Equal(t, checkout.initial, destination)
+				saved, _ := f.loadFinalTask(id)
 				p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, p.Operation.Public)
 				require.NotNil(t, p.PrivateRefsReleasedAt, "private history release precedes local synchronization")
-				assert.Equal(t, "output-1", p.Input.Code.Commit)
-				assert.Equal(t, "public-output-1", p.Operation.Public.Commit)
-				assert.Empty(t, f.publication.remote)
-				for _, revision := range f.candidate.retained {
-					assert.NotEqual(t, "output-1", revision.Commit)
+				assert.Equal(t, reviewed, p.Input.Code.Commit)
+				public = p.Operation.Public.Commit
+				assert.Equal(t, checkout.head, public)
+				assert.Equal(t, checkout.initial, repo.originHeads["main"])
+				for ref, commit := range checkout.refs {
+					if strings.HasPrefix(ref, "refs/orpheus/revisions/") {
+						assert.NotEqual(t, reviewed, commit)
+					}
 				}
-				delete(f.candidate.trees, "output-1")
+				delete(checkout.commits, reviewed)
 			}
-			f.publication.beforeIntegrationPush = func(req gitmeta.DirectIntegrationRequest, result gitmeta.Revision) {
+			direct.beforePush = func(req gitmeta.DirectIntegrationRequest, result gitmeta.Revision) {
 				assert.Equal(t, taskWorkflowRepoRoot, req.Repository.Path)
 				assert.Equal(t, dir, req.Directory)
 				assert.Equal(t, branch, req.Branch)
 				assert.Equal(t, "main", req.Destination)
-				assert.Equal(t, "initial-commit", req.DestinationCommit)
-				assert.Equal(t, "public-output-1", req.Source.Commit)
+				assert.Equal(t, checkout.initial, req.DestinationCommit)
+				assert.Equal(t, public, req.Source.Commit)
 				assert.Equal(t, req.Source, result)
-				saved, _ := f.loadFinalTask("op-merge")
+				saved, _ := f.loadFinalTask(id)
 				p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, p.Integration.Result, "integration result must be durable before push")
 				assert.Equal(t, work.CodeIdentity{Commit: req.Source.Commit, Tree: req.Source.Tree}, *p.Integration.Result)
 				assert.Nil(t, p.Delivery)
 			}
 
-			stdout, stderr, err := f.runError("", "task", "run", "op-merge")
+			stdout, stderr, err := f.runError("a\n", "task", "run", id)
 
-			require.ErrorIs(t, err, f.publication.pushError)
+			require.ErrorIs(t, err, direct.pushError, "stdout: %s; stderr: %s", stdout, stderr)
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "TASK")
-			pending, item := f.loadFinalTask("op-merge")
+			pending, item := f.loadFinalTask(id)
 			assert.Equal(t, before.Runs, pending.Runs)
 			assert.Equal(t, before.Reviews, pending.Reviews)
 			assert.Nil(t, pending.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Delivery, "a local fast-forward cannot fabricate delivery")
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.Empty(t, f.publication.remote)
-			assert.Equal(t, 1, f.publication.merges, "the destination was prepared locally despite the disconnected push")
-			assert.Empty(t, f.publication.cleanupAttempts)
+			assert.Equal(t, checkout.initial, repo.originHeads["main"])
+			assert.Equal(t, public, repo.worktrees[repo.root].head)
 			item.Title = "Edited title after direct-delivery authorization"
 			item.Description = "Edited description after direct-delivery authorization"
 			item.AcceptanceCriteria = "Edited criteria after direct-delivery authorization"
 			f.backend.tasks[item.ID] = item
-			f.publication.pushError = nil
-			f.publication.losePush = true
-			_, _, err = f.runError("", "task", "run", "op-merge")
+			direct.pushError = nil
+			direct.lostPushError = errors.New("lost destination push response")
+			git.observeError = direct.lostPushError
+			_, _, err = f.runError("", "task", "run", id)
 			require.ErrorContains(t, err, "lost destination push response")
-			assert.Equal(t, "public-output-1", f.publication.remote["main"])
-			f.publication.losePush, f.publication.observeError = false, nil
+			assert.Equal(t, public, repo.originHeads["main"])
+			direct.lostPushError, git.observeError = nil, nil
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
 				snapshot, decodeErr := workstate.Decode(data)
 				if decodeErr == nil {
@@ -113,129 +131,123 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				}
 				return nil
 			}))
-			_, _, err = f.runError("", "task", "run", "op-merge")
+			_, _, err = f.runError("", "task", "run", id)
 			require.ErrorContains(t, err, "lost delivery recording")
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-			f.mutations.closeError = errors.New("task source unavailable")
+			closeFault := &publicationSourceFault{memoryTaskBackend: f.backend, closeError: errors.New("task source unavailable")}
+			f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return closeFault, nil }
 
-			f.run("", "task", "run", "op-merge")
-			assert.Empty(t, f.tasks.closed)
-			assert.Empty(t, f.publication.cleanupAttempts)
-			_, _, err = f.runError("", "task", "sync", "op-merge")
-			require.ErrorIs(t, err, f.mutations.closeError)
-			delivered, item := f.loadFinalTask("op-merge")
+			f.run("", "task", "run", id)
+			_, _, err = f.runError("", "task", "sync", id)
+			require.ErrorIs(t, err, closeFault.closeError)
+			delivered, item := f.loadFinalTask(id)
 			assert.Equal(t, before.Reviews, delivered.Reviews)
 			assert.Equal(t, before.Runs, delivered.Runs)
-			assert.Equal(t, before.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent, delivered.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
+			assert.Equal(t, pending.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent, delivered.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
 			facts := taskstate.FinalizationFacts(delivered)
-			assert.Equal(t, "public-output-1", facts.Commit, "prepared history remains distinct from the reviewed revision")
-			assert.Equal(t, "public-output-1", facts.MergeCommit)
-			assert.Equal(t, "public-output-1", f.publication.remote["main"])
+			assert.Equal(t, public, facts.Commit, "prepared history remains distinct from the reviewed revision")
+			assert.Equal(t, public, facts.MergeCommit)
+			assert.Equal(t, public, repo.originHeads["main"])
 			assert.NotNil(t, facts.PushedAt)
 			assert.Nil(t, facts.ClosedAt)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.Empty(t, f.publication.cleanupAttempts)
 			statusOutput, _ := f.run("", "status", "--no-truncate")
 			assert.Contains(t, statusOutput, "delivery verified; run task sync for closure")
-			inspection, _ := f.run("", "task", "show", "workflow", "op-merge")
+			inspection, _ := f.run("", "task", "show", "workflow", id)
 			assert.Contains(t, inspection, "Workflow next action: retry_finalization")
 			assert.Contains(t, inspection, "FINALIZATION")
-			f.mutations.closeError = nil
+			closeFault.closeError = nil
 
-			stdout, stderr = f.run("", "task", "sync", "op-merge")
+			stdout, stderr = f.run("", "task", "sync", id)
 
 			assert.Contains(t, stderr, "TASK")
-			assert.Contains(t, stdout, "Synced op-merge")
+			assert.Contains(t, stdout, "Synced "+id)
 			assert.Contains(t, stdout, "Backend task was closed")
-			closed, item := f.loadFinalTask("op-merge")
+			closed, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.NotNil(t, taskstate.FinalizationFacts(closed).ClosedAt)
-			assert.Equal(t, []string{"feat: original intent\n\nDeliver the reviewed implementation."}, f.candidate.commits)
-			assert.Equal(t, 1, f.publication.merges)
-			assert.Equal(t, 1, f.publication.packageCalls)
-			for _, packaged := range f.publication.packages {
-				assert.Equal(t, dir, packaged.Directory)
-				assert.Equal(t, branch, packaged.Branch)
-				assert.Equal(t, "feat: public cumulative outcome\n\nPublic change rationale", packaged.Message)
-				assert.NotContains(t, packaged.Message, "PR-only cumulative outcome")
-				assert.NotContains(t, packaged.Message, "Technical explanation.")
-				assert.NotContains(t, packaged.Message, "Review process")
-			}
-			assert.Equal(t, 1, f.publication.syncCalls)
-			assert.Equal(t, []string{"main"}, f.candidate.pushes)
-			assert.Equal(t, []string{"op-merge"}, f.tasks.closed)
-			assert.Empty(t, f.pr.created)
+			assert.Equal(t, "feat: public cumulative outcome\n\nPublic change rationale", repo.commits[public].message)
+			assert.NotContains(t, repo.originHeads, branch)
+			assert.Nil(t, pr.request)
 			if repoRoot {
-				assert.Empty(t, f.publication.cleanupAttempts)
+				assert.Contains(t, repo.worktrees, dir)
 			} else {
-				assert.Equal(t, []string{dir}, f.publication.cleanupAttempts)
+				assert.NotContains(t, repo.worktrees, dir)
 			}
 		})
 	}
 	for _, amend := range []bool{true, false} {
 		for _, repoRoot := range []bool{false, true} {
 			t.Run(fmt.Sprintf("amended_%t/repo_root_%t", amend, repoRoot), func(t *testing.T) {
-				f := newFinalizationFixture(t, "op-amended-delivery")
-				f.setConfig("publication", map[string]any{"integration_flow": publication.IntegrationFlowDirectMerge})
-				branch, dir := f.expectedTarget("op-amended-delivery")
+				f := newCommandWorkflow(t).withTaskRunner()
+				var options []string
 				if repoRoot {
-					dir = taskWorkflowRepoRoot
+					options = []string{"--repo-root"}
 				}
-				f.completion("op-amended-delivery", branch, dir, "feat: original intent", "Deliver the reviewed implementation.", taskstate.RunStatusSucceeded)
-				f.passedReview("op-amended-delivery")
-				f.publication.pushError = errors.New("destination push unavailable")
-				_, _, err := f.runError("", "task", "run", "op-amended-delivery")
-				require.ErrorIs(t, err, f.publication.pushError)
-				recorded, _ := f.loadFinalTask("op-amended-delivery")
+				id, checkout, direct := f.withCapturedDirectInput(options...)
+				reviewed := checkout.head
+				branch := checkout.branch
+				root := direct.repo.worktrees[direct.repo.root]
+				baseline := checkout.initial
+				f.run("a\n", "task", "run", id)
+				direct.pushError = errors.New("destination push unavailable")
+				_, _, err := f.runError("a\n", "task", "run", id)
+				require.ErrorIs(t, err, direct.pushError)
+				recorded, _ := f.loadFinalTask(id)
 				original := recorded.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, original.Integration.Result)
-				assert.Equal(t, "public-output-1", original.Integration.Result.Commit)
-				f.publication.pushError = nil
-				f.git.targets[dir] = memoryGitTarget{branch: branch}
+				public := original.Integration.Result.Commit
+				assert.Equal(t, public, root.head)
+				direct.pushError = nil
+				require.NoError(t, direct.ResumeDirectTaskCheckout(t.Context(), checkout.dir, branch))
 				source := recorded.Work.ActiveWorkflow().PublicSync(original).Result
 				require.NotNil(t, source)
 				selectedCommit := source.Commit
 				if amend {
 					// The operator selects a new clean committed source after the failed push.
-					selectedCommit = "operator-amended"
-					selectOperatorCommit(f, dir, selectedCommit, "operator selected new delivery output\n", "amended or rewritten history")
+					checkout.write("filters.conf", "operator selected new delivery output\n")
+					selectedCommit = f.commitOperatorChanges(checkout, "Operator amends delivery")
 				} else {
 					// Destination-only manual repair also invalidates the recorded local result.
-					f.publication.destinationHead = "initial-commit"
-					f.candidate.head = selectedCommit
+					if repoRoot {
+						direct.repo.refs["refs/heads/main"] = baseline
+					} else {
+						require.NoError(t, root.resetTo("main", baseline))
+					}
 				}
-				selectedTree := f.candidate.trees[selectedCommit]
+				selectedTree := memoryTreeID(checkout.filesAt(selectedCommit))
 				if amend {
 					assert.NotEqual(t, source.Tree, selectedTree)
 				}
-				delete(f.candidate.trees, "output-1")
+				delete(checkout.commits, reviewed)
 
-				f.run("m\n", "task", "run", "op-amended-delivery")
+				f.run("m\n", "task", "run", id)
 
-				invalidated, _ := f.loadFinalTask("op-amended-delivery")
+				invalidated, _ := f.loadFinalTask(id)
 				old := invalidated.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, old.Integration.InvalidatedAt)
 				assert.Equal(t, original.Integration.Result, old.Integration.Result, "the old integration is history, not rewritten to match the new source")
 				assert.Equal(t, original.Consent, old.Consent)
-				assert.Equal(t, "public-output-1", invalidated.Work.ActiveWorkflow().PublicSync(old).Result.Commit)
-				assert.Equal(t, selectedCommit, f.publication.taskHead)
-				assert.Empty(t, f.publication.remote)
-				assert.Empty(t, f.tasks.closed)
-				assert.Equal(t, 1, f.publication.merges)
-				pending := f.inspectWorkflow("op-amended-delivery")
+				assert.Equal(t, public, invalidated.Work.ActiveWorkflow().PublicSync(old).Result.Commit)
+				assert.Equal(t, selectedCommit, direct.repo.refs["refs/heads/"+branch])
+				assert.Equal(t, baseline, direct.repo.originHeads["main"])
+				pending := inspectTaskRunWorkflow(t, f, id)
 				require.NotNil(t, pending.Pending)
 				assert.Equal(t, workflow.InteractionPublicationRecovery, pending.Pending.ID.Kind)
 				if amend {
-					_, _, err = f.runError("c\n", "task", "run", "op-amended-delivery")
+					_, _, err = f.runError("c\n", "task", "run", id)
 					require.ErrorContains(t, err, "still needs repair")
 				}
-				assert.Empty(t, f.candidate.pushes, "manual continuation cannot silently reuse the obsolete integration result")
 
 				// Manual destination restoration must make continuation usable without a
 				// forced source reset or editing the recorded integration in workflow state.
-				f.publication.destinationHead = "initial-commit"
-				f.run("c\n", "task", "run", "op-amended-delivery")
-				renewed, _ := f.loadFinalTask("op-amended-delivery")
+				if repoRoot {
+					direct.repo.refs["refs/heads/main"] = baseline
+				} else {
+					require.NoError(t, root.resetTo("main", baseline))
+				}
+				f.run("c\n", "task", "run", id)
+				renewed, _ := f.loadFinalTask(id)
 				plan := renewed.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				assert.Nil(t, plan.Consent)
 				assert.Nil(t, plan.Integration)
@@ -243,31 +255,26 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				assert.Equal(t, work.InputOperator, plan.Input.Provenance)
 				assert.Equal(t, selectedCommit, plan.Input.Code.Commit)
 				assert.Equal(t, selectedTree, plan.Input.Code.Tree)
-				assert.Equal(t, selectedCommit, f.publication.taskHead)
+				assert.Equal(t, selectedCommit, direct.repo.refs["refs/heads/"+branch])
 				assert.Equal(t, recorded.Reviews, renewed.Reviews)
 				assert.Equal(t, recorded.Runs, renewed.Runs)
-				assert.Zero(t, f.publication.restores, "manual repair never requires a later destructive reset")
-				f.run("b\n", "task", "run", "op-amended-delivery")
-				aborted, _ := f.loadFinalTask("op-amended-delivery")
+				assert.Equal(t, selectedCommit, checkout.head, "manual repair never requires a later destructive reset")
+				f.run("b\n", "task", "run", id)
+				aborted, _ := f.loadFinalTask(id)
 				assert.Equal(t, renewed, aborted, "abort leaves the amended input and pending consent intact")
-				assert.Empty(t, f.candidate.pushes)
 
-				f.run("p\n", "task", "run", "op-amended-delivery")
+				f.run("p\n", "task", "run", id)
 
-				delivered, item := f.loadFinalTask("op-amended-delivery")
+				delivered, item := f.loadFinalTask(id)
 				assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 				assert.Equal(t, recorded.Reviews, delivered.Reviews, "the new exact-input decision does not rerun review")
 				assert.Equal(t, recorded.Runs, delivered.Runs)
-				assert.Equal(t, selectedCommit, f.publication.remote["main"])
+				assert.Equal(t, selectedCommit, direct.repo.originHeads["main"])
 				facts := taskstate.FinalizationFacts(delivered)
-				assert.Equal(t, "public-output-1", facts.Commit, "continuation retains the original public preparation")
+				assert.Equal(t, public, facts.Commit, "continuation retains the original public preparation")
 				assert.Equal(t, selectedCommit, facts.MergeCommit)
-				assert.Equal(t, selectedTree, f.candidate.trees[f.publication.remote["main"]])
-				assert.Equal(t, 1, f.publication.packageCalls)
-				assert.Equal(t, 2, f.publication.merges, "only reconciled checkpoints require a new integration")
-				assert.Equal(t, []string{"main"}, f.candidate.pushes)
-				assert.Empty(t, f.pr.created)
-				assert.Zero(t, f.pr.findReads)
+				assert.Equal(t, selectedTree, memoryTreeID(root.filesAt(root.head)))
+				assert.NotContains(t, direct.repo.originHeads, branch)
 			})
 		}
 	}
@@ -276,54 +283,55 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshConsent(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conflict_%t", conflict), func(t *testing.T) {
-			f := newFinalizationFixture(t, "op-sync-direct")
-			f.setConfig("publication", map[string]any{"integration_flow": publication.IntegrationFlowDirectMerge})
-			branch, dir := f.expectedTarget("op-sync-direct")
-			f.completion("op-sync-direct", branch, dir, "feat: original intent", "Original feature narrative.", taskstate.RunStatusSucceeded)
-			f.passedReview("op-sync-direct")
-			reviewed, _ := f.loadFinalTask("op-sync-direct")
-			f.publication.syncHead, f.publication.syncTree, f.publication.syncConflicts = "synced-public", "synced-tree", conflict
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout, direct := f.withCapturedDirectInput()
+			f.run("a\n", "task", "run", id)
+			reviewed, _ := f.loadFinalTask(id)
+			edit := func(w *memoryWorktree) { w.write("feature.txt", "resolved default branch changes\n") }
+			if conflict {
+				direct.conflictFile = "feature.txt"
+			} else {
+				direct.syncEdit = edit
+			}
 			if conflict {
 				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "resolver", SyncConflictResolver: "resolver"}, map[string]agent.Profile{"resolver": {Harness: "codex", Model: "resolver-model"}})
-				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, exitWithoutCompletion: true, mutateCandidate: func() {
-					snapshot, _ := f.loadFinalTask("op-sync-direct")
+				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, exitWithoutCompletion: true, editWorktree: editFixtureCheckout(direct.repo, func(w *memoryWorktree) {
+					snapshot, _ := f.loadFinalTask(id)
 					p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 					require.NotNil(t, p.DirectSync.Execution)
 					assert.NotZero(t, p.DirectSync.Execution.ChildPID, "attached work must release mutation protection for PID persistence")
 					assert.NotNil(t, p.PrivateRefsReleasedAt)
 					assert.Nil(t, p.DirectSync.Result)
-					delete(f.candidate.trees, "output-1")
-				}})
+					edit(w)
+				})})
 			}
 
-			_, notice := f.run("q\n", "task", "run", "op-sync-direct")
+			_, notice := f.run("a\nq\n", "task", "run", id)
+			synced := checkout.head
 
-			assert.Contains(t, notice, "Actual input: synced-public")
+			assert.Contains(t, notice, "Actual input: "+synced)
 			assert.Contains(t, notice, "not passed that review")
-			assert.Contains(t, notice, "Detailed PR body.")
-			snapshot, item := f.loadFinalTask("op-sync-direct")
+			assert.Contains(t, notice, aCompletion().PRDescription)
+			snapshot, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.Empty(t, f.publication.remote)
-			assert.Empty(t, f.pr.created)
-			assert.Zero(t, f.pr.findReads, "direct sync never queries a PR")
-			assert.Empty(t, f.tasks.closed)
+			assert.Equal(t, checkout.initial, direct.repo.originHeads["main"])
 			assert.Equal(t, reviewed.Reviews, snapshot.Reviews, "neither clean sync nor resolver edits rerun task review")
 			assert.Equal(t, reviewed.Runs, snapshot.Runs, "sync must not fabricate an implementation handoff")
 			p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 			assert.Nil(t, p.Consent)
 			assert.Equal(t, work.InputSynchronized, p.Input.Provenance)
-			assert.Equal(t, "synced-public", p.Input.Code.Commit)
+			assert.Equal(t, synced, p.Input.Code.Commit)
 			require.NotNil(t, p.SyncFrom)
 			source := snapshot.Work.ActiveWorkflow().Phases[p.SyncFrom.Phase].(*work.PublicationPhase).DirectSync
 			require.NotNil(t, source.Result)
-			assert.Equal(t, "synced-public", source.Result.Commit)
+			assert.Equal(t, synced, source.Result.Commit)
 			if conflict {
-				require.Len(t, f.agent.contexts, 1, "the configured resolver must complete its bootstrap context command")
-				assert.Contains(t, f.agent.contexts[0], "Integration destination: origin/main at initial-commit")
-				assert.Contains(t, f.agent.contexts[0], `  - "feature.txt"`)
-				assert.NotContains(t, f.agent.contexts[0], "Pull request:")
-				assert.NotContains(t, f.agent.contexts[0], "open PR branch")
-				assert.Contains(t, f.agent.contexts[0], "local sync after you exit")
+				require.Len(t, f.agent.contexts, 2, "the configured resolver must complete its bootstrap context command")
+				assert.Contains(t, f.agent.contexts[1], "Integration destination: origin/main at "+checkout.initial)
+				assert.Contains(t, f.agent.contexts[1], `  - "feature.txt"`)
+				assert.NotContains(t, f.agent.contexts[1], "Pull request:")
+				assert.NotContains(t, f.agent.contexts[1], "open PR branch")
+				assert.Contains(t, f.agent.contexts[1], "local sync after you exit")
 				require.NotNil(t, source.Execution)
 				assert.Equal(t, "resolver", source.Execution.Profile)
 				assert.Equal(t, "resolver-model", source.Execution.Model)
@@ -331,17 +339,14 @@ func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshCo
 				assert.NotEmpty(t, source.Execution.UsageCapture.Status, "actual usage outcome is retained, even when unknown")
 			}
 
-			f.run("p\n", "task", "run", "op-sync-direct")
+			f.run("p\n", "task", "run", id)
 
-			delivered, item := f.loadFinalTask("op-sync-direct")
+			delivered, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Equal(t, reviewed.Reviews, delivered.Reviews)
-			assert.Equal(t, 1, f.publication.packageCalls)
-			assert.Equal(t, 1, f.publication.syncCalls)
-			assert.Equal(t, 1, f.publication.merges)
-			assert.Equal(t, []string{"main"}, f.candidate.pushes)
-			assert.Equal(t, "synced-tree", f.candidate.trees[f.publication.remote["main"]])
-			assert.Empty(t, f.pr.created)
+			assert.Equal(t, synced, direct.repo.originHeads["main"])
+			assert.Equal(t, map[string]string{"filters.conf": "alpha\n", "feature.txt": "resolved default branch changes\n"}, checkout.filesAt(synced))
+			assert.Empty(t, item.OrpheusMetadata().PRURL)
 		})
 	}
 }
@@ -350,16 +355,21 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 	for _, repoRoot := range []bool{false, true} {
 		for _, stage := range []string{"sync", "integration"} {
 			t.Run(fmt.Sprintf("repo_root_%t/%s", repoRoot, stage), func(t *testing.T) {
-				f := newFinalizationFixture(t, "op-direct-recovery")
-				f.setConfig("publication", map[string]any{"integration_flow": publication.IntegrationFlowDirectMerge})
-				branch, dir := f.expectedTarget("op-direct-recovery")
+				f := newCommandWorkflow(t).withTaskRunner()
+				var options []string
 				if repoRoot {
-					dir = taskWorkflowRepoRoot
+					options = []string{"--repo-root"}
 				}
-				f.completion("op-direct-recovery", branch, dir, "feat: recover publication", "Keep feature intent.", taskstate.RunStatusSucceeded)
-				f.passedReview("op-direct-recovery")
+				id, checkout, direct := f.withCapturedDirectInput(options...)
+				root := direct.repo.worktrees[direct.repo.root]
+				reviewed := checkout.head
+				baseline := checkout.initial
+				f.run("a\n", "task", "run", id)
+				git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+				packages := 0
+				git.beforePackage = func(gitmeta.PublicCommitRequest) { packages++ }
 				if stage == "sync" {
-					f.publication.syncHead, f.publication.syncTree = "manually-selected-sync", "manual-sync-tree"
+					direct.syncEdit = func(w *memoryWorktree) { w.write("default.txt", "actual local sync result\n") }
 				}
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
 					snapshot, err := workstate.Decode(data)
@@ -378,60 +388,57 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					}
 					return nil
 				}))
-				_, _, err := f.runError("", "task", "run", "op-direct-recovery")
+				_, _, err := f.runError("a\n", "task", "run", id)
 				require.ErrorContains(t, err, "local result recording lost")
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-				delete(f.candidate.trees, "output-1")
-				pending := f.inspectWorkflow("op-direct-recovery")
+				delete(checkout.commits, reviewed)
+				direct.syncEdit = nil
+				pending := inspectTaskRunWorkflow(t, f, id)
 				require.NotNil(t, pending.Pending)
 				assert.Equal(t, workflow.InteractionPublicationRecovery, pending.Pending.ID.Kind)
-				before, item := f.loadFinalTask("op-direct-recovery")
+				before, item := f.loadFinalTask(id)
 				item.Title = "Edited title before public-checkpoint recovery"
 				item.Description = "Edited description before public-checkpoint recovery"
 				item.AcceptanceCriteria = "Edited criteria before public-checkpoint recovery"
 				f.backend.tasks[item.ID] = item
-				head := f.candidate.head
+				head := checkout.head
 
-				_, notice := f.run("m\n", "task", "run", "op-direct-recovery")
+				_, notice := f.run("m\n", "task", "run", id)
 				assert.Contains(t, notice, "Directory ")
 				assert.Contains(t, notice, "branch ")
-				f.run("r", "task", "run", "op-direct-recovery")
-				preserved, _ := f.loadFinalTask("op-direct-recovery")
+				f.run("r", "task", "run", id)
+				preserved, _ := f.loadFinalTask(id)
 				assert.Equal(t, before, preserved, "manual-repair pause and partial EOF do not authorize reset")
-				assert.Equal(t, head, f.candidate.head)
-				assert.Zero(t, f.publication.restores)
-				assert.Empty(t, f.candidate.pushes)
-				assert.Empty(t, f.tasks.closed)
+				assert.Equal(t, head, checkout.head)
+				assert.Equal(t, baseline, direct.repo.originHeads["main"])
 
 				if stage == "sync" {
 					// Explicitly select this repaired clean checkout; do not force a later reset
 					// or infer that the lost local receipt was durably recorded.
-					f.run("c\n", "task", "run", "op-direct-recovery")
-					assert.Zero(t, f.publication.restores)
+					f.run("c\n", "task", "run", id)
 				} else {
 					assert.Contains(t, notice, taskWorkflowRepoRoot)
 					assert.Contains(t, notice, "branch main")
-					assert.Contains(t, notice, "initial-commit")
-					f.run("r\n", "task", "run", "op-direct-recovery")
-					assert.Equal(t, 1, f.publication.restores)
+					assert.Contains(t, notice, baseline)
+					f.run("r\n", "task", "run", id)
 				}
-				selected, _ := f.loadFinalTask("op-direct-recovery")
+				selected, _ := f.loadFinalTask(id)
 				p := selected.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, p.PreparedFrom)
 				assert.Nil(t, p.Consent, "recovery exposes actual input for fresh consent without review or squash")
 				assert.Equal(t, before.Reviews, selected.Reviews)
-				assert.Empty(t, f.candidate.pushes)
 
-				f.run("p\n", "task", "run", "op-direct-recovery")
+				f.run("p\n", "task", "run", id)
 
-				closed, item := f.loadFinalTask("op-direct-recovery")
+				closed, item := f.loadFinalTask(id)
 				assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 				assert.Equal(t, before.Reviews, closed.Reviews)
 				assert.Equal(t, before.Runs, closed.Runs)
 				assert.Equal(t, before.Work.Workflows[0].Phases[3], closed.Work.Workflows[0].Phases[3], "continuation preserves the original consent and historical scope")
-				assert.Equal(t, 1, f.publication.packageCalls)
-				assert.Equal(t, []string{"main"}, f.candidate.pushes)
-				assert.Empty(t, f.pr.created)
+				assert.Equal(t, 1, packages)
+				assert.Equal(t, root.head, direct.repo.originHeads["main"])
+				assert.NotEqual(t, baseline, root.head)
+				assert.Empty(t, item.OrpheusMetadata().PRURL)
 			})
 		}
 	}
@@ -440,16 +447,23 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePrivateRefRelease(t *testing.T) {
 	for _, failure := range []string{"public record", "private ref release", "cleanup record", "hook changed tree"} {
 		t.Run(failure, func(t *testing.T) {
-			f := newFinalizationFixture(t, "op-direct-prepare")
-			f.setConfig("publication", map[string]any{"integration_flow": publication.IntegrationFlowDirectMerge})
-			branch, dir := f.expectedTarget("op-direct-prepare")
-			f.completion("op-direct-prepare", branch, dir, "feat: durable direct history", "Preserve original intent.", taskstate.RunStatusSucceeded)
-			f.passedReview("op-direct-prepare")
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout, direct := f.withCapturedDirectInput()
+			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+			reviewed := checkout.head
+			baseline := checkout.initial
+			packages, releases, syncs := 0, 0, 0
+			git.beforePackage = func(gitmeta.PublicCommitRequest) { packages++ }
+			git.beforeRelease = func() { releases++ }
+			direct.beforeSync = func(gitmeta.TaskBranchSyncOptions, string) { syncs++ }
+			f.run("a\n", "task", "run", id)
+			approved, _ := f.loadFinalTask(id)
+			retained := approved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Input.Code.RetainedRef
 			switch failure {
 			case "private ref release":
-				f.publication.releaseError = errors.New("private cleanup unavailable")
+				git.releaseError = errors.New("private cleanup unavailable")
 			case "hook changed tree":
-				f.publication.packageTree = "actual-hook-tree"
+				git.hook = func(w *memoryWorktree) error { w.write("hook.txt", "hook output\n"); w.stageWorkingFiles(); return nil }
 			default:
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
 					snapshot, err := workstate.Decode(data)
@@ -470,57 +484,57 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 				}))
 			}
 
-			_, _, err := f.runError("", "task", "run", "op-direct-prepare")
+			_, _, err := f.runError("a\n", "task", "run", id)
 
 			require.Error(t, err)
-			snapshot, item := f.loadFinalTask("op-direct-prepare")
+			snapshot, item := f.loadFinalTask(id)
 			p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 			assert.Nil(t, p.Delivery)
-			assert.Zero(t, f.publication.syncCalls, "preparation and private-ref release precede sync")
-			assert.Empty(t, f.publication.remote)
+			assert.Zero(t, syncs, "preparation and private-ref release precede sync")
+			assert.Equal(t, baseline, direct.repo.originHeads["main"])
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			if failure == "public record" {
 				assert.Nil(t, p.Operation.Public)
-				assert.Zero(t, f.publication.releases, "failed public persistence cannot authorize ref deletion")
-				assert.NotEmpty(t, f.candidate.retained)
+				assert.Zero(t, releases, "failed public persistence cannot authorize ref deletion")
+				assert.Contains(t, checkout.refs, retained)
 			} else {
 				require.NotNil(t, p.Operation.Public)
-				assert.Equal(t, "output-1", p.Input.Code.Commit)
-				assert.Equal(t, "public-output-1", p.Operation.Public.Commit)
+				assert.Equal(t, reviewed, p.Input.Code.Commit)
+				assert.Equal(t, checkout.head, p.Operation.Public.Commit)
 			}
 			if failure == "cleanup record" || failure == "hook changed tree" {
-				for _, revision := range f.candidate.retained {
-					assert.NotEqual(t, "output-1", revision.Commit)
-				}
-				delete(f.candidate.trees, "output-1")
+				assert.NotContains(t, checkout.refs, retained)
+				delete(checkout.commits, reviewed)
 			}
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-			f.publication.releaseError = nil
+			git.hook, git.releaseError = nil, nil
+			actual := checkout.head
 			switch failure {
 			case "public record":
-				f.run("r\n", "task", "run", "op-direct-prepare")
+				f.run("r\n", "task", "run", id)
 			case "hook changed tree":
-				f.run("q\n", "task", "run", "op-direct-prepare")
-				pending, _ := f.loadFinalTask("op-direct-prepare")
+				f.run("q\n", "task", "run", id)
+				pending, _ := f.loadFinalTask(id)
 				selected := pending.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				assert.Equal(t, "actual-hook-tree", selected.Input.Code.Tree)
+				assert.Equal(t, memoryTreeID(checkout.filesAt(actual)), selected.Input.Code.Tree)
 				assert.Nil(t, selected.Consent)
-				assert.Contains(t, selected.Comparison.Changes, "fixture actual public changes")
+				assert.Contains(t, selected.Comparison.Changes, "hook.txt")
 				assert.Equal(t, snapshot.Reviews, pending.Reviews)
-				f.run("p\n", "task", "run", "op-direct-prepare")
+				f.run("p\n", "task", "run", id)
 			default:
-				f.run("", "task", "run", "op-direct-prepare")
+				f.run("", "task", "run", id)
 			}
-			final, item := f.loadFinalTask("op-direct-prepare")
+			final, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Equal(t, snapshot.Reviews, final.Reviews)
-			packages := 1
+			expectedPackages := 1
 			if failure == "public record" {
-				packages = 2
+				expectedPackages = 2
 			}
-			assert.Equal(t, packages, f.publication.packageCalls)
-			assert.Equal(t, 1, f.publication.syncCalls)
-			assert.Equal(t, []string{"main"}, f.candidate.pushes)
+			assert.Equal(t, expectedPackages, packages)
+			assert.Equal(t, 1, syncs)
+			assert.Equal(t, taskstate.FinalizationFacts(final).MergeCommit, direct.repo.originHeads["main"])
+			assert.NotEmpty(t, taskstate.FinalizationFacts(final).MergeCommit)
 		})
 	}
 }

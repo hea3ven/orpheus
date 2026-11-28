@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -17,21 +16,21 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/cli"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 )
 
 type memoryTaskBackend struct {
 	mu        sync.Mutex
 	tasks     map[string]taskmodel.Task
+	prefix    string
+	nextID    int
 	markError error
 	markCalls []string
 }
 
 func newMemoryTaskBackend(tasks []taskmodel.Task) *memoryTaskBackend {
-	backend := &memoryTaskBackend{tasks: make(map[string]taskmodel.Task, len(tasks))}
+	backend := &memoryTaskBackend{tasks: make(map[string]taskmodel.Task, len(tasks)), prefix: "op"}
 	for _, item := range tasks {
 		backend.tasks[item.ID] = item.Clone()
 	}
@@ -63,8 +62,6 @@ func (b *memoryTaskBackend) List(context.Context) ([]taskmodel.Task, error) {
 	return items, nil
 }
 
-// Publication, task creation, and target relocation are outside this local
-// lifecycle stub's scenarios and fail closed.
 // The accepted dispatch states match the Beads MarkInProgress contract.
 func (b *memoryTaskBackend) MarkInProgress(_ context.Context, taskID, branch, worktree string) error {
 	b.mu.Lock()
@@ -115,179 +112,59 @@ func (b *memoryTaskBackend) Cancel(_ context.Context, id, reason string) error {
 	return nil
 }
 
-func (*memoryTaskBackend) SetPRURL(context.Context, string, string) error {
-	return errors.New("unexpected SetPRURL: publication is outside this dispatch stub")
-}
-
-func (*memoryTaskBackend) Close(context.Context, string) error {
-	return errors.New("unexpected Close: task closure is outside this dispatch stub")
-}
-
-func (*memoryTaskBackend) Create(context.Context, taskmodel.CreateOptions) (taskmodel.Task, error) {
-	return taskmodel.Task{}, errors.New("unexpected Create: task creation is outside this dispatch stub")
-}
-
-type memoryGitTarget struct {
-	branch string
-}
-
-type memoryDispatchGit struct {
-	mu                   sync.Mutex
-	heads                map[string]string
-	trees                map[string]string
-	retained             map[string]gitmeta.Revision
-	captured             []gitmeta.RevisionCapture
-	startingCommit       string
-	targets              map[string]memoryGitTarget
-	setups               []gitmeta.TaskWorktreeSetupResult
-	hasCandidateChanges  bool
-	hasStagedChanges     bool
-	captureLeavesChanges bool
-	captureError         error
-	repoRootError        error
-	repoRootDirty        bool
-	repoRootSetups       []gitmeta.RepoRootOptions
-	worktreeSetups       []gitmeta.TaskWorktreeOptions
-	diffStats            map[[2]string]string
-	diffStatRequests     []diffStatRequest
-	resetResolutions     []gitmeta.WorkflowResetRequest
-	resetApplications    []gitmeta.WorkflowResetRequest
-	resetFetchError      error
-	resetApplyError      error
-	beforeResetApply     func(gitmeta.WorkflowResetRequest)
-}
-
-type diffStatRequest struct {
-	dir, baseline, revision string
-}
-
-func newMemoryDispatchGit() *memoryDispatchGit {
-	return &memoryDispatchGit{heads: make(map[string]string), trees: map[string]string{"initial-commit": "initial-tree"}, retained: make(map[string]gitmeta.Revision), targets: make(map[string]memoryGitTarget), startingCommit: "initial-commit"}
-}
-
-func (g *memoryDispatchGit) SetupRepoRoot(_ context.Context, opts gitmeta.RepoRootOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	g.repoRootSetups = append(g.repoRootSetups, opts)
-	if g.repoRootError != nil {
-		return gitmeta.TaskWorktreeSetupResult{}, g.repoRootError
-	}
-	if g.repoRootDirty && !opts.AllowDirty {
-		return gitmeta.TaskWorktreeSetupResult{}, errors.New("uncommitted changes")
-	}
-	return g.setup(opts.RepoPath, opts.DefaultBranch, gitmeta.TaskWorktreeLifecycleReused), nil
-}
-
-func (g *memoryDispatchGit) SetupRepoRootTaskBranch(_ context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	g.repoRootSetups = append(g.repoRootSetups, gitmeta.RepoRootOptions{RepoID: opts.RepoID, RepoPath: opts.RepoPath, DefaultBranch: opts.DefaultBranch, AllowDirty: opts.AllowDirty})
-	if g.repoRootError != nil {
-		return gitmeta.TaskWorktreeSetupResult{}, g.repoRootError
-	}
-	if g.repoRootDirty && !opts.AllowDirty {
-		return gitmeta.TaskWorktreeSetupResult{}, errors.New("uncommitted changes")
-	}
-	return g.setup(opts.RepoPath, opts.Branch, gitmeta.TaskWorktreeLifecycleTaskBranchCreated), nil
-}
-
-func (g *memoryDispatchGit) SetupTaskWorktree(_ context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	g.worktreeSetups = append(g.worktreeSetups, opts)
-	worktree, err := opts.Paths.DataPath(filepath.Join("repos", opts.RepoID, "worktrees", opts.TaskID))
-	if err != nil {
-		return gitmeta.TaskWorktreeSetupResult{}, err
-	}
-	branch := opts.Branch
-	if branch == "" {
-		branch = "orpheus/" + opts.TaskID
-	}
-	return g.setup(worktree, branch, gitmeta.TaskWorktreeLifecycleCreated), nil
-}
-
-func (g *memoryDispatchGit) setup(path, branch string, initial gitmeta.TaskWorktreeLifecycle) gitmeta.TaskWorktreeSetupResult {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	lifecycle := initial
-	if existing, ok := g.targets[path]; ok {
-		branch = existing.branch
-		lifecycle = gitmeta.TaskWorktreeLifecycleReused
-	}
-	g.targets[path] = memoryGitTarget{branch: branch}
-	result := gitmeta.TaskWorktreeSetupResult{Branch: branch, WorktreePath: path, Lifecycle: lifecycle, StartingCommit: g.startingCommit}
-	g.setups = append(g.setups, result)
-	return result
-}
-
-func (g *memoryDispatchGit) CurrentBranch(_ context.Context, dir string) (string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	target, ok := g.targets[dir]
+func (b *memoryTaskBackend) SetPRURL(_ context.Context, id, url string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	item, ok := b.tasks[id]
 	if !ok {
-		return "", fmt.Errorf("unknown memory Git target %q", dir)
+		return taskmodel.ErrNotFound
 	}
-	return target.branch, nil
-}
-
-func (g *memoryDispatchGit) HasWorkingTreeChanges(context.Context, string) (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.hasCandidateChanges, nil
-}
-
-func (*memoryDispatchGit) StageAll(context.Context, string) error {
-	return errors.New("unexpected StageAll: completion must not stage changes")
-}
-
-func (*memoryDispatchGit) Commit(context.Context, string, string) (string, error) {
-	return "", errors.New("unexpected Commit: completion must not commit changes")
-}
-
-func (g *memoryDispatchGit) HasStagedChanges(_ context.Context, dir string) (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if _, ok := g.targets[dir]; !ok {
-		return false, fmt.Errorf("unknown memory Git target %q", dir)
+	metadata := item.OrpheusMetadata()
+	if item.Status != taskmodel.StatusInProgress || metadata.HasPRURL && metadata.PRURL != url {
+		return taskmodel.MutationConflictError{TaskID: id, Reason: "task status or existing PR prevents recording publication"}
 	}
-	return g.hasStagedChanges, nil
+	if item.Metadata == nil {
+		item.Metadata = make(taskmodel.Metadata)
+	}
+	item.Metadata[taskmodel.MetadataPRURL] = url
+	b.tasks[id] = item
+	return nil
 }
 
-func (g *memoryDispatchGit) HasCandidateChanges(_ context.Context, dir string) (bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if _, ok := g.targets[dir]; !ok {
-		return false, fmt.Errorf("unknown memory Git target %q", dir)
+func (b *memoryTaskBackend) Close(_ context.Context, id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	item, ok := b.tasks[id]
+	if !ok {
+		return taskmodel.ErrNotFound
 	}
-	return g.hasCandidateChanges, nil
+	item.Status = taskmodel.StatusClosed
+	b.tasks[id] = item
+	return nil
 }
 
-func (g *memoryDispatchGit) ShortStatus(_ context.Context, dir string) (string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if _, ok := g.targets[dir]; !ok {
-		return "", fmt.Errorf("unknown memory Git target %q", dir)
+func (b *memoryTaskBackend) Create(_ context.Context, opts taskmodel.CreateOptions) (taskmodel.Task, error) {
+	opts, err := taskmodel.NormalizeCreateOptions(opts)
+	if err != nil {
+		return taskmodel.Task{}, err
 	}
-	if g.hasStagedChanges {
-		return "A  reviewed.txt\n", nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for {
+		b.nextID++
+		id := fmt.Sprintf("%s-%d", b.prefix, b.nextID)
+		if _, exists := b.tasks[id]; exists {
+			continue
+		}
+		created := openTaskFromCreateOptions(id, opts)
+		b.tasks[id] = created.Clone()
+		return created, nil
 	}
-	if g.hasCandidateChanges {
-		return "?? reviewed.txt\n", nil
-	}
-	return "", nil
-}
-
-func (g *memoryDispatchGit) DiffStat(_ context.Context, dir, baseline, revision string) (string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.diffStatRequests = append(g.diffStatRequests, diffStatRequest{dir: dir, baseline: baseline, revision: revision})
-	return g.diffStats[[2]string{baseline, revision}], nil
-}
-
-func (g *memoryDispatchGit) lastLifecycle() gitmeta.TaskWorktreeLifecycle {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if len(g.setups) == 0 {
-		return ""
-	}
-	return g.setups[len(g.setups)-1].Lifecycle
 }
 
 type semanticAgentOutcome struct {
+	runCommands           func(cli.CommandOptions) error
+	editWorktree          func(dir string) error
 	mutateCandidate       func()
 	review                bool
 	stdout, stderr        string
@@ -306,13 +183,12 @@ type semanticAgentLaunch struct {
 }
 
 type semanticAgentLauncher struct {
-	options         *cli.CommandOptions
-	outcomes        []semanticAgentOutcome
-	launches        []semanticAgentLaunch
-	contexts        []string
-	nextPID         int
-	afterStart      func() error
-	afterCompletion func() error
+	options    *cli.CommandOptions
+	outcomes   []semanticAgentOutcome
+	launches   []semanticAgentLaunch
+	contexts   []string
+	nextPID    int
+	afterStart func() error
 }
 
 func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command, opts agentexec.LaunchOptions) (runErr error) {
@@ -321,7 +197,7 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	}
 	outcome := l.outcomes[0]
 	l.outcomes = l.outcomes[1:]
-	if outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
+	if outcome.runCommands == nil && outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
 		return errors.New("agent outcome must explicitly specify completion, failure, or exit without completion")
 	}
 	environment := parseEnvironment(opts.Env)
@@ -367,6 +243,11 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	if outcome.mutateCandidate != nil {
 		outcome.mutateCandidate()
 	}
+	if outcome.editWorktree != nil {
+		if err := outcome.editWorktree(opts.Dir); err != nil {
+			return err
+		}
+	}
 	if outcome.review {
 		for _, finding := range outcome.findings {
 			if err := l.recordFinding(opts, environment, finding); err != nil {
@@ -374,14 +255,14 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 			}
 		}
 	}
+	if outcome.runCommands != nil {
+		if err := outcome.runCommands(l.childOptions(opts.Dir, environment)); err != nil {
+			return err
+		}
+	}
 	if outcome.completion != nil {
 		if err := l.recordCompletion(opts, environment, *outcome.completion); err != nil {
 			return err
-		}
-		if l.afterCompletion != nil {
-			if err := l.afterCompletion(); err != nil {
-				return err
-			}
 		}
 	}
 	return outcome.err
@@ -454,147 +335,4 @@ func (l *semanticAgentLauncher) recordFinding(opts agentexec.LaunchOptions, envi
 	}
 	command.SetArgs(args)
 	return command.Execute()
-}
-
-func (g *memoryDispatchGit) PrepareBaseline(_ context.Context, dir, branch, ref string, recorded *gitmeta.Revision) (gitmeta.Revision, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.targets[dir].branch != branch {
-		return gitmeta.Revision{}, errors.New("baseline checkout branch mismatch")
-	}
-	if g.heads[dir] == "" {
-		g.heads[dir] = g.startingCommit
-		g.trees[g.startingCommit] = "initial-tree"
-	}
-	if recorded != nil {
-		if retained, ok := g.retained[ref]; !ok || retained.Commit != recorded.Commit || retained.Tree != recorded.Tree {
-			return gitmeta.Revision{}, errors.New("baseline retention differs")
-		}
-		return *recorded, nil
-	}
-	revision := gitmeta.Revision{Commit: g.heads[dir], Tree: g.trees[g.heads[dir]], RetainedRef: ref}
-	if existing, ok := g.retained[ref]; ok && existing != revision {
-		return gitmeta.Revision{}, errors.New("baseline ref already exists at different code")
-	}
-	g.retained[ref] = revision
-	return revision, nil
-}
-func (g *memoryDispatchGit) CaptureRevision(_ context.Context, opts gitmeta.RevisionCapture) (gitmeta.Revision, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if revision, ok := g.retained[opts.Ref+"/output"]; ok {
-		return revision, nil
-	}
-	if g.targets[opts.Directory].branch == "" || "refs/heads/"+g.targets[opts.Directory].branch != opts.Input.Ref || g.heads[opts.Directory] != opts.Input.Commit {
-		return gitmeta.Revision{}, errors.New("capture input does not match checkout")
-	}
-	reused := !g.hasCandidateChanges && !g.hasStagedChanges
-	commit := opts.Input.Commit
-	if !reused {
-		commit = fmt.Sprintf("output-%d", len(g.captured)+1)
-		g.trees[commit] = fmt.Sprintf("output-tree-%d", len(g.captured)+1)
-	}
-	g.captured = append(g.captured, opts)
-	g.heads[opts.Directory] = commit
-	g.hasCandidateChanges, g.hasStagedChanges = false, false
-	revision := gitmeta.Revision{Commit: commit, Tree: g.trees[commit], RetainedRef: opts.Ref + "/output", Reused: reused}
-	g.retained[revision.RetainedRef] = revision
-	g.hasCandidateChanges = g.captureLeavesChanges
-	if g.captureError != nil {
-		return gitmeta.Revision{}, g.captureError
-	}
-	return revision, nil
-}
-func (g *memoryDispatchGit) VerifyRetainedRevision(_ context.Context, _ string, revision gitmeta.Revision) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	retained, ok := g.retained[revision.RetainedRef]
-	if !ok || retained.Commit != revision.Commit || retained.Tree != revision.Tree || g.trees[revision.Commit] != revision.Tree {
-		return errors.New("revision retention or tree differs")
-	}
-	return nil
-}
-
-func (g *memoryDispatchGit) CheckoutIdentity(_ context.Context, dir string) (gitmeta.CheckoutIdentity, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return gitmeta.CheckoutIdentity{Commit: g.heads[dir], Ref: "refs/heads/" + g.targets[dir].branch}, nil
-}
-
-func (g *memoryDispatchGit) SelectReviewRevision(ctx context.Context, req gitmeta.ReviewRevisionRequest) (gitmeta.ReviewRevisionSelection, error) {
-	err := g.VerifyRevision(ctx, req.Directory, gitmeta.CheckoutIdentity{Commit: req.Comparison.Commit, Ref: "refs/heads/" + req.Branch}, req.Comparison)
-	return gitmeta.ReviewRevisionSelection{Revision: req.Comparison}, err
-}
-
-func (g *memoryDispatchGit) VerifyRevision(_ context.Context, dir string, identity gitmeta.CheckoutIdentity, revision gitmeta.Revision) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.hasStagedChanges {
-		return errors.New("review requires a clean Git index")
-	}
-	if g.hasCandidateChanges {
-		return errors.New("checkout has uncommitted changes")
-	}
-	if g.heads[dir] != identity.Commit || "refs/heads/"+g.targets[dir].branch != identity.Ref {
-		return errors.New("checkout does not match expected committed revision")
-	}
-	retained, ok := g.retained[revision.RetainedRef]
-	if !ok || retained.Commit != revision.Commit || retained.Tree != revision.Tree || identity.Commit != revision.Commit || g.trees[revision.Commit] != revision.Tree {
-		return errors.New("revision retention or tree differs")
-	}
-	return nil
-}
-func (*memoryDispatchGit) ObserveDestination(_ context.Context, _ string, branch string) (work.Destination, error) {
-	if branch == "" {
-		return work.Destination{}, errors.New("missing destination")
-	}
-	return work.Destination{Remote: "origin", Branch: branch, Commit: "initial-commit"}, nil
-}
-
-func (g *memoryDispatchGit) ObservePublicationInput(ctx context.Context, req gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {
-	commit := g.heads[req.Directory]
-	input := gitmeta.Revision{Commit: commit, Tree: g.trees[commit], RetainedRef: req.Ref + "/" + commit}
-	relation := "amended or rewritten history"
-	changes := "fixture committed changes"
-	if commit == req.Reviewed.Commit {
-		input.RetainedRef, relation, changes = req.Reviewed.RetainedRef, "reviewed", ""
-	} else if input.Tree == req.Reviewed.Tree {
-		changes = "No tree differences; commit identity changed."
-	}
-	g.retained[input.RetainedRef] = input
-	err := g.VerifyRevision(ctx, req.Directory, gitmeta.CheckoutIdentity{Commit: commit, Ref: "refs/heads/" + req.Branch}, input)
-	return gitmeta.PublicationInputObservation{Revision: input, Relationship: relation, Changes: changes}, err
-}
-
-func (*memoryDispatchGit) PushTaskBranch(context.Context, string, string) error {
-	return errors.New("unexpected delivery in review-only fixture")
-}
-func (*memoryDispatchGit) PublishedRevision(context.Context, string, string) (gitmeta.Revision, error) {
-	return gitmeta.Revision{}, errors.New("unexpected remote observation in review-only fixture")
-}
-
-func (*memoryDispatchGit) ObservePublicHead(context.Context, string, string) (string, error) {
-	return "", errors.New("unexpected publication observation")
-}
-func (*memoryDispatchGit) PackagePublicCommit(context.Context, gitmeta.PublicCommitRequest) (gitmeta.Revision, error) {
-	return gitmeta.Revision{}, errors.New("unexpected public packaging")
-}
-func (*memoryDispatchGit) PushPublicCommit(context.Context, gitmeta.PublicCommitRequest, gitmeta.Revision) error {
-	return errors.New("unexpected publication push")
-}
-
-func (*memoryDispatchGit) RetainPublicationInput(context.Context, gitmeta.PublicCommitRequest) error {
-	return errors.New("unexpected publication retention")
-}
-func (*memoryDispatchGit) InspectPublicationCheckout(context.Context, string, string) (gitmeta.Revision, error) {
-	return gitmeta.Revision{}, errors.New("unexpected public checkout inspection")
-}
-func (*memoryDispatchGit) InspectPublicationRecovery(context.Context, gitmeta.PublicCommitRequest) (gitmeta.PublicationRecovery, error) {
-	return gitmeta.PublicationRecovery{}, errors.New("unexpected publication recovery")
-}
-func (*memoryDispatchGit) RestorePublicationInput(context.Context, gitmeta.PublicCommitRequest, gitmeta.PublicationRecovery) error {
-	return errors.New("unexpected publication restore")
-}
-func (*memoryDispatchGit) ReleasePrivatePublicationRefs(context.Context, string, []string) error {
-	return errors.New("unexpected private ref cleanup")
 }

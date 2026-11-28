@@ -217,6 +217,7 @@ type evaluatorDeps struct {
 }
 
 type prepareRunDeps struct {
+	openRunState    func(configRoot, dataRoot, repoPath string) (state.Paths, error)
 	prepareFixture  func(context.Context, state.Paths, string, string) (work.ReviewScope, error)
 	initializeBeads func(string, string) error
 	seedRepo        func(context.Context, string, scenario) error
@@ -231,6 +232,11 @@ type pipelineDeps struct {
 // Effects replaces the external boundaries of a live evaluation. Nil fields use
 // the production adapters.
 type Effects struct {
+	// CreateRoot and RemoveRoot are the isolated directory lifecycle effects.
+	CreateRoot func() (string, error)
+	RemoveRoot func(string) error
+	// OpenRunState provides per-run storage and creates the scenario directory.
+	OpenRunState func(configRoot, dataRoot, repoPath string) (state.Paths, error)
 	// PrepareFixture replaces only isolated native fixture preparation, not review
 	// routing, execution, findings, decisions or persistence validation.
 	PrepareFixture  func(context.Context, state.Paths, string, string) (work.ReviewScope, error)
@@ -270,10 +276,10 @@ func RunWithEffects(ctx context.Context, opts Options, stdout io.Writer, stderr 
 	executor := func(ctx context.Context, root string, opts Options, spec runSpec) RunResult {
 		return executeRunWithDeps(ctx, root, opts, spec, evaluatorDepsFromEffects(effects))
 	}
-	return runWithExecutor(ctx, opts, stdout, stderr, executor)
+	return runWithExecutorAndRoots(ctx, opts, stdout, stderr, executor, effects.CreateRoot, effects.RemoveRoot)
 }
 
-func runWithExecutor(ctx context.Context, opts Options, stdout io.Writer, stderr io.Writer, executor runExecutor) error {
+func runWithExecutorAndRoots(ctx context.Context, opts Options, stdout io.Writer, stderr io.Writer, executor runExecutor, create func() (string, error), remove func(string) error) error {
 	normalized, err := normalizeOptions(opts)
 	if err != nil {
 		return err
@@ -282,13 +288,19 @@ func runWithExecutor(ctx context.Context, opts Options, stdout io.Writer, stderr
 	if err := ensureRuns(specs); err != nil {
 		return err
 	}
-	root, err := os.MkdirTemp("", "orpheus-review-eval-*")
+	if create == nil {
+		create = func() (string, error) { return os.MkdirTemp("", "orpheus-review-eval-*") }
+	}
+	if remove == nil {
+		remove = os.RemoveAll
+	}
+	root, err := create()
 	if err != nil {
 		return fmt.Errorf("create isolated evaluation root: %w", err)
 	}
 	if !normalized.KeepWorkdirs {
 		defer func() {
-			_ = os.RemoveAll(root)
+			_ = remove(root)
 		}()
 	}
 
@@ -303,7 +315,7 @@ func runWithExecutor(ctx context.Context, opts Options, stdout io.Writer, stderr
 			spec.Repetition,
 		)
 		report.Runs = append(report.Runs, executor(ctx, root, normalized, spec))
-		if err := cleanupRunRoot(root, spec, normalized.KeepWorkdirs); err != nil {
+		if err := cleanupRunRoot(root, spec, normalized.KeepWorkdirs, remove); err != nil {
 			_, _ = fmt.Fprintf(stderr, "warning: clean up %s: %v\n", runDirectoryName(spec), err)
 		}
 	}
@@ -320,11 +332,11 @@ func runWithExecutor(ctx context.Context, opts Options, stdout io.Writer, stderr
 	return nil
 }
 
-func cleanupRunRoot(root string, spec runSpec, keepWorkdirs bool) error {
+func cleanupRunRoot(root string, spec runSpec, keepWorkdirs bool, remove func(string) error) error {
 	if keepWorkdirs {
 		return nil
 	}
-	return os.RemoveAll(filepath.Join(root, runDirectoryName(spec)))
+	return remove(filepath.Join(root, runDirectoryName(spec)))
 }
 
 func normalizeOptions(opts Options) (Options, error) {
@@ -417,9 +429,10 @@ func executeRun(ctx context.Context, root string, opts Options, spec runSpec) Ru
 
 func evaluatorDepsFromEffects(effects Effects) evaluatorDeps {
 	var deps evaluatorDeps
-	if effects.InitializeBeads != nil || effects.SeedRepo != nil || effects.ProvisionTask != nil || effects.PrepareFixture != nil {
+	if effects.OpenRunState != nil || effects.InitializeBeads != nil || effects.SeedRepo != nil || effects.ProvisionTask != nil || effects.PrepareFixture != nil {
 		deps.prepareRun = func(ctx context.Context, root string, scenarioDef scenario, spec runSpec) (runSetup, error) {
 			return prepareRunWithDeps(ctx, root, scenarioDef, spec, prepareRunDeps{
+				openRunState:    effects.OpenRunState,
 				initializeBeads: effects.InitializeBeads,
 				prepareFixture:  effects.PrepareFixture,
 				seedRepo:        seedRepoEffect(effects.SeedRepo),
@@ -545,12 +558,9 @@ func prepareRunWithDeps(ctx context.Context, root string, scenarioDef scenario, 
 	repoPath := filepath.Join(runRoot, "repo")
 	configBase := filepath.Join(runRoot, "xdg-config")
 	dataBase := filepath.Join(runRoot, "xdg-data")
-	paths, err := state.NewPaths(filepath.Join(configBase, state.AppName), filepath.Join(dataBase, state.AppName))
+	paths, err := deps.openRunState(filepath.Join(configBase, state.AppName), filepath.Join(dataBase, state.AppName), repoPath)
 	if err != nil {
 		return runSetup{}, err
-	}
-	if err := os.MkdirAll(repoPath, 0o755); err != nil {
-		return runSetup{}, fmt.Errorf("create scenario repo: %w", err)
 	}
 	if err := deps.initializeBeads(repoPath, "op"); err != nil {
 		return runSetup{}, fmt.Errorf("initialize isolated Beads state: %w", err)
@@ -587,7 +597,21 @@ func prepareRunWithDeps(ctx context.Context, root string, scenarioDef scenario, 
 	return runSetup{root: runRoot, repoPath: repoPath, configBase: configBase, dataBase: dataBase, paths: paths, taskID: taskID, attempt: attempt, store: store, scope: scope}, nil
 }
 
+func openNativeRunState(configRoot, dataRoot, repoPath string) (state.Paths, error) {
+	paths, err := state.NewPaths(configRoot, dataRoot)
+	if err != nil {
+		return state.Paths{}, err
+	}
+	if err := os.MkdirAll(repoPath, 0o755); err != nil {
+		return state.Paths{}, fmt.Errorf("create scenario repo: %w", err)
+	}
+	return paths, nil
+}
+
 func (deps prepareRunDeps) withDefaults() prepareRunDeps {
+	if deps.openRunState == nil {
+		deps.openRunState = openNativeRunState
+	}
 	if deps.prepareFixture == nil {
 		deps.prepareFixture = prepareCommittedFixture
 	}

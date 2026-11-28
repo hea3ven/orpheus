@@ -3,19 +3,14 @@
 package cli_test
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"testing"
-
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -74,16 +69,6 @@ func aBlockingFinding() taskstate.ReviewFinding {
 	}
 }
 
-func (f *taskWorkflowFixture) withCompletingAgent(completions ...agent.CompleteOptions) {
-	f.t.Helper()
-	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent", Interactive: true})
-	f.agent.outcomes = make([]semanticAgentOutcome, len(completions))
-	for i := range completions {
-		f.agent.outcomes[i].completion = &completions[i]
-	}
-	f.git.hasCandidateChanges = true
-}
-
 func (f *taskWorkflowFixture) withFailingAgent(err error) {
 	f.t.Helper()
 	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent", Interactive: true})
@@ -108,21 +93,6 @@ func (f *taskWorkflowFixture) withAbsentProcesses(pids ...int) {
 		}
 		return agentexec.ProcessAbsent, nil
 	}
-}
-
-func (f *taskWorkflowFixture) withRealKeptBlockerThenManualReviewPipeline(finding taskstate.ReviewFinding) {
-	f.t.Helper()
-	f.configureReviewPipeline("inspect", []review.Step{
-		{Kind: review.KindAgentReview, Name: finding.Step, Agent: "recorder"},
-		{Kind: review.KindManual, Name: "accept"},
-	})
-	f.withRealReviewPipeline()
-	reviewWithBlocker := semanticAgentOutcome{review: true, findings: []taskstate.ReviewFinding{finding}}
-	reviewWithoutFindings := semanticAgentOutcome{review: true}
-	require.GreaterOrEqual(f.t, len(f.agent.outcomes), 2, "blocking review scenario requires implementation and repair outcomes")
-	outcomes := []semanticAgentOutcome{f.agent.outcomes[0], reviewWithBlocker, f.agent.outcomes[1], reviewWithoutFindings}
-	outcomes = append(outcomes, f.agent.outcomes[2:]...)
-	f.agent.outcomes = outcomes
 }
 
 func (f *taskWorkflowFixture) onlyAgentLaunch() semanticAgentLaunch {
@@ -163,22 +133,6 @@ func assertEventTypes(t *testing.T, events []taskstate.Event, want ...taskstate.
 	assert.Equal(t, want, got, "event order")
 }
 
-func (f *taskWorkflowFixture) assertAgentRanInTaskWorktree(taskID string) {
-	f.t.Helper()
-	require.Len(f.t, f.agent.launches, 1, "agent launches")
-	assert.Equal(f.t, taskWorkflowDataRoot+"/repos/alpha/worktrees/"+taskID, f.agent.launches[0].dir)
-}
-
-func (f *taskWorkflowFixture) assertIsTaskInAgentContext(taskID string) {
-	f.t.Helper()
-	seeded, ok := f.initialTasks[taskID]
-	require.True(f.t, ok, "task %s must have been seeded", taskID)
-	require.NotEmpty(f.t, seeded.Title, "the context check needs a nonempty title")
-	require.Len(f.t, f.agent.contexts, 1, "agent contexts")
-	assert.Contains(f.t, f.agent.contexts[0], "- ID: "+taskID+"\n")
-	assert.Contains(f.t, f.agent.contexts[0], "- Title: "+seeded.Title+"\n")
-}
-
 func (f *taskWorkflowFixture) assertAgentContextTarget(branch, worktree string) {
 	f.t.Helper()
 	require.Len(f.t, f.agent.contexts, 1, "agent contexts")
@@ -206,26 +160,12 @@ func (f *taskWorkflowFixture) assertRepairContextContainsFinding(finding tasksta
 	assert.Contains(f.t, f.agent.contexts[1], finding.Title)
 }
 
-func (f *taskWorkflowFixture) assertRepairSession(taskID string, execution taskstate.AgentExecution) {
-	f.t.Helper()
-	seeded, ok := f.initialTasks[taskID]
-	require.True(f.t, ok, "task %s must have been seeded", taskID)
-	assert.Equal(f.t, "Resolving issues in "+taskID+" "+seeded.Title, execution.SessionName)
-}
-
 func assertBootstrapPromptOmitsTaskDetails(t *testing.T, prompt, taskTitle string) {
 	t.Helper()
 	assert.Contains(t, prompt, "You are an agent dispatched by Orpheus.")
 	assert.Contains(t, prompt, "Run `orpheus agent context` now")
 	assert.Contains(t, prompt, "task instructions and execution contract")
 	assert.NotContains(t, prompt, taskTitle)
-}
-
-func assertStatusShowsManualReview(t *testing.T, stdout, taskID string) {
-	t.Helper()
-	assert.Contains(t, stdout, taskID)
-	assert.Contains(t, stdout, "Reviewing")
-	assert.Contains(t, stdout, "local review; run task run")
 }
 
 func aClosedTask(id string) taskmodel.Task {
@@ -238,27 +178,4 @@ func anOpenEpic(id string) taskmodel.Task {
 	item := anOpenTask(id)
 	item.IssueType = taskmodel.IssueTypeEpic
 	return item
-}
-
-func (f *taskWorkflowFixture) withCompletedRunAndPassedReview(taskID string) {
-	f.t.Helper()
-	f.seedRunningAttempt(taskID, 100, 101)
-	completion := aCompletion()
-	_, err := seedFixtureHandoff(f.taskStore, "alpha", taskID, 1, taskstate.CompleteRunOptions{
-		CommitSubject: completion.CommitSubject, CommitBody: completion.CommitBody,
-		PRDescription: completion.PRDescription, TechnicalExplanation: completion.TechnicalExplanation,
-	})
-	require.NoError(f.t, err)
-	_, err = seedFixtureExit(f.taskStore, "alpha", taskID, 1, 0)
-	require.NoError(f.t, err)
-	run, ok, err := f.taskStore.LatestRun("alpha", taskID)
-	require.NoError(f.t, err)
-	require.True(f.t, ok)
-	capture := implementation.Service{Paths: f.paths, Store: workstate.NewStore(f.paths), Git: f.git}
-	_, err = capture.Capture(context.Background(), run.Address)
-	require.NoError(f.t, err)
-	review, err := beginFixtureManualReview(f.taskStore, "alpha", taskID)
-	require.NoError(f.t, err)
-	_, err = f.taskStore.SeedManualDecision(review.Steps[len(review.Steps)-1].Address, taskstate.ReviewStatusPassed)
-	require.NoError(f.t, err)
 }

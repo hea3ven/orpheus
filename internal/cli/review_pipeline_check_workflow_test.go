@@ -16,35 +16,38 @@ func TestIntegrationWorkflowReviewPipelineRestartedStepRetainsFindingNumberThrou
 		t.Run(kind, func(t *testing.T) {
 			is := assert.New(t)
 			must := require.New(t)
-			fixture := newReviewWorkflowFixture(t, "op-retry-number", "Retry numbering", "Keep blocker numbering stable.")
-			step := map[string]any{"kind": kind, "name": "unit"}
-			if kind == "check" {
-				step["command"] = fixture.check("check", checkResult{code: 7}, checkResult{code: 7})
-			} else {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			script := fixture.withReviewCommands()
+			if kind == "agent_review" {
 				fixture.reviewers(
 					semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: "Stale blocker", Description: "Discard on restart.", SuggestedAction: "Restart the review."}}},
 					semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: "Current blocker", Description: "Keep the new result.", SuggestedAction: "Fix the current defect."}}},
 				)
 			}
+			step := map[string]any{"kind": kind, "name": "unit"}
+			if kind == "check" {
+				step["command"] = script.check("check", checkResult{code: 7}, checkResult{code: 7})
+			}
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {step}})
 
-			stdout, stderr := fixture.run("r\np\n", "task", "run", "op-retry-number")
+			stdout, stderr := fixture.run("r\np\n", "task", "run", taskID)
 
 			if kind == "check" {
 				is.Empty(stdout)
 			} else {
-				is.Equal(2, strings.Count(stdout, "Recorded blocking review finding 1 for op-retry-number."))
+				is.Equal(2, strings.Count(stdout, "Recorded blocking review finding 1 for "+taskID+"."))
 			}
 			is.Equal(2, strings.Count(stderr, "Finding 1:"))
-			is.Contains(stderr, "Automated blocker decisions for op-retry-number are paused; resume with `orpheus task run op-retry-number`.")
+			is.Contains(stderr, "Automated blocker decisions for "+taskID+" are paused; resume with `orpheus task run "+taskID+"`.")
 			if kind == "check" {
-				is.Equal([]string{"check", "check"}, fixture.checkCalls)
+				is.Equal([]string{"check", "check"}, script.checkCalls)
 			} else {
-				must.Len(fixture.agent.launches, 2)
-				is.Equal("review-agent", fixture.agent.launches[0].command.Command)
+				must.Len(fixture.agent.launches, 3)
 				is.Equal("review-agent", fixture.agent.launches[1].command.Command)
+				is.Equal("review-agent", fixture.agent.launches[2].command.Command)
 			}
-			latest := loadLatestReview(t, fixture, "op-retry-number")
+			latest := loadLatestReview(t, fixture, taskID)
 			is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)
 			must.Len(latest.Steps, 2)
 			must.Len(latest.Findings, 2)

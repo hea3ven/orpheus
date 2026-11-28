@@ -5,7 +5,6 @@ package git_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,461 +15,15 @@ import (
 	"github.com/hea3ven/orpheus/internal/testutil"
 )
 
-func TestIntegrationAdapterContractSetupTaskWorktreeCreatesAndReusesDeterministicWorktree(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-
-	got, err := orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-1",
-		Paths:         paths,
-	})
-	if err != nil {
-		t.Fatalf("setup task worktree: %v", err)
-	}
-
-	expectedPath, err := paths.DataPath(filepath.Join("repos", "alpha", "worktrees", "op-1"))
-	if err != nil {
-		t.Fatalf("resolve expected path: %v", err)
-	}
-	if got.Branch != "orpheus/op-1" || got.WorktreePath != expectedPath || got.Lifecycle != orpheusgit.TaskWorktreeLifecycleCreated {
-		t.Fatalf("setup result = %#v, want branch/worktree/created", got)
-	}
-	assertGitBranch(t, got.WorktreePath, "orpheus/op-1")
-	if want := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "refs/remotes/origin/main")); got.StartingCommit != want {
-		t.Fatalf("starting commit = %q, want %q", got.StartingCommit, want)
-	}
-
-	commitFile(t, got.WorktreePath, "owned.txt", "owned task history\n", "task work")
-	marker := filepath.Join(got.WorktreePath, "retry-marker.txt")
-	if err := os.WriteFile(marker, []byte("preserve me"), 0o644); err != nil {
-		t.Fatalf("write marker: %v", err)
-	}
-	runGit(t, repoPath, "remote", "set-url", "origin", filepath.Join(repoPath, "offline-origin.git"))
-	before := captureRepoRootCheckout(t, got.WorktreePath)
-
-	reused, err := orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-1",
-		Paths:         paths,
-		OwnedContext:  true,
-	})
-	if err != nil {
-		t.Fatalf("reuse task worktree: %v", err)
-	}
-	if reused.Lifecycle != orpheusgit.TaskWorktreeLifecycleReused {
-		t.Fatalf("reuse lifecycle = %q, want %q", reused.Lifecycle, orpheusgit.TaskWorktreeLifecycleReused)
-	}
-	if reused.StartingCommit != strings.TrimSpace(before["head"]) {
-		t.Fatalf("reused head = %q, want owned head %q", reused.StartingCommit, before["head"])
-	}
-	for key, got := range captureRepoRootCheckout(t, reused.WorktreePath) {
-		if got != before[key] {
-			t.Fatalf("owned worktree %s changed on reuse", key)
-		}
-	}
-	assertFileContent(t, marker, "preserve me")
-	assertFileContent(t, filepath.Join(reused.WorktreePath, "owned.txt"), "owned task history\n")
-}
-
-func TestIntegrationAdapterContractClosedTaskWorktreeCleanupReportsAbsentRegisteredWorktree(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-	opts := orpheusgit.ClosedTaskWorktreeOptions{
-		RepoID: "alpha", RepoName: "Alpha", RepoPath: repoPath, DefaultBranch: "main", TaskID: "op-partial", Paths: paths,
-	}
-	setup, err := orpheusgit.SetupTaskWorktree(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("setup worktree: %v", err)
-	}
-	if err := os.RemoveAll(setup.WorktreePath); err != nil {
-		t.Fatalf("remove worktree directory: %v", err)
-	}
-
-	inspection := orpheusgit.InspectClosedTaskWorktree(context.Background(), opts)
-	if inspection.Outcome != orpheusgit.ClosedTaskWorktreeFailed || !strings.Contains(inspection.Reason, "still registers") {
-		t.Fatalf("absent registered inspection = %#v, want failed unresolved registration", inspection)
-	}
-}
-
-func TestIntegrationAdapterContractSetupTaskWorktreeAndRepoRootUseResolvedCustomBranch(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-	branch := "feature/PROJ-7/Ship-the-thing"
-
-	worktree, err := orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID: "alpha", RepoName: "Alpha", RepoPath: repoPath, DefaultBranch: "main", TaskID: "op-7", Branch: branch, Paths: paths,
-	})
-	if err != nil {
-		t.Fatalf("setup custom worktree: %v", err)
-	}
-	if worktree.Branch != branch {
-		t.Fatalf("worktree branch = %q, want %q", worktree.Branch, branch)
-	}
-	assertGitBranch(t, worktree.WorktreePath, branch)
-
-	runGit(t, repoPath, "worktree", "remove", "--force", worktree.WorktreePath)
-	root, err := orpheusgit.SetupRepoRootTaskBranch(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID: "alpha", RepoName: "Alpha", RepoPath: repoPath, DefaultBranch: "main", TaskID: "op-7", Branch: branch, Paths: paths,
-	})
-	if err != nil {
-		t.Fatalf("setup custom repo-root branch: %v", err)
-	}
-	if root.Branch != branch {
-		t.Fatalf("repo-root branch = %q, want %q", root.Branch, branch)
-	}
-	assertGitBranch(t, repoPath, branch)
-}
-
-func TestIntegrationAdapterContractSetupTaskWorktreeRecreatesMissingWorktreeForExistingBranch(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-	runGit(t, repoPath, "checkout", "-b", "orpheus/op-2")
-	commitFile(t, repoPath, "task.txt", "retained task output\n", "task work")
-	startingCommit := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
-	runGit(t, repoPath, "checkout", "main")
-	runGit(t, repoPath, "remote", "set-url", "origin", filepath.Join(repoPath, "offline-origin.git"))
-
-	got, err := orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-2",
-		OwnedContext:  true,
-		Paths:         paths,
-	})
-	if err != nil {
-		t.Fatalf("setup task worktree: %v", err)
-	}
-	if got.Lifecycle != orpheusgit.TaskWorktreeLifecycleRecreated {
-		t.Fatalf("lifecycle = %q, want %q", got.Lifecycle, orpheusgit.TaskWorktreeLifecycleRecreated)
-	}
-	assertGitBranch(t, got.WorktreePath, "orpheus/op-2")
-	if got.StartingCommit != startingCommit {
-		t.Fatalf("recreated head = %q, want owned head %q", got.StartingCommit, startingCommit)
-	}
-	assertFileContent(t, filepath.Join(got.WorktreePath, "task.txt"), "retained task output\n")
-}
-
-func TestIntegrationAdapterContractSetupTaskWorktreeRefusesExistingPathOnDifferentBranch(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-	expectedPath, err := paths.DataPath(filepath.Join("repos", "alpha", "worktrees", "op-3"))
-	if err != nil {
-		t.Fatalf("resolve expected path: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(expectedPath), 0o755); err != nil {
-		t.Fatalf("create worktree parent: %v", err)
-	}
-	runGit(t, repoPath, "branch", "other", "main")
-	runGit(t, repoPath, "worktree", "add", expectedPath, "other")
-
-	_, err = orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-3",
-		Paths:         paths,
-	})
-	if err == nil {
-		t.Fatal("setup succeeded, want branch mismatch error")
-	}
-	if !strings.Contains(err.Error(), "is on branch \"other\"; expected \"orpheus/op-3\"") {
-		t.Fatalf("error = %v, want branch mismatch", err)
-	}
-}
-
-func TestIntegrationAdapterContractSetupTaskWorktreeRequiresOriginRemote(t *testing.T) {
-	repoPath := newGitRepo(t)
-	paths := newStatePaths(t)
-
-	_, err := orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-4",
-		Paths:         paths,
-	})
-	if err == nil {
-		t.Fatal("setup succeeded, want missing origin error")
-	}
-	if !strings.Contains(err.Error(), "requires an origin remote") {
-		t.Fatalf("error = %v, want missing origin", err)
-	}
-}
-
-func TestIntegrationAdapterContractSetupTaskWorktreeRefusesWorktreeFromUnexpectedRepository(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	otherRepoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-	expectedPath, err := paths.DataPath(filepath.Join("repos", "alpha", "worktrees", "op-5"))
-	if err != nil {
-		t.Fatalf("resolve expected path: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(expectedPath), 0o755); err != nil {
-		t.Fatalf("create worktree parent: %v", err)
-	}
-	runGit(t, otherRepoPath, "branch", "orpheus/op-5", "main")
-	runGit(t, otherRepoPath, "worktree", "add", expectedPath, "orpheus/op-5")
-
-	_, err = orpheusgit.SetupTaskWorktree(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-5",
-		Paths:         paths,
-	})
-	if err == nil {
-		t.Fatal("setup succeeded, want unexpected repo error")
-	}
-	if !strings.Contains(err.Error(), "points at Git common dir") {
-		t.Fatalf("error = %v, want unexpected repo", err)
-	}
-}
-
-func TestIntegrationAdapterContractSetupRepoRootSwitchesToDefaultBranchAndFastForwards(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	pushRemoteCommit(t, repoPath, "origin.txt", "from origin")
-	runGit(t, repoPath, "checkout", "-b", "feature/local")
-
-	got, err := orpheusgit.SetupRepoRoot(context.Background(), orpheusgit.RepoRootOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-	})
-	if err != nil {
-		t.Fatalf("setup repo root: %v", err)
-	}
-
-	if got.Branch != "main" || got.WorktreePath != repoPath || got.Lifecycle != orpheusgit.TaskWorktreeLifecycleReused {
-		t.Fatalf("setup result = %#v, want main/repo root/reused", got)
-	}
-	assertGitBranch(t, repoPath, "main")
-	if _, err := os.Stat(filepath.Join(repoPath, "origin.txt")); err != nil {
-		t.Fatalf("repo root was not fast-forwarded from origin: %v", err)
-	}
-}
-
-func TestIntegrationAdapterContractSetupRepoRootTaskBranchSwitchesToTaskBranch(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	paths := newStatePaths(t)
-	pushRemoteCommit(t, repoPath, "remote.txt", "new baseline\n")
-
-	got, err := orpheusgit.SetupRepoRootTaskBranch(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-root",
-		Paths:         paths,
-	})
-	if err != nil {
-		t.Fatalf("setup repo-root task branch: %v", err)
-	}
-
-	if got.Branch != "orpheus/op-root" || got.WorktreePath != repoPath || got.Lifecycle != orpheusgit.TaskWorktreeLifecycleTaskBranchCreated {
-		t.Fatalf("setup result = %#v, want task branch/repo root/task branch created", got)
-	}
-	assertGitBranch(t, repoPath, "orpheus/op-root")
-	if want := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "refs/remotes/origin/main")); got.StartingCommit != want {
-		t.Fatalf("starting commit = %q, want refreshed origin commit %q", got.StartingCommit, want)
-	}
-
-	expectedWorktreePath, err := paths.DataPath(filepath.Join("repos", "alpha", "worktrees", "op-root"))
-	if err != nil {
-		t.Fatalf("resolve deterministic worktree path: %v", err)
-	}
-	if _, err := os.Stat(expectedWorktreePath); !os.IsNotExist(err) {
-		t.Fatalf("deterministic worktree stat err = %v, want not exist", err)
-	}
-
-	reused, err := orpheusgit.SetupRepoRootTaskBranch(context.Background(), orpheusgit.TaskWorktreeOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		TaskID:        "op-root",
-		Paths:         paths,
-	})
-	if err != nil {
-		t.Fatalf("reuse repo-root task branch: %v", err)
-	}
-	if reused.Lifecycle != orpheusgit.TaskWorktreeLifecycleReused {
-		t.Fatalf("reuse lifecycle = %q, want %q", reused.Lifecycle, orpheusgit.TaskWorktreeLifecycleReused)
-	}
-}
-
-func TestIntegrationAdapterContractPreparationRefusesDivergentBranchesWithoutChangingCheckout(t *testing.T) {
-	for _, mode := range []string{"repo-root", "worktree"} {
-		kinds := []string{"local", "remote", "unrelated checkout"}
-		if mode == "worktree" {
-			kinds = append(kinds, "existing worktree")
-		}
-		for _, kind := range kinds {
-			t.Run(mode+"/"+kind, func(t *testing.T) {
-				repo := newGitRepoWithLocalOrigin(t)
-				const branch = "orpheus/op-target"
-				runGit(t, repo, "checkout", "-b", branch)
-				commitFile(t, repo, "unrelated.txt", "unrelated history\n", "unrelated work")
-				if kind == "remote" {
-					runGit(t, repo, "push", "origin", branch)
-				}
-				runGit(t, repo, "checkout", "main")
-				if kind == "remote" {
-					runGit(t, repo, "branch", "-D", branch)
-				}
-				if kind == "unrelated checkout" {
-					runGit(t, repo, "checkout", "-b", "unrelated")
-				}
-				opts := orpheusgit.TaskWorktreeOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main", TaskID: "op-target", Paths: newStatePaths(t)}
-				var worktreePath string
-				var worktreeBefore map[string]string
-				if kind == "existing worktree" {
-					var err error
-					worktreePath, err = opts.Paths.DataPath(filepath.Join("repos", "alpha", "worktrees", "op-target"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := os.MkdirAll(filepath.Dir(worktreePath), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					runGit(t, repo, "worktree", "add", worktreePath, branch)
-					if err := os.WriteFile(filepath.Join(worktreePath, "unrelated.txt"), []byte("staged work\n"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-					runGit(t, worktreePath, "add", "unrelated.txt")
-					if err := os.WriteFile(filepath.Join(worktreePath, "unrelated.txt"), []byte("unstaged work\n"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(worktreePath, "untracked.txt"), []byte("untracked work\n"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-					worktreeBefore = captureRepoRootCheckout(t, worktreePath)
-				}
-				before := captureRepoRootCheckout(t, repo)
-				localRefs := runGit(t, repo, "show-ref", "--heads")
-				var err error
-				if mode == "repo-root" {
-					_, err = orpheusgit.SetupRepoRootTaskBranch(context.Background(), opts)
-				} else {
-					_, err = orpheusgit.SetupTaskWorktree(context.Background(), opts)
-				}
-				if err == nil {
-					t.Fatal("preparation adopted unrelated branch history")
-				}
-				if worktreePath != "" {
-					if !strings.Contains(err.Error(), "refusing to reuse divergent branch") {
-						t.Fatalf("preparation error = %v, want divergent history refusal", err)
-					}
-					for key, got := range captureRepoRootCheckout(t, worktreePath) {
-						if got != worktreeBefore[key] {
-							t.Fatalf("existing worktree %s changed on refusal", key)
-						}
-					}
-					assertFileContent(t, filepath.Join(worktreePath, "unrelated.txt"), "unstaged work\n")
-					assertFileContent(t, filepath.Join(worktreePath, "untracked.txt"), "untracked work\n")
-					if got := runGit(t, worktreePath, "show", ":unrelated.txt"); got != "staged work\n" {
-						t.Fatalf("staged content = %q, want preserved work", got)
-					}
-				}
-				after := captureRepoRootCheckout(t, repo)
-				if got := runGit(t, repo, "show-ref", "--heads"); got != localRefs {
-					t.Fatal("refusal changed local branches")
-				}
-				// Fetch may update remote-tracking refs, but never local refs or checkout contents.
-				delete(before, "refs")
-				delete(after, "refs")
-				delete(before, "reflog")
-				delete(after, "reflog")
-				for key, want := range before {
-					if after[key] != want {
-						t.Fatalf("%s changed on refusal", key)
-					}
-				}
-				if got := runGit(t, repo, "ls-tree", "HEAD", "unrelated.txt"); got != "" {
-					t.Fatalf("unrelated content entered checkout: %s", got)
-				}
-			})
-		}
-	}
-}
-
-func TestIntegrationAdapterContractRepositoryRootSetupPreservesDirtyCheckoutAcrossModes(t *testing.T) {
-	for _, taskBranch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("task branch=%t", taskBranch), func(t *testing.T) {
-			repo := newGitRepoWithLocalOrigin(t)
-			runGit(t, repo, "checkout", "-b", "feature/local")
-			if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("reviewed dirty bytes\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			before := runGit(t, repo, "show-ref", "--heads")
-			var err error
-
-			if taskBranch {
-				_, err = orpheusgit.SetupRepoRootTaskBranch(context.Background(), orpheusgit.TaskWorktreeOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main", TaskID: "op-dirty", Paths: newStatePaths(t)})
-			} else {
-				_, err = orpheusgit.SetupRepoRoot(context.Background(), orpheusgit.RepoRootOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main"})
-			}
-
-			if err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
-				t.Fatalf("setup error = %v, want dirty refusal", err)
-			}
-			assertGitBranch(t, repo, "feature/local")
-			assertFileContent(t, filepath.Join(repo, "dirty.txt"), "reviewed dirty bytes\n")
-			if runGit(t, repo, "show-ref", "--heads") != before {
-				t.Fatal("dirty setup changed refs")
-			}
-		})
-	}
-}
-
-func TestIntegrationAdapterContractSetupRepoRootRefusesDivergentDefaultBranch(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	pushRemoteCommit(t, repoPath, "origin.txt", "from origin")
-	if err := os.WriteFile(filepath.Join(repoPath, "local.txt"), []byte("local"), 0o644); err != nil {
-		t.Fatalf("write local file: %v", err)
-	}
-	runGit(t, repoPath, "add", "local.txt")
-	runGit(t, repoPath,
-		"-c", "user.name=Orpheus Test",
-		"-c", "user.email=orpheus@example.com",
-		"commit", "-m", "local main commit",
-	)
-
-	_, err := orpheusgit.SetupRepoRoot(context.Background(), orpheusgit.RepoRootOptions{
-		RepoID:        "alpha",
-		RepoName:      "Alpha",
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-	})
-	if err == nil {
-		t.Fatal("setup repo root succeeded, want divergent branch error")
-	}
-	if !strings.Contains(err.Error(), "fast-forward default branch") {
-		t.Fatalf("error = %v, want fast-forward failure", err)
-	}
-	assertGitBranch(t, repoPath, "main")
-}
-
-func TestIntegrationAdapterContractSyncTaskBranchWithDefaultMergesAndPushesCleanDefaultChanges(t *testing.T) {
+func TestIntegrationAdapterContractBeginTaskBranchConflictResolutionMergesCleanDefaultChangesWithoutPushing(t *testing.T) {
 	repoPath := newGitRepoWithLocalOrigin(t)
 	worktreePath := addTaskBranchWorktree(t, repoPath, "orpheus/op-sync")
 	commitFile(t, worktreePath, "task.txt", "task\n", "task work")
 	runGit(t, worktreePath, "push", "--set-upstream", "origin", "orpheus/op-sync")
+	before := runGit(t, worktreePath, "rev-parse", "HEAD")
 	pushRemoteCommit(t, repoPath, "default.txt", "default\n")
 
-	result, err := orpheusgit.SyncTaskBranchWithDefault(context.Background(), orpheusgit.TaskBranchSyncOptions{
+	result, err := orpheusgit.BeginTaskBranchConflictResolution(context.Background(), orpheusgit.TaskBranchSyncOptions{
 		RepoPath:      repoPath,
 		DefaultBranch: "main",
 		Branch:        "orpheus/op-sync",
@@ -496,12 +49,12 @@ func TestIntegrationAdapterContractSyncTaskBranchWithDefaultMergesAndPushesClean
 	originPath := strings.TrimSpace(runGit(t, repoPath, "remote", "get-url", "origin"))
 	originTaskHead := strings.TrimSpace(runGit(t, originPath, "rev-parse", "refs/heads/orpheus/op-sync"))
 	localTaskHead := strings.TrimSpace(runGit(t, worktreePath, "rev-parse", "HEAD"))
-	if originTaskHead != localTaskHead {
-		t.Fatalf("origin task branch head = %s, want local head %s", originTaskHead, localTaskHead)
+	if originTaskHead != strings.TrimSpace(before) || localTaskHead != result.Head {
+		t.Fatalf("local = %s, origin = %s; begin must leave the new merge %s local-only", localTaskHead, originTaskHead, result.Head)
 	}
 }
 
-func TestIntegrationAdapterContractSyncTaskBranchWithDefaultConflictOnlyLeavesCleanBranchUnchanged(t *testing.T) {
+func TestIntegrationAdapterContractBeginTaskBranchConflictResolutionConflictOnlyLeavesCleanBranchUnchanged(t *testing.T) {
 	repoPath := newGitRepoWithLocalOrigin(t)
 	const branch = "orpheus/op-clean-batch"
 	worktreePath := addTaskBranchWorktree(t, repoPath, branch)
@@ -514,7 +67,7 @@ func TestIntegrationAdapterContractSyncTaskBranchWithDefaultConflictOnlyLeavesCl
 	localHeadBefore := strings.TrimSpace(runGit(t, worktreePath, "rev-parse", "HEAD"))
 	pushRemoteCommit(t, repoPath, "default.txt", "clean default change\n")
 
-	result, err := orpheusgit.SyncTaskBranchWithDefault(context.Background(), orpheusgit.TaskBranchSyncOptions{
+	result, err := orpheusgit.BeginTaskBranchConflictResolution(context.Background(), orpheusgit.TaskBranchSyncOptions{
 		RepoPath:      repoPath,
 		DefaultBranch: "main",
 		Branch:        branch,
@@ -540,7 +93,7 @@ func TestIntegrationAdapterContractSyncTaskBranchWithDefaultConflictOnlyLeavesCl
 	}
 }
 
-func TestIntegrationAdapterContractSyncTaskBranchWithDefaultConflictOnlyRetainsRemoteFastForward(t *testing.T) {
+func TestIntegrationAdapterContractBeginTaskBranchConflictResolutionConflictOnlyRetainsRemoteFastForward(t *testing.T) {
 	repoPath := newGitRepoWithLocalOrigin(t)
 	const branch = "orpheus/op-remote-ahead"
 	worktreePath := addTaskBranchWorktree(t, repoPath, branch)
@@ -549,7 +102,7 @@ func TestIntegrationAdapterContractSyncTaskBranchWithDefaultConflictOnlyRetainsR
 	remoteTaskHead := pushRemoteBranchCommit(t, repoPath, branch, "remote-task.txt", "remote task\n", "remote task work")
 	pushRemoteCommit(t, repoPath, "default.txt", "clean default change\n")
 
-	result, err := orpheusgit.SyncTaskBranchWithDefault(context.Background(), orpheusgit.TaskBranchSyncOptions{
+	result, err := orpheusgit.BeginTaskBranchConflictResolution(context.Background(), orpheusgit.TaskBranchSyncOptions{
 		RepoPath:      repoPath,
 		DefaultBranch: "main",
 		Branch:        branch,
@@ -574,108 +127,7 @@ func TestIntegrationAdapterContractSyncTaskBranchWithDefaultConflictOnlyRetainsR
 	}
 }
 
-func TestIntegrationAdapterContractSyncTaskBranchWithDefaultDetectsConflictWithoutPushing(t *testing.T) {
-	repoPath := newGitRepoWithLocalOrigin(t)
-	worktreePath := addTaskBranchWorktree(t, repoPath, "orpheus/op-conflict")
-	commitFile(t, worktreePath, "conflict.txt", "task\n", "task conflict")
-	runGit(t, worktreePath, "push", "--set-upstream", "origin", "orpheus/op-conflict")
-	originPath := strings.TrimSpace(runGit(t, repoPath, "remote", "get-url", "origin"))
-	originTaskHeadBefore := strings.TrimSpace(runGit(t, originPath, "rev-parse", "refs/heads/orpheus/op-conflict"))
-	pushRemoteCommit(t, repoPath, "conflict.txt", "default\n")
-	localHeadBefore := strings.TrimSpace(runGit(t, worktreePath, "rev-parse", "HEAD"))
-
-	_, err := orpheusgit.SyncTaskBranchWithDefault(context.Background(), orpheusgit.TaskBranchSyncOptions{
-		RepoPath:      repoPath,
-		DefaultBranch: "main",
-		Branch:        "orpheus/op-conflict",
-		Worktree:      worktreePath,
-		UpdatePolicy:  orpheusgit.TaskBranchUpdateConflictsOnly,
-	})
-	if err == nil || !strings.Contains(err.Error(), "would conflict") {
-		t.Fatalf("error = %v, want conflict preflight", err)
-	}
-
-	localHeadAfter := strings.TrimSpace(runGit(t, worktreePath, "rev-parse", "HEAD"))
-	if localHeadAfter != localHeadBefore {
-		t.Fatalf("local HEAD = %s, want unchanged %s", localHeadAfter, localHeadBefore)
-	}
-	originTaskHeadAfter := strings.TrimSpace(runGit(t, originPath, "rev-parse", "refs/heads/orpheus/op-conflict"))
-	if originTaskHeadAfter != originTaskHeadBefore {
-		t.Fatalf("origin task branch = %s, want unchanged %s", originTaskHeadAfter, originTaskHeadBefore)
-	}
-	status := strings.TrimSpace(runGit(t, worktreePath, "status", "--porcelain=v1"))
-	if status != "" {
-		t.Fatalf("worktree status = %q, want clean after conflict preflight", status)
-	}
-	content, err := os.ReadFile(filepath.Join(worktreePath, "conflict.txt"))
-	if err != nil {
-		t.Fatalf("read conflict file: %v", err)
-	}
-	if string(content) != "task\n" {
-		t.Fatalf("conflict file = %q, want task branch content preserved", string(content))
-	}
-}
-
-func TestIntegrationAdapterContractTaskBranchConflictResolutionCompletesMergeAndPushes(t *testing.T) {
-	fixture := newConflictResolutionFixture(t, "orpheus/op-resolve", "conflict.txt", nil, func(t *testing.T, repoPath string) {
-		t.Helper()
-		pushRemoteCommit(t, repoPath, "clean.txt", "clean merge\n")
-	})
-	repoPath := fixture.repoPath
-	worktreePath := fixture.worktreePath
-	result := fixture.result
-	if result.Status != orpheusgit.TaskBranchSyncConflicted ||
-		result.PreviousHead == "" ||
-		len(result.ConflictFiles) != 1 ||
-		result.ConflictFiles[0] != "conflict.txt" {
-		t.Fatalf("result = %#v, want conflicted conflict.txt", result)
-	}
-	status := runGit(t, worktreePath, "status", "--porcelain=v1")
-	if !strings.Contains(status, "conflict.txt") {
-		t.Fatalf("status = %q, want unresolved conflict", status)
-	}
-
-	if err := os.WriteFile(filepath.Join(worktreePath, "conflict.txt"), []byte("resolved\n"), 0o644); err != nil {
-		t.Fatalf("write resolved conflict: %v", err)
-	}
-	runGit(t, worktreePath, "add", "conflict.txt")
-	completed, err := orpheusgit.CompleteTaskBranchConflictResolution(
-		context.Background(),
-		orpheusgit.TaskBranchSyncOptions{
-			RepoPath:      repoPath,
-			DefaultBranch: "main",
-			Branch:        "orpheus/op-resolve",
-			Worktree:      worktreePath,
-		},
-		result.ConflictFiles,
-	)
-	if err != nil {
-		t.Fatalf("complete conflict resolution: %v", err)
-	}
-	if completed.Status != orpheusgit.TaskBranchSyncUpdated || completed.Head == "" {
-		t.Fatalf("completed = %#v, want updated head", completed)
-	}
-	runGit(t, worktreePath, "merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD")
-
-	originPath := strings.TrimSpace(runGit(t, repoPath, "remote", "get-url", "origin"))
-	originTaskHead := strings.TrimSpace(runGit(t, originPath, "rev-parse", "refs/heads/orpheus/op-resolve"))
-	localTaskHead := strings.TrimSpace(runGit(t, worktreePath, "rev-parse", "HEAD"))
-	if originTaskHead != localTaskHead {
-		t.Fatalf("origin task branch head = %s, want local head %s", originTaskHead, localTaskHead)
-	}
-	if status := strings.TrimSpace(runGit(t, worktreePath, "status", "--porcelain=v1")); status != "" {
-		t.Fatalf("status = %q, want clean after completion", status)
-	}
-	cleanContent, err := os.ReadFile(filepath.Join(worktreePath, "clean.txt"))
-	if err != nil {
-		t.Fatalf("read clean merge file: %v", err)
-	}
-	if string(cleanContent) != "clean merge\n" {
-		t.Fatalf("clean merge file = %q, want default branch content", string(cleanContent))
-	}
-}
-
-func TestIntegrationAdapterContractTaskBranchConflictResolutionCompletesMergeWithCleanDefaultRename(t *testing.T) {
+func TestIntegrationAdapterContractTaskBranchConflictResolutionCommitsMergeWithCleanDefaultRename(t *testing.T) {
 	repoPath := newGitRepoWithLocalOrigin(t)
 	commitFile(t, repoPath, "old.txt", "base\n", "add old file")
 	runGit(t, repoPath, "push", "origin", "main")
@@ -709,7 +161,7 @@ func TestIntegrationAdapterContractTaskBranchConflictResolutionCompletesMergeWit
 		t.Fatalf("write resolved conflict: %v", err)
 	}
 	runGit(t, worktreePath, "add", "conflict.txt")
-	completed, err := orpheusgit.CompleteTaskBranchConflictResolution(
+	completed, err := orpheusgit.CommitTaskBranchConflictResolution(
 		context.Background(),
 		orpheusgit.TaskBranchSyncOptions{
 			RepoPath:      repoPath,

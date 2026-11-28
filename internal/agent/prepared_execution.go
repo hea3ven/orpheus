@@ -26,11 +26,12 @@ type PreparedExecution struct {
 // ImplementationPreparation supplies operator selection and, for a repair only,
 // the implementation history from which a compatible session may be selected.
 type ImplementationPreparation struct {
-	Profile          string
-	SessionName      string
-	Workdir          string
-	RepairHistory    *taskstate.TaskState
-	UsageEnvironment map[string]string
+	Profile              string
+	SessionName          string
+	Workdir              string
+	RepairHistory        *taskstate.TaskState
+	UsageEnvironment     map[string]string
+	InspectResumeSession ResumeSessionInspector
 }
 
 // PrepareImplementation selects an implementer and optionally a repair session.
@@ -44,6 +45,7 @@ func PrepareImplementation(config Config, opts ImplementationPreparation) (Prepa
 	if opts.RepairHistory != nil {
 		command, launch = PrepareFollowUpResume(FollowUpResumeOptions{
 			Command: command, State: *opts.RepairHistory, ExecutionDir: opts.Workdir, Env: opts.UsageEnvironment,
+			InspectSession: opts.InspectResumeSession,
 		})
 	}
 	return PreparedExecution{command: command, launch: launch, purpose: taskstate.AgentExecutionPurposeImplementation, sessionName: opts.SessionName}, nil

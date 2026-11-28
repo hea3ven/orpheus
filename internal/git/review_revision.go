@@ -22,10 +22,15 @@ type ReviewRevisionSelection struct {
 }
 
 func SelectReviewRevision(ctx context.Context, req ReviewRevisionRequest) (ReviewRevisionSelection, error) {
-	if err := VerifyRetainedRevision(ctx, req.Directory, req.Comparison); err != nil {
+	return localRevisions.SelectReviewRevision(ctx, req)
+}
+
+// SelectReviewRevision admits the clean checkout, retaining its tip if it differs from the comparison.
+func (ops RevisionOperations) SelectReviewRevision(ctx context.Context, req ReviewRevisionRequest) (ReviewRevisionSelection, error) {
+	if err := ops.VerifyRetainedRevision(ctx, req.Directory, req.Comparison); err != nil {
 		return ReviewRevisionSelection{}, err
 	}
-	head, err := inspectTaskCheckout(ctx, req.Directory, req.Branch)
+	head, err := ops.inspectTaskCheckout(ctx, req.Directory, req.Branch)
 	if err != nil {
 		return ReviewRevisionSelection{}, fmt.Errorf("select review revision: %w", err)
 	}
@@ -35,28 +40,25 @@ func SelectReviewRevision(ctx context.Context, req ReviewRevisionRequest) (Revie
 	if !strings.HasPrefix(req.Ref, "refs/orpheus/") {
 		return ReviewRevisionSelection{}, fmt.Errorf("review selection requires an owned retention namespace")
 	}
-	relation, err := compareCommitHistory(ctx, req.Directory, req.Comparison.Commit, head.Commit)
+	base, err := ops.git.MergeBase(ctx, req.Directory, req.Comparison.Commit, head.Commit)
 	if err != nil {
 		return ReviewRevisionSelection{}, err
 	}
-	added, err := runGitContext(ctx, req.Directory, "log", "--no-notes", "--no-show-signature", "--no-color",
-		"--format=%h %s", req.Comparison.Commit+".."+head.Commit, "--")
+	relation := classifyCommitHistory(base, req.Comparison.Commit, head.Commit)
+	added, err := ops.git.CommitSummaries(ctx, req.Directory, req.Comparison.Commit, head.Commit)
 	if err != nil {
-		return ReviewRevisionSelection{}, fmt.Errorf("list commits added to review history: %w", err)
+		return ReviewRevisionSelection{}, err
 	}
 	head.RetainedRef = req.Ref + "/review-input/" + head.Commit
-	if err := createRevisionRef(ctx, req.Directory, head.RetainedRef, head.Commit); err != nil {
+	if err := ops.createRef(ctx, req.Directory, head.RetainedRef, head.Commit); err != nil {
 		return ReviewRevisionSelection{}, err
 	}
-	selection := ReviewRevisionSelection{Revision: head, Relationship: string(relation)}
+	selection := ReviewRevisionSelection{Revision: head, Relationship: string(relation), AddedCommits: added}
 	switch relation {
 	case historyAdvanced:
 		selection.Relationship = "additional commits"
 	case historyEarlier:
 		selection.Relationship = "earlier commit"
-	}
-	if commits := strings.TrimSpace(added); commits != "" {
-		selection.AddedCommits = strings.Split(commits, "\n")
 	}
 	return selection, nil
 }

@@ -36,7 +36,7 @@ func TestRunCleansUpCompletedRunRootBeforeNextRun(t *testing.T) {
 		return newRunResult(opts, spec, scenarioByName(spec.Scenario))
 	}
 
-	err := runWithExecutor(
+	err := runWithExecutorAndRoots(
 		context.Background(),
 		Options{
 			Harnesses:   []string{HarnessCodex},
@@ -48,7 +48,7 @@ func TestRunCleansUpCompletedRunRootBeforeNextRun(t *testing.T) {
 		},
 		&stdout,
 		&stderr,
-		executor,
+		executor, nil, nil,
 	)
 	must.NoError(err)
 	is.Equal(2, runCount)
@@ -77,7 +77,7 @@ func TestRunKeepsCompletedRunRootWhenRequested(t *testing.T) {
 		return newRunResult(opts, spec, scenarioByName(spec.Scenario))
 	}
 
-	err := runWithExecutor(
+	err := runWithExecutorAndRoots(
 		context.Background(),
 		Options{
 			Harnesses:    []string{HarnessCodex},
@@ -90,7 +90,7 @@ func TestRunKeepsCompletedRunRootWhenRequested(t *testing.T) {
 		},
 		&stdout,
 		&stderr,
-		executor,
+		executor, nil, nil,
 	)
 	must.NoError(err)
 	is.DirExists(runRoot)

@@ -3,7 +3,6 @@
 package git_test
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,97 +10,52 @@ import (
 
 	orpheusgit "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationAdapterContractInspectDetectsRootRemoteAndOriginHEAD(t *testing.T) {
-	repoPath := newGitRepo(t)
-	runGit(t, repoPath, "remote", "add", "upstream", "https://example.com/upstream.git")
-	runGit(t, repoPath, "remote", "add", "origin", "git@example.com:org/repo.git")
-	runGit(t, repoPath, "update-ref", "refs/remotes/origin/trunk", "HEAD")
-	runGit(t, repoPath, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-	runGit(t, repoPath, "checkout", "-b", "feature/local")
+func TestIntegrationAdapterContractInspectionCommandsReadNativeRepositoryFacts(t *testing.T) {
+	repo := newGitRepo(t)
+	commands := orpheusgit.NativeInspectionCommands{}
+	ctx := t.Context()
+	_, err := commands.Remotes(ctx, repo)
+	require.ErrorIs(t, err, orpheusgit.ErrNoRemote)
+	_, err = commands.OriginHEADBranch(ctx, repo)
+	require.Error(t, err)
 
-	nestedPath := filepath.Join(repoPath, "nested", "dir")
-	if err := os.MkdirAll(nestedPath, 0o755); err != nil {
-		t.Fatalf("create nested path: %v", err)
-	}
+	runGit(t, repo, "remote", "add", "upstream", "https://example.com/upstream.git")
+	runGit(t, repo, "remote", "add", "origin", "git@example.com:org/repo.git")
+	runGit(t, repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+	runGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	runGit(t, repo, "checkout", "-b", "feature/local")
+	nested := filepath.Join(repo, "nested", "dir")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
 
-	got, err := orpheusgit.Inspect(nestedPath)
-	if err != nil {
-		t.Fatalf("inspect git repo: %v", err)
-	}
+	root, err := commands.WorktreeRoot(ctx, nested)
+	require.NoError(t, err)
+	assert.Equal(t, repo, root)
+	remotes, err := commands.Remotes(ctx, repo)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []orpheusgit.Remote{{Name: "origin", URL: "git@example.com:org/repo.git"}, {Name: "upstream", URL: "https://example.com/upstream.git"}}, remotes)
+	branch, err := commands.OriginHEADBranch(ctx, repo)
+	require.NoError(t, err)
+	assert.Equal(t, "trunk", branch)
+	current, err := commands.CurrentBranch(ctx, repo)
+	require.NoError(t, err)
+	assert.Equal(t, "feature/local", current)
 
-	if got.Root != repoPath {
-		t.Fatalf("root = %q, want %q", got.Root, repoPath)
-	}
-	if got.RemoteCandidateName != "origin" || got.RemoteCandidate != "git@example.com:org/repo.git" {
-		t.Fatalf("remote candidate = %q %q, want origin URL", got.RemoteCandidateName, got.RemoteCandidate)
-	}
-	if got.DefaultBranchCandidate != "trunk" || got.DefaultBranchSource != orpheusgit.DefaultBranchSourceOriginHEAD {
-		t.Fatalf("default branch = %q from %q, want trunk from origin/HEAD", got.DefaultBranchCandidate, got.DefaultBranchSource)
-	}
-	if got.CurrentBranch != "feature/local" {
-		t.Fatalf("current branch = %q, want feature/local", got.CurrentBranch)
-	}
-	if got.RemoteErr != nil || got.DefaultBranchErr != nil {
-		t.Fatalf("optional errors = remote %v default branch %v, want nil", got.RemoteErr, got.DefaultBranchErr)
-	}
-}
+	runGit(t, repo, "checkout", "--detach", "HEAD")
+	_, err = commands.CurrentBranch(ctx, repo)
+	assert.Error(t, err)
+	branch, err = commands.OriginHEADBranch(ctx, repo)
+	require.NoError(t, err)
+	assert.Equal(t, "trunk", branch, "detaching the checkout does not affect origin/HEAD")
 
-func TestIntegrationAdapterContractInspectChoosesDefaultBranchAcrossRemoteAndCheckoutStates(t *testing.T) {
-	for _, kind := range []string{"no remote", "missing remote HEAD", "malformed remote HEAD", "detached checkout"} {
-		t.Run(kind, func(t *testing.T) {
-			repo := newGitRepo(t)
-			current, branch, source := "main", "main", orpheusgit.DefaultBranchSourceCurrentBranch
-			if kind != "no remote" {
-				runGit(t, repo, "remote", "add", "origin", "https://example.com/repo.git")
-			}
-			switch kind {
-			case "missing remote HEAD":
-				runGit(t, repo, "checkout", "-b", "feature")
-				current, branch = "feature", "feature"
-			case "malformed remote HEAD":
-				dir := filepath.Join(repo, ".git", "refs", "remotes", "origin")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("not-a-ref\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			case "detached checkout":
-				runGit(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-				runGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-				runGit(t, repo, "checkout", "--detach", "HEAD")
-				current, source = "", orpheusgit.DefaultBranchSourceOriginHEAD
-			}
-
-			got, err := orpheusgit.Inspect(repo)
-
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Root != repo || got.CurrentBranch != current || got.DefaultBranchCandidate != branch || got.DefaultBranchSource != source || got.DefaultBranchErr != nil {
-				t.Fatalf("inspection = %#v, want current %q default %q from %q", got, current, branch, source)
-			}
-			if kind == "no remote" {
-				if !errors.Is(got.RemoteErr, orpheusgit.ErrNoRemote) || got.RemoteCandidate != "" || got.RemoteCandidateName != "" {
-					t.Fatalf("unexpected remote: %#v", got)
-				}
-			} else if got.RemoteErr != nil || got.RemoteCandidateName != "origin" || got.RemoteCandidate != "https://example.com/repo.git" {
-				t.Fatalf("lost origin: %#v", got)
-			}
-		})
-	}
-}
-
-func TestIntegrationAdapterContractInspectRejectsNonGitPath(t *testing.T) {
-	_, err := orpheusgit.Inspect(testutil.CanonicalTempDir(t))
-	if err == nil {
-		t.Fatal("inspect non-git path succeeded, want error")
-	}
-	if !errors.Is(err, orpheusgit.ErrNotRepository) {
-		t.Fatalf("error = %v, want ErrNotRepository", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "remotes", "origin", "HEAD"), []byte("not-a-ref\n"), 0o644))
+	_, err = commands.OriginHEADBranch(ctx, repo)
+	assert.Error(t, err)
+	_, err = commands.WorktreeRoot(ctx, testutil.CanonicalTempDir(t))
+	assert.ErrorIs(t, err, orpheusgit.ErrNotRepository)
 }
 
 func newGitRepo(t *testing.T) string {

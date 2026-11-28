@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,17 +34,22 @@ type RevisionCapture struct {
 // repeating a commit. Errors never authorize review or discard checkout changes.
 // The caller must hold exclusive work-directory mutation ownership throughout.
 func CaptureRevision(ctx context.Context, opts RevisionCapture) (Revision, error) {
-	if err := validateRevisionCapture(ctx, opts); err != nil {
+	return localRevisions.CaptureRevision(ctx, opts)
+}
+
+// CaptureRevision retains the completed checkout using the supplied native operations.
+func (ops RevisionOperations) CaptureRevision(ctx context.Context, opts RevisionCapture) (Revision, error) {
+	if err := ops.validateCapture(ctx, opts); err != nil {
 		return Revision{}, err
 	}
-	checkpoint, err := optionalRevisionRef(ctx, opts.Directory, opts.Ref+"/input")
+	checkpoint, err := ops.git.DirectRef(ctx, opts.Directory, opts.Ref+"/input")
 	if err != nil {
 		return Revision{}, err
 	}
 	if checkpoint != "" && checkpoint != opts.Input.Commit {
 		return Revision{}, fmt.Errorf("revision capture input ref differs from this effort's input")
 	}
-	retained, err := optionalRevisionRef(ctx, opts.Directory, opts.Ref+"/output")
+	retained, err := ops.git.DirectRef(ctx, opts.Directory, opts.Ref+"/output")
 	if err != nil {
 		return Revision{}, err
 	}
@@ -51,9 +57,9 @@ func CaptureRevision(ctx context.Context, opts RevisionCapture) (Revision, error
 		if checkpoint == "" {
 			return Revision{}, fmt.Errorf("retained revision has no capture input checkpoint")
 		}
-		return verifyCapturedRevision(ctx, opts, retained)
+		return ops.verifyCaptured(ctx, opts, retained)
 	}
-	head, err := (CandidateOperations{}).CheckoutIdentity(ctx, opts.Directory)
+	head, err := ops.git.CheckoutIdentity(ctx, opts.Directory)
 	if err != nil {
 		return Revision{}, err
 	}
@@ -64,18 +70,21 @@ func CaptureRevision(ctx context.Context, opts RevisionCapture) (Revision, error
 		if checkpoint == "" {
 			return Revision{}, fmt.Errorf("revision capture requires input commit %s, got %s", opts.Input.Commit, head.Commit)
 		}
-		return reconcileRevisionCommit(ctx, opts, head.Commit)
+		return ops.reconcileCommit(ctx, opts, head.Commit)
 	}
-	if err := createRevisionRef(ctx, opts.Directory, opts.Ref+"/input", opts.Input.Commit); err != nil {
+	if err := ops.createRef(ctx, opts.Directory, opts.Ref+"/input", opts.Input.Commit); err != nil {
 		return Revision{}, err
 	}
-	if err := stageRevision(ctx, opts); err != nil {
+	if err := ops.git.CheckNoOperation(ctx, opts.Directory); err != nil {
 		return Revision{}, err
 	}
-	return commitRevision(ctx, opts)
+	if err := ops.git.StageAll(ctx, opts.Directory); err != nil {
+		return Revision{}, err
+	}
+	return ops.commit(ctx, opts)
 }
 
-func validateRevisionCapture(ctx context.Context, opts RevisionCapture) error {
+func (ops RevisionOperations) validateCapture(ctx context.Context, opts RevisionCapture) error {
 	if !strings.HasPrefix(opts.Input.Ref, "refs/heads/") || !validObjectID(opts.Input.Commit) || strings.TrimSpace(opts.Message) == "" {
 		return fmt.Errorf("revision capture requires an attached input commit and completion message")
 	}
@@ -83,11 +92,11 @@ func validateRevisionCapture(ctx context.Context, opts RevisionCapture) error {
 		return fmt.Errorf("revision capture requires an owned refs/orpheus ref namespace")
 	}
 	for _, ref := range []string{opts.Input.Ref, opts.Ref + "/input", opts.Ref + "/output"} {
-		if output, err := runGitContext(ctx, opts.Directory, "check-ref-format", ref); err != nil {
-			return fmt.Errorf("invalid revision ref %q: %w: %s", ref, err, strings.TrimSpace(output))
+		if err := ops.git.CheckRefFormat(ctx, opts.Directory, ref); err != nil {
+			return err
 		}
 	}
-	root, err := worktreeRoot(ctx, opts.Directory)
+	root, err := ops.git.WorktreeRoot(ctx, opts.Directory)
 	if err != nil {
 		return err
 	}
@@ -97,91 +106,85 @@ func validateRevisionCapture(ctx context.Context, opts RevisionCapture) error {
 	return nil
 }
 
-func stageRevision(ctx context.Context, opts RevisionCapture) error {
-	if err := requireNoGitOperation(ctx, opts.Directory); err != nil {
-		return err
-	}
-	return StageAll(ctx, opts.Directory)
-}
-
-func commitRevision(ctx context.Context, opts RevisionCapture) (Revision, error) {
-	tree, err := revisionTree(ctx, opts.Directory, opts.Input.Commit)
+func (ops RevisionOperations) commit(ctx context.Context, opts RevisionCapture) (Revision, error) {
+	tree, err := ops.git.CommitTree(ctx, opts.Directory, opts.Input.Commit)
 	if err != nil {
 		return Revision{}, err
 	}
-	staged, err := runGitContext(ctx, opts.Directory, "write-tree")
+	staged, err := ops.git.IndexTree(ctx, opts.Directory)
 	if err != nil {
-		return Revision{}, fmt.Errorf("inspect staged revision: %w", err)
+		return Revision{}, err
 	}
-	if strings.TrimSpace(staged) == tree {
-		return retainRevision(ctx, opts, opts.Input.Commit)
+	if staged == tree {
+		return ops.retain(ctx, opts, opts.Input.Commit)
 	}
-	output, commitErr := runCommand(ctx, loggerFromContext(ctx), "capture_revision", Command{
-		Directory: opts.Directory, Args: []string{"commit", "--file=-"}, Input: opts.Message,
-		Environment: map[string]string{"GIT_REFLOG_ACTION": revisionReflogAction(opts)},
-	})
+	commitErr := ops.git.CommitIndex(ctx, opts.Directory, opts.Message, revisionReflogAction(opts))
 	// Even a canceled command can have committed. Reconcile through an independent
 	// bounded context, but always report the original command failure to its caller.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	head, inspectErr := (CandidateOperations{}).CheckoutIdentity(cleanup, opts.Directory)
+	head, inspectErr := ops.git.CheckoutIdentity(cleanup, opts.Directory)
 	if inspectErr != nil {
 		return Revision{}, errors.Join(commitErr, inspectErr)
 	}
 	if head.Ref != opts.Input.Ref || head.Commit == opts.Input.Commit {
-		return Revision{}, errors.Join(commitErr, fmt.Errorf("revision commit did not establish the expected branch output: %s", strings.TrimSpace(output)))
+		return Revision{}, errors.Join(commitErr, errors.New("revision commit did not establish the expected branch output"))
 	}
-	result, reconcileErr := reconcileRevisionCommit(cleanup, opts, head.Commit)
+	result, reconcileErr := ops.reconcileCommit(cleanup, opts, head.Commit)
 	if commitErr != nil {
-		return Revision{}, errors.Join(fmt.Errorf("revision commit failed; inspect retained Git output before retry: %w: %s", commitErr, strings.TrimSpace(output)), reconcileErr)
+		return Revision{}, errors.Join(fmt.Errorf("revision commit failed; inspect retained Git output before retry: %w", commitErr), reconcileErr)
 	}
 	return result, reconcileErr
 }
 
 func revisionReflogAction(opts RevisionCapture) string { return "orpheus revision " + opts.Ref }
 
-func reconcileRevisionCommit(ctx context.Context, opts RevisionCapture, head string) (Revision, error) {
-	parents, err := runGitContext(ctx, opts.Directory, "rev-list", "--parents", "-n", "1", head, "--")
+func (ops RevisionOperations) reconcileCommit(ctx context.Context, opts RevisionCapture, head string) (Revision, error) {
+	parents, err := ops.git.CommitParents(ctx, opts.Directory, head)
 	if err != nil {
 		return Revision{}, err
 	}
-	if strings.TrimSpace(parents) != head+" "+opts.Input.Commit {
+	if !slices.Equal(parents, []string{opts.Input.Commit}) {
 		return Revision{}, fmt.Errorf("unresolved revision capture: HEAD is not one ordinary commit on its recorded input")
 	}
-	entry, err := runGitContext(ctx, opts.Directory, "reflog", "show", "-1", "--format=%H%n%gs", opts.Input.Ref)
+	entry, err := ops.git.LatestReflogEntry(ctx, opts.Directory, opts.Input.Ref)
 	if err != nil {
-		return Revision{}, fmt.Errorf("reconcile revision reflog: %w", err)
+		return Revision{}, err
 	}
 	// Git appends the subject to GIT_REFLOG_ACTION. Checking the full prefix
 	// distinguishes this stable effort from an unrelated commit or branch move.
-	if !strings.HasPrefix(entry, head+"\n"+revisionReflogAction(opts)+": ") {
+	if entry.Commit != head || !strings.HasPrefix(entry.Message, revisionReflogAction(opts)+": ") {
 		return Revision{}, fmt.Errorf("unresolved revision capture: branch reflog does not identify this effort; inspect Git history before retry")
 	}
-	return retainRevision(ctx, opts, head)
+	return ops.retain(ctx, opts, head)
 }
 
-func retainRevision(ctx context.Context, opts RevisionCapture, head string) (Revision, error) {
+func (ops RevisionOperations) retain(ctx context.Context, opts RevisionCapture, head string) (Revision, error) {
 	// Retention and recording are independent of subsequent checkout admission.
-	if err := createRevisionRef(ctx, opts.Directory, opts.Ref+"/output", head); err != nil {
+	if err := ops.createRef(ctx, opts.Directory, opts.Ref+"/output", head); err != nil {
 		return Revision{}, err
 	}
-	return verifyCapturedRevision(ctx, opts, head)
+	return ops.verifyCaptured(ctx, opts, head)
 }
 
-func verifyCapturedRevision(ctx context.Context, opts RevisionCapture, head string) (Revision, error) {
-	tree, err := revisionTree(ctx, opts.Directory, head)
+func (ops RevisionOperations) verifyCaptured(ctx context.Context, opts RevisionCapture, head string) (Revision, error) {
+	tree, err := ops.git.CommitTree(ctx, opts.Directory, head)
 	if err != nil {
 		return Revision{}, err
 	}
 	result := Revision{Commit: head, Tree: tree, RetainedRef: opts.Ref + "/output", Reused: head == opts.Input.Commit}
-	if err := VerifyRetainedRevision(ctx, opts.Directory, result); err != nil {
+	if err := ops.VerifyRetainedRevision(ctx, opts.Directory, result); err != nil {
 		return Revision{}, err
 	}
 	return result, nil
 }
 
 func createRevisionRef(ctx context.Context, dir, ref, commit string) error {
-	existing, err := optionalRevisionRef(ctx, dir, ref)
+	return localRevisions.createRef(ctx, dir, ref, commit)
+}
+
+func (ops RevisionOperations) createRef(ctx context.Context, dir, ref, commit string) error {
+	existing, err := ops.git.DirectRef(ctx, dir, ref)
 	if err != nil {
 		return err
 	}
@@ -191,10 +194,7 @@ func createRevisionRef(ctx context.Context, dir, ref, commit string) error {
 	if existing != "" {
 		return fmt.Errorf("owned revision ref %q already retains different output", ref)
 	}
-	if output, err := runGitContext(ctx, dir, "update-ref", "--create-reflog", ref, commit, ""); err != nil {
-		return fmt.Errorf("retain revision %q: %w: %s", ref, err, strings.TrimSpace(output))
-	}
-	return nil
+	return ops.git.CreateRef(ctx, dir, ref, commit)
 }
 
 func optionalRevisionRef(ctx context.Context, dir, ref string) (string, error) {

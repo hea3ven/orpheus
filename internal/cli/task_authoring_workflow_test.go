@@ -103,28 +103,44 @@ func TestIntegrationWorkflowTaskAuthoringRejectsInvalidPriorityAndClosedEditsWit
 	}
 }
 
-func TestIntegrationWorkflowTaskCreateRequiresExternalReferenceForGatedRepository(t *testing.T) {
+func TestIntegrationWorkflowTaskCreateUsesExplicitRepositoryAndItsExternalReferenceGate(t *testing.T) {
 	fixture := newCommandWorkflow(t)
-	is := assert.New(t)
-	backend := newOwnershipAuthoringBackend()
-	setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringGatedRepo(), backend)
+	backends := fixture.withRegisteredGigRepos("/fixture/repos/alpha", "/fixture/repos/beta")
+	fixture.mustExecute("repo", "config", "set", "beta", "title-template", "[{{external_ref}}] {{summary}}")
+	fixture.options.Environment["ORPHEUS_REPO_ID"] = "alpha"
+	args := []string{"task", "create", "--repo", "beta", "--title", "Add repository filters",
+		"--description", "Filter results by repository.", "--acceptance", "Only matching results appear.", "--priority", "P0"}
 
-	_, _, err := fixture.execute(
-		"task", "create", "--repo", "alpha", "--title", "Implement work", "--description", "Description", "--acceptance", "Acceptance",
-	)
-	require.Error(t, err)
-	is.Contains(err.Error(), "--external-ref <reference>")
-	is.Empty(backend.creates)
+	stdout, _, err := fixture.execute(args...)
 
-	stdout, stderr := fixture.mustExecute(
-		"task", "create", "--repo", "alpha", "--title", "Implement work", "--description", "Description", "--acceptance", "Acceptance", "--external-ref", "PLAN-7", "--priority", "P0",
-	)
-	is.Empty(stderr)
-	is.Equal("Created task op-9.\n", stdout)
-	require.Len(t, backend.creates, 1)
-	is.Equal("PLAN-7", backend.creates[0].ExternalRef)
-	is.Equal(new(0), backend.creates[0].Priority)
-	is.Equal(taskmodel.IssueTypeTask, backend.creates[0].IssueType)
+	require.ErrorContains(t, err, "--external-ref <reference>")
+	assert.Empty(t, stdout)
+	assertTaskSourceContainsExactly(t, "beta", backends["beta"])
+
+	stdout, stderr := fixture.mustExecute(append(args, "--external-ref", "PLAN-7")...)
+	shown, _ := fixture.mustExecute("task", "show", "beta-1")
+
+	assert.Empty(t, stderr)
+	assert.Contains(t, stdout, "Created task beta-1.")
+	for _, field := range []string{
+		"Title: Add repository filters", "External reference: PLAN-7", "Priority: 0", "Type: task",
+		"Description: Filter results by repository.", "Acceptance criteria: Only matching results appear.",
+	} {
+		assert.Contains(t, shown, field)
+	}
+	assertTaskSourceContainsExactly(t, "beta", backends["beta"], "beta-1")
+	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"])
+}
+
+func assertTaskSourceContainsExactly(t *testing.T, repo string, backend taskmodel.ReadBackend, wantIDs ...string) {
+	t.Helper()
+	tasks, err := backend.List(t.Context())
+	require.NoError(t, err, "list tasks in %s", repo)
+	ids := make([]string, 0, len(tasks))
+	for _, item := range tasks {
+		ids = append(ids, item.ID)
+	}
+	assert.ElementsMatch(t, wantIDs, ids, "tasks in %s", repo)
 }
 
 func TestIntegrationWorkflowTaskEditReportsRecoveryGuidanceAfterPartialMutation(t *testing.T) {

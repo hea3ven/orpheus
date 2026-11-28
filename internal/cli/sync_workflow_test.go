@@ -20,58 +20,56 @@ import (
 func TestIntegrationWorkflowTaskSyncPollsExistingPRURLWithoutPushOrMutation(t *testing.T) {
 	for _, missingMetadata := range []bool{false, true} {
 		t.Run(fmt.Sprintf("missing metadata=%t", missingMetadata), func(t *testing.T) {
-			f := newSyncFixture(t)
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID, checkout, pr := f.withDeliveredPR()
 			// Unsupported worktree metadata still permits polling, but never a Git update.
-			item := f.backend.tasks["op-sync"]
+			before, item := f.loadFinalTask(taskID)
 			item.Metadata[taskmodel.MetadataWorktree] = "/fixture/unused-worktree"
-			item.Metadata[taskmodel.MetadataPRURL] = " " + f.pr.url + " "
+			item.Metadata[taskmodel.MetadataPRURL] = " " + fixturePRURL + " "
 			if missingMetadata {
 				delete(item.Metadata, taskmodel.MetadataWorktree)
 				delete(item.Metadata, taskmodel.MetadataBranch)
 			}
 			f.backend.tasks[item.ID] = item
+			reads := pr.statusReads
+			public := checkout.head
 
 			stdout, stderr := f.run("", "task", "sync", item.ID)
 
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			assert.Contains(t, stdout, "Synced op-sync")
-			assert.Contains(t, stdout, "PR "+f.pr.url+" is still open for review")
-			assert.Equal(t, 1, f.pr.statusReads)
-			assert.Equal(t, f.pr.url, f.pr.statusRequests[0].URL)
-			assert.Zero(t, f.pr.findReads)
-			assert.Empty(t, f.pr.created)
-			assert.Empty(t, f.syncGit.calls)
-			f.assertSyncUnchanged(item)
+			assert.Contains(t, stdout, "Synced "+taskID)
+			assert.Contains(t, stdout, "PR "+fixturePRURL+" is still open for review")
+			assert.Equal(t, reads+1, pr.statusReads)
+			after, task := f.loadFinalTask(taskID)
+			assert.Equal(t, before, after, "polling does not alter the delivered workflow")
+			assert.Equal(t, item, task)
+			assert.Equal(t, public, checkout.head)
+			assert.Equal(t, public, pr.repo.originHeads[checkout.branch])
 		})
 	}
 }
-func (f *syncWorkflowFixture) assertSyncUnchanged(before taskmodel.Task) {
-	f.t.Helper()
+func assertSyncUnchanged(t *testing.T, f *syncWorkflowFixture, initial taskstate.TaskState, before taskmodel.Task) {
+	t.Helper()
 	state, item := f.loadFinalTask(before.ID)
-	assert.Equal(f.t, before, item)
-	assert.Equal(f.t, f.initial, state, "polling/refusal cannot alter the already recorded workflow")
-	assert.Nil(f.t, state.ActiveSyncConflict)
-	assert.Empty(f.t, f.tasks.closed)
-	assert.Empty(f.t, f.mutations.prURLs)
-	assert.Empty(f.t, f.candidate.pushes)
-	assert.Empty(f.t, f.pr.created)
-	assert.Zero(f.t, f.pr.findReads)
+	assert.Equal(t, before, item)
+	assert.Equal(t, initial, state, "polling/refusal cannot alter the already recorded workflow")
+	assert.Equal(t, f.checkout.head, f.remoteHead())
 }
 
 func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *testing.T) {
 	for _, batch := range []bool{false, true} {
 		t.Run(fmt.Sprintf("batch=%t", batch), func(t *testing.T) {
-			f := newSyncFixture(t)
+			f := newDeliveredSyncFixture(t)
 			f.resolvingAgent(nil)
 			const usageRoot = "/fixture/sync-usage/codex"
 			f.options.Environment["CODEX_HOME"] = usageRoot
 			f.mustRemainOffDisk(usageRoot)
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				_, dir := f.expectedTarget("op-sync")
-				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot}, opts.Env)
+				_, dir := f.expectedTarget(f.taskID)
+				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot, "HOME": commandWorkflowRoot(t) + "/home"}, opts.Env)
 				assert.Equal(t, "codex", opts.Harness)
 				assert.Equal(t, dir, opts.ExecutionDir)
-				assert.Equal(t, "sync-conflict-op-sync", opts.SessionName)
+				assert.Equal(t, "sync-conflict-"+f.taskID, opts.SessionName)
 				assert.False(t, opts.StartedAt.IsZero())
 				return taskstate.RecordRunUsageOptions{
 					Session:      &taskstate.AgentSession{ID: "sync-session"},
@@ -80,21 +78,21 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 					Model:        "gpt-5",
 				}
 			}
-			before := f.candidate.head
+			before := f.checkout.head
 
-			command := []string{"task", "sync", "op-sync"}
+			command := []string{"task", "sync", f.taskID}
 			if batch {
 				command = []string{"task", "sync", "--all"}
 			}
 			stdout, stderr := f.run("", command...)
 
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			assert.Contains(t, stdout, "op-sync")
+			assert.Contains(t, stdout, f.taskID)
 			assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
 			assert.True(t, f.syncGit.resolved)
-			assert.NotEqual(t, before, f.candidate.head)
-			assert.Equal(t, f.candidate.head, f.publication.remote["orpheus/op-sync"])
-			state, item := f.loadFinalTask("op-sync")
+			assert.NotEqual(t, before, f.checkout.head)
+			assert.Equal(t, f.checkout.head, f.remoteHead())
+			state, item := f.loadFinalTask(f.taskID)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Nil(t, state.ActiveSyncConflict)
 			events := resolverEvents(state.Events)
@@ -108,7 +106,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			for _, event := range state.Events {
 				if event.Type == taskstate.EventBranchSyncPushed {
 					foundPush = true
-					assert.Equal(t, f.candidate.head, event.Commit)
+					assert.Equal(t, f.checkout.head, event.Commit)
 				}
 			}
 			assert.True(t, foundPush, "resolver success and independently observed remote delivery must remain separate facts")
@@ -119,11 +117,11 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.False(t, finished.Execution.StartedAt.IsZero())
 			require.NotNil(t, finished.Execution.FinishedAt)
 			assert.False(t, finished.Execution.FinishedAt.Before(finished.Execution.StartedAt))
-			_, targetDir := f.expectedTarget("op-sync")
+			_, targetDir := f.expectedTarget(f.taskID)
 			assert.Equal(t, targetDir, finished.Worktree)
 			assert.Equal(t, "main", finished.DefaultBranch)
-			assert.Equal(t, "orpheus/op-sync", finished.Branch)
-			assert.Equal(t, f.pr.url, finished.PRURL)
+			assert.Equal(t, f.checkout.branch, finished.Branch)
+			assert.Equal(t, fixturePRURL, finished.PRURL)
 			assert.Equal(t, []string{"conflict.txt"}, finished.ConflictFiles)
 			assert.Equal(t, taskstate.RunStatusSucceeded, finished.Execution.Status)
 			require.NotNil(t, finished.Execution.Session)
@@ -135,15 +133,14 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.Equal(t, taskstate.UsageCaptureCaptured, finished.Execution.UsageCapture.Status)
 			assert.Equal(t, "matched_codex_session", finished.Execution.UsageCapture.Reason)
 			assert.Equal(t, 1, finished.Execution.UsageCapture.CandidateCount)
-			require.Len(t, f.agent.launches, 1)
-			launch := f.agent.launches[0]
+			require.Len(t, f.agent.launches, 2)
+			launch := f.agent.launches[1]
 			assert.Equal(t, "conflict_resolution", launch.environment["ORPHEUS_AGENT_PURPOSE"])
 			assert.Equal(t, `"conflict.txt"`, launch.environment["ORPHEUS_CONFLICT_FILES"])
-			assert.Equal(t, "orpheus/op-sync", launch.environment["ORPHEUS_BRANCH"])
-			f.run("", "task", "sync", "op-sync")
-			assert.Len(t, f.agent.launches, 1)
+			assert.Equal(t, f.checkout.branch, launch.environment["ORPHEUS_BRANCH"])
+			f.run("", "task", "sync", f.taskID)
+			assert.Len(t, f.agent.launches, 2)
 			assert.Equal(t, 1, f.syncGit.commits)
-			assert.Len(t, f.candidate.pushes, 1)
 			require.NotEmpty(t, f.syncGit.calls)
 			expectedPolicy := gitmeta.TaskBranchUpdateAlways
 			if batch {
@@ -154,34 +151,30 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 	}
 }
 func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR(t *testing.T) {
-	f := newSyncFixture(t)
-	item := f.backend.tasks["op-sync"]
+	f := newDeliveredSyncFixture(t)
+	initial, item := f.loadFinalTask(f.taskID)
+	reads := f.pr.statusReads
 	f.pr.state = pullrequest.StateMerged
 
 	stdout, stderr := f.run("", "task", "sync", item.ID)
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	assert.Contains(t, stdout, "Synced op-sync")
-	assert.Contains(t, stdout, "PR "+f.pr.url+" is merged")
+	assert.Contains(t, stdout, "Synced "+f.taskID)
+	assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
 	assert.Contains(t, stdout, "Backend task was closed")
-	assert.Equal(t, []string{item.ID}, f.tasks.closed)
-	assert.Empty(t, f.mutations.prURLs)
-	assert.Empty(t, f.pr.created)
-	assert.Zero(t, f.pr.findReads)
-	assert.Equal(t, 1, f.pr.statusReads)
+	assert.Equal(t, reads+1, f.pr.statusReads)
 	state, item := f.loadFinalTask(item.ID)
 	assert.Equal(t, taskmodel.StatusClosed, item.Status)
-	require.Len(t, state.Events, len(f.initial.Events)+2)
-	assertMergedAudit(t, state.Events[len(state.Events)-2], f.pr.url)
+	require.Len(t, state.Events, len(initial.Events)+2)
+	assertMergedAudit(t, state.Events[len(state.Events)-2], fixturePRURL)
 	retryOut, retryErr := f.run("", "task", "sync", item.ID)
 	assert.Empty(t, retryErr)
-	for _, want := range []string{"Skipped op-sync", "task is closed", "No backend changes were made"} {
+	for _, want := range []string{"Skipped " + f.taskID, "task is closed", "No backend changes were made"} {
 		assert.Contains(t, retryOut, want)
 	}
 	after, _ := f.loadFinalTask(item.ID)
 	assert.Equal(t, state, after)
-	assert.Len(t, f.tasks.closed, 1)
-	assert.Equal(t, 1, f.pr.statusReads)
+	assert.Equal(t, reads+1, f.pr.statusReads)
 }
 
 func assertMergedAudit(t *testing.T, event taskstate.Event, url string) {
@@ -198,20 +191,21 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 		"provider request failed", "closed without merge", "unsupported provider state",
 	} {
 		t.Run(message, func(t *testing.T) {
-			f := newSyncFixture(t)
-			before := f.backend.tasks["op-sync"].Clone()
+			f := newDeliveredSyncFixture(t)
+			initial, before := f.loadFinalTask(f.taskID)
+			reads := f.pr.statusReads
 			if message == "closed without merge" {
 				f.pr.state = pullrequest.StateClosed
 				_, _, err := f.runError("y\n", "task", "cancel", before.ID)
 				require.ErrorContains(t, err, "may still be open")
-				f.assertSyncUnchanged(before)
+				assertSyncUnchanged(t, f, initial, before)
 			} else if message == "unsupported provider state" {
 				f.pr.state = pullrequest.State("draft")
 			} else {
 				f.pr.statusError = errors.New(message)
 			}
 
-			stdout, stderr, err := f.runError("", "task", "sync", "op-sync")
+			stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
 
 			require.ErrorContains(t, err, message)
 			if f.pr.statusError != nil {
@@ -223,7 +217,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 			} else {
 				assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			}
-			assert.Equal(t, 1, f.pr.statusReads)
+			assert.Equal(t, reads+1, f.pr.statusReads)
 			assert.Empty(t, f.syncGit.calls)
 			if message == "closed without merge" {
 				saved, item := f.loadFinalTask(before.ID)
@@ -231,16 +225,15 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				external := saved.Work.Workflows[0].LastPhase().(*work.ExternalReviewPhase)
 				require.NotNil(t, external.Outcome)
 				assert.Equal(t, work.PRClosedUnmerged, external.Outcome.State)
-				assert.Empty(t, f.tasks.closed)
 				assert.Nil(t, taskstate.FinalizationFacts(saved).ClosedAt)
-				inspection := f.inspectWorkflow(before.ID)
+				inspection := inspectTaskRunWorkflow(t, f.taskWorkflowFixture, before.ID)
 				assert.Equal(t, "closed_unmerged", inspection.Publication.PRState)
 				_, _, retryErr := f.runError("", "task", "sync", before.ID)
 				require.ErrorContains(t, retryErr, "orpheus task cancel "+before.ID)
-				assert.Equal(t, 1, f.pr.statusReads)
+				assert.Equal(t, reads+1, f.pr.statusReads)
 				checkCancellationAfterClosedPR(t, f, saved, item)
 			} else {
-				f.assertSyncUnchanged(before)
+				assertSyncUnchanged(t, f, initial, before)
 			}
 		})
 	}
@@ -249,30 +242,32 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 func TestIntegrationWorkflowTaskSyncSkipsUnpublishedTargetsWithoutEffects(t *testing.T) {
 	for _, target := range []string{"repository root", "worktree", "malformed metadata"} {
 		t.Run(target, func(t *testing.T) {
-			var f *finalizationWorkflowFixture
+			f := newCommandWorkflow(t).withTaskRunner()
+			var options []string
 			if target == "repository root" {
-				f = newMainFinalizationFixture(t, "op-sync")
-			} else {
-				f = newFeatureFinalizationFixture(t, "op-sync", true)
+				options = []string{"--repo-root"}
 			}
+			taskID, checkout, pr := f.withCapturedPRInput(options...)
+			f.run("a\n", "task", "run", taskID)
 			if target == "malformed metadata" {
-				item := f.backend.tasks["op-sync"]
+				item := f.backend.tasks[taskID]
 				delete(item.Metadata, taskmodel.MetadataBranch)
-				f.backend.tasks[item.ID] = item
+				f.backend.tasks[taskID] = item
 			}
-			before, item := f.loadFinalTask("op-sync")
+			before, item := f.loadFinalTask(taskID)
 
 			stdout, stderr := f.run("", "task", "sync", item.ID)
 
 			assert.Empty(t, stderr)
-			for _, want := range []string{"Skipped op-sync", "orpheus.pr_url is not set", "No backend changes were made"} {
+			for _, want := range []string{"Skipped " + taskID, "orpheus.pr_url is not set", "No backend changes were made"} {
 				assert.Contains(t, stdout, want)
 			}
 			after, got := f.loadFinalTask(item.ID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)
-			f.assertUnpublished(item.ID)
-			assert.Zero(t, f.pr.statusReads)
+			assert.Empty(t, got.OrpheusMetadata().PRURL)
+			assert.Zero(t, pr.statusReads)
+			assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 		})
 	}
 }

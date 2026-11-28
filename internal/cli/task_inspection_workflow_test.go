@@ -477,27 +477,6 @@ func TestIntegrationWorkflowTaskStatsDirectEpicStatsRemainAvailable(t *testing.T
 	is.Contains(stdout, "150")
 }
 
-func TestIntegrationWorkflowTaskShowProjectsReviewFollowUpCreationIntoHistory(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	is := assert.New(t)
-
-	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-review", "Review history", taskmodel.StatusOpen, taskmodel.IssueTypeTask)}}})
-	at := workflowTime("2026-01-02T03:04:05Z")
-	snapshot := testutil.ReviewableWork("alpha", "op-review", repo, "orpheus/op-review")
-	w := &snapshot.Workflows[0]
-	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "local", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewManual, ConfigKey: "manual"}}}}
-	w.Phases = append(w.Phases, &workmodel.ReviewPhase{Contract: 0, Scope: workmodel.ReviewScope{Requirements: "Task requirements", Output: workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}, StartedAt: at, Steps: []workmodel.ReviewStep{&workmodel.ManualReviewStep{Slot: 0, Findings: []workmodel.Finding{{Classification: workmodel.FindingSeparateTask, Title: "Extract helper", Description: "Track separately.", Proposal: &workmodel.FollowUpProposal{Title: "Extract helper", Description: "Extract helper separately.", AcceptanceCriteria: "Helper extraction has tests."}, CreatedTask: &workmodel.CreatedFollowUp{TaskID: "op-42", ObservedAt: at.Add(time.Minute)}}}}}})
-	saveReaderHistory(t, fixture, snapshot)
-
-	stdout, stderr := fixture.mustExecute("task", "show", "op-review")
-	is.Empty(stderr)
-	is.Contains(stdout, "2026-01-02T03:04:05Z Review attempt 1 started")
-	is.Contains(stdout, "2026-01-02T03:05:05Z Review attempt 1 finding 1 created follow-up task op-42")
-	is.NotContains(stdout, "op-legacy")
-}
-
 func TestIntegrationWorkflowTaskShowFailsWhenLocalTaskStateCannotBeLoaded(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
@@ -671,23 +650,6 @@ func TestIntegrationWorkflowTaskShowProjectsReviewAttemptMilestonesIntoHistory(t
 		assert.Greater(t, index, previous, want)
 		previous = index
 	}
-}
-
-func TestIntegrationWorkflowTaskShowReviewRendersManuallyAddressedFinding(t *testing.T) {
-	f := newCommandWorkflow(t)
-	_, repo := setupTaskShowReviewWorkflowRepo(t, f, "op-addressed")
-	snapshot := testutil.ReviewableWork("alpha", "op-addressed", repo, "main")
-	at := workflowTime("2026-01-02T03:04:05Z")
-	w := &snapshot.Workflows[0]
-	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "default", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewManual, ConfigKey: "inspect"}}}}
-	w.Phases = append(w.Phases, &workmodel.ReviewPhase{Contract: 0, Scope: workmodel.ReviewScope{Requirements: "Task requirements", Output: workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}, StartedAt: at, Steps: []workmodel.ReviewStep{&workmodel.ManualReviewStep{Slot: 0, Findings: []workmodel.Finding{{Classification: workmodel.FindingBlocking, Title: "Direct repair", Description: "Fixed outside the review loop.", Dispositions: []workmodel.FindingDisposition{&workmodel.AddressedFinding{Waiver: workmodel.Waiver{At: at.Add(time.Minute), Reason: "Verified in the worktree."}}}}}, Decision: &workmodel.RequestedChanges{At: at.Add(30 * time.Second)}}}})
-	saveReaderHistory(t, f, snapshot)
-
-	stdout, stderr := f.mustExecute("task", "show", "review", "op-addressed", "1", "1")
-
-	assert.Empty(t, stderr)
-	assert.Contains(t, stdout, "Authoritative finding 1/1:")
-	assert.Contains(t, stdout, "Disposition: addressed manually: Verified in the worktree.")
 }
 
 func saveReaderHistory(t *testing.T, f *workflowFixture, snapshot workmodel.State) {

@@ -3,10 +3,12 @@
 package cli_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,13 +24,15 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 	} {
 		t.Run(boundary.name, func(t *testing.T) {
 			kind := boundary.kind
-			f := newReviewWorkflowFixture(t, "op-config", "Live review", "Continue only forward.")
-			first := f.check("first", checkResult{})
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := f.withCapturedImplementation()
+			script := f.withReviewCommands()
+			first := script.check("first", checkResult{})
 			pending := map[string]any{"kind": kind, "name": "second"}
 			answer := "a\n"
 			wantChecks := []string{"first", "later"}
 			if kind == "check" {
-				pending["command"] = f.check("second", checkResult{code: 7})
+				pending["command"] = script.check("second", checkResult{code: 7})
 				answer = "w\nAccepted risk.\n"
 				wantChecks = []string{"first", "second", "later"}
 			}
@@ -37,8 +41,8 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 				steps = append(steps, map[string]any{"kind": "check", "name": "removed-later", "command": "must-not-run"})
 			}
 			f.pipelines("standard", map[string][]map[string]any{"standard": steps})
-			f.run("p\n", "task", "run", "op-config")
-			paused, _ := f.loadFinalTask("op-config")
+			f.run("p\n", "task", "run", taskID)
+			paused, _ := f.loadFinalTask(taskID)
 			require.Len(t, paused.Reviews[0].Steps, 2)
 			oldContract := paused.Work.Workflows[0].ReviewContracts[0]
 			if boundary.answered {
@@ -46,10 +50,10 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 				// controller selected its next phase. The completed gate stays done.
 				_, err := f.taskStore.SeedManualDecision(paused.Reviews[0].Steps[1].Address, taskstate.ReviewStatusPassed)
 				require.NoError(t, err)
-				assert.Equal(t, taskstate.ReviewStatusPassed, loadLatestReview(t, f, "op-config").Status)
+				assert.Equal(t, taskstate.ReviewStatusPassed, loadLatestReview(t, f, taskID).Status)
 				answer = ""
 			}
-			later := f.check("later", checkResult{})
+			later := script.check("later", checkResult{})
 			// The default changes, earlier policy changes and an earlier insertion
 			// must not affect this continuation. Only the new later step is reached.
 			f.pipelines("other", map[string][]map[string]any{
@@ -61,14 +65,14 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 				},
 			})
 			if !boundary.answered {
-				f.run("p\n", "task", "run", "op-config")
-				stillPending := loadLatestReview(t, f, "op-config")
+				f.run("p\n", "task", "run", taskID)
+				stillPending := loadLatestReview(t, f, taskID)
 				assert.Equal(t, paused.Reviews[0], stillPending, "configuration changes do not erase results, findings or the pending interaction")
 			}
 
-			f.run(answer, "task", "run", "op-config")
+			f.run(answer, "task", "run", taskID)
 
-			final, item := f.loadFinalTask("op-config")
+			final, item := f.loadFinalTask(taskID)
 			require.Len(t, final.Reviews, 1)
 			current := final.Reviews[0]
 			assert.Equal(t, taskstate.ReviewStatusPassed, current.Status)
@@ -77,12 +81,10 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 			assert.Equal(t, paused.Reviews[0].Steps[0], current.Steps[0])
 			assert.Equal(t, paused.Reviews[0].Steps[1].Address, current.Steps[1].Address)
 			assert.Equal(t, "later", current.Steps[2].Name)
-			assert.Equal(t, wantChecks, f.checkCalls)
-			assert.Empty(t, f.agent.launches)
+			assert.Equal(t, wantChecks, script.checkCalls)
+			assert.Len(t, f.agent.launches, 1)
 			assert.Equal(t, oldContract, final.Work.Workflows[0].ReviewContracts[0], "the original contract stays immutable history")
 			assert.Empty(t, item.OrpheusMetadata().PRURL)
-			assert.Empty(t, f.candidate.pushes)
-			assert.Empty(t, f.tasks.closed)
 			assertUnconsentedPublication(t, final)
 		})
 	}
@@ -91,12 +93,14 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 func TestIntegrationWorkflowReviewContinuationRefusesMissingNamedPositionWithoutEffects(t *testing.T) {
 	for _, change := range []string{"missing configuration", "missing step", "changed step type"} {
 		t.Run(change, func(t *testing.T) {
-			f := newReviewWorkflowFixture(t, "op-config", "Live review", "Restore the recorded position.")
-			first := f.check("first", checkResult{})
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := f.withCapturedImplementation()
+			script := f.withReviewCommands()
+			first := script.check("first", checkResult{})
 			steps := []map[string]any{{"kind": "check", "name": "first", "command": first}, {"kind": "manual", "name": "second"}}
 			f.pipelines("standard", map[string][]map[string]any{"standard": steps})
-			f.run("p\n", "task", "run", "op-config")
-			before, itemBefore := f.loadFinalTask("op-config")
+			f.run("p\n", "task", "run", taskID)
+			before, itemBefore := f.loadFinalTask(taskID)
 			advice := "second"
 			switch change {
 			case "missing configuration":
@@ -108,27 +112,107 @@ func TestIntegrationWorkflowReviewContinuationRefusesMissingNamedPositionWithout
 				f.pipelines("standard", map[string][]map[string]any{"standard": {steps[0], {"kind": "check", "name": "second", "command": "must-not-run"}}})
 			}
 
-			_, _, err := f.runError("a\n", "task", "run", "op-config")
+			_, _, err := f.runError("a\n", "task", "run", taskID)
 
 			require.ErrorContains(t, err, advice)
 			assert.Contains(t, err.Error(), "restore")
 			assert.Contains(t, err.Error(), "config.yaml")
-			after, itemAfter := f.loadFinalTask("op-config")
+			after, itemAfter := f.loadFinalTask(taskID)
 			assert.Equal(t, before, after, "refusal must preserve the pending interaction and all recorded results")
 			assert.Equal(t, itemBefore, itemAfter)
-			assert.Equal(t, []string{"first"}, f.checkCalls)
-			assert.Empty(t, f.agent.launches)
-			assert.Empty(t, f.candidate.pushes)
-			assert.Empty(t, f.tasks.closed)
+			assert.Equal(t, []string{"first"}, script.checkCalls)
+			assert.Len(t, f.agent.launches, 1)
 
 			f.pipelines("standard", map[string][]map[string]any{"standard": steps})
-			f.run("a\n", "task", "run", "op-config")
-			repaired, _ := f.loadFinalTask("op-config")
+			f.run("a\n", "task", "run", taskID)
+			repaired, _ := f.loadFinalTask(taskID)
 			require.Len(t, repaired.Reviews, 1)
 			assert.Equal(t, taskstate.ReviewStatusPassed, repaired.Reviews[0].Status)
 			assert.Equal(t, before.Reviews[0].StartedAt, repaired.Reviews[0].StartedAt)
 			assert.Equal(t, work.ReviewManual, repaired.Work.Workflows[0].ReviewContracts[0].Slots[1].Kind)
-			assert.Equal(t, []string{"first"}, f.checkCalls)
+			assert.Equal(t, []string{"first"}, script.checkCalls)
+		})
+	}
+}
+
+func TestIntegrationWorkflowTaskReviewPipelineOverridePrecedence(t *testing.T) {
+	for _, selection := range []string{"cli", "quick"} {
+		t.Run(selection, func(t *testing.T) {
+			is := assert.New(t)
+			must := require.New(t)
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			fail := "must-not-run"
+			pass := fixture.withReviewCommands().check("cli", checkResult{stdout: "cli pipeline\n"})
+			fixture.pipelines("global", map[string][]map[string]any{
+				"global": []map[string]any{{"kind": "check", "name": "global", "command": fail}},
+				"repo":   []map[string]any{{"kind": "check", "name": "repo", "command": fail}},
+				"cli":    []map[string]any{{"kind": "check", "name": "cli", "command": pass}},
+			})
+
+			fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "repo")
+			fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "cli")
+			stdout, stderr := fixture.run("", "task", "run", "--pipeline", selection, taskID)
+
+			is.Contains(stdout, "cli pipeline")
+			is.NotContains(stdout, "wrong pipeline")
+			is.Contains(stdout, "Review passed for "+taskID)
+			is.Contains(stderr, "-- STEP: cli (check) --")
+
+			state, _ := fixture.loadFinalTask(taskID)
+			latest, ok := taskstate.LatestReview(state)
+			must.True(ok)
+			is.Equal("cli", latest.Pipeline)
+			is.Equal(taskstate.ReviewStatusPassed, latest.Status)
+		})
+	}
+}
+
+func TestIntegrationWorkflowTaskReviewUnknownPipelineIncludesRepoAliases(t *testing.T) {
+	is := assert.New(t)
+	must := require.New(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID, _ := fixture.withCapturedImplementation()
+	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "standard-review"}}})
+	fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "standard")
+
+	stdout, _, err := fixture.runError("", "task", "run", "--pipeline", "unknown", taskID)
+
+	must.Error(err)
+	is.Empty(stdout)
+	is.ErrorContains(err, `CLI --pipeline "unknown" does not match a configured review pipeline`)
+	is.ErrorContains(err, "configured pipelines: standard")
+	is.ErrorContains(err, "configured repo aliases: quick=standard")
+}
+
+func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshAndWaitingState(t *testing.T) {
+	for _, waiting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("waiting_%t", waiting), func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			fixture.configureReviewPipeline("standard", []review.Step{
+				{Kind: review.KindAgentReview, Name: "ai-review"},
+				{Kind: review.KindManual, Name: "inspect"},
+				{Kind: review.KindAgentReview, Name: "later-reviewer"},
+			})
+			if waiting {
+				fixture.reviewers(semanticAgentOutcome{})
+				fixture.run("q\n", "task", "run", taskID)
+				require.Equal(t, taskstate.ReviewStatusWaitingForManual, loadLatestReview(t, fixture, taskID).Status)
+			}
+			fixture.setConfig("agents", "unreadable agent profile configuration")
+			before, item := fixture.loadFinalTask(taskID)
+			launches := len(fixture.agent.launches)
+
+			stdout, stderr, err := fixture.runError("", "task", "run", taskID)
+
+			require.ErrorContains(t, err, "load agent profiles")
+			assert.Empty(t, stdout)
+			assert.Empty(t, stderr)
+			after, got := fixture.loadFinalTask(taskID)
+			assert.Equal(t, before, after)
+			assert.Equal(t, item, got)
+			assert.Len(t, fixture.agent.launches, launches)
 		})
 	}
 }

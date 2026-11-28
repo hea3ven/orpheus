@@ -25,9 +25,7 @@ func TestIntegrationAdapterContractClosedTaskWorktreeCleanupLetsGitProtectChange
 	for _, kind := range []string{"clean", "ignored", "tracked", "staged", "deleted", "untracked", "last-minute"} {
 		t.Run(kind, func(t *testing.T) {
 			opts := gitmeta.ClosedTaskWorktreeOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main", TaskID: "op-" + kind, Paths: paths}
-			setup, err := gitmeta.SetupTaskWorktree(context.Background(), opts)
-			require.NoError(t, err)
-			dir := setup.WorktreePath
+			dir := addCleanupWorktree(t, opts)
 			tracked := filepath.Join(dir, "tracked.txt")
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, "artifacts/test-coverage"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "artifacts/test-coverage/report.json"), []byte("coverage"), 0o644))
@@ -68,7 +66,7 @@ func TestIntegrationAdapterContractClosedTaskWorktreeCleanupLetsGitProtectChange
 				assert.ErrorIs(t, err, os.ErrNotExist)
 				assert.Equal(t, gitmeta.ClosedTaskWorktreeAbsent, gitmeta.RemoveClosedTaskWorktree(ctx, opts).Outcome)
 				assert.Equal(t, 1, runner.removes)
-				runGit(t, repo, "show-ref", "--verify", "refs/heads/"+setup.Branch)
+				runGit(t, repo, "show-ref", "--verify", "refs/heads/orpheus/"+opts.TaskID)
 				return
 			}
 			assert.Equal(t, gitmeta.ClosedTaskWorktreeFailed, removal.Outcome)
@@ -101,13 +99,12 @@ func TestIntegrationAdapterContractClosedTaskWorktreeCleanupRejectsUnsafeIdentit
 			if kind == "foreign" {
 				owner.RepoPath = newGitRepoWithLocalOrigin(t)
 			}
-			setup, err := gitmeta.SetupTaskWorktree(context.Background(), owner)
-			require.NoError(t, err)
+			dir := addCleanupWorktree(t, owner)
 			switch kind {
 			case "locked":
-				runGit(t, repo, "worktree", "lock", "--reason", "operator repair", setup.WorktreePath)
+				runGit(t, repo, "worktree", "lock", "--reason", "operator repair", dir)
 			case "branch":
-				runGit(t, setup.WorktreePath, "checkout", "-b", "other")
+				runGit(t, dir, "checkout", "-b", "other")
 			}
 			runner := &cleanupGitRunner{t: t}
 			ctx := gitmeta.ContextWithRunner(context.Background(), runner)
@@ -122,10 +119,30 @@ func TestIntegrationAdapterContractClosedTaskWorktreeCleanupRejectsUnsafeIdentit
 
 			assert.Equal(t, gitmeta.ClosedTaskWorktreeUnsafe, result.Outcome, result.Reason)
 			assert.Zero(t, runner.removes)
-			_, err = os.Stat(setup.WorktreePath)
+			_, err := os.Stat(dir)
 			assert.NoError(t, err)
 		})
 	}
+}
+
+func TestIntegrationAdapterContractClosedTaskWorktreeCleanupReportsAbsentRegisteredWorktree(t *testing.T) {
+	repo := newGitRepo(t)
+	opts := gitmeta.ClosedTaskWorktreeOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main", TaskID: "op-partial", Paths: newStatePaths(t)}
+	dir := addCleanupWorktree(t, opts)
+	require.NoError(t, os.RemoveAll(dir))
+
+	inspection := gitmeta.InspectClosedTaskWorktree(t.Context(), opts)
+
+	assert.Equal(t, gitmeta.ClosedTaskWorktreeFailed, inspection.Outcome)
+	assert.Contains(t, inspection.Reason, "still registers")
+}
+
+func addCleanupWorktree(t *testing.T, opts gitmeta.ClosedTaskWorktreeOptions) string {
+	t.Helper()
+	dir, err := opts.Paths.DataPath(filepath.Join("repos", opts.RepoID, "worktrees", opts.TaskID))
+	require.NoError(t, err)
+	runGit(t, opts.RepoPath, "worktree", "add", "-b", "orpheus/"+opts.TaskID, dir, "main")
+	return dir
 }
 
 // Only identity queries and one exact non-forced removal are allowed. This

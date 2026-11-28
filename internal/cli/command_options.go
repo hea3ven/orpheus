@@ -69,6 +69,7 @@ type Dependencies struct {
 	InitializeBeads      func(string, string, ...slog.Attr) error
 	InitializeGig        func(string, string) error
 	AgentLauncher        agentexec.Launcher
+	ReadAgentInputFile   func(string) ([]byte, error)
 	DispatchGit          preparation.Git
 	OutputGit            implementation.OutputGit
 	AgentGit             agent.GitStateReader
@@ -77,6 +78,8 @@ type Dependencies struct {
 	ProcessProbe         phaseexec.ProcessProbe
 	// CaptureUsage reads session usage for implementation, review, sync conflict resolution, and doctor recovery.
 	CaptureUsage func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	// InspectResumeSession observes a prior session before preparing an implementation repair.
+	InspectResumeSession agent.ResumeSessionInspector
 }
 
 func (o CommandOptions) resolvePaths() (state.Paths, error) {

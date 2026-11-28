@@ -18,6 +18,8 @@ type FollowUpResumeOptions struct {
 	State        taskstate.TaskState
 	ExecutionDir string
 	Env          map[string]string
+	// InspectSession overrides the native inspection of each candidate session.
+	InspectSession ResumeSessionInspector
 }
 
 // PrepareFollowUpResume returns either an exact-session resume command or the
@@ -30,6 +32,10 @@ func PrepareFollowUpResume(opts FollowUpResumeOptions) (CommandSnapshot, *taskst
 		return opts.Command, fresh
 	}
 
+	inspect := opts.InspectSession
+	if inspect == nil {
+		inspect = inspectResumeSession
+	}
 	latestFailure := ""
 	for index := len(opts.State.Runs) - 1; index >= 0; index-- {
 		run := opts.State.Runs[index]
@@ -44,14 +50,14 @@ func PrepareFollowUpResume(opts FollowUpResumeOptions) (CommandSnapshot, *taskst
 			strings.ToLower(strings.TrimSpace(run.Execution.Harness)) != harness {
 			continue
 		}
-		baseline, err := inspectResumeSession(harness, run.Execution.Session, opts.ExecutionDir, opts.Env)
+		baseline, err := inspect(harness, run.Execution.Session, opts.ExecutionDir, opts.Env)
 		if err != nil {
 			if latestFailure == "" {
 				latestFailure = fmt.Sprintf("run attempt %d cannot be resumed: %v", run.Attempt, err)
 			}
 			continue
 		}
-		resumed, err := resumedCommand(opts.Command, baseline.session)
+		resumed, err := resumedCommand(opts.Command, baseline.Session)
 		if err != nil {
 			fresh.FallbackReason = fmt.Sprintf("run attempt %d cannot be resumed safely: %v", run.Attempt, err)
 			return opts.Command, fresh
@@ -60,9 +66,9 @@ func PrepareFollowUpResume(opts FollowUpResumeOptions) (CommandSnapshot, *taskst
 			Mode:             taskstate.AgentLaunchResumed,
 			SourceRunAttempt: run.Attempt,
 			SourceExecution:  &run.Address,
-			SourceSession:    cloneAgentSession(&baseline.session),
-			UsageBaseline:    cloneAgentUsage(baseline.usage),
-			CostBaseline:     cloneInt64(baseline.costMicroUSD),
+			SourceSession:    cloneAgentSession(&baseline.Session),
+			UsageBaseline:    cloneAgentUsage(baseline.Usage),
+			CostBaseline:     cloneInt64(baseline.CostMicroUSD),
 		}
 	}
 
@@ -79,61 +85,66 @@ func PrepareFollowUpResume(opts FollowUpResumeOptions) (CommandSnapshot, *taskst
 	return opts.Command, fresh
 }
 
-type resumeSessionSnapshot struct {
-	session      taskstate.AgentSession
-	usage        *taskstate.AgentUsage
-	costMicroUSD *int64
-	model        string
+// ResumeSessionSnapshot describes one validated session and its cumulative telemetry.
+type ResumeSessionSnapshot struct {
+	Session      taskstate.AgentSession
+	Usage        *taskstate.AgentUsage
+	CostMicroUSD *int64
+	Model        string
 }
+
+// ResumeSessionInspector observes one recorded session for a proposed execution directory.
+// It does not select an attempt or construct a resume command.
+type ResumeSessionInspector func(harness string, recorded *taskstate.AgentSession, executionDir string, env map[string]string) (ResumeSessionSnapshot, error)
 
 func inspectResumeSession(
 	harness string,
 	recorded *taskstate.AgentSession,
 	executionDir string,
 	env map[string]string,
-) (resumeSessionSnapshot, error) {
+) (ResumeSessionSnapshot, error) {
 	if recorded == nil {
-		return resumeSessionSnapshot{}, errors.New("session telemetry is missing or ambiguous")
+		return ResumeSessionSnapshot{}, errors.New("session telemetry is missing or ambiguous")
 	}
 	session := taskstate.AgentSession{
 		ID:      strings.TrimSpace(recorded.ID),
 		LogPath: strings.TrimSpace(recorded.LogPath),
 	}
 	if session.ID == "" || session.LogPath == "" {
-		return resumeSessionSnapshot{}, errors.New("session telemetry must include both id and log path")
+		return ResumeSessionSnapshot{}, errors.New("session telemetry must include both id and log path")
 	}
 	if !filepath.IsAbs(session.LogPath) {
-		return resumeSessionSnapshot{}, fmt.Errorf("session log path %q is not absolute", session.LogPath)
+		return ResumeSessionSnapshot{}, fmt.Errorf("session log path %q is not absolute", session.LogPath)
 	}
 	info, err := os.Stat(session.LogPath)
 	if err != nil {
-		return resumeSessionSnapshot{}, fmt.Errorf("session log %q is unavailable: %w", session.LogPath, err)
+		return ResumeSessionSnapshot{}, fmt.Errorf("session log %q is unavailable: %w", session.LogPath, err)
 	}
 	if !info.Mode().IsRegular() {
-		return resumeSessionSnapshot{}, fmt.Errorf("session log %q is not a regular file", session.LogPath)
+		return ResumeSessionSnapshot{}, fmt.Errorf("session log %q is not a regular file", session.LogPath)
 	}
 
-	var snapshot resumeSessionSnapshot
-	snapshot.session = session
+	var snapshot ResumeSessionSnapshot
+	snapshot.Session = session
 	switch harness {
 	case piHarness:
 		parsed, parseErr := parsePiSession(session.LogPath)
 		if parseErr != nil {
-			return resumeSessionSnapshot{}, fmt.Errorf("parse Pi session log: %w", parseErr)
+			return ResumeSessionSnapshot{}, fmt.Errorf("parse Pi session log: %w", parseErr)
 		}
 		if err := validateResumeSessionIdentity(session, parsed.id, parsed.cwd, executionDir); err != nil {
-			return resumeSessionSnapshot{}, err
+			return ResumeSessionSnapshot{}, err
 		}
-		snapshot.usage = cloneAgentUsage(parsed.usage)
+		snapshot.Usage = cloneAgentUsage(parsed.usage)
 		if parsed.cost != nil {
 			cost := parsed.cost.AmountMicroUSD
-			snapshot.costMicroUSD = &cost
+			snapshot.CostMicroUSD = &cost
 		}
-		snapshot.model = parsed.model
+		snapshot.Model = parsed.model
 	case codexHarness:
 		return inspectCodexResumeSession(session, executionDir, env)
 	default:
-		return resumeSessionSnapshot{}, fmt.Errorf("unsupported structured harness %q", harness)
+		return ResumeSessionSnapshot{}, fmt.Errorf("unsupported structured harness %q", harness)
 	}
 	return snapshot, nil
 }
@@ -142,24 +153,24 @@ func inspectCodexResumeSession(
 	session taskstate.AgentSession,
 	executionDir string,
 	env map[string]string,
-) (resumeSessionSnapshot, error) {
+) (ResumeSessionSnapshot, error) {
 	if err := validateCodexResumeLogRoot(session.LogPath, env); err != nil {
-		return resumeSessionSnapshot{}, err
+		return ResumeSessionSnapshot{}, err
 	}
 	parsed, err := parseCodexSession(session.LogPath)
 	if err != nil {
-		return resumeSessionSnapshot{}, fmt.Errorf("parse Codex session log: %w", err)
+		return ResumeSessionSnapshot{}, fmt.Errorf("parse Codex session log: %w", err)
 	}
 	if err := validateResumeSessionIdentity(session, parsed.id, parsed.cwd, executionDir); err != nil {
-		return resumeSessionSnapshot{}, err
+		return ResumeSessionSnapshot{}, err
 	}
 	if err := validateUniqueCodexResumeSessionID(session, env); err != nil {
-		return resumeSessionSnapshot{}, err
+		return ResumeSessionSnapshot{}, err
 	}
-	return resumeSessionSnapshot{
-		session: session,
-		usage:   cloneAgentUsage(parsed.usage),
-		model:   parsed.model,
+	return ResumeSessionSnapshot{
+		Session: session,
+		Usage:   cloneAgentUsage(parsed.usage),
+		Model:   parsed.model,
 	}, nil
 }
 
@@ -353,8 +364,8 @@ func captureResumedUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptio
 		return result
 	}
 	result := taskstate.RecordRunUsageOptions{
-		Session: cloneAgentSession(&snapshot.session),
-		Model:   snapshot.model,
+		Session: cloneAgentSession(&snapshot.Session),
+		Model:   snapshot.Model,
 	}
 	afterUsage, afterCost, boundaryErr := resumedUsageEndSnapshot(launch.SourceSession, snapshot, opts.ResumeBoundary)
 	if boundaryErr != nil {
@@ -403,11 +414,11 @@ func unknownResumedCapture(
 
 func resumedUsageEndSnapshot(
 	sourceSession *taskstate.AgentSession,
-	current resumeSessionSnapshot,
+	current ResumeSessionSnapshot,
 	boundary *ResumedUsageBoundary,
 ) (*taskstate.AgentUsage, *int64, error) {
 	if boundary == nil {
-		return current.usage, current.costMicroUSD, nil
+		return current.Usage, current.CostMicroUSD, nil
 	}
 	matching, err := SameCanonicalSession(sourceSession, boundary.Session)
 	if err != nil {
@@ -452,14 +463,14 @@ func SameCanonicalSession(left, right *taskstate.AgentSession) (bool, error) {
 func inspectResumedUsageSession(
 	opts UsageCaptureOptions,
 	session *taskstate.AgentSession,
-) (resumeSessionSnapshot, error) {
+) (ResumeSessionSnapshot, error) {
 	dirs := make([]string, 0, len(opts.ExecutionDirs)+1)
 	if strings.TrimSpace(opts.ExecutionDir) != "" {
 		dirs = append(dirs, opts.ExecutionDir)
 	}
 	dirs = append(dirs, opts.ExecutionDirs...)
 	if len(dirs) == 0 {
-		return resumeSessionSnapshot{}, errors.New("execution directory is missing")
+		return ResumeSessionSnapshot{}, errors.New("execution directory is missing")
 	}
 	var latestErr error
 	for _, dir := range dirs {
@@ -469,7 +480,7 @@ func inspectResumedUsageSession(
 		}
 		latestErr = err
 	}
-	return resumeSessionSnapshot{}, latestErr
+	return ResumeSessionSnapshot{}, latestErr
 }
 
 func resumeUsageIsZero(usage taskstate.AgentUsage) bool {

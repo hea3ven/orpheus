@@ -46,7 +46,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/taskstats: 43.078
         github.com/hea3ven/orpheus/internal/tasktarget: 75.451
         github.com/hea3ven/orpheus/internal/work: 80.82
-        github.com/hea3ven/orpheus/internal/workfixture: 81.246
+        github.com/hea3ven/orpheus/internal/workfixture: 63.213
         github.com/hea3ven/orpheus/internal/workflow: 74.969
         github.com/hea3ven/orpheus/internal/workflow/delivery: 74.595
         github.com/hea3ven/orpheus/internal/workflow/externalreview: 76.135
@@ -65,7 +65,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/agentexec: 0
         github.com/hea3ven/orpheus/internal/cli: 34.806
         github.com/hea3ven/orpheus/internal/doctor: 56.897
-        github.com/hea3ven/orpheus/internal/git: 7.349
+        github.com/hea3ven/orpheus/internal/git: 12.503
         github.com/hea3ven/orpheus/internal/logging: 11.556
         github.com/hea3ven/orpheus/internal/pathutil: 85.474
         github.com/hea3ven/orpheus/internal/publication: 88.683

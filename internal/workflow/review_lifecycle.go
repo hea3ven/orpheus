@@ -80,26 +80,27 @@ type ReviewLifecycleFrontend interface {
 // ReviewLifecycleService coordinates specialized review execution and its typed
 // records. Phase progression and repair-loop policy belong to Controller.
 type ReviewLifecycleService struct {
-	Progress        func(Progress) error
-	ReviewEffects   review.Effects
-	ReviewStatus    func(context.Context, string) (string, error)
-	Paths           state.Paths
-	Sources         []task.RepositorySource
-	BackendFactory  ReviewLifecycleBackendFactory
-	RunStore        ReviewLifecycleStore
-	WorkStore       phaseexec.Store
-	CandidateGit    review.ReviewCandidateGit
-	OutputGit       implementation.OutputGit
-	DispatchGit     preparation.Git
-	AgentRunner     implementation.AgentRunner
-	AgentLauncher   agentexec.Launcher
-	Environment     []string
-	UsageCaptureEnv map[string]string
-	Frontend        ReviewLifecycleFrontend
-	PipelineRunner  func(review.PipelineRunOptions) (review.PipelineOutcome, error)
-	Logger          *slog.Logger
-	ProcessProbe    phaseexec.ProcessProbe
-	Parents         task.Getter
+	Progress             func(Progress) error
+	ReviewEffects        review.Effects
+	ReviewStatus         func(context.Context, string) (string, error)
+	Paths                state.Paths
+	Sources              []task.RepositorySource
+	BackendFactory       ReviewLifecycleBackendFactory
+	RunStore             ReviewLifecycleStore
+	WorkStore            phaseexec.Store
+	CandidateGit         review.ReviewCandidateGit
+	OutputGit            implementation.OutputGit
+	DispatchGit          preparation.Git
+	AgentRunner          implementation.AgentRunner
+	AgentLauncher        agentexec.Launcher
+	Environment          []string
+	UsageCaptureEnv      map[string]string
+	InspectResumeSession agent.ResumeSessionInspector
+	Frontend             ReviewLifecycleFrontend
+	PipelineRunner       func(review.PipelineRunOptions) (review.PipelineOutcome, error)
+	Logger               *slog.Logger
+	ProcessProbe         phaseexec.ProcessProbe
+	Parents              task.Getter
 }
 
 // ReviewLifecycleOutcomeKind identifies the terminal lifecycle outcome.

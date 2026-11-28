@@ -16,8 +16,13 @@ var ErrCheckoutIdentityMismatch = errors.New("checkout identity mismatch")
 // configured index, mode and content-conversion behavior remain Git's concern.
 // This observation never stages, commits, or discards checkout changes.
 func CheckCheckout(ctx context.Context, dir string, expected CheckoutIdentity) error {
+	return localRevisions.CheckCheckout(ctx, dir, expected)
+}
+
+// CheckCheckout checks the live checkout against the expected identity and cleanliness.
+func (ops RevisionOperations) CheckCheckout(ctx context.Context, dir string, expected CheckoutIdentity) error {
 	if expected.Commit != "" || expected.Ref != "" {
-		head, err := (CandidateOperations{}).CheckoutIdentity(ctx, dir)
+		head, err := ops.git.CheckoutIdentity(ctx, dir)
 		if err != nil {
 			return err
 		}
@@ -25,7 +30,11 @@ func CheckCheckout(ctx context.Context, dir string, expected CheckoutIdentity) e
 			return fmt.Errorf("%w: checkout requires HEAD %s at %q, got %s at %q", ErrCheckoutIdentityMismatch, expected.Commit, expected.Ref, head.Commit, head.Ref)
 		}
 	}
-	dirty, err := HasWorkingTreeChanges(ctx, dir)
+	return checkWorkingTreeClean(ctx, ops.git, dir)
+}
+
+func checkWorkingTreeClean(ctx context.Context, git checkoutChanges, dir string) error {
+	dirty, err := git.HasWorkingTreeChanges(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -38,37 +47,47 @@ func CheckCheckout(ctx context.Context, dir string, expected CheckoutIdentity) e
 // VerifyRevision admits a recorded revision using the shared checkout contract.
 // Commit/tree existence and retention are checked separately from cleanliness.
 func VerifyRevision(ctx context.Context, dir string, expected CheckoutIdentity, revision Revision) error {
+	return localRevisions.VerifyRevision(ctx, dir, expected, revision)
+}
+
+// VerifyRevision checks both retention and the live checkout of the revision.
+func (ops RevisionOperations) VerifyRevision(ctx context.Context, dir string, expected CheckoutIdentity, revision Revision) error {
 	if !validObjectID(expected.Commit) || revision.Commit != expected.Commit {
 		return fmt.Errorf("review requires an identified, retained revision")
 	}
-	if err := VerifyRetainedRevision(ctx, dir, revision); err != nil {
+	if err := ops.VerifyRetainedRevision(ctx, dir, revision); err != nil {
 		return err
 	}
-	root, err := worktreeRoot(ctx, dir)
+	root, err := ops.git.WorktreeRoot(ctx, dir)
 	if err != nil {
 		return err
 	}
 	if root != dir {
 		return fmt.Errorf("review requires the recorded worktree root, got %q", root)
 	}
-	return CheckCheckout(ctx, dir, expected)
+	return ops.CheckCheckout(ctx, dir, expected)
 }
 
 // VerifyRetainedRevision verifies native commit/tree identity and its owned ref
 // without requiring HEAD or the checkout to represent that historical revision.
 // It does not establish a safe review checkout or authorize any external effect.
 func VerifyRetainedRevision(ctx context.Context, dir string, revision Revision) error {
+	return localRevisions.VerifyRetainedRevision(ctx, dir, revision)
+}
+
+// VerifyRetainedRevision checks historical retention without inspecting checkout contents.
+func (ops RevisionOperations) VerifyRetainedRevision(ctx context.Context, dir string, revision Revision) error {
 	if !validObjectID(revision.Commit) || !validObjectID(revision.Tree) || !strings.HasPrefix(revision.RetainedRef, "refs/orpheus/") {
 		return fmt.Errorf("revision requires native commit/tree identity and an owned retention ref")
 	}
-	retained, err := optionalRevisionRef(ctx, dir, revision.RetainedRef)
+	retained, err := ops.git.DirectRef(ctx, dir, revision.RetainedRef)
 	if err != nil {
 		return err
 	}
 	if retained != revision.Commit {
 		return fmt.Errorf("revision retention ref no longer identifies the recorded commit")
 	}
-	tree, err := revisionTree(ctx, dir, revision.Commit)
+	tree, err := ops.git.CommitTree(ctx, dir, revision.Commit)
 	if err != nil {
 		return err
 	}

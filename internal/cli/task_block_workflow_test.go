@@ -67,7 +67,9 @@ func TestIntegrationWorkflowTaskBlockingAcrossSourcesPreservesExecutionsAndWorkf
 	racing := anOpenChildTask("op-racing", parent.ID)
 	nested := anOpenEpic("op-nested")
 	nested.Relations.ParentID = parent.ID
-	fixture := newTaskWorkflowFixture(t, waiting, racing, nested, anOpenChildTask("op-running", parent.ID))
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	fixture.backend = newMemoryTaskBackend([]taskmodel.Task{waiting, racing, nested, anOpenChildTask("op-running", parent.ID)})
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	beta := newMemoryTaskBackend([]taskmodel.Task{parent, anOpenTask("be-prerequisite")})
 	betaRepo := crossRepositoryOwner()
 	betaRepo.TaskSource, betaRepo.TaskMode, betaRepo.TaskPrefix = "gig", "managed", "be"
@@ -83,9 +85,9 @@ func TestIntegrationWorkflowTaskBlockingAcrossSourcesPreservesExecutionsAndWorkf
 		return fixture.backend, nil
 	}
 	fixture.withAgentExitingWithoutCompletion(1)
-	assertConcurrentEpicBlockRefusesInitialDispatch(t, fixture, beta, racing)
+	assertConcurrentEpicBlockRefusesInitialDispatch(t, fixture, beta, racing, repo)
 	fixture.mustExecute("task", "unblock", parent.ID)
-	assertConcurrentEpicBlockCannotOvertakeActivation(t, fixture, beta, nested)
+	assertConcurrentEpicBlockCannotOvertakeActivation(t, fixture, beta, nested, repo)
 	fixture.mustExecute("task", "unblock", parent.ID)
 	fixture.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) { return agentexec.ProcessLive, nil }
 	fixture.agent.afterStart = func() error {
@@ -132,7 +134,7 @@ func TestIntegrationWorkflowTaskBlockingAcrossSourcesPreservesExecutionsAndWorkf
 	assert.Equal(t, taskmodel.StatusOpen, beta.tasks["be-prerequisite"].Status)
 	stdout, _ = fixture.mustExecute("task", "unblock", "be-prerequisite")
 	assert.Contains(t, stdout, "already unblocked")
-	assert.Len(t, fixture.git.setups, 2)
+	require.Len(t, repo.worktrees, 2, "retries reuse the same dedicated checkout")
 
 	holdMutationLock(t, fixture.paths)
 	_, _, err = fixture.execute("task", "block", "be-prerequisite")
@@ -164,7 +166,7 @@ func (b *pauseParentSnapshot) Get(ctx context.Context, id string) (taskmodel.Tas
 	}
 }
 
-func assertConcurrentEpicBlockRefusesInitialDispatch(t *testing.T, fixture *taskWorkflowFixture, beta *memoryTaskBackend, child taskmodel.Task) {
+func assertConcurrentEpicBlockRefusesInitialDispatch(t *testing.T, fixture *taskWorkflowFixture, beta *memoryTaskBackend, child taskmodel.Task, repo *memoryWorktreeRepo) {
 	t.Helper()
 	before, beforeTask := fixture.loadFinalTask(child.ID)
 	resume := pauseCommandAtParentRead(t, fixture, beta, child.Relations.ParentID, "task", "run", child.ID)
@@ -174,17 +176,17 @@ func assertConcurrentEpicBlockRefusesInitialDispatch(t *testing.T, fixture *task
 	require.NoError(t, err)
 	require.Equal(t, taskmodel.StatusBlocked, blocked.Status)
 	assert.Empty(t, fixture.agent.launches)
-	assert.Empty(t, fixture.git.setups)
+	assert.Len(t, repo.worktrees, 1)
 	require.ErrorContains(t, resume(), "parent epic be-parent is blocked")
 	after, afterTask := fixture.loadFinalTask(child.ID)
 	assert.Equal(t, before, after, "refused initial dispatch writes no execution history")
 	assert.Equal(t, beforeTask, afterTask, "refused initial dispatch changes no lifecycle or Git facts")
 	assert.Empty(t, fixture.backend.markCalls)
 	assert.Empty(t, fixture.agent.launches)
-	assert.Empty(t, fixture.git.setups, "stale eligibility must be refused before Git setup")
+	assert.Len(t, repo.worktrees, 1, "stale eligibility must be refused before Git setup")
 }
 
-func assertConcurrentEpicBlockCannotOvertakeActivation(t *testing.T, fixture *taskWorkflowFixture, beta *memoryTaskBackend, child taskmodel.Task) {
+func assertConcurrentEpicBlockCannotOvertakeActivation(t *testing.T, fixture *taskWorkflowFixture, beta *memoryTaskBackend, child taskmodel.Task, repo *memoryWorktreeRepo) {
 	t.Helper()
 	before, beforeTask := fixture.loadFinalTask(child.ID)
 	parentBefore, err := beta.Get(t.Context(), child.Relations.ParentID)
@@ -210,7 +212,7 @@ func assertConcurrentEpicBlockCannotOvertakeActivation(t *testing.T, fixture *ta
 	require.NoError(t, err)
 	assert.Equal(t, afterTask, stillActive, "blocking after activation preserves the already-active child")
 	assert.Empty(t, fixture.agent.launches)
-	assert.Empty(t, fixture.git.setups)
+	assert.Len(t, repo.worktrees, 1)
 }
 
 func pauseCommandAtParentRead(t *testing.T, fixture *taskWorkflowFixture, beta *memoryTaskBackend, parentID string, args ...string) func() error {

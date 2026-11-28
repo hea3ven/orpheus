@@ -32,16 +32,13 @@ func TestIntegrationAdapterContractWorkflowResetCleansExistingCheckoutAndRetains
 			commitFile(t, repo, ".gitattributes", "configured.txt text eol=crlf\n", "configure normalization")
 			commitFile(t, repo, "configured.txt", "baseline\n", "baseline content")
 			runGit(t, repo, "push", "origin", "main")
-			opts := gitmeta.TaskWorktreeOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main", TaskID: "op-reset", Paths: newStatePaths(t)}
-			var setup gitmeta.TaskWorktreeSetupResult
-			var err error
+			const branch = "orpheus/op-reset"
+			dir := repo
 			if repoRoot {
-				setup, err = gitmeta.SetupRepoRootTaskBranch(ctx, opts)
+				runGit(t, repo, "checkout", "-b", branch)
 			} else {
-				setup, err = gitmeta.SetupTaskWorktree(ctx, opts)
+				dir = addTaskBranchWorktree(t, repo, branch)
 			}
-			require.NoError(t, err)
-			dir := setup.WorktreePath
 			commitFile(t, dir, "recorded.txt", "recorded output\n", "task public output")
 			previous := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 			runGit(t, dir, "update-ref", "refs/orpheus/revisions/retained", previous)
@@ -61,7 +58,7 @@ func TestIntegrationAdapterContractWorkflowResetCleansExistingCheckoutAndRetains
 			write(".gitignore", "ignored/\nscratch*.cache\n")
 			write("scratch[1].cache", "discard under baseline ignore rules\n")
 			before := captureResetCheckout(t, dir)
-			req := gitmeta.WorkflowResetRequest{RepoPath: repo, Directory: dir, Branch: setup.Branch, DefaultBranch: "main", Ref: "refs/orpheus/baselines/reset/1", RetainCommits: []string{previous}}
+			req := gitmeta.WorkflowResetRequest{RepoPath: repo, Directory: dir, Branch: branch, DefaultBranch: "main", Ref: "refs/orpheus/baselines/reset/1", RetainCommits: []string{previous}}
 			changes, err := gitmeta.InspectWorkflowReset(ctx, req)
 			require.NoError(t, err)
 			assert.Contains(t, changes, "MM recorded.txt")
@@ -97,14 +94,14 @@ func TestIntegrationAdapterContractWorkflowResetCleansExistingCheckoutAndRetains
 			assert.Equal(t, "later baseline\r\n", readRevisionTestFile(t, dir, "configured.txt"))
 			assert.Equal(t, "keep operator cache\n", readRevisionTestFile(t, dir, "ignored/keep.txt"))
 			require.NoError(t, os.Chmod(filepath.Join(dir, "configured.txt"), 0o755))
-			require.NoError(t, gitmeta.CheckCheckout(ctx, dir, gitmeta.CheckoutIdentity{Commit: target, Ref: "refs/heads/" + setup.Branch}))
+			require.NoError(t, gitmeta.CheckCheckout(ctx, dir, gitmeta.CheckoutIdentity{Commit: target, Ref: "refs/heads/" + branch}))
 			assert.Equal(t, previous, strings.TrimSpace(runGit(t, repo, "rev-parse", "refs/orpheus/revisions/retained")))
 			assert.Equal(t, previous, strings.TrimSpace(runGit(t, repo, "rev-parse", req.Ref+"-history/"+previous)))
 			refs := runGit(t, repo, "for-each-ref", "--format=%(refname)", "refs/orpheus/revisions/released")
 			assert.Empty(t, strings.TrimSpace(refs))
 			assert.Equal(t, "recorded output\n", runGit(t, repo, "show", previous+":recorded.txt"))
 			assert.Equal(t, target, strings.TrimSpace(runGit(t, repo, "ls-remote", "origin", "refs/heads/main"))[:40])
-			assert.Empty(t, strings.TrimSpace(runGit(t, repo, "ls-remote", "origin", "refs/heads/"+setup.Branch)), "reset never publishes the task branch")
+			assert.Empty(t, strings.TrimSpace(runGit(t, repo, "ls-remote", "origin", "refs/heads/"+branch)), "reset never publishes the task branch")
 		})
 	}
 }
@@ -116,23 +113,20 @@ func TestIntegrationAdapterContractWorkflowResetRestoresBaselineOverIgnoredObstr
 			repo := newGitRepoWithLocalOrigin(t)
 			commitFile(t, repo, ".gitignore", "cache/\nunrelated.cache\n", "ignore local caches")
 			runGit(t, repo, "push", "origin", "main")
-			opts := gitmeta.TaskWorktreeOptions{RepoID: "alpha", RepoPath: repo, DefaultBranch: "main", TaskID: "op-reset", Paths: newStatePaths(t)}
-			var setup gitmeta.TaskWorktreeSetupResult
-			var err error
+			const branch = "orpheus/op-reset"
+			dir := repo
 			if repoRoot {
-				setup, err = gitmeta.SetupRepoRootTaskBranch(ctx, opts)
+				runGit(t, repo, "checkout", "-b", branch)
 			} else {
-				setup, err = gitmeta.SetupTaskWorktree(ctx, opts)
+				dir = addTaskBranchWorktree(t, repo, branch)
 			}
-			require.NoError(t, err)
-			dir := setup.WorktreePath
 			exclude := strings.TrimSpace(runGit(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
 			require.NoError(t, os.WriteFile(exclude, []byte("incoming.txt\n"), 0o644))
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, "cache"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "cache/local.txt"), []byte("discard obstructing ignored directory\n"), 0o644))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "incoming.txt"), []byte("discard obstructing ignored file\n"), 0o644))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "unrelated.cache"), []byte("keep unrelated ignored data\n"), 0o644))
-			req := gitmeta.WorkflowResetRequest{RepoPath: repo, Directory: dir, Branch: setup.Branch, DefaultBranch: "main", Ref: "refs/orpheus/baselines/reset/1"}
+			req := gitmeta.WorkflowResetRequest{RepoPath: repo, Directory: dir, Branch: branch, DefaultBranch: "main", Ref: "refs/orpheus/baselines/reset/1"}
 			pushRemoteCommit(t, repo, "cache", "incoming tracked file\n")
 			pushRemoteBranchCommit(t, repo, "main", "incoming.txt", "incoming baseline content\n", "restore baseline over ignored file")
 			resolved, err := gitmeta.ResolveWorkflowReset(ctx, req)

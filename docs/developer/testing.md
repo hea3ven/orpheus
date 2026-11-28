@@ -133,7 +133,7 @@ The integration lane has three human-reviewed categories. They do not change tes
 
 A workflow integration test is a fast, almost-E2E user journey through the in-process CLI. It lives in `internal/cli`, uses `package cli_test`, and reuses the shared workflow fixtures. Names begin `TestIntegrationWorkflow` and files end in `*_workflow_test.go`. Real command routing, services, review pipelines, and memory-backed stores compose the application; semantic collaborators replace external effects. Do not add a second service-level workflow layer. Focused owner logic belongs in unit tests, and concrete boundaries belong in owner-local adapter contracts.
 
-`TestIntegrationWorkflowTaskRunCompletionLeavesTaskAwaitingManualReview` is the reference example. It runs the real CLI routing and workflow services while task, Git, command, and agent behavior come from semantic collaborators.
+`TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview` is the reference example. It registers a repository and creates a task through real CLI commands, then runs the workflow with semantic task-source, Git, and agent collaborators.
 
 ### Adapter contract
 
@@ -156,6 +156,15 @@ First name the production operation and its owning package. For every real files
 A controlled executable is not sufficient justification for an adapter label. In workflows, observe semantic requests and effects; keep argv, protocol decoding, environment, streams, and process-lifecycle assertions at the concrete adapter. Preserve an exact old-to-new assertion map when splitting a mixed scenario. Do not preserve shell-command counts when the actual requirement is one logical snapshot or excluding an unrelated repository.
 
 When one file owns one category, use a descriptive suffix such as `_workflow_test.go`, `_adapter_test.go`, or `_binary_e2e_test.go`. The top-level category prefix remains the quickest way to identify mixed legacy files and select a family with `-run`.
+
+Call the lowest existing production seam that owns the external behavior. For
+example, test `WorktreeCommands.AddWorktree` against real Git for linked checkout
+creation and refusal, and test `SetupTaskWorktreeWithCommands` through a memory-backed
+workflow for target selection and reuse. Using a real repo to arrange another
+adapter's input is fine; use fixture Git commands rather than rerunning task setup.
+When an operation needs several native effects to protect files, refs, or the index,
+test that safety contract at the nearest adapter that owns it; don't split it into
+unrelated smoke tests of individual subprocesses.
 
 Recording-runner unit tests can verify exact arguments when command translation
 is the adapter's boundary contract. Do not prescribe an internal sequence of Git

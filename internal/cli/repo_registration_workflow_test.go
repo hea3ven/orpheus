@@ -4,7 +4,9 @@ package cli_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,9 +36,8 @@ func TestIntegrationWorkflowRegistrationSelectsManagedSourceAndPrefix(t *testing
 			{name: "interactive flag skips prefix prompt", interactive: true, flag: "team-platform", prefix: "team-platform"},
 		} {
 			t.Run(source+"/"+selection.name, func(t *testing.T) {
-				repo := aGitRepository(t, "alpha")
-				fixture := newRepoWorkflowFixture(t, repo)
-				fixture.withoutLocalBeads()
+				repo := aGitRepository("alpha")
+				fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 				if source == "gig" {
 					// Default Gig registration must ignore even an existing local Beads store.
 					fixture.withLocalBeads(repo, "local")
@@ -59,11 +60,11 @@ func TestIntegrationWorkflowRegistrationSelectsManagedSourceAndPrefix(t *testing
 					want.TaskSource, want.TaskMode, want.TaskPrefix = "gig", "managed", selection.prefix
 					want.BeadsMode, want.BeadsPrefix = "", ""
 					assert.Empty(t, fixture.beadsInspections)
-					assert.Empty(t, fixture.beadsInitializations)
-					assert.Equal(t, []taskSourceInitialization{{dir: repoWorkflowDataRoot + "/repos/alpha/gig", prefix: selection.prefix}}, fixture.gigInitializations)
+					assert.Empty(t, fixture.beadsStores)
+					assert.Equal(t, map[string]string{fixture.dataRoot + "/repos/alpha/gig": selection.prefix}, fixture.gigStores)
 				} else {
-					assert.Equal(t, []taskSourceInitialization{{dir: repoWorkflowDataRoot + "/repos/alpha/beads", prefix: selection.prefix}}, fixture.beadsInitializations)
-					assert.Empty(t, fixture.gigInitializations)
+					assert.Equal(t, map[string]string{fixture.dataRoot + "/repos/alpha/beads": selection.prefix}, fixture.beadsStores)
+					assert.Empty(t, fixture.gigStores)
 				}
 				if selection.interactive {
 					want.SummaryGuidanceStyle, want.TitleTemplate = "capitalized", "[OPS] {{summary}}"
@@ -81,11 +82,14 @@ func TestIntegrationWorkflowRegistrationSelectsManagedSourceAndPrefix(t *testing
 					assert.ErrorContains(t, err, "applies only to Beads")
 				}
 
-				backend := newOwnershipAuthoringBackend()
-				backend.createdID = selection.prefix + "-9"
-				fixture.options.Dependencies.TaskBackendFactory = func(sourceConfig taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-					assert.Equal(t, source, sourceConfig.Kind)
-					assert.Equal(t, selection.prefix, sourceConfig.Repository.TaskIDPrefix)
+				backend := newMemoryTaskBackend(nil)
+				backend.prefix = selection.prefix
+				backend.nextID = 8
+				wantDir := filepath.Join(fixture.dataRoot, "repos", "alpha", source)
+				fixture.options.Dependencies.TaskBackendFactory = func(config taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					if config.Kind != source || config.BackendDir != wantDir || config.Repository.TaskIDPrefix != selection.prefix {
+						return nil, fmt.Errorf("no fixture %s source with prefix %q at %q", config.Kind, config.Repository.TaskIDPrefix, config.BackendDir)
+					}
 					return backend, nil
 				}
 				created, stderr, err := fixture.execute("task", "create", "--repo", selection.prefix, "--title", "Selected prefix", "--description", "Description", "--acceptance", "Acceptance")
@@ -94,39 +98,40 @@ func TestIntegrationWorkflowRegistrationSelectsManagedSourceAndPrefix(t *testing
 				shown, stderr, err := fixture.execute("task", "show", selection.prefix+"-9")
 				require.NoError(t, err, "stderr: %s", stderr)
 				assert.Contains(t, shown, "Selected prefix")
-				assert.Equal(t, []string{selection.prefix + "-9"}, backend.getCalls)
 			})
 		}
 	}
 }
 
 func TestIntegrationWorkflowRepoAddStoresDiscoveredRootForNestedPath(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
-	fixture := newRepoWorkflowFixture(t, repo)
-	fixture.withoutLocalBeads()
-	nested := filepath.Join(repo.path, "nested", "dir")
-	fixture.gitResults[nested] = fixture.gitResults[repo.path]
+	const root = "/fixture/repos/alpha"
+	const remote = "git@example.com:org/alpha.git"
+	checkout := virtualGitCheckout{
+		root:             root,
+		remotes:          []gitmeta.Remote{{Name: "upstream", URL: "git@example.com:org/upstream.git"}, {Name: "origin", URL: remote}},
+		currentBranch:    "feature",
+		originHEADBranch: "trunk",
+	}
+	fixture := newCommandWorkflow(t)
+	fixture.withVirtualCheckouts(checkout)
+	nested := filepath.Join(root, "nested", "dir")
 
-	added, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", nested)
-	require.NoError(t, err, "stderr: %s", stderr)
-	listed, stderr, err := fixture.execute("repo", "list")
-	require.NoError(t, err, "stderr: %s", stderr)
+	added, _ := fixture.mustExecute("repo", "add", nested)
+	listed, _ := fixture.mustExecute("repo", "list")
 
-	final := fixture.loadFinalRegistry()
-	assert.Equal(t, []registry.Repo{repo.registeredWithManagedBeads()}, final.Repos)
-	assertRepoAdded(t, added, repo.registeredWithManagedBeads())
-	assertRepoListed(t, listed, repo.registeredWithManagedBeads())
+	want := registry.Repo{ID: "alpha", Name: "alpha", Path: root, Remote: remote, DefaultBranch: "trunk",
+		TaskSource: "gig", TaskMode: "managed", TaskPrefix: "alpha"}
+	assert.Equal(t, []registry.Repo{want}, fixture.loadFinalRegistry().Repos)
+	assertRepoAdded(t, added, want)
+	assertRepoListed(t, listed, want)
 	assert.NotContains(t, added, nested)
 	assert.NotContains(t, listed, nested)
-	assert.Equal(t, []string{nested}, fixture.gitInspections)
 }
 
 func TestIntegrationWorkflowRepoAddWarnsWhenRemoteIsMissing(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
+	repo := aGitRepository("alpha")
 	repo.remote = ""
-	fixture := newRepoWorkflowFixture(t, repo)
-	fixture.withoutLocalBeads()
-	fixture.gitResults[repo.path] = gitmeta.Inspection{Root: repo.path, RemoteErr: gitmeta.ErrNoRemote, DefaultBranchCandidate: "main", DefaultBranchSource: gitmeta.DefaultBranchSourceCurrentBranch}
+	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 
 	stdout, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
 	require.NoError(t, err)
@@ -142,11 +147,43 @@ func TestIntegrationWorkflowRepoAddWarnsWhenRemoteIsMissing(t *testing.T) {
 	assert.Equal(t, []registry.Repo{repo.registeredWithManagedBeads()}, final.Repos)
 }
 
+func TestIntegrationWorkflowRepoAddChoosesDefaultFromAvailableGitObservations(t *testing.T) {
+	for _, scenario := range []struct {
+		name, current, originHEAD, want string
+	}{
+		{"missing origin HEAD", "feature", "", "feature"},
+		{"malformed origin HEAD", "main", "", "main"},
+		{"detached checkout", "", "trunk", "trunk"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			const root = "/fixture/repos/alpha"
+			checkout := virtualCheckoutAt(root)
+			checkout.currentBranch, checkout.originHEADBranch = scenario.current, scenario.originHEAD
+			if scenario.name == "malformed origin HEAD" {
+				checkout.originHEADError = errors.New("origin/HEAD cannot be read as a symbolic ref")
+			}
+			if scenario.current == "" {
+				checkout.currentBranchError = errors.New("HEAD is detached")
+			}
+			fixture := newCommandWorkflow(t)
+			fixture.withVirtualCheckouts(checkout)
+
+			fixture.mustExecute("repo", "add", root)
+
+			repos := fixture.loadFinalRegistry().Repos
+			require.Len(t, repos, 1)
+			assert.Equal(t, scenario.want, repos[0].DefaultBranch)
+		})
+	}
+}
+
 func TestIntegrationWorkflowRepoAddRejectsGitInspectionFailureWithoutRegistration(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
-	fixture := newRepoWorkflowFixture(t, repo)
+	repo := aGitRepository("alpha")
+	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 	inspectionErr := errors.New("not a git worktree")
-	fixture.gitErrors[repo.path] = inspectionErr
+	checkout := virtualCheckoutAt(repo.path)
+	checkout.rootError = inspectionErr
+	fixture.withVirtualCheckouts(checkout)
 
 	stdout, _, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
 
@@ -154,7 +191,7 @@ func TestIntegrationWorkflowRepoAddRejectsGitInspectionFailureWithoutRegistratio
 	assert.Empty(t, stdout)
 	assert.Empty(t, fixture.loadFinalRegistry().Repos)
 	assert.Empty(t, fixture.beadsInspections)
-	assert.Empty(t, fixture.beadsInitializations)
+	assert.Empty(t, fixture.beadsStores)
 }
 
 func TestIntegrationWorkflowRepoAddRejectsInvalidRegistrationBeforeInitialization(t *testing.T) {
@@ -189,16 +226,18 @@ func TestIntegrationWorkflowRepoAddRejectsInvalidRegistrationBeforeInitializatio
 		}
 		for _, test := range cases {
 			t.Run(source+"/"+test.name, func(t *testing.T) {
-				repo := aGitRepository(t, "alpha")
-				fixture := newRepoWorkflowFixture(t, repo)
-				fixture.withoutLocalBeads()
+				repo := aGitRepository("alpha")
+				other := aGitRepository("beta")
+				if test.conflict == "identity" {
+					other = aGitRepository("alpha")
+					other.path = "/fixture/other/alpha"
+				}
+				fixture := newCommandWorkflow(t).withRepoDiscovery(repo, other)
 				existing := aRegisteredRepo("beta")
 				existing.Name, existing.BeadsPrefix = "Beta", "busy"
 				switch test.conflict {
 				case "path":
 					existing.Path = repo.path
-				case "identity":
-					existing.ID, existing.Name = "alpha", "alpha"
 				case "prefix":
 					existing.BeadsPrefix = "alpha"
 					if test.prefix != "" {
@@ -207,7 +246,14 @@ func TestIntegrationWorkflowRepoAddRejectsInvalidRegistrationBeforeInitializatio
 				case "local":
 					fixture.withLocalBeads(repo, "op")
 				}
-				fixture.withRegisteredRepos(existing)
+				if test.conflict == "path" || test.name == "prefix collides with name" {
+					// repo add derives ID and name from the root; these imported registry rows cannot be produced by it.
+					fixture.withRegisteredRepos(existing)
+				} else {
+					fixture.mustExecute("repo", "add", other.path, "--prefix", existing.BeadsPrefix)
+				}
+				before := fixture.loadFinalRegistry()
+				stores := maps.Clone(fixture.gigStores)
 				fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return test.interactive }}
 				args := []string{"repo", "add", "--task-source", source, repo.path}
 				if !test.interactive && test.name != "default prefix collision" {
@@ -218,39 +264,40 @@ func TestIntegrationWorkflowRepoAddRejectsInvalidRegistrationBeforeInitializatio
 
 				assert.ErrorContains(t, err, test.wantError)
 				assert.Empty(t, stdout)
-				assert.Empty(t, fixture.beadsInitializations)
-				assert.Empty(t, fixture.gigInitializations)
-				assert.Equal(t, []registry.Repo{existing}, fixture.loadFinalRegistry().Repos)
+				assert.Empty(t, fixture.beadsStores)
+				assert.Equal(t, stores, fixture.gigStores)
+				assert.Equal(t, before, fixture.loadFinalRegistry())
 			})
 		}
 	}
 }
 
 func TestIntegrationWorkflowRepoAddInitializationFailureLeavesRegistryUnchanged(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
-	fixture := newRepoWorkflowFixture(t, repo)
-	fixture.withoutLocalBeads()
-	existing := aRegisteredRepo("beta")
-	fixture.withRegisteredRepos(existing)
+	repo, existing := aGitRepository("alpha"), aGitRepository("beta")
+	fixture := newCommandWorkflow(t).withRepoDiscovery(repo, existing)
+	fixture.mustExecute("repo", "add", existing.path)
+	before := fixture.loadFinalRegistry()
 	initErr := errors.New("directory already exists and is not empty")
-	fixture.initialize = func(string, string) error { return initErr }
+	fixture.initialize = func(dir, prefix string) error {
+		assert.Equal(t, fixture.dataRoot+"/repos/alpha/beads", dir)
+		assert.Equal(t, "alpha", prefix)
+		return initErr
+	}
 
 	stdout, _, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
 
 	assert.ErrorIs(t, err, initErr)
 	assert.Empty(t, stdout)
-	assert.Equal(t, []registry.Repo{existing}, fixture.loadFinalRegistry().Repos)
-	require.Len(t, fixture.beadsInitializations, 1)
-	assert.Equal(t, taskSourceInitialization{dir: repoWorkflowDataRoot + "/repos/alpha/beads", prefix: "alpha"}, fixture.beadsInitializations[0])
+	assert.Equal(t, before, fixture.loadFinalRegistry())
+	assert.Empty(t, fixture.beadsStores)
 }
 
 func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(map[bool]string{false: "stored prefix", true: "matching flag"}[explicit], func(t *testing.T) {
-			local := aGitRepository(t, "localrepo")
-			managed := aGitRepository(t, "managedrepo")
-			fixture := newRepoWorkflowFixture(t, local, managed)
-			fixture.withoutLocalBeads()
+			local := aGitRepository("localrepo")
+			managed := aGitRepository("managedrepo")
+			fixture := newCommandWorkflow(t).withRepoDiscovery(local, managed)
 			fixture.withLocalBeads(local, "op")
 			wantLocal := local.registeredWithManagedBeads()
 			wantLocal.BeadsMode, wantLocal.BeadsPrefix = registry.BeadsModeLocal, "op"
@@ -278,9 +325,9 @@ func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *
 			assertRepoListed(t, listed, wantLocal)
 			assertRepoListed(t, listed, wantManaged)
 			assert.Empty(t, stderr)
-			assert.Equal(t, []taskSourceInitialization{{dir: repoWorkflowDataRoot + "/repos/managedrepo/beads", prefix: "managedrepo"}}, fixture.beadsInitializations)
+			assert.Equal(t, map[string]string{fixture.dataRoot + "/repos/managedrepo/beads": "managedrepo"}, fixture.beadsStores)
 			for _, lookup := range []struct{ token, dir string }{
-				{"localrepo", local.path}, {"op", local.path}, {"managedrepo", repoWorkflowDataRoot + "/repos/managedrepo/beads"},
+				{"localrepo", local.path}, {"op", local.path}, {"managedrepo", fixture.dataRoot + "/repos/managedrepo/beads"},
 			} {
 				stdout, stderr, err := fixture.execute("repo", "beads-dir", lookup.token)
 				require.NoError(t, err)
@@ -292,9 +339,9 @@ func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *
 }
 
 func TestIntegrationWorkflowRepoAddRejectsDuplicateLocalBeadsPrefix(t *testing.T) {
-	first := aGitRepository(t, "alpha")
-	second := aGitRepository(t, "beta")
-	fixture := newRepoWorkflowFixture(t, first, second)
+	first := aGitRepository("alpha")
+	second := aGitRepository("beta")
+	fixture := newCommandWorkflow(t).withRepoDiscovery(first, second)
 	fixture.withLocalBeads(first, "op")
 	fixture.withLocalBeads(second, "op")
 	_, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", first.path)
@@ -306,13 +353,12 @@ func TestIntegrationWorkflowRepoAddRejectsDuplicateLocalBeadsPrefix(t *testing.T
 	assert.ErrorContains(t, err, "duplicate task prefix \"op\"")
 	assert.Empty(t, stdout)
 	assert.Equal(t, before, fixture.loadFinalRegistry())
-	assert.Empty(t, fixture.beadsInitializations)
+	assert.Empty(t, fixture.beadsStores)
 }
 
 func TestIntegrationWorkflowRepoAddHoldsMutationLockDuringInitializationAndReleasesIt(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
-	fixture := newRepoWorkflowFixture(t, repo)
-	fixture.withoutLocalBeads()
+	repo := aGitRepository("alpha")
+	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 	var contention error
 	fixture.initialize = func(string, string) error {
 		contention = state.WithGlobalMutationLock(fixture.paths, "competing registration", func() error { return nil })
@@ -327,9 +373,8 @@ func TestIntegrationWorkflowRepoAddHoldsMutationLockDuringInitializationAndRelea
 }
 
 func TestIntegrationWorkflowRepoAddHeldMutationLockPreventsInitializationAndRegistration(t *testing.T) {
-	repo := aGitRepository(t, "alpha")
-	fixture := newRepoWorkflowFixture(t, repo)
-	fixture.withoutLocalBeads()
+	repo := aGitRepository("alpha")
+	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 	holdMutationLock(t, fixture.paths)
 
 	stdout, _, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
@@ -337,8 +382,93 @@ func TestIntegrationWorkflowRepoAddHeldMutationLockPreventsInitializationAndRegi
 	var lockErr *state.LockAcquisitionError
 	require.ErrorAs(t, err, &lockErr)
 	assert.Equal(t, "repo add", lockErr.Operation)
-	assert.Equal(t, repoWorkflowDataRoot+"/locks/mutation.lock", lockErr.Path)
+	assert.Equal(t, fixture.dataRoot+"/locks/mutation.lock", lockErr.Path)
 	assert.Empty(t, stdout)
-	assert.Empty(t, fixture.beadsInitializations)
+	assert.Empty(t, fixture.beadsStores)
 	assert.Empty(t, fixture.loadFinalRegistry().Repos)
+}
+
+func TestIntegrationWorkflowRepoRegistrationSelectsStatusBackendAndMaintenanceOwnership(t *testing.T) {
+	for _, mode := range []string{"local", "managed"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := aGitRepository("alpha")
+			fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
+			wantDir := repo.path
+			if mode == "local" {
+				fixture.withLocalBeads(repo, "alpha")
+			} else {
+				wantDir = fixture.dataRoot + "/repos/alpha/beads"
+			}
+			item := anOpenTask("alpha-visible")
+			backend := newMemoryTaskBackend([]taskmodel.Task{item})
+			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+				if source.Kind != "beads" || source.Repository.ID != "alpha" || source.Repository.Path != repo.path ||
+					source.BackendDir != wantDir || source.MaintenanceOwned != (mode == "managed") {
+					return nil, fmt.Errorf("no fixture backend for %+v", source)
+				}
+				return backend, nil
+			}
+
+			_, addStderr, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
+			require.NoError(t, err, "stderr: %s", addStderr)
+			stdout, stderr, err := fixture.execute("status", "--no-truncate")
+
+			require.NoError(t, err)
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, item.ID)
+			assert.Contains(t, stdout, item.Title)
+		})
+	}
+}
+
+func TestIntegrationWorkflowGigRegistrationFailureDoesNotPersistSource(t *testing.T) {
+	for _, source := range []string{"gig", "unknown"} {
+		t.Run(source, func(t *testing.T) {
+			repo := aGitRepository("alpha")
+			legacy := aGitRepository("legacy")
+			fixture := newCommandWorkflow(t).withRepoDiscovery(repo, legacy)
+			fixture.mustExecute("repo", "add", "--task-source", "beads", legacy.path)
+			before := fixture.loadFinalRegistry()
+			initErr := errors.New("gig initialization failed")
+			fixture.options.Dependencies.InitializeGig = func(string, string) error { return initErr }
+			stdout, _, err := fixture.execute("repo", "add", repo.path, "--task-source", source)
+			require.Error(t, err)
+			if source == "gig" {
+				assert.ErrorIs(t, err, initErr)
+			} else {
+				assert.ErrorContains(t, err, "unsupported task source")
+			}
+			assert.Empty(t, stdout)
+			assert.Equal(t, before, fixture.loadFinalRegistry())
+			assert.Equal(t, []string{legacy.path}, fixture.beadsInspections, "only the Beads registration uses local discovery")
+		})
+	}
+}
+
+func assertRepoAdded(t *testing.T, output string, want registry.Repo) {
+	t.Helper()
+	is := assert.New(t)
+	is.Contains(output, "Added repo "+want.ID)
+	is.Contains(output, want.Path)
+	is.Contains(output, want.Remote)
+	is.Contains(output, want.DefaultBranch)
+	is.Contains(output, want.Source())
+	is.Contains(output, want.StorageMode())
+	is.Contains(output, want.Prefix())
+}
+
+func assertRepoListed(t *testing.T, output string, want registry.Repo) {
+	t.Helper()
+	is := assert.New(t)
+	for _, header := range []string{"ID", "NAME", "PATH", "REMOTE", "DEFAULT_BRANCH", "TASK_SOURCE", "MODE", "PREFIX"} {
+		is.Contains(output, header)
+	}
+	is.Contains(output, want.ID)
+	is.Contains(output, want.Name)
+	is.Contains(output, want.Path)
+	is.Contains(output, want.Remote)
+	is.Contains(output, want.DefaultBranch)
+	is.Contains(output, want.Source())
+	is.Contains(output, want.StorageMode())
+	is.Contains(output, want.Prefix())
 }

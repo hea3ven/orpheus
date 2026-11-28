@@ -6,17 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"io"
-	"log/slog"
 	"path/filepath"
-	"testing"
+	"slices"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -25,49 +21,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	taskWorkflowConfigRoot = "/fixture/task-workflow/xdg-config/orpheus"
-	taskWorkflowDataRoot   = "/fixture/task-workflow/xdg-data/orpheus"
-	taskWorkflowRepoRoot   = "/fixture/task-workflow/repos/alpha"
-)
+const taskWorkflowRepoRoot = "/fixture/task-workflow/repos/alpha"
 
 type taskWorkflowFixture struct {
 	*workflowFixture
-	taskStore          workfixture.Store
-	backend            *memoryTaskBackend
-	git                *memoryDispatchGit
-	agent              *semanticAgentLauncher
-	probedPIDs         map[int]int
-	initialTasks       map[string]taskmodel.Task
-	reviewPipelineRuns int
+	taskStore  workfixture.Store
+	backend    *memoryTaskBackend
+	agent      *semanticAgentLauncher
+	probedPIDs map[int]int
 }
 
-func newTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflowFixture {
-	t.Helper()
-	base := newWorkflowFixture(t, taskWorkflowConfigRoot, taskWorkflowDataRoot)
+func (base *workflowFixture) withTaskRunner() *taskWorkflowFixture {
+	base.t.Helper()
 	base.mustRemainOffDisk(taskWorkflowRepoRoot)
-	backend := newMemoryTaskBackend(tasks)
-	git := newMemoryDispatchGit()
 	fixture := &taskWorkflowFixture{
 		workflowFixture: base,
 		taskStore:       workfixture.NewStore(base.paths),
-		backend:         backend,
-		git:             git,
 		probedPIDs:      make(map[int]int),
-		initialTasks:    make(map[string]taskmodel.Task, len(tasks)),
-	}
-	for _, item := range tasks {
-		fixture.initialTasks[item.ID] = item.Clone()
 	}
 	launcher := &semanticAgentLauncher{options: &fixture.options, nextPID: 4242}
 	fixture.agent = launcher
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
-	fixture.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
-	fixture.options.Dependencies.DispatchGit = git
-	fixture.options.Dependencies.OutputGit = git
-	fixture.options.Dependencies.FinalizationGit = git
-	fixture.options.Dependencies.AgentGit = git
-	fixture.options.Dependencies.ReviewCandidateGit = git
 	fixture.options.Dependencies.AgentLauncher = launcher
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "not supplied by scenario"}}
@@ -78,12 +52,35 @@ func newTaskWorkflowFixture(t *testing.T, tasks ...taskmodel.Task) *taskWorkflow
 	fixture.options.Dependencies.ReviewPipeline = func(review.PipelineRunOptions) (review.PipelineOutcome, error) {
 		return review.PipelineOutcome{}, errors.New("unexpected review pipeline invocation")
 	}
-	t.Cleanup(func() {
-		assert.Empty(t, launcher.outcomes, "all scripted agent outcomes must be consumed")
+	base.t.Cleanup(func() {
+		assert.Empty(base.t, launcher.outcomes, "all scripted agent outcomes must be consumed")
 	})
 
-	fixture.withRegisteredRepos(taskWorkflowRepository())
 	return fixture
+}
+
+// withOpenTask registers Alpha and creates a task through the CLI on a fresh fixture.
+func (f *taskWorkflowFixture) withOpenTask() string {
+	f.t.Helper()
+	f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+	return f.createOpenTask("An open task")
+}
+
+func (f *taskWorkflowFixture) createOpenTask(title string, options ...string) string {
+	f.t.Helper()
+	before := f.loadFinalTaskIDs()
+	args := []string{"task", "create", "--repo", "alpha", "--title", title,
+		"--description", "Make the requested change.", "--acceptance", "The change is ready for review."}
+	f.mustExecute(append(args, options...)...)
+	after := f.loadFinalTaskIDs()
+	require.Len(f.t, after, len(before)+1, "task create adds one task")
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			return id
+		}
+	}
+	f.t.Fatal("task create did not add a task ID")
+	return ""
 }
 
 func (f *taskWorkflowFixture) expectedTarget(taskID string) (string, string) {
@@ -111,20 +108,6 @@ func (f *taskWorkflowFixture) loadFinalTaskIDs() []string {
 		ids[i] = item.ID
 	}
 	return ids
-}
-
-func (f *taskWorkflowFixture) withRealReviewPipeline() {
-	f.t.Helper()
-	f.options.Dependencies.ReviewEffects.CaptureCandidate = func(context.Context, string, review.CommittedCandidate, *slog.Logger, ...slog.Attr) (review.CandidateCheck, error) {
-		return func() error { return nil }, nil
-	}
-	f.options.Dependencies.ReviewStatus = func(context.Context, string) (string, error) {
-		return "?? reviewed.txt\n", nil
-	}
-	f.options.Dependencies.ReviewPipeline = func(opts review.PipelineRunOptions) (review.PipelineOutcome, error) {
-		f.reviewPipelineRuns++
-		return review.RunPipeline(opts)
-	}
 }
 
 func (f *taskWorkflowFixture) configureImplementer(name string, profile agent.Profile) {
@@ -157,27 +140,11 @@ func (f *taskWorkflowFixture) configureReviewPipeline(name string, steps []revie
 	f.saveConfig()
 }
 
-func (f *taskWorkflowFixture) seedRunningAttempt(taskID string, supervisorPID, childPID int) {
+func (f *taskWorkflowFixture) withBackendTarget(id, branch, dir string) {
 	f.t.Helper()
-	branch, worktree := f.expectedTarget(taskID)
-	item := f.backend.tasks[taskID]
-	item.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: branch, taskmodel.MetadataWorktree: worktree}
-	f.backend.tasks[taskID] = item
-	setup, err := f.git.SetupTaskWorktree(context.Background(), gitmeta.TaskWorktreeOptions{
-		RepoID: "alpha", RepoName: "Alpha Repo", RepoPath: taskWorkflowRepoRoot,
-		DefaultBranch: "main", TaskID: taskID, Branch: branch, Paths: f.paths,
-	})
-	require.NoError(f.t, err, "seed worktree")
-	_, err = f.git.PrepareBaseline(context.Background(), worktree, branch, "refs/orpheus/fixture-baseline", nil)
-	require.NoError(f.t, err)
-
-	run, err := f.taskStore.SeedImplementation("alpha", taskID, implementation.Reservation{Context: &workmodel.WorkContext{Directory: worktree, TaskBranch: branch, CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: setup.StartingCommit, Tree: "initial-tree"}},
-		Agent: "recorder", Branch: branch, Worktree: worktree, WorkDirectory: worktree, SupervisorPID: supervisorPID,
-		BaselineCommit: setup.StartingCommit,
-	})
-	require.NoError(f.t, err, "seed running attempt")
-	_, err = seedFixtureChildPID(f.taskStore, "alpha", taskID, run.Attempt, childPID)
-	require.NoError(f.t, err, "seed child PID")
+	item := f.backend.tasks[id]
+	item.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: branch, taskmodel.MetadataWorktree: dir}
+	f.backend.tasks[id] = item
 }
 
 func taskWorkflowRepository() registry.Repo {

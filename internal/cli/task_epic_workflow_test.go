@@ -13,38 +13,30 @@ import (
 )
 
 func TestIntegrationWorkflowTaskStartActivatesEligibleEpicAndRejectsOrdinaryTask(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	is := assert.New(t)
-	repo := ownershipAuthoringRepo()
-	backend := newOwnershipAuthoringBackend(
-		func() taskmodel.Task {
-			epic := ownershipAuthoringEpic("op-epic", taskmodel.StatusOpen)
-			epic.Title = "Release"
-			epic.Relations.ParentID = "op-parent"
-			epic.Relations.DependencyIDs = []string{"op-dependency"}
-			return epic
-		}(),
-		ownershipAuthoringEpic("op-parent", taskmodel.StatusInProgress),
-		ownershipAuthoringTask("op-dependency", "Prerequisite", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
-	)
-	setupOwnershipAuthoringWorkflow(t, fixture, repo, backend)
+	f := newCommandWorkflow(t).withTaskRunner()
+	f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+	parent := f.createOpenTask("Parent", "--type", "epic")
+	f.mustExecute("task", "start", parent)
+	dependency := f.createOpenTask("Prerequisite")
+	require.NoError(t, f.backend.Close(t.Context(), dependency))
+	epic := f.createOpenTask("Release", "--type", "epic", "--parent", parent, "--blocked-by", dependency)
 
-	stdout, stderr := fixture.mustExecute("task", "start", "op-epic")
+	stdout, stderr := f.mustExecute("task", "start", epic)
 
-	is.Empty(stderr)
-	is.Equal("Epic op-epic started.\n", stdout)
-	is.Equal([]string{"op-epic"}, backend.started)
-	is.Equal(taskmodel.StatusInProgress, backend.task("op-epic").Status)
-	is.ElementsMatch([]string{"op-epic", "op-parent", "op-dependency"}, backend.getCalls)
+	assert.Empty(t, stderr)
+	assert.Equal(t, "Epic "+epic+" started.\n", stdout)
+	_, active := f.loadFinalTask(epic)
+	assert.Equal(t, taskmodel.StatusInProgress, active.Status)
+	assert.Equal(t, parent, active.Relations.ParentID)
+	assert.Equal(t, []string{dependency}, active.Relations.DependencyIDs)
 
-	ordinary := newOwnershipAuthoringBackend(ownershipAuthoringTask("op-task", "Implementation", taskmodel.StatusOpen, taskmodel.IssueTypeTask))
-	setupOwnershipAuthoringWorkflow(t, fixture, repo, ordinary)
-	_, _, err := fixture.execute("task", "start", "op-task")
-	require.Error(t, err)
-	is.ErrorIs(err, workflow.ErrNotEpic)
-	is.ErrorContains(err, "item is not an epic")
-	is.ErrorContains(err, "use `orpheus task run op-task` for the normal task workflow")
-	is.Empty(ordinary.started)
+	ordinary := f.createOpenTask("Implementation")
+	_, _, err := f.execute("task", "start", ordinary)
+	require.ErrorIs(t, err, workflow.ErrNotEpic)
+	assert.ErrorContains(t, err, "item is not an epic")
+	assert.ErrorContains(t, err, "use \x60orpheus task run "+ordinary+"\x60 for the normal task workflow")
+	_, untouched := f.loadFinalTask(ordinary)
+	assert.Equal(t, taskmodel.StatusOpen, untouched.Status)
 }
 
 func TestIntegrationWorkflowTaskStartHonorsParentDependencyAndIdempotency(t *testing.T) {

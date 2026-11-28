@@ -16,87 +16,85 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIntegrationAdapterContractPublicationCommandsPackageTheIndexAndTrackTheExactPublicHead(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "repository root", true: "linked worktree"}[linked], func(t *testing.T) {
+			repo := newGitRepoWithLocalOrigin(t)
+			const branch = "task"
+			dir := repo
+			if linked {
+				dir = addTaskBranchWorktree(t, repo, branch)
+			} else {
+				runGit(t, repo, "checkout", "-b", branch)
+			}
+			commands := gitmeta.NativePublicationCommands{}
+			ctx := t.Context()
+			baseline := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+			commitFile(t, dir, "feature.txt", "first\n", "first effort")
+			commitFile(t, dir, "feature.txt", "reviewed\n", "repair effort")
+			reviewedTree := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}"))
+			worktrees := strings.Count(runGit(t, dir, "worktree", "list", "--porcelain"), "worktree ")
+			require.NoError(t, commands.ResetSoft(ctx, dir, baseline))
+			assert.Equal(t, baseline, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD")))
+			assert.Equal(t, reviewedTree, strings.TrimSpace(runGit(t, dir, "write-tree")))
+			const message = "feat: original intent\n\nExact feature narrative with $ and backticks."
+
+			require.NoError(t, commands.CommitPublicationIndex(ctx, dir, message))
+
+			public := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+			assert.Equal(t, baseline, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%P", public)))
+			assert.Equal(t, message, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%B", public)))
+			assert.Equal(t, reviewedTree, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}")))
+			assert.Empty(t, runGit(t, dir, "status", "--porcelain=v1"))
+			assert.Equal(t, worktrees, strings.Count(runGit(t, dir, "worktree", "list", "--porcelain"), "worktree "))
+			head, err := commands.ReadPublicHead(ctx, dir, branch)
+			require.NoError(t, err)
+			assert.Empty(t, head, "packaging stays local")
+
+			require.NoError(t, commands.PushNewPublicBranch(ctx, dir, branch, public))
+			commitFile(t, dir, "later.txt", "ordinary later fix\n", "later public work")
+			later := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+			require.Error(t, commands.PushNewPublicBranch(ctx, dir, branch, later), "initial push cannot overwrite an occupied branch")
+			head, err = commands.ReadPublicHead(ctx, dir, branch)
+			require.NoError(t, err)
+			assert.Equal(t, public, head)
+
+			runGit(t, dir, "update-ref", "-d", "refs/remotes/origin/"+branch)
+			require.NoError(t, commands.TrackPublicBranch(ctx, dir, branch, public))
+			assert.Equal(t, "origin/"+branch, strings.TrimSpace(runGit(t, dir, "rev-parse", "--abbrev-ref", "@{upstream}")))
+			assert.Equal(t, public, strings.TrimSpace(runGit(t, dir, "rev-parse", "@{upstream}")))
+			runGit(t, dir, "push")
+			head, err = commands.ReadPublicHead(ctx, dir, branch)
+			require.NoError(t, err)
+			assert.Equal(t, later, head, "ordinary pushes extend the tracked public history")
+		})
+	}
+}
+
+func TestIntegrationAdapterContractReleasePrivatePublicationRefsKeepsUnrelatedHistory(t *testing.T) {
+	dir := newGitRepo(t)
+	tip := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+	const revisions = "refs/orpheus/revisions/616c706861/6f702d31/0/"
+	const inputs = "refs/orpheus/publication-inputs/616c706861/6f702d31/0/"
+	const unrelated = "refs/orpheus/revisions/616c706861/6f702d32/0/1/output"
+	const operator = "refs/heads/operator-saved"
+	for _, ref := range []string{revisions + "1/output", revisions + "3/input", inputs + tip, unrelated, operator} {
+		runGit(t, dir, "update-ref", ref, tip)
+	}
+	for range 2 {
+		require.NoError(t, gitmeta.ReleasePrivatePublicationRefs(t.Context(), dir, []string{revisions, inputs}))
+		assert.Empty(t, runGit(t, dir, "for-each-ref", "--format=%(refname)", revisions, inputs))
+		assert.Equal(t, tip, strings.TrimSpace(runGit(t, dir, "rev-parse", unrelated)))
+		assert.Equal(t, tip, strings.TrimSpace(runGit(t, dir, "rev-parse", operator)))
+	}
+}
+
 func retainedPublicInput(t *testing.T, dir, ref string) gitmeta.Revision {
 	t.Helper()
 	commit := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	tree := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}"))
 	runGit(t, dir, "update-ref", ref, commit)
 	return gitmeta.Revision{Commit: commit, Tree: tree, RetainedRef: ref}
-}
-
-func TestIntegrationAdapterContractPublicHistorySquashesInPlaceThenReleasesOnlyOwnedPrivateRefs(t *testing.T) {
-	for _, linked := range []bool{false, true} {
-		t.Run(map[bool]string{false: "repository root", true: "linked worktree"}[linked], func(t *testing.T) {
-			repo := newGitRepoWithLocalOrigin(t)
-			branch, dir := "task", repo
-			if linked {
-				dir = filepath.Join(testutil.CanonicalTempDir(t), "task")
-				runGit(t, repo, "worktree", "add", "-b", branch, dir)
-			} else {
-				runGit(t, repo, "checkout", "-b", branch)
-			}
-			runGit(t, dir, "config", "push.default", "simple")
-			runGit(t, dir, "config", "push.autoSetupRemote", "false")
-			baseline := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-			const revisions = "refs/orpheus/revisions/616c706861/6f702d31/0/"
-			const inputs = "refs/orpheus/publication-inputs/616c706861/6f702d31/0/"
-			commitFile(t, dir, "feature.txt", "first\n", "first effort")
-			first := retainedPublicInput(t, dir, revisions+"1/output")
-			commitFile(t, dir, "feature.txt", "reviewed\n", "repair effort")
-			input := retainedPublicInput(t, dir, revisions+"3/output")
-			runGit(t, dir, "update-ref", revisions+"3/input", first.Commit)
-			runGit(t, dir, "update-ref", inputs+input.Commit, input.Commit)
-			runGit(t, dir, "update-ref", "refs/heads/operator-saved", first.Commit)
-			unrelated := "refs/orpheus/revisions/616c706861/6f702d32/0/1/output"
-			runGit(t, dir, "update-ref", unrelated, input.Commit)
-			worktrees := runGit(t, dir, "worktree", "list", "--porcelain")
-			req := gitmeta.PublicCommitRequest{Directory: dir, Branch: branch, Parent: baseline, Ref: revisions + "5/public", Message: "feat: original intent\n\nExact feature narrative.", Input: input}
-			ctx := context.Background()
-			_, err := gitmeta.PackagePublicCommit(ctx, req)
-			require.Error(t, err, "rewriting requires the recovery input to exist first")
-			assert.Equal(t, input.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD")))
-			require.NoError(t, gitmeta.RetainPublicationInput(ctx, req))
-			assert.Equal(t, input.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", req.Ref+"/input")))
-
-			public, err := gitmeta.PackagePublicCommit(ctx, req)
-			require.NoError(t, err)
-			assert.Equal(t, input.Tree, public.Tree)
-			assert.Equal(t, public.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD")))
-			assert.Equal(t, baseline, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%P", public.Commit)))
-			assert.Equal(t, req.Message, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%B", public.Commit)))
-			assert.Equal(t, strings.Count(worktrees, "worktree "), strings.Count(runGit(t, dir, "worktree", "list", "--porcelain"), "worktree "), "packaging must not allocate another checkout")
-			assert.Empty(t, strings.TrimSpace(runGit(t, dir, "status", "--porcelain=v1")))
-			require.NoError(t, gitmeta.VerifyRetainedRevision(ctx, dir, input), "incomplete publication still retains private history")
-			require.NoError(t, gitmeta.PushPublicCommit(ctx, req, public))
-			assert.Equal(t, "origin/"+branch, strings.TrimSpace(runGit(t, dir, "rev-parse", "--abbrev-ref", "@{upstream}")), "initial publication must support ordinary manual pushes")
-			runGit(t, dir, "branch", "--unset-upstream", "--", branch)
-			runGit(t, dir, "update-ref", "-d", "refs/remotes/origin/"+branch, public.Commit)
-			require.NoError(t, gitmeta.PushPublicCommit(ctx, req, public), "already-published retry must complete missing local tracking setup")
-			assert.Equal(t, "origin/"+branch, strings.TrimSpace(runGit(t, dir, "rev-parse", "--abbrev-ref", "@{upstream}")))
-			assert.Equal(t, public.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", "@{upstream}")))
-
-			remote, err := gitmeta.PublishedRevision(ctx, dir, branch)
-			require.NoError(t, err)
-			assert.Equal(t, public.Commit, remote.Commit)
-
-			require.NoError(t, gitmeta.ReleasePrivatePublicationRefs(ctx, dir, []string{revisions, inputs}))
-			assert.Empty(t, strings.TrimSpace(runGit(t, dir, "for-each-ref", "--format=%(refname)", revisions, inputs)))
-			assert.Equal(t, first.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", "refs/heads/operator-saved")))
-			assert.Equal(t, input.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", unrelated)))
-			require.NoError(t, gitmeta.ReleasePrivatePublicationRefs(ctx, dir, []string{revisions, inputs}), "cleanup retry is independent of delivery")
-			synced, err := gitmeta.BeginTaskBranchConflictResolution(ctx, gitmeta.TaskBranchSyncOptions{RepoPath: repo, Worktree: dir, Branch: branch, DefaultBranch: "main"})
-			require.NoError(t, err)
-			assert.Equal(t, gitmeta.TaskBranchSyncAlreadyCurrent, synced.Status)
-			assert.Equal(t, public.Commit, synced.Head)
-			commitFile(t, dir, "later.txt", "ordinary later fix\n", "fix: later public work")
-			later := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-			assert.Equal(t, public.Commit, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%P", later)))
-			runGit(t, dir, "push")
-			remote, err = gitmeta.PublishedRevision(ctx, dir, branch)
-			require.NoError(t, err)
-			assert.Equal(t, later, remote.Commit, "later work extends public history without initial squash machinery")
-		})
-	}
 }
 
 func TestIntegrationAdapterContractPublicPackagingHonorsPolicyAndRequiresExplicitInterruptedRecovery(t *testing.T) {

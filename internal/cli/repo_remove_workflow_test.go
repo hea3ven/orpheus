@@ -10,6 +10,7 @@ import (
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -87,8 +88,22 @@ func (g *repositoryRemovalGit) RemoveClosedTaskWorktree(ctx context.Context, opt
 
 func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFixture, *repositoryRemovalGit, *ownershipAuthoringBackend) {
 	t.Helper()
-	f := newWorkflowFixture(t, repoWorkflowConfigRoot, repoWorkflowDataRoot)
-	f.withRegisteredRepos(repo, aRegisteredRepo("beta"))
+	f := newCommandWorkflow(t)
+	beta := repositoryRemovalNeighbor()
+	if strings.HasPrefix(repo.Path, f.dataRoot+"/") {
+		// A checkout under the owned data tree is a malformed persisted registration.
+		f.withRegisteredRepos(repo, beta)
+	} else {
+		alphaGit := gitRepositoryFixture{name: repo.ID, path: repo.Path, defaultBranch: repo.DefaultBranch}
+		betaGit := gitRepositoryFixture{name: beta.ID, path: beta.Path, defaultBranch: beta.DefaultBranch}
+		discovery := f.withRepoDiscovery(alphaGit, betaGit)
+		discovery.withLocalBeads(betaGit, beta.Prefix())
+		if repo.Source() == "beads" && repo.StorageMode() == "local" {
+			discovery.withLocalBeads(alphaGit, repo.Prefix())
+		}
+		f.mustExecute("repo", "add", "--task-source", repo.Source(), "--prefix", repo.Prefix(), repo.Path)
+		f.mustExecute("repo", "add", "--task-source", "beads", beta.Path)
+	}
 	backend := newOwnershipAuthoringBackend(anOpenTask("a-open"), aClosedTask("a-closed"))
 	g := &repositoryRemovalGit{fixture: f, worktrees: map[string]gitmeta.ClosedTaskWorktreeOutcome{
 		"a-open": gitmeta.ClosedTaskWorktreeEligible, "a-closed": gitmeta.ClosedTaskWorktreeEligible, "a-orphan": gitmeta.ClosedTaskWorktreeEligible,
@@ -118,9 +133,15 @@ func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFix
 	return f, g, backend
 }
 
+func repositoryRemovalNeighbor() registry.Repo {
+	repo := aRegisteredRepo("beta")
+	repo.TaskSource = "beads"
+	return repo
+}
+
 func removableRepository() registry.Repo {
 	repo := aRegisteredRepo("alpha")
-	repo.Name, repo.BeadsPrefix = "Alpha Repo", "a"
+	repo.BeadsPrefix = "a"
 	return repo
 }
 
@@ -171,7 +192,7 @@ func TestIntegrationWorkflowRepositoryRemovalDeletesOwnedDataAndAllowsFreshRegis
 			saveReaderHistory(t, f, history)
 			stdout, _, err := f.execute("__complete", "repo", "remove", "a")
 			require.NoError(t, err)
-			assert.Contains(t, stdout, "alpha\tAlpha Repo")
+			assert.Contains(t, stdout, "alpha\talpha")
 			assert.Zero(t, g.discoveries, "completion is read-only")
 
 			stdout, _, err = f.execute("repo", "remove", token)
@@ -179,7 +200,7 @@ func TestIntegrationWorkflowRepositoryRemovalDeletesOwnedDataAndAllowsFreshRegis
 			require.NoError(t, err)
 			assert.Contains(t, stdout, "Removed repository")
 			assert.ElementsMatch(t, []string{"a-open", "a-closed", "a-orphan"}, g.removed)
-			assert.Equal(t, []registry.Repo{aRegisteredRepo("beta")}, f.loadFinalRegistry().Repos)
+			assert.Equal(t, []registry.Repo{repositoryRemovalNeighbor()}, f.loadFinalRegistry().Repos)
 			for _, rel := range []string{"repos/alpha/tasks/a-open.yaml", "repos/alpha/tasks/a-closed.yaml", "repos/alpha/" + repo.Source() + "/owned.yaml"} {
 				var value any
 				assert.ErrorIs(t, f.paths.ReadDataYAML(rel, &value), os.ErrNotExist)
@@ -192,8 +213,7 @@ func TestIntegrationWorkflowRepositoryRemovalDeletesOwnedDataAndAllowsFreshRegis
 			assert.Zero(t, backend.mutationCount(), "task-source tasks and relationships are not rewritten")
 			assertRemovalLockReleased(t, f)
 
-			discovery := withRepoDiscovery(f, gitRepositoryFixture{name: "alpha", path: repo.Path, defaultBranch: "main"})
-			discovery.withoutLocalBeads()
+			discovery := f.withRepoDiscovery(gitRepositoryFixture{name: "alpha", path: repo.Path, defaultBranch: "main"})
 			_, _, err = discovery.execute("repo", "add", repo.Path, "--prefix", "fresh")
 			require.NoError(t, err)
 			reg := f.loadFinalRegistry()
@@ -208,7 +228,7 @@ func TestIntegrationWorkflowRepositoryRemovalRefusesBeforeCleanupAndReleasesLock
 		t.Run(scenario, func(t *testing.T) {
 			repo := removableRepository()
 			if scenario == "checkout in data" {
-				repo.Path = repoWorkflowDataRoot + "/repos/alpha/checkout"
+				repo.Path = commandWorkflowRoot(t) + "/data" + "/repos/alpha/checkout"
 			}
 			f, g, backend := newRepositoryRemovalFixture(t, repo)
 			token := repo.ID
@@ -271,7 +291,7 @@ func TestIntegrationWorkflowRepositoryRemovalRetainsRecordsOnPartialWorktreeFail
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "Removed repository")
 	assert.ElementsMatch(t, []string{"a-closed", "a-open", "a-orphan"}, g.removed)
-	assert.Equal(t, []registry.Repo{aRegisteredRepo("beta")}, f.loadFinalRegistry().Repos)
+	assert.Equal(t, []registry.Repo{repositoryRemovalNeighbor()}, f.loadFinalRegistry().Repos)
 	assertRemovalLockReleased(t, f)
 }
 
@@ -321,7 +341,7 @@ func TestIntegrationWorkflowRepositoryRemovalReportsDataAndRegistryPersistenceRe
 			}
 			_, _, err = f.execute("repo", "remove", repo.ID)
 			require.NoError(t, err, "local Beads remains readable after data deletion")
-			assert.Equal(t, []registry.Repo{aRegisteredRepo("beta")}, f.loadFinalRegistry().Repos)
+			assert.Equal(t, []registry.Repo{repositoryRemovalNeighbor()}, f.loadFinalRegistry().Repos)
 		})
 	}
 }
