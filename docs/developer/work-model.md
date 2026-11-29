@@ -37,9 +37,11 @@ requirement to workflow, which selects Preparation before resuming Implementatio
 `implementation.Service` uses this boundary for retained-output capture.
 `review.Admission.Next` owns target/metadata and retained-checkout admission,
 fresh pipeline selection, prior-finding input, fresh reservation, captured
-requirements/destination, and fresh/resumed execution configuration. `review.Continuation.Next` captures
-forward requirements from the recorded pipeline's live named position while
-preserving started slots and historical contracts. Their operation results feed
+requirements/destination, and execution configuration. `review.ContinueHeld`
+selects whether to resume or replace a paused check. After the controller
+validates options for that mode, only continuation captures forward requirements
+from the recorded pipeline's live named position, preserving started slots and
+historical contracts. Their operation results feed
 selection directly with the committed version. `review.Assessments` owns typed
 manual submissions and automated finding answers,
 including legal choices, owner/version checks, live configuration and retained
@@ -649,8 +651,9 @@ block fresh admission without erasing the captured output or launching another
 implementer. If the operator commits those leftovers, the next fresh review
 selects the clean branch tip and reports it before saving the reservation. The
 implementation handoff remains tied to the original commit. For a paused check,
-the controller checks the branch commit before capturing forward requirements.
-A changed task-branch commit selects fresh admission; after verifying and
+Review checks the branch commit before capturing forward requirements. Read-only
+inspection reports the saved decision without probing the checkout. A changed
+task-branch commit selects fresh admission; after verifying and
 reporting the clean tip, admission stops the old assessment before applying
 prior-finding dispositions. Those dispositions cannot authorize continuation
 or publication of the old review. Unresolved checkout recovery still runs first.

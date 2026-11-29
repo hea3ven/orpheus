@@ -64,6 +64,12 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 					pending, {"kind": "check", "name": "later", "command": later},
 				},
 			})
+			if kind == "check" {
+				_, _, err := f.runError("", "task", "run", taskID, "--pipeline", "other")
+				require.ErrorContains(t, err, "--pipeline cannot affect")
+				unchanged, _ := f.loadFinalTask(taskID)
+				assert.Equal(t, paused, unchanged, "invalid options must not capture a forward contract")
+			}
 			if !boundary.answered {
 				f.run("p\n", "task", "run", taskID)
 				stillPending := loadLatestReview(t, f, taskID)

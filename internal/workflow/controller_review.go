@@ -10,9 +10,10 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, view taskstate.TaskState, route TaskRunRoute, result *AdvanceResult) (bool, error) {
+func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, selected advanceSelection, result *AdvanceResult) (bool, error) {
+	route := selected.route
 	if route.Action == TaskRunActionRecoverReviewCheckout {
-		return true, s.resolveCheckoutRecovery(ctx, inv.base, view, *route.Owner)
+		return true, s.resolveCheckoutRecovery(ctx, inv.base, selected.view, *route.Owner)
 	}
 	// A blocked result with no selected repair is a stopping boundary, not an
 	// invitation to run the same review repeatedly within this invocation.
@@ -22,7 +23,7 @@ func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, v
 	if _, err := s.invocationReviewLimit(inv); err != nil {
 		return true, err
 	}
-	current, err := s.admitReview(ctx, inv.base, review.AdmissionIntent{Owner: *route.Owner, Resume: route.Action == TaskRunActionResumeReview, PipelineName: inv.pipelineName})
+	current, err := s.admitReview(ctx, inv.base, review.AdmissionIntent{Owner: *route.Owner, Mode: selected.reviewMode, PipelineName: inv.pipelineName})
 	if err != nil {
 		outcome, startErr := reviewLifecycleStartError(current, err)
 		result.Review = &outcome

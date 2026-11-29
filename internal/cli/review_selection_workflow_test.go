@@ -5,6 +5,7 @@ package cli_test
 import (
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 
@@ -137,6 +138,34 @@ func (interruptedSelectionOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func assertPausedCheckInspectionAndDirtyRefusal(t *testing.T, f *taskWorkflowFixture, taskID string, checkout *memoryWorktree, before taskstate.TaskState) {
+	t.Helper()
+	refs := maps.Clone(checkout.refs)
+	probeError := errors.New("checkout identity probe")
+	checkout.nextIdentityError = probeError
+
+	view := inspectTaskRunWorkflow(t, f, taskID)
+
+	assert.Contains(t, view.Next.Advice, "only on the reviewed commit")
+	assert.Contains(t, view.Next.Advice, "fresh review")
+	require.NotNil(t, view.Pending)
+	assert.ErrorIs(t, checkout.nextIdentityError, probeError, "inspection must not probe the live checkout")
+	inspected, _ := f.loadFinalTask(taskID)
+	assert.Equal(t, before, inspected)
+	assert.Equal(t, refs, checkout.refs)
+	checkout.nextIdentityError = nil
+
+	checkout.write("uncommitted.txt", "keep this edit\n")
+	_, stderr, err := f.runError("", "task", "run", taskID)
+	require.ErrorContains(t, err, "uncommitted changes")
+	assert.NotContains(t, stderr, "Selected review commit:")
+	refused, _ := f.loadFinalTask(taskID)
+	assert.Equal(t, before, refused, "dirty replacement checkout must leave the old decision intact")
+	assert.Equal(t, refs, checkout.refs)
+	assert.Equal(t, "keep this edit\n", checkout.files["uncommitted.txt"])
+	checkout.remove("uncommitted.txt")
+}
+
 func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testing.T) {
 	for _, paused := range []bool{false, true} {
 		name := "failed review"
@@ -182,11 +211,20 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			checkout.write("check.conf", "environment fixed\n")
 			fixCommit := f.commitOperatorChanges(checkout, "Fix check environment")
 			if paused {
-				view := inspectTaskRunWorkflow(t, f, taskID)
-				assert.Contains(t, view.Next.Advice, "only on the reviewed commit")
-				assert.Contains(t, view.Next.Advice, "fresh review")
+				// The new pipeline no longer contains the live position of the old
+				// decision. Continuing its contract before replacement would fail.
+				f.pipelines("standard", map[string][]map[string]any{
+					"standard": {
+						{"kind": "check", "name": "first", "command": "first"},
+						{"kind": "check", "name": "fixed-environment", "command": "fixed-environment"},
+					},
+					"quick": {{"kind": "check", "name": "smoke", "command": "smoke"}},
+				})
+				assertPausedCheckInspectionAndDirtyRefusal(t, f, taskID, checkout, before)
 
-				_, stderr := f.run("k\n", "task", "run", taskID)
+				// Explicit pipeline selection is allowed for replacement, even
+				// though inspection still presents the saved resume action.
+				_, stderr := f.run("k\n", "task", "run", taskID, "--pipeline", "quick")
 				assert.Contains(t, stderr, fixCommit[:7]+" Fix check environment")
 				assert.Contains(t, stderr, "addressed manually")
 				assert.NotContains(t, stderr, "Resuming review attempt")
@@ -195,6 +233,7 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				assertTaskNotPublished(t, stopped, item)
 				assert.Len(t, f.agent.launches, 1, "only the initial implementer ran")
 				assert.Len(t, observed, 2, "keeping an unresolved blocker prevents fresh review")
+				assert.Equal(t, before.Work.ActiveWorkflow().ReviewContracts, stopped.Work.ActiveWorkflow().ReviewContracts)
 			}
 
 			input := ""
@@ -208,8 +247,12 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			assert.Contains(t, stderr, fixCommit[:7]+" Fix check environment")
 			assert.NotContains(t, stderr, "Resuming review attempt")
 			assert.Contains(t, stdout, "Review passed for "+taskID)
+			lastStep := "environment"
+			if paused {
+				lastStep = "fixed-environment"
+			}
 			assert.Equal(t, []string{"first@" + selected, "environment@" + selected,
-				"first@" + fixCommit, "environment@" + fixCommit}, observed)
+				"first@" + fixCommit, lastStep + "@" + fixCommit}, observed)
 			assert.Len(t, f.agent.launches, 1, "only the initial implementer ran")
 			assert.Equal(t, fixCommit, checkout.head)
 			final, _ := f.loadFinalTask(taskID)
@@ -217,7 +260,11 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			require.Len(t, final.Reviews, 2)
 			assert.Equal(t, prior.Steps, final.Reviews[0].Steps)
 			w := final.Work.ActiveWorkflow()
-			assert.Equal(t, oldPhase.Scope, w.Phases[prior.Address.Phase].(*work.ReviewPhase).Scope)
+			require.Len(t, w.ReviewContracts, 2, "only the replacement captures a new contract")
+			assert.Equal(t, before.Work.ActiveWorkflow().ReviewContracts[0], w.ReviewContracts[0])
+			historicalPhase := w.Phases[prior.Address.Phase].(*work.ReviewPhase)
+			assert.Equal(t, oldPhase.Contract, historicalPhase.Contract)
+			assert.Equal(t, oldPhase.Scope, historicalPhase.Scope)
 			if paused {
 				historical := final.Reviews[0]
 				assert.NotEqual(t, taskstate.ReviewStatusPassed, historical.Status)
@@ -226,7 +273,7 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				assert.Equal(t, prior.Findings[0].Title, historical.Findings[0].Title)
 				assert.Equal(t, "Fixed the check environment in the new commit.", historical.Findings[0].AddressedManually)
 			} else {
-				assert.Equal(t, oldPhase, w.Phases[prior.Address.Phase])
+				assert.Equal(t, oldPhase, historicalPhase)
 			}
 			assert.Equal(t, "standard", final.Reviews[1].Pipeline)
 			assert.Empty(t, final.Reviews[1].Findings)
