@@ -72,22 +72,23 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		}
 		s.reconciled = true
 	}
-	if intent.RecoveryOnly {
-		return phaseexec.Return[Request, Outcome](Reconciled{}), nil
-	}
 	_, external, publication, err := externalAt(&current)
 	url := strings.TrimSpace(s.Task.OrpheusMetadata().PRURL)
-	if err != nil && len(current.Workflows) > 0 {
-		return phaseexec.Selection[Request, Outcome]{}, err
-	}
 	if publication != nil {
 		url = publication.Delivery.(*work.PullRequestDelivery).PullRequest.URL
 	}
+	// An already-closed source does not supersede a recorded PR outcome.
 	if external != nil && external.Outcome != nil {
 		if external.Outcome.State == work.PRClosedUnmerged {
 			return phaseexec.Return[Request, Outcome](ClosedUnmerged{PRURL: url}), nil
 		}
 		return phaseexec.Return[Request, Outcome](Merged{PRURL: url}), nil
+	}
+	if intent.RecoveryOnly {
+		return phaseexec.Return[Request, Outcome](Reconciled{}), nil
+	}
+	if err != nil && len(current.Workflows) > 0 {
+		return phaseexec.Selection[Request, Outcome]{}, err
 	}
 	if s.status == nil {
 		return phaseexec.Run[Request, Outcome](s.pollOperation(url)), nil

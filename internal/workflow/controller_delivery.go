@@ -84,27 +84,20 @@ func driveDelivery(ctx context.Context, runner phaseexec.Runner, phase *delivery
 
 func (s DeliveryService) finishDelivery(ctx context.Context, runner phaseexec.Runner, current work.State, outcome delivery.Outcome) (*PublicationResult, error) {
 	var owner work.AttemptRef
-	var next work.Phase
+	var op phaseexec.Operation
 	var item task.Task
 	var prURL string
 	switch delivered := outcome.(type) {
 	case delivery.PRDelivered:
 		owner, item, prURL = delivered.Publication, delivered.Task, delivered.PRURL
-		next = &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: owner.Phase}}
+		op = enterExternalReview(owner)
 	case delivery.DirectDelivered:
 		owner, item = delivered.Publication, delivered.Task
-		next = &work.FinalizationPhase{}
+		op = enterFinalization()
 	default:
 		return nil, errors.New("delivery returned no semantic outcome")
 	}
-	current, err := runner.Execute(ctx, current, phaseexec.Operation{Name: "advance delivered publication", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-		w := snapshot.ActiveWorkflow()
-		if w == nil || owner.Workflow != len(snapshot.Workflows)-1 || owner.Phase != len(w.Phases)-1 {
-			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
-		}
-		w.Phases = append(w.Phases, next)
-		return phaseexec.Prepared{Changed: true}, nil
-	}})
+	current, err := runner.Execute(ctx, current, op)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +108,17 @@ func (s DeliveryService) finishDelivery(ctx context.Context, runner phaseexec.Ru
 		branch = p.Destination.Branch
 	}
 	return &PublicationResult{TaskID: item.ID, InputCommit: p.Input.Code.Commit, Branch: branch, PRURL: prURL}, s.reportSnapshot(item, current, false)
+}
+
+func enterExternalReview(owner work.AttemptRef) phaseexec.Operation {
+	return phaseexec.Operation{Name: "enter external review", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+		w := snapshot.ActiveWorkflow()
+		if w == nil || owner.Workflow != len(snapshot.Workflows)-1 || owner.Phase != len(w.Phases)-1 {
+			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+		}
+		w.Phases = append(w.Phases, &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: owner.Phase}})
+		return phaseexec.Prepared{Changed: true}, nil
+	}}
 }
 
 func (s Controller) preparePublication(ctx context.Context, current ReviewAttemptContext) error {

@@ -9,11 +9,10 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
 func (s SyncService) advanceExternalReview(ctx context.Context, target syncTarget, policy SyncBranchUpdatePolicy, current work.State) (SyncResult, error) {
-	runner := phaseexec.Runner{Store: s.Store, Paths: s.Paths, RepositoryID: target.source.Repository.ID, TaskID: target.task.ID, Logger: s.Logger}
+	runner := s.syncRunner(target)
 	phase := externalreview.Service{Paths: s.Paths, Repository: target.source.Repository, Task: target.task, Git: s.Git, PRProvider: s.PRProvider, ConflictResolver: s.ConflictResolver, ProcessProbe: s.ProcessProbe, Checkpoint: runner.CommitHeld, Logger: s.Logger, Observed: func(prState pullrequest.State) error { return s.notify(target, prState) }}
 	for {
 		selected, err := phase.Next(current, externalreview.Intent{UpdatePolicy: gitBranchUpdatePolicy(policy), RecoveryOnly: target.task.Status == task.StatusClosed})
@@ -46,12 +45,12 @@ func (s SyncService) advanceExternalReview(ctx context.Context, target syncTarge
 			if err := s.notify(target, pullrequest.StateMerged); err != nil {
 				return SyncResult{}, err
 			}
-			return s.consumePROutcome(ctx, target, &current)
+			return s.enterAndFinalizeTask(ctx, target, current)
 		case externalreview.ClosedUnmerged:
 			if err := s.notify(target, pullrequest.StateClosed); err != nil {
 				return SyncResult{}, err
 			}
-			return SyncResult{}, fmt.Errorf("task %s PR %s is closed without merge; operator direction is required; no backend state was changed", target.task.ID, outcome.PRURL)
+			return SyncResult{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", target.task.ID, outcome.PRURL, target.task.ID)
 		default:
 			return SyncResult{}, fmt.Errorf("unsupported external review outcome %T", outcome)
 		}
