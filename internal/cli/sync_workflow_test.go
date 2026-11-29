@@ -220,6 +220,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 			assert.Equal(t, reads+1, f.pr.statusReads)
 			assert.Empty(t, f.syncGit.calls)
 			if message == "closed without merge" {
+				require.ErrorContains(t, err, "orpheus task cancel "+before.ID)
 				saved, item := f.loadFinalTask(before.ID)
 				assert.Equal(t, before, item)
 				external := saved.Work.Workflows[0].LastPhase().(*work.ExternalReviewPhase)
@@ -231,6 +232,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				_, _, retryErr := f.runError("", "task", "sync", before.ID)
 				require.ErrorContains(t, retryErr, "orpheus task cancel "+before.ID)
 				assert.Equal(t, reads+1, f.pr.statusReads)
+				assertSyncUnchanged(t, f, saved, item)
 				checkCancellationAfterClosedPR(t, f, saved, item)
 			} else {
 				assertSyncUnchanged(t, f, initial, before)

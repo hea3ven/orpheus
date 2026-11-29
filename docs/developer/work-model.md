@@ -29,7 +29,9 @@ unsaved candidate to the next selection. `delivery.Service.Next` owns Publicatio
 initialization, input refresh, packaging, PR/direct delivery, recovery, metadata
 recording, and path-specific private-ref release. Its typed `Respond` operations
 validate consent, flow changes, and restoration/manual-repair answers. Workflow
-handles delivered outcomes and appends External review or Finalization.
+handles delivered outcomes and appends External review or Finalization. Normal
+direct delivery and Sync retries use the same Finalization entry operation,
+which checks the recorded prerequisite and saves the phase before any closure.
 `task run` drives Publication until delivery or operator input. `implementation.Dispatch.Next` owns
 implementation admission, frozen agent selection, execution reservation, attached
 execution, and completion/process interpretation. It returns an admitted context
@@ -494,7 +496,8 @@ released private objects.
 External review retains the published PR reference, actual `BranchSyncs`, and one
 terminal provider `Outcome`, not open-PR polling history or future feedback features.
 Sync persists merged or closed-unmerged observations independently of Finalization.
-A recorded closed-unmerged outcome requires operator direction, never closure.
+A closed-unmerged outcome directs the operator to `orpheus task cancel` on first
+observation and on retry, never to closure.
 An empty branch-sync array is ordinary waiting for merge. Current sync may make a clean merge or invoke the conflict resolver;
 those are alternatives within the same branch-sync concept.
 

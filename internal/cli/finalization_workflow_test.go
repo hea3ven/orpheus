@@ -111,6 +111,10 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Equal(t, checkout.initial, repo.originHeads["main"])
 			assert.Equal(t, public, repo.worktrees[repo.root].head)
+			f.run("", "task", "sync", id)
+			stillPending, stillOpen := f.loadFinalTask(id)
+			assert.Equal(t, pending, stillPending, "Sync cannot finalize a local integration without delivery")
+			assert.Equal(t, item, stillOpen)
 			item.Title = "Edited title after direct-delivery authorization"
 			item.Description = "Edited description after direct-delivery authorization"
 			item.AcceptanceCriteria = "Edited criteria after direct-delivery authorization"
@@ -138,6 +142,9 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return closeFault, nil }
 
 			f.run("", "task", "run", id)
+			beforeSync, source := f.loadFinalTask(id)
+			assert.IsType(t, &work.FinalizationPhase{}, beforeSync.Work.ActiveWorkflow().LastPhase())
+			assert.Equal(t, taskmodel.StatusInProgress, source.Status, "task run stops at delivery")
 			_, _, err = f.runError("", "task", "sync", id)
 			require.ErrorIs(t, err, closeFault.closeError)
 			delivered, item := f.loadFinalTask(id)

@@ -42,6 +42,9 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			before, item := f.loadFinalTask(taskID)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Contains(t, repo.worktrees, dir)
+			closes := 0
+			backend := &publicationSourceFault{memoryTaskBackend: f.backend, beforeClose: func() { closes++ }}
+			f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
 
 			stdout, stderr := f.run("", "task", "sync", "--all")
 			assert.Contains(t, stderr, "TASK")
@@ -79,6 +82,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			assert.NotContains(t, repo.worktrees, dir, "native removal survives a failed cleanup receipt")
 			f.run("", "task", "sync", "--all")
 			cleaned, _ := f.loadFinalTask(taskID)
+			assert.Equal(t, 1, closes, "cleanup retries must not repeat source closure")
 			assert.NotContains(t, repo.worktrees, dir)
 			assert.Equal(t, taskstate.EventWorktreeRemoved, cleaned.Events[len(cleaned.Events)-1].Type)
 			assert.Equal(t, before.Runs, cleaned.Runs)

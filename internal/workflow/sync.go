@@ -4,12 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"log/slog"
 	"strings"
-
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
@@ -18,6 +14,9 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
+	"github.com/hea3ven/orpheus/internal/workflow/finalization"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
 const syncLockOperation = "task sync"
@@ -394,25 +393,17 @@ func (s SyncService) syncLocked(
 	if err != nil {
 		return SyncResult{}, err
 	}
-	prURL := prURLFromTask(target.task)
 	if len(snapshot.Workflows) > 0 {
 		w := &snapshot.Workflows[len(snapshot.Workflows)-1]
 		switch phase := w.LastPhase().(type) {
 		case *work.FinalizationPhase:
-			return s.finalizeTask(ctx, target, &snapshot)
+			return s.finalizeTask(ctx, target, snapshot)
 		case *work.PublicationPhase:
 			if _, direct := phase.Delivery.(*work.DirectDelivery); direct {
-				w.Phases = append(w.Phases, &work.FinalizationPhase{})
-				if err := saveSyncSnapshot(s.Store, &snapshot); err != nil {
-					return SyncResult{}, err
-				}
-				return s.finalizeTask(ctx, target, &snapshot)
+				return s.enterAndFinalizeTask(ctx, target, snapshot)
 			}
 		case *work.ExternalReviewPhase:
-			prURL = w.Phases[phase.Publication.Phase].(*work.PublicationPhase).Delivery.(*work.PullRequestDelivery).PullRequest.URL
-			if phase.Outcome != nil {
-				return s.consumePROutcome(ctx, target, &snapshot)
-			}
+			return s.advanceExternalReview(ctx, target, opts.BranchUpdatePolicy, snapshot)
 		default:
 			return s.skip(target, taskstate.RunAttempt{}, "local workflow progression is selected; external review is not active"), nil
 		}
@@ -422,11 +413,14 @@ func (s SyncService) syncLocked(
 		return s.skip(target, taskstate.RunAttempt{}, "task is closed"), nil
 	}
 
-	if prURL == "" {
+	if prURLFromTask(target.task) == "" {
 		return s.skip(target, taskstate.RunAttempt{}, task.MetadataPRURL+" is not set"), nil
 	}
 	return s.advanceExternalReview(ctx, target, opts.BranchUpdatePolicy, snapshot)
+}
 
+func (s SyncService) syncRunner(target syncTarget) phaseexec.Runner {
+	return phaseexec.Runner{Store: s.Store, Paths: s.Paths, RepositoryID: target.source.Repository.ID, TaskID: target.task.ID, Logger: s.Logger}
 }
 
 func prURLFromTask(taskItem task.Task) string {
