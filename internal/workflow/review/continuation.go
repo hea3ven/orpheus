@@ -7,82 +7,67 @@ import (
 	"reflect"
 
 	"github.com/hea3ven/orpheus/internal/state"
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// Continuation captures only the forward requirements of a selected Review.
-// Previously started slots and their original contracts remain historical facts.
-// An instance belongs to one task invocation, not to a batch or repository.
-type Continuation struct {
-	Paths      state.Paths
-	Repository task.Repository
-	pipeline   *Pipeline
+// ContinueHeld selects the effective mode for an existing Review. The caller
+// holds the mutation lock and validates invocation options against that mode
+// before Review captures forward requirements. Replacement leaves the old
+// contract alone and defers checkout admission to the fresh Review.
+func ContinueHeld(ctx context.Context, runner phaseexec.Runner, current work.State, owner work.AttemptRef, git ReviewCandidateGit, validate func(AdmissionMode) error) (work.State, AdmissionMode, error) {
+	replace, err := pausedCheckCommitChanged(ctx, current, owner, git)
+	if err != nil {
+		return current, AdmissionResume, err
+	}
+	mode := AdmissionResume
+	if replace {
+		mode = AdmissionReplacePausedCheck
+	}
+	if err := validate(mode); err != nil || replace {
+		return current, mode, err
+	}
+	updated, err := runner.ExecuteHeld(ctx, current, captureForwardRequirements(runner.Paths, owner))
+	return updated, mode, err
 }
 
-type ContinuationRequest struct{}
-type ForwardRequirementsCaptured struct{}
-
-// Next resolves the recorded pipeline and captures only its still-unstarted suffix.
-func (s *Continuation) Next(current work.State, owner work.AttemptRef) (phaseexec.Selection[ContinuationRequest, ForwardRequirementsCaptured], error) {
-	w, phase, err := currentReview(&current, owner)
-	if err != nil {
-		return phaseexec.Selection[ContinuationRequest, ForwardRequirementsCaptured]{}, err
-	}
-	if s.pipeline == nil {
-		return phaseexec.Run[ContinuationRequest, ForwardRequirementsCaptured](phaseexec.Operation{
-			Name: "resolve review continuation",
-			Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-				latest, err := reviewAt(*current, owner)
-				if err != nil {
-					return phaseexec.Prepared{}, err
-				}
-				return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
-					pipeline, err := ResolvePausedTaskReviewPipeline(s.Paths, s.Repository, latest, "")
-					if err == nil {
-						s.pipeline = &pipeline
-					}
-					return phaseexec.Result{Err: err}
-				}}, nil
-			},
-		}), nil
-	}
-	contract, err := forwardContract(*s.pipeline, w, phase, current, owner)
-	if err != nil {
-		return phaseexec.Selection[ContinuationRequest, ForwardRequirementsCaptured]{}, err
-	}
-	if reflect.DeepEqual(w.ReviewContracts[phase.Contract], contract) {
-		return phaseexec.Return[ContinuationRequest](ForwardRequirementsCaptured{}), nil
-	}
-	version := current.Version
-	return phaseexec.Run[ContinuationRequest, ForwardRequirementsCaptured](phaseexec.Operation{
-		Name: "capture forward review requirements",
-		Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-			changed, err := continueChange(owner, contract, version)(current)
-			return phaseexec.Prepared{Changed: changed}, err
-		},
-	}), nil
+func captureForwardRequirements(paths state.Paths, owner work.AttemptRef) phaseexec.Operation {
+	return phaseexec.Operation{Name: "capture forward review requirements", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		w, phase, err := currentReview(current, owner)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		paused, err := reviewAt(*current, owner)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
+			pipeline, err := resolveRecordedTaskReviewPipeline(paths, paused)
+			if err != nil {
+				return phaseexec.Result{Err: err}
+			}
+			contract, err := forwardContract(pipeline, w.ReviewContracts[phase.Contract], phase.Steps, paused)
+			if err != nil {
+				return phaseexec.Result{Err: err}
+			}
+			return phaseexec.Result{Update: continueChange(owner, contract, current.Version)}
+		}}, nil
+	}}
 }
 
-func forwardContract(pipeline Pipeline, w *work.Workflow, phase *work.ReviewPhase, current work.State, owner work.AttemptRef) (work.ReviewContract, error) {
-	paused, err := reviewAt(current, owner)
-	if err != nil {
-		return work.ReviewContract{}, err
-	}
+func forwardContract(pipeline Pipeline, prior work.ReviewContract, steps []work.ReviewStep, paused taskstate.ReviewAttempt) (work.ReviewContract, error) {
 	start, err := ContinuationIndex(pipeline, paused)
 	if err != nil {
 		return work.ReviewContract{}, err
 	}
-	prior := w.ReviewContracts[phase.Contract]
-	if len(phase.Steps) == 0 && prior.Slots[0].Kind != work.ReviewStepKind(pipeline.Steps[start].Kind) {
+	if len(steps) == 0 && prior.Slots[0].Kind != work.ReviewStepKind(pipeline.Steps[start].Kind) {
 		return work.ReviewContract{}, fmt.Errorf("%w: current review step %q changed type from %q; restore its type in config.yaml", ErrInvalidExecution, paused.Step, prior.Slots[0].Kind)
 	}
 	// Slot addresses belong to retained history, not the live configuration's
 	// prefix. A restarted slot can have several actual attempts at one address.
 	prefix := 0
-	for _, step := range phase.Steps {
+	for _, step := range steps {
 		var slot int
 		switch step := step.(type) {
 		case *work.CheckStep:
@@ -95,7 +80,7 @@ func forwardContract(pipeline Pipeline, w *work.Workflow, phase *work.ReviewPhas
 		prefix = max(prefix, slot+1)
 	}
 	contract := work.ReviewContract{PipelineKey: prior.PipelineKey, Slots: append([]work.ReviewSlot(nil), prior.Slots[:prefix]...)}
-	if len(phase.Steps) > 0 {
+	if len(steps) > 0 {
 		start++
 	}
 	for _, step := range pipeline.Steps[start:] {

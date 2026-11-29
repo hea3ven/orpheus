@@ -2,28 +2,30 @@ package review
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
-// PausedCheckCommitChanged observes the checkout before forward requirements
-// can be captured. Fresh admission still verifies and retains the clean tip.
-func PausedCheckCommitChanged(ctx context.Context, snapshot taskstate.TaskState, owner work.AttemptRef, boundary ReviewCandidateGit) (bool, error) {
-	if snapshot.Work == nil || !endedWithFailedCheck(snapshot.Work.ActiveWorkflow()) {
+// pausedCheckCommitChanged classifies the branch tip without admitting it.
+// Admission still verifies and retains the selected Revision.
+func pausedCheckCommitChanged(ctx context.Context, current work.State, owner work.AttemptRef, git ReviewCandidateGit) (bool, error) {
+	w := current.ActiveWorkflow()
+	if !endedWithFailedCheck(w) {
 		return false, nil
 	}
-	waiting, err := waitingForAutomatedDecision(*snapshot.Work, owner)
+	waiting, err := waitingForAutomatedDecision(current, owner)
 	if err != nil || !waiting {
 		return false, err
 	}
-	candidate, err := CommittedInput(snapshot, owner)
+	candidate, err := CommittedInput(taskstate.TaskState{Work: &current}, owner)
 	if err != nil {
 		return false, err
 	}
-	head, err := boundary.CheckoutIdentity(ctx, snapshot.Work.ActiveWorkflow().Context().Directory)
+	head, err := git.CheckoutIdentity(ctx, w.Context().Directory)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("task run %s: inspect paused check checkout: %w", current.TaskID, err)
 	}
 	return head.Ref == candidate.Identity.Ref && head.Commit != candidate.Identity.Commit, nil
 }

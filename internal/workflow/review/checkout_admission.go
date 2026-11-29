@@ -16,11 +16,10 @@ import (
 // The checkout and resolved pipeline are invocation-local observations, not a
 // reservation or durable progress cursor.
 type admittedCheckout struct {
-	target              tasktarget.Target
-	pipeline            Pipeline
-	selected            *work.CodeOutput
-	notice              *RevisionSelectionNotice
-	replacesPausedCheck bool
+	target   tasktarget.Target
+	pipeline Pipeline
+	selected *work.CodeOutput
+	notice   *RevisionSelectionNotice
 }
 
 func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
@@ -38,7 +37,7 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 			if err := s.admitCheckout(ctx, frozen, intent, &observed); err != nil {
 				return checkoutAdmissionFailure(intent, err)
 			}
-			if !intent.Resume {
+			if intent.Mode != AdmissionResume {
 				observed.pipeline, err = s.freshPipeline(frozen, intent.PipelineName)
 				if err != nil {
 					return phaseexec.Result{Err: fmt.Errorf("task run %s: %w", s.Task.ID, err)}
@@ -51,7 +50,7 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 }
 
 func checkoutAdmissionFailure(intent AdmissionIntent, err error) phaseexec.Result {
-	if !intent.Resume || !errors.Is(err, gitmeta.ErrCheckoutIdentityMismatch) {
+	if intent.Mode != AdmissionResume || !errors.Is(err, gitmeta.ErrCheckoutIdentityMismatch) {
 		return phaseexec.Result{Err: err}
 	}
 	cause := fmt.Errorf("admit committed review revision: %w", err)
@@ -59,7 +58,7 @@ func checkoutAdmissionFailure(intent AdmissionIntent, err error) phaseexec.Resul
 }
 
 func validateAdmissionOwner(current work.State, intent AdmissionIntent) error {
-	if intent.Resume {
+	if intent.Mode == AdmissionResume {
 		_, _, err := currentReview(&current, intent.Owner)
 		return err
 	}
@@ -106,7 +105,7 @@ func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) 
 }
 
 func (s *Admission) admitCheckout(ctx context.Context, current work.State, intent AdmissionIntent, observed *admittedCheckout) error {
-	if intent.Resume {
+	if intent.Mode == AdmissionResume {
 		candidate, err := CommittedInput(taskstate.TaskState{Work: &current}, intent.Owner)
 		if err != nil {
 			return err
@@ -127,10 +126,6 @@ func (s *Admission) admitCheckout(ctx context.Context, current work.State, inten
 			return err
 		}
 		comparison = prior.Revision
-		observed.replacesPausedCheck, err = waitingForAutomatedDecision(current, intent.Owner)
-		if err != nil {
-			return err
-		}
 	}
 	owner := intent.Owner
 	owner.Phase++
@@ -142,7 +137,7 @@ func (s *Admission) admitCheckout(ctx context.Context, current work.State, inten
 		return err
 	}
 	revision := selection.Revision
-	if observed.replacesPausedCheck && revision.Commit == comparison.Commit {
+	if intent.Mode == AdmissionReplacePausedCheck && revision.Commit == comparison.Commit {
 		return errors.New("paused check checkout returned to the reviewed commit; rerun to resume its decision")
 	}
 	if revision.Commit != comparison.Commit {

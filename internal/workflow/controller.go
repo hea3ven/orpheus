@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -60,6 +60,14 @@ type advanceInvocation struct {
 	lastStatus     taskstate.ReviewStatus
 }
 
+// advanceSelection pairs the persisted-state route with Review's effective
+// admission mode, which can depend on the live checkout during advancement.
+type advanceSelection struct {
+	view       taskstate.TaskState
+	route      TaskRunRoute
+	reviewMode review.AdmissionMode
+}
+
 // Advance continues until work needs operator input, execution cannot safely
 // proceed, the repair budget is exhausted, or delivery/closure reaches a boundary.
 // Reservation and result writes are protected; attached work releases the lock.
@@ -94,13 +102,13 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 		if first {
 			choices = &opts
 		}
-		view, route, err := s.selectWork(ctx, invocation.base, choices)
+		selected, err := s.selectWork(ctx, invocation.base, choices)
 		if err != nil {
 			return result, err
 		}
-		result.Route = route
+		result.Route = selected.route
 		first = false
-		stop, err := s.advancePhase(ctx, &invocation, view, route, &result)
+		stop, err := s.advancePhase(ctx, &invocation, selected, &result)
 		if err != nil || stop {
 			return s.inspectAdvanceResult(ctx, opts.TaskID, result, err)
 		}
@@ -119,56 +127,57 @@ func (s Controller) inspectAdvanceResult(ctx context.Context, taskID string, res
 	return result, inspectErr
 }
 
-func (s Controller) selectWork(ctx context.Context, base ReviewContext, choices *AdvanceOptions) (taskstate.TaskState, TaskRunRoute, error) {
-	var view taskstate.TaskState
-	var route TaskRunRoute
+func (s Controller) selectWork(ctx context.Context, base ReviewContext, choices *AdvanceOptions) (advanceSelection, error) {
+	var selected advanceSelection
 	err := state.WithGlobalMutationLockLogger(ctx, s.Paths, "select workflow work", s.Logger, func() error {
-		var err error
-		view, err = s.RunStore.Load(base.RepoID(), base.TaskID())
+		view, err := s.RunStore.Load(base.RepoID(), base.TaskID())
 		if err != nil {
 			return err
 		}
-		route, err = SelectTaskRunRoute(base.Task, view)
+		route, err := SelectTaskRunRoute(base.Task, view)
 		if err != nil {
 			return err
 		}
-		restart := false
-		if route.Action == TaskRunActionResumeReview {
-			restart, err = review.PausedCheckCommitChanged(ctx, view, *route.Owner, s.CandidateGit)
-			if err != nil {
-				return fmt.Errorf("task run %s: inspect paused check checkout: %w", base.TaskID(), err)
+		selected = advanceSelection{view: view, route: route}
+		validate := func(action TaskRunAction) error {
+			if choices == nil {
+				return nil
 			}
-			if restart {
-				route.Action = TaskRunActionStartReview
+			return validateAdvanceOptions(base.TaskID(), action, *choices)
+		}
+		if route.Action != TaskRunActionResumeReview && route.Action != TaskRunActionPreparePublication {
+			return validate(route.Action)
+		}
+		runner := s.reviewRunner(base.RepoID(), base.TaskID())
+		current, mode, err := review.ContinueHeld(ctx, runner, *view.Work, *route.Owner, s.CandidateGit, func(mode review.AdmissionMode) error {
+			if mode == review.AdmissionReplacePausedCheck {
+				return validate(TaskRunActionStartReview)
 			}
-		}
-		if choices != nil {
-			if err := validateAdvanceOptions(base.TaskID(), route.Action, *choices); err != nil {
-				return err
-			}
-		}
-		if restart {
-			// Do not rewrite the forward contract of the replaced review.
-			return nil
-		}
-		view, err = s.continueReview(base, view, route)
+			return validate(route.Action)
+		})
 		if err != nil {
 			return err
 		}
-		route, err = SelectTaskRunRoute(base.Task, view)
+		selected.reviewMode = mode
+		selected.view, err = taskstate.Project(current)
+		if err != nil {
+			return err
+		}
+		selected.route, err = SelectTaskRunRoute(base.Task, selected.view)
 		return err
 	})
-	return view, route, err
+	return selected, err
 }
 
-func (s Controller) advancePhase(ctx context.Context, inv *advanceInvocation, view taskstate.TaskState, route TaskRunRoute, result *AdvanceResult) (bool, error) {
+func (s Controller) advancePhase(ctx context.Context, inv *advanceInvocation, selected advanceSelection, result *AdvanceResult) (bool, error) {
+	view, route := selected.view, selected.route
 	switch route.Action {
 	case TaskRunActionStartImplementation, TaskRunActionTargetedRepair:
 		return s.advanceImplementation(ctx, inv, view, route, result)
 	case TaskRunActionFinishImplementation:
 		return s.finishImplementation(ctx, inv, route)
 	case TaskRunActionStartReview, TaskRunActionResumeReview, TaskRunActionRecoverReviewCheckout:
-		return s.advanceReview(ctx, inv, view, route, result)
+		return s.advanceReview(ctx, inv, selected, result)
 	case TaskRunActionPreparePublication:
 		return s.advancePublication(ctx, inv, route, result)
 	case TaskRunActionPublish, TaskRunActionAwaitDecision:

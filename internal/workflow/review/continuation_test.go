@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -27,19 +27,17 @@ func TestReviewContinuationReceiptFailurePreservesTheStartedContractAndAssessmen
 	injected := errors.New("contract receipt unavailable")
 	store := &manualSaveStore{Store: workstate.NewStore(paths), failure: injected}
 	runner := phaseexec.Runner{Paths: paths, Store: store, RepositoryID: "repo", TaskID: "task"}
-	phase := review.Continuation{Paths: paths, Repository: task.Repository{ID: "repo", ReviewPipeline: "changed-default"}}
+	ctx := context.Background()
 	current := initial
-	for {
-		selected, err := phase.Next(current, owner)
-		require.NoError(t, err)
-		op, ok := selected.Operation()
-		require.True(t, ok)
-		current, err = runner.Execute(context.Background(), current, op)
-		if err != nil {
-			require.ErrorIs(t, err, injected)
-			break
-		}
+	continueReview := func() error {
+		return state.WithGlobalMutationLockLogger(ctx, paths, "continue review", nil, func() error {
+			var err error
+			current, _, err = review.ContinueHeld(ctx, runner, current, owner, nil, func(review.AdmissionMode) error { return nil })
+			return err
+		})
 	}
+
+	require.ErrorIs(t, continueReview(), injected)
 	assert.Equal(t, 1, store.saves)
 	assert.Equal(t, initial, current)
 	afterFailure, err := store.Load("repo", "task")
@@ -47,19 +45,7 @@ func TestReviewContinuationReceiptFailurePreservesTheStartedContractAndAssessmen
 	assert.Equal(t, initial, afterFailure, "no partial forward contract or assessment edits survive a failed save")
 
 	store.failure = nil
-	phase = review.Continuation{Paths: paths, Repository: task.Repository{ID: "repo"}}
-	for {
-		selected, err := phase.Next(current, owner)
-		require.NoError(t, err)
-		if op, ok := selected.Operation(); ok {
-			current, err = runner.Execute(context.Background(), current, op)
-			require.NoError(t, err)
-			continue
-		}
-		_, ok := selected.Outcome()
-		require.True(t, ok)
-		break
-	}
+	require.NoError(t, continueReview())
 	assert.Equal(t, 2, store.saves, "retry records only the new forward contract")
 	assert.Equal(t, initial.Version+1, current.Version)
 	w := current.ActiveWorkflow()
