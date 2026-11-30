@@ -58,6 +58,7 @@ func TestIntegrationWorkflowCrossRepositoryNestedEpicsPreserveOwnershipAndLifecy
 		assert.Contains(t, tableRowForTask(text, "be-nested"), "0/1 done")
 		assert.Contains(t, tableRowForTask(text, "op-9"), "Alpha Repo")
 		assert.Contains(t, tableRowForTask(text, "op-9"), "Ready")
+		assert.Contains(t, tableRowForTask(text, "op-other"), "no child tasks")
 
 		jsonOut, stderr := fixture.mustExecute(append(args, "--sort", "status", "--json")...)
 		assert.Empty(t, stderr)
@@ -65,17 +66,20 @@ func TestIntegrationWorkflowCrossRepositoryNestedEpicsPreserveOwnershipAndLifecy
 		require.NoError(t, json.Unmarshal([]byte(jsonOut), &entries))
 		require.Len(t, entries, 4)
 		assert.Equal(t, []string{"op-root", "be-nested", "op-9", "op-other"}, []string{entries[0].ID, entries[1].ID, entries[2].ID, entries[3].ID})
-		assert.Equal(t, taskViewJSONRepository{ID: "beta", Name: betaRepo.Name, TaskIDPrefix: "be"}, entries[1].Repository)
+		assert.Equal(t, betaRepo.Name, entries[1].RepositoryName)
+		require.NotNil(t, entries[1].Relationships.Parent)
+		assert.Equal(t, "op-root", *entries[1].Relationships.Parent)
 		assert.Equal(t, "idle", entries[1].Status)
 		assert.Equal(t, "no_run", entries[1].Detail.Kind)
 		assert.Equal(t, "epic", entries[1].IssueType)
 		assert.Equal(t, &taskViewJSONEpicProgress{Completed: 0, Total: 1}, entries[1].EpicProgress)
-		assert.Equal(t, "alpha", entries[2].Repository.ID)
+		assert.Equal(t, "Alpha Repo", entries[2].RepositoryName)
 		assert.Equal(t, "ready", entries[2].Status)
 		assert.Equal(t, "none", entries[2].Detail.Kind)
+		assert.Equal(t, &taskViewJSONEpicProgress{}, entries[3].EpicProgress)
 	}
 
-	for _, filter := range [][]string{{"--repo", "alpha", "--query", "op-9"}, {"--type", "task"}} {
+	for _, filter := range [][]string{{"--repo", "alpha", "--query", "OP-9", "--status", "ready"}, {"--type", "task"}} {
 		args := append([]string{"task", "list"}, filter...)
 		text, stderr := fixture.mustExecute(args...)
 		assert.Empty(t, stderr)
@@ -89,6 +93,8 @@ func TestIntegrationWorkflowCrossRepositoryNestedEpicsPreserveOwnershipAndLifecy
 		require.Len(t, entries, 1)
 		assert.Equal(t, "op-9", entries[0].ID)
 		assert.Equal(t, "ready", entries[0].Status)
+		require.NotNil(t, entries[0].Relationships.Parent)
+		assert.Equal(t, "be-nested", *entries[0].Relationships.Parent)
 	}
 
 	listed, _ := fixture.mustExecute("task", "list", "--repo", "alpha", "--query", "op-root", "--json")
@@ -224,16 +230,14 @@ func TestIntegrationWorkflowEpicUnavailableMembershipIsIncompleteAndCannotClose(
 		stdout, stderr, err := fixture.execute(args...)
 		require.Error(t, err)
 		assert.Contains(t, stderr, "incomplete")
-		var rows []map[string]any
+		assert.Contains(t, stderr, "child inventory unavailable")
+		var rows []taskViewJSONTaskEntry
 		require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
-		found := false
-		for _, row := range rows {
-			if row["id"] == "op-root" {
-				assert.Equal(t, true, row["epic_progress"].(map[string]any)["incomplete"])
-				found = true
-			}
-		}
-		require.True(t, found)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "op-root", rows[0].ID)
+		assert.Equal(t, "needs_attention", rows[0].Status)
+		assert.Equal(t, "relationship_context_unavailable", rows[0].Detail.Kind)
+		assert.Equal(t, &taskViewJSONEpicProgress{Incomplete: true}, rows[0].EpicProgress)
 	}
 	stdout, _, err := fixture.execute("task", "show", "op-root", "--json")
 	require.Error(t, err)

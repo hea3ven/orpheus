@@ -229,13 +229,12 @@ func TestRenderStatusAdaptsColumnsAndDetailsToAvailableWidth(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			projection := status.Projection{Groups: []status.Group{{ID: status.GroupInReview, Title: "Reviewing", Entries: []status.Entry{{
-				Kind:       status.EntryTask,
 				Repository: task.Repository{ID: "alpha", Name: "Very Long Repository Name", TaskIDPrefix: "op"},
 				Task:       task.Task{ID: test.id, Priority: 2, Title: "Implement an extremely long operator status title that cannot fit"},
 				Detail:     test.fullDetail, SemanticDetail: test.detail,
 			}}}, {ID: status.GroupReadyToRun, Title: "Ready to run", Entries: []status.Entry{{
-				Kind: status.EntryTask, Repository: task.Repository{ID: "beta", Name: "Short Repo", TaskIDPrefix: "op"},
-				Task: task.Task{ID: "op-ready", Priority: 1, Title: "Ready short"},
+				Repository: task.Repository{ID: "beta", Name: "Short Repo", TaskIDPrefix: "op"},
+				Task:       task.Task{ID: "op-ready", Priority: 1, Title: "Ready short"},
 			}}}}}
 			got := renderProjectedStatusForTest(t, projection, test.width)
 			for _, want := range []string{"TASK_ID", "TITLE", "DETAIL", test.id, test.wantDetail, "◉", "op-ready", "..."} {
@@ -299,7 +298,7 @@ func TestRenderStatusNarrowSymbolModePreservesTreeTitleContext(t *testing.T) {
 func TestRenderStatusNarrowCancelledRowHasItsOwnSymbol(t *testing.T) {
 	projection := status.Projection{Groups: []status.Group{{
 		ID: status.GroupCancelled, Title: "Cancelled", Entries: []status.Entry{{
-			Kind: status.EntryTask, Task: task.Task{ID: "op-retired", Title: "Retired"},
+			Task: task.Task{ID: "op-retired", Title: "Retired"},
 		}},
 	}}}
 	var output bytes.Buffer
@@ -332,11 +331,18 @@ func TestRenderStatusNarrowPanePreservesReadableTreeTitles(t *testing.T) {
 
 func TestRenderStatusEpicRowsPreserveActionsAndUseProgressAsFallback(t *testing.T) {
 	projection := epicActionStatusProjection()
-	projection.Groups = append(projection.Groups, status.Group{ID: status.GroupReadyToRun, Title: "Ready to run", Entries: []status.Entry{{
-		Kind: status.EntryTask, Repository: task.Repository{ID: "alpha", Name: "Alpha", TaskIDPrefix: "op"},
-		Task: epicActionTask("op-epic", "Ready epic progress"), Detail: "-",
-		EpicProgress: status.Detail{Kind: status.DetailEpicProgress, Completed: 7, Total: 11},
-	}}})
+	projection.Groups = append(projection.Groups, status.Group{ID: status.GroupReadyToRun, Title: "Ready to run", Entries: []status.Entry{
+		{
+			Repository: task.Repository{ID: "alpha", Name: "Alpha", TaskIDPrefix: "op"},
+			Task:       epicActionTask("op-epic", "Ready epic progress"), Detail: "-",
+			EpicProgress: status.Detail{Kind: status.DetailEpicProgress, Completed: 7, Total: 11},
+		},
+		{
+			Repository: task.Repository{ID: "alpha", Name: "Alpha", TaskIDPrefix: "op"},
+			Task:       epicActionTask("op-empty", "Empty epic"), Detail: "-",
+			EpicProgress: status.Detail{Kind: status.DetailEpicProgress},
+		},
+	}})
 	for _, width := range []int{0, 80, 64} {
 		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
 			got := renderProjectedStatusForTest(t, projection, width)
@@ -346,6 +352,7 @@ func TestRenderStatusEpicRowsPreserveActionsAndUseProgressAsFallback(t *testing.
 				{"op-run", "run attempt 2 failed", "run #2", "3/8"},
 				{"op-blocked", "blocked by op-dep", "blocked", "4/9"},
 				{"op-epic", "7/11 done", "7/11", "7/11"},
+				{"op-empty", "no child tasks", "no child tasks", "no child tasks"},
 			} {
 				line := renderedStatusTaskLine(t, got, row.id)
 				action := row.shortAction
@@ -461,7 +468,6 @@ func TestRenderStatusProjectionSemanticDetailsAcrossBoundary(t *testing.T) {
 		projectedBlockedDependencyDetailCase(),
 		projectedBlockedDependenciesDetailCase(),
 		projectedUnknownTaskStatusDetailCase(),
-		projectedRepoFailureDetailCase(),
 	}
 
 	for _, tt := range tests {
@@ -810,26 +816,6 @@ func projectedUnknownTaskStatusDetailCase() projectedStatusDetailCase {
 	}
 }
 
-func projectedRepoFailureDetailCase() projectedStatusDetailCase {
-	repository := projectedStatusRepository()
-	repository.ID = "broken"
-	repository.Name = "Broken"
-	repository.TaskIDPrefix = "br"
-	return projectedStatusDetailCase{
-		name: "repository failure",
-		snapshot: task.SnapshotResult{Failures: []task.RepoFailure{{
-			Repository: repository,
-			Source:     "task_backend",
-			Operation:  "snapshot",
-			Err:        errors.New("bd list failed"),
-		}}},
-		groupID:    status.GroupNeedsAttention,
-		wantDetail: status.Detail{Kind: status.DetailRepoFailure, Source: "task_backend", Operation: "snapshot"},
-		wantWide:   "task_backend/snapshot: bd list failed",
-		wantNarrow: "task_backend/snapshot failed",
-	}
-}
-
 func projectedStatusEntry(
 	t *testing.T,
 	projection status.Projection,
@@ -843,10 +829,7 @@ func projectedStatusEntry(
 			continue
 		}
 		for _, entry := range group.Entries {
-			if taskID == "" && entry.Kind == status.EntryRepoFailure {
-				return entry
-			}
-			if entry.Kind == status.EntryTask && entry.Task.ID == taskID {
+			if entry.Task.ID == taskID {
 				return entry
 			}
 		}
@@ -1106,7 +1089,6 @@ func narrowTreeStatusProjection() status.Projection {
 			ID:    status.GroupIdle,
 			Title: "Idle",
 			Entries: []status.Entry{{
-				Kind:           status.EntryTask,
 				Repository:     repository,
 				Task:           narrowTreeTask("op-epic", "Root title context remains visible", task.StatusInProgress, ""),
 				Detail:         "no attached run recorded",
@@ -1118,12 +1100,10 @@ func narrowTreeStatusProjection() status.Projection {
 			ID:    status.GroupReadyToRun,
 			Title: "Ready to run",
 			Entries: []status.Entry{{
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task:       narrowTreeTask("op-child", "Child title context remains visible", task.StatusOpen, "op-epic"),
 				Detail:     "-",
 			}, {
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task:       narrowTreeTask("op-grandchild", "Grandchild title can spend nested ID space", task.StatusOpen, "op-child"),
 				Detail:     "-",
@@ -1139,7 +1119,6 @@ func crowdedTreeStatusProjection() status.Projection {
 			ID:    status.GroupInReview,
 			Title: "Reviewing",
 			Entries: []status.Entry{{
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task: task.Task{
 					ID:        "op-6i1",
@@ -1154,7 +1133,6 @@ func crowdedTreeStatusProjection() status.Projection {
 					Step: "manual",
 				},
 			}, {
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task: task.Task{
 					ID:        "op-40p.28",
@@ -1172,7 +1150,6 @@ func crowdedTreeStatusProjection() status.Projection {
 			ID:    status.GroupWorking,
 			Title: "Working",
 			Entries: []status.Entry{{
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task: task.Task{
 					ID:        "op-40p",
@@ -1197,7 +1174,6 @@ func epicActionStatusProjection() status.Projection {
 			ID:    status.GroupNeedsAttention,
 			Title: "Needs attention",
 			Entries: []status.Entry{{
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task:       epicActionTask("op-review", "Review failed epic"),
 				Detail:     "review failed operationally; run task run",
@@ -1206,7 +1182,6 @@ func epicActionStatusProjection() status.Projection {
 				},
 				EpicProgress: status.Detail{Kind: status.DetailEpicProgress, Completed: 2, Total: 5},
 			}, {
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task:       epicActionTask("op-run", "Run failed epic"),
 				Detail:     "run attempt 2 failed",
@@ -1221,7 +1196,6 @@ func epicActionStatusProjection() status.Projection {
 			ID:    status.GroupInReview,
 			Title: "Reviewing",
 			Entries: []status.Entry{{
-				Kind:           status.EntryTask,
 				Repository:     repository,
 				Task:           epicActionTask("op-pr", "Pull request epic"),
 				Detail:         "https://github.test/org/alpha/pull/44",
@@ -1233,7 +1207,6 @@ func epicActionStatusProjection() status.Projection {
 			ID:    status.GroupBlocked,
 			Title: "Blocked",
 			Entries: []status.Entry{{
-				Kind:           status.EntryTask,
 				Repository:     repository,
 				Task:           epicActionTask("op-blocked", "Blocked dependency epic"),
 				Detail:         "blocked by op-dep",
@@ -1330,7 +1303,6 @@ func manualReviewStatusProjection(detail string) status.Projection {
 		ID:    status.GroupInReview,
 		Title: "Reviewing",
 		Entries: []status.Entry{{
-			Kind: status.EntryTask,
 			Repository: task.Repository{
 				ID:           "alpha",
 				Name:         "Repository Name",
@@ -1352,7 +1324,6 @@ func TestRenderStatusNoTruncatePreservesUnboundedOutput(t *testing.T) {
 		ID:    status.GroupInReview,
 		Title: "Reviewing",
 		Entries: []status.Entry{{
-			Kind: status.EntryTask,
 			Repository: task.Repository{
 				ID:           "alpha",
 				Name:         "Very Long Repository Name",

@@ -29,7 +29,7 @@ func validateTaskRunInitialEligibility(command *cobra.Command, execution taskRun
 	projection := status.ProjectWithLocalTaskStates(snapshot, localStates)
 	for _, group := range projection.Groups {
 		for _, entry := range group.Entries {
-			if entry.Kind != status.EntryTask || entry.Task.ID != candidate.Task.ID || entry.Repository.ID != candidate.Repository.ID {
+			if entry.Task.ID != candidate.Task.ID || entry.Repository.ID != candidate.Repository.ID {
 				continue
 			}
 			if group.ID == status.GroupBlocked || group.ID == status.GroupNeedsAttention {

@@ -19,7 +19,7 @@ func TestTaskJSONSerializesClassifiedRelationshipsAsSortedUniqueIDs(t *testing.T
 			ChildIDs: []string{"op-z", "op-a", "op-z"}, DependencyIDs: []string{"op-y", "op-b", "op-y"}, DependentIDs: []string{"op-x", "op-c", "op-x"},
 		},
 	}
-	row := statusDisplayRow{GroupID: status.GroupBlocked, Entry: status.Entry{Kind: status.EntryTask, Task: item}}
+	row := statusDisplayRow{GroupID: status.GroupBlocked, Entry: status.Entry{Task: item}}
 
 	data, err := json.Marshal(taskViewJSONTaskFor(row))
 	require.NoError(t, err)
@@ -37,7 +37,7 @@ func TestTaskJSONSerializesClassifiedRelationshipsAsSortedUniqueIDs(t *testing.T
 }
 
 func TestTaskJSONIncludesEmptyFieldsAndRelationshipsWithoutHistory(t *testing.T) {
-	row := statusDisplayRow{GroupID: status.GroupReadyToRun, Entry: status.Entry{Kind: status.EntryTask, Task: taskmodel.Task{ID: "op-1"}}}
+	row := statusDisplayRow{GroupID: status.GroupReadyToRun, Entry: status.Entry{Task: taskmodel.Task{ID: "op-1"}}}
 
 	data, err := json.Marshal(taskViewJSONTaskFor(row))
 	require.NoError(t, err)

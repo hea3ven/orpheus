@@ -1,7 +1,6 @@
 package status_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -766,31 +765,6 @@ func TestProjectRetainsParentFailureAfterEarlierDependencyFailure(t *testing.T) 
 	}
 }
 
-func TestProjectAddsStructuredRepoFailuresToNeedsAttention(t *testing.T) {
-	failureErr := errors.New("bd list failed")
-	snapshot := task.SnapshotResult{Failures: []task.RepoFailure{{
-		Repository: task.Repository{ID: "broken", Name: "Broken", TaskIDPrefix: "br"},
-		Source:     "task_backend",
-		Operation:  "snapshot",
-		Err:        failureErr,
-	}}}
-
-	got := status.Project(snapshot)
-	entries := groupEntries(t, got, status.GroupNeedsAttention)
-
-	if len(entries) != 1 {
-		t.Fatalf("unknown entries = %#v, want one repo failure", entries)
-	}
-	entry := entries[0]
-	if entry.Kind != status.EntryRepoFailure ||
-		entry.Repository.ID != "broken" ||
-		entry.Source != "task_backend" ||
-		entry.Operation != "snapshot" ||
-		!errors.Is(entry.Failure, failureErr) {
-		t.Fatalf("unknown entry = %#v, want structured broken repo failure", entry)
-	}
-}
-
 func assertProjectionGroupOrder(t *testing.T, projection status.Projection, expected []status.GroupID) {
 	t.Helper()
 
@@ -810,9 +784,6 @@ func assertGroupTaskIDs(t *testing.T, projection status.Projection, groupID stat
 	entries := groupEntries(t, projection, groupID)
 	got := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Kind != status.EntryTask {
-			continue
-		}
 		got = append(got, entry.Task.ID)
 	}
 	if len(got) != len(expected) {
@@ -842,7 +813,7 @@ func projectionEntryByTaskID(t *testing.T, projection status.Projection, taskID 
 
 	for _, group := range projection.Groups {
 		for _, entry := range group.Entries {
-			if entry.Kind == status.EntryTask && entry.Task.ID == taskID {
+			if entry.Task.ID == taskID {
 				return entry
 			}
 		}

@@ -108,8 +108,8 @@ func newTaskListCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&listOpts.createdBefore, "created-before", "", "include items created before YYYY-MM-DD")
 	cmd.Flags().StringVar(&listOpts.updatedAfter, "updated-after", "", "include items updated after YYYY-MM-DD")
 	cmd.Flags().StringVar(&listOpts.updatedBefore, "updated-before", "", "include items updated before YYYY-MM-DD")
-	cmd.Flags().StringArrayVar(&listOpts.statuses, "status", nil, "limit to projected status: needs-attention, reviewing, working, idle, blocked, closed, or cancelled (repeatable)")
-	cmd.Flags().BoolVar(&listOpts.jsonOutput, "json", false, "write selected task entries as JSON")
+	cmd.Flags().StringArrayVar(&listOpts.statuses, "status", nil, "limit to projected status: "+strings.Join(taskListStatusValues(), ", ")+" (repeatable)")
+	cmd.Flags().BoolVar(&listOpts.jsonOutput, "json", false, "write selected task summaries as JSON")
 	cmd.Flags().StringVar(&listOpts.sort, "sort", string(taskViewSortCreated), "order by status, created, or updated")
 	return cmd
 }
@@ -430,7 +430,7 @@ func (o taskListOptions) normalized() (taskListFilter, error) {
 	for _, value := range o.statuses {
 		group, ok := taskListStatusGroup(strings.ToLower(strings.TrimSpace(value)))
 		if !ok {
-			return taskListFilter{}, fmt.Errorf("invalid --status %q; expected needs-attention, reviewing, working, idle, blocked, closed, or cancelled (ready is not a task-list filter)", value)
+			return taskListFilter{}, fmt.Errorf("invalid --status %q; expected one of: %s", value, strings.Join(taskListStatusValues(), ", "))
 		}
 		statusGroups[group] = struct{}{}
 	}
@@ -449,25 +449,35 @@ func parseTaskListDate(flag string, value string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func taskListStatusGroup(value string) (status.GroupID, bool) {
-	switch value {
-	case "needs-attention":
-		return status.GroupNeedsAttention, true
-	case "reviewing":
-		return status.GroupInReview, true
-	case "working":
-		return status.GroupWorking, true
-	case "idle":
-		return status.GroupIdle, true
-	case "blocked":
-		return status.GroupBlocked, true
-	case "closed":
-		return status.GroupDoneClosed, true
-	case "cancelled":
-		return status.GroupCancelled, true
-	default:
-		return "", false
+var taskListStatuses = [...]struct {
+	value string
+	group status.GroupID
+}{
+	{"needs-attention", status.GroupNeedsAttention},
+	{"reviewing", status.GroupInReview},
+	{"working", status.GroupWorking},
+	{"idle", status.GroupIdle},
+	{"ready", status.GroupReadyToRun},
+	{"blocked", status.GroupBlocked},
+	{"closed", status.GroupDoneClosed},
+	{"cancelled", status.GroupCancelled},
+}
+
+func taskListStatusValues() []string {
+	values := make([]string, 0, len(taskListStatuses))
+	for _, choice := range taskListStatuses {
+		values = append(values, choice.value)
 	}
+	return values
+}
+
+func taskListStatusGroup(value string) (status.GroupID, bool) {
+	for _, choice := range taskListStatuses {
+		if choice.value == value {
+			return choice.group, true
+		}
+	}
+	return "", false
 }
 
 func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOptions) error {
@@ -539,7 +549,7 @@ func renderTaskListProjection(
 ) error {
 	output := command.OutOrStdout()
 	if jsonOutput {
-		return renderTaskViewJSON(output, projection, true, sortMode, true)
+		return renderTaskViewJSON(output, projection, true, sortMode)
 	}
 	renderOptions := statusRenderOptionsForOutput(output, false, defaultStatusWidthDetector)
 	return renderStatusWithSort(output, projection, true, renderOptions, sortMode)
@@ -562,12 +572,6 @@ func filteredTaskInventory(
 	for _, group := range projection.Groups {
 		filteredGroup := status.Group{ID: group.ID, Title: group.Title}
 		for _, entry := range group.Entries {
-			if entry.Kind != status.EntryTask {
-				// Repository failures are operation diagnostics, not task-list
-				// rows. Keep them visible even if a projected-status filter is set.
-				filteredGroup.Entries = append(filteredGroup.Entries, entry)
-				continue
-			}
 			if _, selected := candidateKeys[taskListCandidateKey(entry.Repository.ID, entry.Task.ID)]; !selected {
 				continue
 			}

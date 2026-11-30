@@ -22,7 +22,7 @@ import (
 
 func TestTaskListOptionsRejectUnsupportedStatusAndDate(t *testing.T) {
 	for _, options := range []taskListOptions{
-		{statuses: []string{"ready"}},
+		{statuses: []string{"open"}},
 		{types: []string{"bug"}},
 		{createdAfter: "not-a-date"},
 		{createdAfter: "2026-06-05", createdBefore: "2026-06-04"},
@@ -104,9 +104,7 @@ func inventoryEntries(projection status.Projection) map[string]status.Entry {
 	entries := make(map[string]status.Entry)
 	for _, group := range projection.Groups {
 		for _, entry := range group.Entries {
-			if entry.Kind == status.EntryTask {
-				entries[entry.Task.ID] = entry
-			}
+			entries[entry.Task.ID] = entry
 		}
 	}
 	return entries
@@ -116,9 +114,7 @@ func taskIDsInInventory(projection status.Projection) []string {
 	var ids []string
 	for _, group := range projection.Groups {
 		for _, entry := range group.Entries {
-			if entry.Kind == status.EntryTask {
-				ids = append(ids, entry.Task.ID)
-			}
+			ids = append(ids, entry.Task.ID)
 		}
 	}
 	return ids

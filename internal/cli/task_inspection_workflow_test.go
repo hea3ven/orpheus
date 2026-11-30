@@ -32,7 +32,7 @@ func TestIntegrationWorkflowTaskListListsAllActiveItemsWithStatusProjectionPrese
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("local-alpha", "Local Alpha", "la"), taskWorkflowRepoSpec("managed-beta", "Managed Beta", "mb"))
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{
 		repos["local-alpha"]: {tasks: []taskmodel.Task{
-			taskWFTask("la-1", "Local active", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFMetadata(map[string]string{taskmodel.MetadataBranch: "task/la-1", taskmodel.MetadataWorktree: "/fixture/la-1"})),
+			taskWFTask("la-1", "Local active", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFDetails("Private requirements", "Private design", "Private acceptance"), taskWFMetadata(map[string]string{taskmodel.MetadataBranch: "task/la-1", taskmodel.MetadataWorktree: "/fixture/la-1"})),
 			taskWFTask("la-closed", "Closed local task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFPriority(1)),
 		}},
 		repos["managed-beta"]: {tasks: []taskmodel.Task{taskWFTask("mb-1", "Managed active", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(3), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"}))}},
@@ -44,7 +44,7 @@ func TestIntegrationWorkflowTaskListListsAllActiveItemsWithStatusProjectionPrese
 	for _, want := range []string{"TASK_ID", "STATUS", "P", "TITLE", "REPO", "DETAIL", "Local Alpha", "la-1", "Ready", "2", "Local active", "Managed Beta", "mb-1", "Reviewing", "3", "Managed active", "https://example.test/pr/1"} {
 		is.Contains(stdout, want)
 	}
-	for _, hidden := range []string{"REPO_ID", "TASK_PREFIX", "ORPHEUS", "local-alpha", "managed-beta", "branch=task/la-1", "worktree=/fixture/la-1", "pr=https://example.test/pr/1", "la-closed", "orpheus.branch"} {
+	for _, hidden := range []string{"REPO_ID", "TASK_PREFIX", "ORPHEUS", "local-alpha", "managed-beta", "task/la-1", "/fixture/la-1", "Private requirements", "Private design", "Private acceptance", "pr=https://example.test/pr/1", "la-closed", "orpheus.branch"} {
 		is.NotContains(stdout, hidden)
 	}
 	jsonStdout, jsonStderr := fixture.mustExecute("task", "list", "--json")
@@ -60,7 +60,7 @@ func TestIntegrationWorkflowTaskListListsAllActiveItemsWithStatusProjectionPrese
 	is.Equal([]string{"la-1", "mb-1"}, jsonIDs)
 	is.Equal("ready", entriesByID["la-1"].Status)
 	is.Equal("reviewing", entriesByID["mb-1"].Status)
-	is.Equal("task", entriesByID["la-1"].Kind)
+	is.Equal("task", entriesByID["la-1"].IssueType)
 	is.Equal(4, reads.count("list"))
 }
 
@@ -94,9 +94,9 @@ func TestIntegrationWorkflowTaskListScopesOneRegisteredRepository(t *testing.T) 
 	jsonIDs := make([]string, 0, len(jsonEntries))
 	for _, entry := range jsonEntries {
 		jsonIDs = append(jsonIDs, entry.ID)
-		is.Equal("alpha", entry.Repository.ID)
+		is.Equal("Alpha Repo", entry.RepositoryName)
 	}
-	is.ElementsMatch([]string{"a-epic", "a-open"}, jsonIDs)
+	is.ElementsMatch([]string{"a-epic", "a-open", "a-old-ready", "a-unrelated-ready", "a-blocked"}, jsonIDs)
 
 	// Task-only inventories still exclude unrelated sources; epics above query
 	// all registered sources specifically to discover membership.
@@ -104,9 +104,10 @@ func TestIntegrationWorkflowTaskListScopesOneRegisteredRepository(t *testing.T) 
 		repos["alpha"]: {tasks: taskListScopeTasks()},
 		repos["beta"]:  {err: errors.New("excluded backend should not be queried")},
 	})
-	filteredArgs := []string{"task", "list", "--repo", "Alpha Repo", "--query", "match", "--type", "task", "--created-after", "2026-06-01", "--created-before", "2026-06-05", "--updated-after", "2026-06-02", "--updated-before", "2026-06-05", "--status", "closed"}
+	filteredArgs := []string{"task", "list", "--repo", "Alpha Repo", "--query", "MATCH", "--type", "task", "--created-after", "2026-06-01", "--created-before", "2026-06-05", "--updated-after", "2026-06-02", "--updated-before", "2026-06-05"}
+	closedArgs := append(append([]string{}, filteredArgs...), "--status", "closed")
 	for _, sortMode := range []string{"created", "status"} {
-		filteredStdout, filteredStderr, filteredErr := fixture.execute(append(append([]string{}, filteredArgs...), "--sort", sortMode)...)
+		filteredStdout, filteredStderr, filteredErr := fixture.execute(append(append([]string{}, closedArgs...), "--sort", sortMode)...)
 		must.NoError(filteredErr)
 		is.Empty(filteredStderr)
 		is.Contains(filteredStdout, "a-closed")
@@ -114,14 +115,27 @@ func TestIntegrationWorkflowTaskListScopesOneRegisteredRepository(t *testing.T) 
 			is.NotContains(filteredStdout, hidden)
 		}
 	}
-	filteredJSON, filteredJSONStderr, filteredJSONErr := fixture.execute(append(append([]string{}, filteredArgs...), "--sort", "updated", "--json")...)
-	must.NoError(filteredJSONErr)
-	is.Empty(filteredJSONStderr)
-	var filteredEntries []taskViewJSONTaskEntry
-	must.NoError(json.Unmarshal([]byte(filteredJSON), &filteredEntries))
-	must.Len(filteredEntries, 1)
-	is.Equal("a-closed", filteredEntries[0].ID)
-	is.Equal("closed", filteredEntries[0].Status)
+	for _, filter := range []struct {
+		flags         []string
+		ids, statuses []string
+	}{
+		{[]string{"--status", "closed"}, []string{"a-closed"}, []string{"closed"}},
+		{[]string{"--status", " READY "}, []string{"a-open"}, []string{"ready"}},
+		{[]string{"--status", "ready", "--status", "closed"}, []string{"a-closed", "a-open"}, []string{"closed", "ready"}},
+	} {
+		args := append(append([]string{}, filteredArgs...), "--sort", "updated", "--json")
+		filteredJSON, filteredStderr := fixture.mustExecute(append(args, filter.flags...)...)
+		is.Empty(filteredStderr)
+		var entries []taskViewJSONTaskEntry
+		must.NoError(json.Unmarshal([]byte(filteredJSON), &entries))
+		var ids, statuses []string
+		for _, entry := range entries {
+			ids = append(ids, entry.ID)
+			statuses = append(statuses, entry.Status)
+		}
+		is.Equal(filter.ids, ids, "%v", filter.flags)
+		is.Equal(filter.statuses, statuses, "%v", filter.flags)
+	}
 	beforeUnknown := append([]string{}, reads.directories()...)
 	originalFactory := fixture.options.Dependencies.TaskBackendFactory
 	var created []string
@@ -143,8 +157,11 @@ func taskListScopeTasks() []taskmodel.Task {
 		taskWFTask("a-closed", "MATCH closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
 		taskWFTask("a-open", "match open task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
 		taskWFTask("a-late", "match updated too late", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-06T00:00:00Z")),
-		taskWFTask("a-epic", "Selected epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic, taskWFPriority(1)),
+		taskWFTask("a-epic", "Match epic excluded by type", taskmodel.StatusOpen, taskmodel.IssueTypeEpic, taskWFPriority(1), taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
 		taskWFTask("a-other", "unrelated", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
+		taskWFTask("a-old-ready", "match ready outside the date window", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFCreated("2026-05-01T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
+		taskWFTask("a-unrelated-ready", "unrelated ready task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
+		taskWFTask("a-blocked", "match but blocked", taskmodel.StatusBlocked, taskmodel.IssueTypeTask, taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
 	}
 }
 
@@ -161,7 +178,8 @@ func TestIntegrationWorkflowTaskListReportsSelectedRepositoryFailure(t *testing.
 
 	must.Error(err)
 	is.ErrorContains(err, "task list completed with 1 repo failure")
-	is.Contains(stdout, "Broken Repo")
+	is.Empty(flatTaskTableIDs(stdout))
+	is.NotContains(stdout, "Broken Repo")
 	is.Contains(stderr, "task list: repo alpha")
 	is.Contains(stderr, "selected backend failed")
 	is.NotContains(stdout, "Healthy Repo")
@@ -182,20 +200,25 @@ func TestIntegrationWorkflowTaskListReportsPartialRepoFailures(t *testing.T) {
 
 	must.Error(err)
 	is.ErrorContains(err, "task list completed with 1 repo failure")
-	for _, want := range []string{"TASK_ID", "OK Repo", "ok-1", "Listed despite another repo failure", "Broken Repo"} {
+	is.Equal([]string{"ok-1"}, flatTaskTableIDs(stdout))
+	for _, want := range []string{"TASK_ID", "OK Repo", "Listed despite another repo failure"} {
 		is.Contains(stdout, want)
 	}
+	is.NotContains(stdout, "Broken Repo")
+	is.NotContains(stdout, "bd exploded")
 	for _, want := range []string{"task list: repo broken", "needs attention", "Broken Repo", "prefix br", "bd exploded"} {
 		is.Contains(stderr, want)
 	}
-	jsonStdout, jsonStderr, jsonErr := fixture.execute("task", "list", "--json")
-	must.Error(jsonErr)
+	jsonStdout, jsonStderr, jsonErr := fixture.execute("task", "list", "--status", "ready", "--json")
+	must.ErrorContains(jsonErr, "task list completed with 1 repo failure")
 	is.Contains(jsonStderr, "task list: repo broken")
+	is.Contains(jsonStderr, "bd exploded")
 	var jsonEntries []taskViewJSONTaskEntry
 	must.NoError(json.Unmarshal([]byte(jsonStdout), &jsonEntries))
-	is.Len(jsonEntries, 1)
-	is.Equal("task", jsonEntries[0].Kind)
+	must.Len(jsonEntries, 1)
 	is.Equal("ok-1", jsonEntries[0].ID)
+	is.Equal("ready", jsonEntries[0].Status)
+	is.Equal("OK Repo", jsonEntries[0].RepositoryName)
 }
 
 func TestIntegrationWorkflowTaskShowResolvesPrefixQueriesOnlyResolvedRepoAndRendersDetails(t *testing.T) {

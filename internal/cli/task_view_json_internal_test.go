@@ -3,46 +3,41 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/status"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestRenderTaskViewJSONUsesSelectedProjectionRowsAndSemanticValues(t *testing.T) {
+func TestRenderTaskViewJSONSerializesOnlySummaryFields(t *testing.T) {
 	createdAt := time.Date(2026, time.July, 1, 12, 0, 0, 0, time.UTC)
 	updatedAt := createdAt.Add(time.Hour)
 	repository := taskmodel.Repository{ID: "alpha", Name: "Alpha", TaskIDPrefix: "a"}
 	projection := status.Projection{Groups: []status.Group{
 		{
-			ID: status.GroupNeedsAttention,
+			ID: status.GroupReadyToRun,
 			Entries: []status.Entry{{
-				Kind:       status.EntryRepoFailure,
-				Repository: repository,
-				Failure:    errors.New("backend unavailable"),
-				SemanticDetail: status.Detail{
-					Kind:      status.DetailRepoFailure,
-					Source:    "task_backend",
-					Operation: "snapshot",
-				},
+				Repository:   repository,
+				Task:         taskmodel.Task{ID: "a-empty", Title: "Empty epic", IssueType: taskmodel.IssueTypeEpic},
+				EpicProgress: status.Detail{Kind: status.DetailEpicProgress},
 			}},
 		},
 		{
-			ID: status.GroupReadyToRun,
+			ID: status.GroupBlocked,
 			Entries: []status.Entry{{
-				Kind:       status.EntryTask,
 				Repository: repository,
 				Task: taskmodel.Task{
-					ID:        "a-ready",
-					Title:     "Ready task",
-					Status:    taskmodel.StatusInProgress,
-					Priority:  0,
-					IssueType: taskmodel.IssueTypeTask,
-					CreatedAt: &createdAt,
-					UpdatedAt: &updatedAt,
+					ID:          "a-child",
+					Title:       "Blocked child",
+					Status:      taskmodel.StatusOpen,
+					IssueType:   taskmodel.IssueTypeTask,
+					Description: "Not part of the summary",
+					CreatedAt:   &createdAt,
+					UpdatedAt:   &updatedAt,
+					Relations:   taskmodel.RelationSummary{ParentID: "a-filtered-parent"},
 				},
 				SemanticDetail: status.Detail{
 					Kind:  status.DetailBlockedDependencies,
@@ -54,62 +49,25 @@ func TestRenderTaskViewJSONUsesSelectedProjectionRowsAndSemanticValues(t *testin
 	}}
 
 	var output bytes.Buffer
-	if err := renderTaskViewJSON(&output, projection, true, taskViewSortStatus, false); err != nil {
-		t.Fatalf("render task view JSON: %v", err)
-	}
+	require.NoError(t, renderTaskViewJSON(&output, projection, true, taskViewSortStatus))
 
 	var entries []map[string]any
-	if err := json.Unmarshal(output.Bytes(), &entries); err != nil {
-		t.Fatalf("parse JSON output: %v\n%s", err, output.String())
-	}
-	if len(entries) != 2 {
-		t.Fatalf("JSON entries = %#v, want repository failure and task", entries)
-	}
-
-	assertTaskViewJSONRepoFailure(t, entries[0])
-	assertTaskViewJSONTaskEntry(t, entries[1])
-}
-
-func assertTaskViewJSONRepoFailure(t *testing.T, entry map[string]any) {
-	t.Helper()
-
-	if entry["kind"] != "repo_failure" || entry["status"] != "needs_attention" {
-		t.Fatalf("failure entry = %#v, want distinguishable projected repository failure", entry)
-	}
-	detail, ok := entry["detail"].(map[string]any)
-	if !ok {
-		t.Fatalf("failure entry detail = %#v, want JSON object", entry["detail"])
-	}
-	if detail["kind"] != "repo_failure" || detail["source"] != "task_backend" ||
-		detail["operation"] != "snapshot" || detail["message"] != "backend unavailable" {
-		t.Fatalf("failure detail = %#v, want semantic diagnostic", detail)
-	}
-}
-
-func assertTaskViewJSONTaskEntry(t *testing.T, entry map[string]any) {
-	t.Helper()
-
-	if entry["kind"] != "task" || entry["status"] != "ready" || entry["priority"] != float64(0) {
-		t.Fatalf("task entry = %#v, want projected ready status and zero priority", entry)
-	}
-	if _, exposed := entry["task_source_status"]; exposed {
-		t.Fatalf("task entry = %#v, must not expose task-source lifecycle status", entry)
-	}
-	repo, ok := entry["repository"].(map[string]any)
-	if !ok || !reflect.DeepEqual(repo, map[string]any{"id": "alpha", "name": "Alpha", "task_id_prefix": "a"}) {
-		t.Fatalf("repository = %#v, want repository identity", entry["repository"])
-	}
-	detail, ok := entry["detail"].(map[string]any)
-	if !ok {
-		t.Fatalf("task entry detail = %#v, want JSON object", entry["detail"])
-	}
-	if detail["kind"] != "blocked_dependencies" || detail["count"] != float64(2) ||
-		!reflect.DeepEqual(detail["ids"], []any{"a-first", "a-second"}) {
-		t.Fatalf("task detail = %#v, want semantic detail values", detail)
-	}
-	if entry["created_at"] != "2026-07-01T12:00:00Z" || entry["updated_at"] != "2026-07-01T13:00:00Z" {
-		t.Fatalf("task timestamps = created %q updated %q, want RFC3339 timestamps", entry["created_at"], entry["updated_at"])
-	}
+	require.NoError(t, json.Unmarshal(output.Bytes(), &entries))
+	assert.Equal(t, []map[string]any{
+		{
+			"repository_name": "Alpha", "id": "a-empty", "title": "Empty epic", "issue_type": "epic",
+			"priority": float64(0), "status": "ready", "detail": map[string]any{"kind": "none"},
+			"epic_progress": map[string]any{"completed": float64(0), "total": float64(0)},
+			"created_at":    nil, "updated_at": nil, "relationships": map[string]any{"parent": nil},
+		},
+		{
+			"repository_name": "Alpha", "id": "a-child", "title": "Blocked child", "issue_type": "task",
+			"priority": float64(0), "status": "blocked",
+			"detail":     map[string]any{"kind": "blocked_dependencies", "ids": []any{"a-first", "a-second"}, "count": float64(2)},
+			"created_at": "2026-07-01T12:00:00Z", "updated_at": "2026-07-01T13:00:00Z",
+			"relationships": map[string]any{"parent": "a-filtered-parent"},
+		},
+	}, entries)
 }
 
 func TestTaskViewJSONDetailDoesNotExposeTaskSourceLifecycleStates(t *testing.T) {
@@ -117,7 +75,7 @@ func TestTaskViewJSONDetailDoesNotExposeTaskSourceLifecycleStates(t *testing.T) 
 		{Kind: status.DetailUnknownTaskStatus, State: "deferred"},
 		{Kind: status.DetailParentNotReady, State: "in_progress"},
 	} {
-		if got := taskViewJSONDetailFor(detail, nil).State; got != "" {
+		if got := taskViewJSONDetailFor(detail).State; got != "" {
 			t.Fatalf("detail %q state = %q, must not expose task-source lifecycle state", detail.Kind, got)
 		}
 	}
@@ -125,7 +83,7 @@ func TestTaskViewJSONDetailDoesNotExposeTaskSourceLifecycleStates(t *testing.T) 
 	localState := taskViewJSONDetailFor(status.Detail{
 		Kind:  status.DetailReviewUnknownState,
 		State: "interrupted",
-	}, nil)
+	})
 	if localState.State != "interrupted" {
 		t.Fatalf("local review state = %q, want Orpheus-owned state", localState.State)
 	}
@@ -133,7 +91,7 @@ func TestTaskViewJSONDetailDoesNotExposeTaskSourceLifecycleStates(t *testing.T) 
 
 func TestRenderTaskViewJSONEmptyProjectionIsArray(t *testing.T) {
 	var output bytes.Buffer
-	if err := renderTaskViewJSON(&output, status.Projection{}, false, taskViewSortStatus, false); err != nil {
+	if err := renderTaskViewJSON(&output, status.Projection{}, false, taskViewSortStatus); err != nil {
 		t.Fatalf("render empty task view JSON: %v", err)
 	}
 	if output.String() != "[]\n" {

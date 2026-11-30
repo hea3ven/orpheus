@@ -21,13 +21,17 @@ The Go DTOs and their JSON tags define the fields, types, and omission rules:
 
 - [Summary serializer](../../internal/cli/task_view_json.go):
   `taskViewJSONTaskSummary` and its conversion function are shared by list,
-  status, and show. They preserve projected status, semantic detail, epic
-  progress, and timestamps. Epic progress counts delivered children in `completed`
-  and reports a separate `cancelled` count when nonzero. Timestamps are RFC 3339 strings or `null` if unknown.
+  status, and show. A summary uses `repository_name` and `issue_type`; `kind`
+  belongs to `detail`, not the top level. Summaries retain projected status,
+  priority, semantic detail, epic progress, and timestamps. Epic progress counts
+  delivered children in `completed` and reports a separate `cancelled` count
+  when nonzero. A childless epic has numeric zero completed and total counts.
+  Timestamps are RFC 3339 strings or `null` if unknown.
 - [Detailed serializer](../../internal/cli/task_show_json.go):
   `taskViewJSONTask` embeds the summary and adds `description`, `design`,
-  `acceptance_criteria`, and `external_ref` strings, plus `labels` and
-  `relationships`. `cancel_reason` is present when a cancelled task has a reason.
+  `acceptance_criteria`, and `external_ref` strings, plus `labels`. It also
+  extends `relationships` with arrays. `cancel_reason` is present when a cancelled
+  task has a reason.
   Empty text is `""`; absent labels are `[]`. Execution and
   review history are excluded.
 
@@ -39,7 +43,9 @@ empty values and relationship normalization.
 
 ## Relationship direction
 
-`relationships` contains direct edges, not a transitive graph:
+`relationships` contains direct edges, not a transitive graph. Summaries contain
+only `parent` regardless of whether the parent is selected. Show also includes
+the three arrays:
 
 | Field | Meaning |
 | --- | --- |
@@ -64,9 +70,8 @@ writing JSON. A required read failure produces a nonzero exit, stderr diagnostic
 and no JSON. Confirmed missing references, blocked dependencies, and other
 needs-attention projections are valid results, not read failures.
 
-List and status retain valid JSON arrays on partial repository failures and exit
-nonzero with stderr diagnostics. Epic progress includes `incomplete: true` when
-child context is unavailable; its counts may be partial and must not imply closure
+List and status retain valid JSON arrays containing only task summaries on partial
+repository failures and exit nonzero with repository-attributed stderr diagnostics,
+even without `--verbose`. Epic progress includes `incomplete: true` when child
+context is unavailable; its counts may be partial and must not imply closure
 eligibility.
-Only status may include `kind: "repo_failure"`
-entries; task-list arrays contain summaries only.

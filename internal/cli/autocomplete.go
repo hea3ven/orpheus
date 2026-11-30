@@ -23,7 +23,6 @@ func configureCompletions(root *cobra.Command, opts *rootOptions) {
 	configureRepoCompletions(commandAt(root, "repo"), complete)
 	configureTaskCompletions(commandAt(root, "task"), complete)
 	registerCompletion(commandAt(root, "status"), "sort", fixedCompletion(taskViewSortValues()...))
-	registerCompletion(commandAt(commandAt(root, "task"), "list"), "sort", fixedCompletion(taskViewSortValues()...))
 
 	agentReviewAdd := commandAt(commandAt(commandAt(root, "agent"), "review"), "add")
 	registerCompletion(agentReviewAdd, "type", fixedCompletion("blocking", "advisory", "separate-task"))
@@ -71,6 +70,8 @@ func configureTaskCompletions(task *cobra.Command, complete completionProvider) 
 	taskClose.ValidArgsFunction = complete.inProgressEpics
 
 	registerCompletion(taskList, "repo", complete.repositories)
+	registerCompletion(taskList, "sort", fixedCompletion(taskViewSortValues()...))
+	registerCompletion(taskList, "status", fixedCompletion(taskListStatusValues()...))
 	registerCompletion(taskCreate, "repo", complete.repositories)
 	registerCompletion(taskCreate, "type", fixedCompletion("task", "epic"))
 	registerCompletion(taskCreate, "parent", complete.activeEpicsForRepository)

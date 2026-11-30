@@ -122,9 +122,10 @@ same checkout again to start fresh; new managed storage can use a different
 
 ## Task views
 
-`status` is the action queue. It groups active and ready work into epic trees,
+`status` is the cross-repository action queue. It groups active and ready work into epic trees,
 then shows blocked items as standalone rows. Closed and cancelled items are hidden.
 Add `--full` to retain epic grouping for blocked children and include terminal items.
+In the table, a childless epic shows `no child tasks`.
 `task list` defaults to active tasks and epics, including blocked items, and keeps
 its epic grouping. Both use the same projected statuses; these
 are not the task source's lifecycle statuses.
@@ -140,16 +141,16 @@ relationship, policy, and operational problems still require Needs attention.
 Useful inventory filters:
 
 ```sh
-orpheus task list --query parser --type task --status reviewing
+orpheus task list --query parser --type task --status ready
 orpheus task list --created-after 2026-07-01 --updated-before 2026-08-01
 ```
 
 `--type task|epic` and
-`--status needs-attention|reviewing|working|idle|blocked|closed|cancelled` are repeatable.
+`--status needs-attention|reviewing|working|idle|ready|blocked|closed|cancelled` are repeatable.
+Select `closed` or `cancelled` explicitly to include terminal items in the list.
 Values within one filter are alternatives; different filters intersect.
 `--query` matches IDs and titles without case sensitivity. Date filters accept
 `YYYY-MM-DD`; created/updated each support `--*-after` and `--*-before`.
-`ready` is an internal projection, not a `task list --status` filter.
 
 For scripts, use JSON rather than parsing tables:
 
@@ -159,12 +160,15 @@ orpheus task list --repo my-repo --type task --json
 orpheus task show op-123 --json
 ```
 
-List and status return arrays; show returns one task with its content and
+List and status return arrays of task summaries with repository names and direct
+parent IDs, even if a parent is not selected. Summaries omit requirements, work
+paths, and histories. Show returns one task with its content and direct
 relationships, without execution or review history. All use projected status.
 
-On read failures, commands exit nonzero and print diagnostics to stderr. List
-and status retain successful results; show writes no JSON. Blocked and
-needs-attention tasks remain valid results.
+On partial repository failures, list and status retain successful task rows,
+print repository-attributed diagnostics to stderr without `--verbose`, and exit
+nonzero. Show writes no JSON on required read failures. Blocked and needs-attention
+tasks remain valid results.
 
 Agents and tooling can use the [task JSON reference](../developer/task-json.md).
 
