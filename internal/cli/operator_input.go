@@ -1,11 +1,40 @@
 package cli
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
+
+// promptInput owns the read-ahead for Orpheus prompts, not stdin for attached processes.
+type promptInput struct {
+	source   io.Reader
+	buffered *bufio.Reader
+}
+
+func newPromptInput(source io.Reader) *promptInput {
+	return &promptInput{source: source, buffered: bufio.NewReader(source)}
+}
+
+func (in *promptInput) showPrompt(output io.Writer, format string, args ...any) error {
+	flushed, err := flushTerminalInput(in.source)
+	if err != nil {
+		return fmt.Errorf("clear terminal input before prompt: %w", err)
+	}
+	if flushed {
+		// A read can fetch more than one line from the terminal.
+		in.buffered.Reset(in.source)
+	}
+	_, err = fmt.Fprintf(output, format, args...)
+	return err
+}
+
+func (in *promptInput) readLine() (string, error) {
+	return in.buffered.ReadString('\n')
+}
 
 func requireOperatorInput(command *cobra.Command, terminal TerminalCapabilities, taskID string) error {
 	if err := command.Context().Err(); err != nil {

@@ -2,7 +2,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"strings"
 	"testing"
@@ -37,7 +36,7 @@ func TestPromptAutomatedBlockerUsesAuthoritativeNumber(t *testing.T) {
 	command := &cobra.Command{}
 	command.SetErr(&output)
 
-	decisions, err := promptAutomatedBlockerDecisions(command, bufio.NewReader(strings.NewReader("p\n")), review.AutomatedBlockerReview{
+	decisions, err := promptAutomatedBlockerDecisions(command, newPromptInput(strings.NewReader("p\n")), review.AutomatedBlockerReview{
 		Step: review.Step{Name: "unit"},
 		Blockers: []review.AutomatedBlocker{{
 			Index:   4,

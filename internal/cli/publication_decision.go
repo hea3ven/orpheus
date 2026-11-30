@@ -1,21 +1,20 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"io"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/spf13/cobra"
 )
 
 // Publication prompting records decisions through the typed boundary. The caller
 // advances only after a successful answer, never on pause or unavailable input.
-func presentPublicationDecision(command *cobra.Command, controller workflow.Controller, reader *bufio.Reader, view workflow.View, terminal TerminalCapabilities) (workflow.View, error) {
+func presentPublicationDecision(command *cobra.Command, controller workflow.Controller, reader *promptInput, view workflow.View, terminal TerminalCapabilities) (workflow.View, error) {
 	for view.Pending != nil && (view.Pending.ID.Kind == workflow.InteractionPublication || view.Pending.ID.Kind == workflow.InteractionPublicationRecovery) {
 		if err := controller.Progress(workflow.Progress{View: view}); err != nil {
 			return view, err
@@ -50,16 +49,16 @@ func presentPublicationDecision(command *cobra.Command, controller workflow.Cont
 	return view, nil
 }
 
-func promptPublicationResponse(command *cobra.Command, reader *bufio.Reader, view workflow.View) (delivery.Answer, error) {
+func promptPublicationResponse(command *cobra.Command, reader *promptInput, view workflow.View) (delivery.Answer, error) {
 	for {
 		choices := "p=proceed with this exact input and content, b=abort, i=flow, q=pause"
 		if view.Publication.Flow == string(publication.IntegrationFlowPullRequest) {
 			choices += ", d=change draft/ready"
 		}
-		if _, err := fmt.Fprintf(command.ErrOrStderr(), "Publication decision [%s]: ", choices); err != nil {
+		if err := reader.showPrompt(command.ErrOrStderr(), "Publication decision [%s]: ", choices); err != nil {
 			return nil, err
 		}
-		line, err := reader.ReadString('\n')
+		line, err := reader.readLine()
 		if errors.Is(err, io.EOF) {
 			return delivery.PauseAnswer{}, nil
 		}
@@ -73,7 +72,7 @@ func promptPublicationResponse(command *cobra.Command, reader *bufio.Reader, vie
 		case "", "b", "abort", "q", "pause":
 			return delivery.PauseAnswer{}, nil
 		case "i", "flow":
-			return promptPublicationFlowChange(command, reader, view)
+			return promptPublicationFlowChange(command, reader)
 		case "d", "draft":
 			if view.Publication.Flow == string(publication.IntegrationFlowPullRequest) {
 				draft := !view.Publication.PRDraft
@@ -83,24 +82,21 @@ func promptPublicationResponse(command *cobra.Command, reader *bufio.Reader, vie
 	}
 }
 
-func promptPublicationFlowChange(command *cobra.Command, reader *bufio.Reader, view workflow.View) (delivery.Answer, error) {
-	proposal := delivery.FlowAnswer{Flow: publication.IntegrationFlow(view.Publication.Flow)}
-	prompt := "Flow [pull-request/direct-merge]: "
-	if _, err := fmt.Fprint(command.ErrOrStderr(), prompt); err != nil {
+func promptPublicationFlowChange(command *cobra.Command, reader *promptInput) (delivery.Answer, error) {
+	if err := reader.showPrompt(command.ErrOrStderr(), "Flow [pull-request/direct-merge]: "); err != nil {
 		return nil, err
 	}
-	value, err := reader.ReadString('\n')
+	value, err := reader.readLine()
 	if errors.Is(err, io.EOF) {
 		return delivery.PauseAnswer{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	proposal.Flow = publication.IntegrationFlow(strings.TrimSpace(value))
-	return proposal, nil
+	return delivery.FlowAnswer{Flow: publication.IntegrationFlow(strings.TrimSpace(value))}, nil
 }
 
-func presentPublicationRecovery(command *cobra.Command, controller workflow.Controller, reader *bufio.Reader, view workflow.View, terminal TerminalCapabilities) (workflow.View, error) {
+func presentPublicationRecovery(command *cobra.Command, controller workflow.Controller, reader *promptInput, view workflow.View, terminal TerminalCapabilities) (workflow.View, error) {
 	disclosure, err := controller.InspectPublicationRecovery(command.Context(), view.Pending.ID)
 	if err != nil {
 		return view, err
@@ -111,10 +107,10 @@ func presentPublicationRecovery(command *cobra.Command, controller workflow.Cont
 	if err := requireOperatorInput(command, terminal, view.TaskID); err != nil {
 		return view, err
 	}
-	if _, err := fmt.Fprint(command.ErrOrStderr(), "Recovery [r=restore saved input, discard displayed changes and retry, m=leave untouched for manual repair, c=continue from repaired clean checkout, q=pause]: "); err != nil {
+	if err := reader.showPrompt(command.ErrOrStderr(), "Recovery [r=restore saved input, discard displayed changes and retry, m=leave untouched for manual repair, c=continue from repaired clean checkout, q=pause]: "); err != nil {
 		return view, err
 	}
-	answer, err := reader.ReadString('\n')
+	answer, err := reader.readLine()
 	if errors.Is(err, io.EOF) {
 		return view, nil
 	}

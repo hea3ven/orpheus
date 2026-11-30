@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,7 +49,7 @@ func workflowControllerForCommand(command *cobra.Command, opts *rootOptions) (wo
 	if err != nil {
 		return workflow.Controller{}, err
 	}
-	return newTaskWorkflowController(command, deps, taskCtx, opts.log(), bufio.NewReader(command.InOrStdin())), nil
+	return newTaskWorkflowController(command, deps, taskCtx, opts.log(), newPromptInput(command.InOrStdin())), nil
 }
 
 func renderWorkflowNext(output io.Writer, view workflow.View) error {
