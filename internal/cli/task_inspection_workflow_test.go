@@ -572,6 +572,58 @@ func TestIntegrationWorkflowTaskShowReviewDisplaysCrossAttemptFindingHistory(t *
 	}
 }
 
+func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *testing.T) {
+	f := newCommandWorkflow(t)
+	const taskID = "op-snapshot"
+	_, repoPath := setupTaskShowReviewWorkflowRepo(t, f, taskID)
+	snapshot := testutil.ReviewableWork("alpha", taskID, repoPath, "main")
+	current := testutil.ReviewableWork("alpha", taskID, repoPath, "main").Workflows[0]
+	snapshot.Workflows = append(snapshot.Workflows, current)
+	at := workflowTime("2026-01-02T03:04:05Z")
+	for wi, label := range []string{"archived", "current"} {
+		w := &snapshot.Workflows[wi]
+		w.Context().Baseline.Commit = label + "-baseline"
+		w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "manual", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewManual, ConfigKey: "approval"}}}}
+		step := &workmodel.ManualReviewStep{Slot: 0, Decision: &workmodel.ApprovedReview{At: at}, Findings: []workmodel.Finding{{
+			Title: label + " cleanup", Classification: workmodel.FindingSeparateTask, Description: "Track cleanup separately.",
+			Proposal:    &workmodel.FollowUpProposal{Title: "Cleanup", Description: "Clean up old code.", AcceptanceCriteria: "Cleanup is tested."},
+			CreatedTask: &workmodel.CreatedFollowUp{TaskID: "op-" + label, ObservedAt: at},
+		}}}
+		w.Phases = append(w.Phases, &workmodel.ReviewPhase{StartedAt: at, Steps: []workmodel.ReviewStep{step}, Scope: workmodel.ReviewScope{
+			Requirements: label + " requirements", Output: workmodel.OutputRef{Phase: 1},
+			Selected:    &workmodel.CodeOutput{CodeIdentity: workmodel.CodeIdentity{Commit: label + "-tip", Tree: label + "-tree"}, RetainedRef: "refs/orpheus/" + label},
+			Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: label + "-destination"},
+		}})
+		if wi == 0 {
+			step.Decision = &workmodel.RequestedChanges{At: at}
+			step.Findings = append(step.Findings, workmodel.Finding{Title: "Archived blocker", Classification: workmodel.FindingBlocking, Description: "Repair the archived revision."})
+			w.Phases = append(w.Phases, &workmodel.ImplementationPhase{
+				Input: &workmodel.OutputRef{Phase: 2}, TargetFindings: []workmodel.FindingRef{{Phase: 2, Step: 0, Finding: 1}},
+				Execution: workmodel.AgentExecution{StartedAt: at.Add(time.Second), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: at.Add(2 * time.Second)}},
+			})
+		}
+	}
+	saveReaderHistory(t, f, snapshot)
+
+	list, _ := f.mustExecute("task", "show", "review", taskID)
+	assert.Contains(t, list, "Workflow 0, phase 2:")
+	assert.Contains(t, list, "Workflow 1, phase 2:")
+	assert.Contains(t, list, "created task op-archived · archived cleanup")
+	assert.Contains(t, list, "follow-up run 2 failed · Archived blocker")
+	assert.Contains(t, list, "created task op-current · current cleanup")
+
+	detail, _ := f.mustExecute("task", "show", "review", taskID, "1")
+	assert.Contains(t, detail, "Committed scope (workflow 1, phase 2)")
+	assert.Contains(t, detail, "Full-task comparison: current-baseline -> current-tip")
+	assert.Contains(t, detail, "Reviewed tree: current-tree")
+	assert.Contains(t, detail, "Retained ref: refs/orpheus/current")
+	assert.Contains(t, detail, "Captured requirements: current requirements")
+	assert.Contains(t, detail, "Reviewed destination: origin/main at current-destination")
+	assert.Contains(t, detail, "op-current (finding 1, step approval)")
+	assert.NotContains(t, detail, "op-archived")
+	assert.NotContains(t, detail, "Run attempt 2: failed")
+}
+
 func TestIntegrationWorkflowTaskShowRendersChronologicalHistoryForClosedEpic(t *testing.T) {
 	for _, kind := range []taskmodel.IssueType{taskmodel.IssueTypeTask, taskmodel.IssueTypeEpic} {
 		t.Run(string(kind), func(t *testing.T) {

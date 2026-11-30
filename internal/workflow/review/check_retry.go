@@ -19,7 +19,7 @@ func pausedCheckCommitChanged(ctx context.Context, current work.State, owner wor
 	if err != nil || !waiting {
 		return false, err
 	}
-	candidate, err := CommittedInput(taskstate.TaskState{Work: &current}, owner)
+	candidate, err := committedInput(&current, owner)
 	if err != nil {
 		return false, err
 	}

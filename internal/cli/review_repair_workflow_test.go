@@ -113,8 +113,7 @@ func TestIntegrationWorkflowTaskRunAttachedManualBlockerRepairsAndApprovalPrepar
 	is.NotContains(stderr, "Resume with `orpheus task run "+taskID+"`")
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
 	must.NotNil(checkout)
-	is.Contains(stderr, "TASK CHANGES SINCE BASELINE\n"+checkout.initial+" -> "+checkout.head)
-	is.Contains(stderr, "repair.txt")
+	is.Contains(stderr, "TASK CHANGES SINCE BASELINE\n"+checkout.initial+" -> "+checkout.head+"\noriginal.txt\nrepair.txt")
 	is.Contains(stderr, "GIT STATUS --SHORT (LIVE CHECKOUT)\n(clean)")
 
 	state, _ := fixture.loadFinalTask(taskID)

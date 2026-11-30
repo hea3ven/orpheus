@@ -160,6 +160,8 @@ func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
 	}
 	is.NotContains(stdout, "Interaction guidance:")
 	is.NotContains(stdout, "attached interactive implementation session")
+	is.NotContains(stdout, "Repair-delta input:")
+	is.NotContains(stdout, "Repair-delta output:")
 }
 
 func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t *testing.T) {

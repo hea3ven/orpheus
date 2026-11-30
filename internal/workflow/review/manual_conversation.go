@@ -50,19 +50,11 @@ func manualStepContext(ctx context.Context, current work.State, opts PipelineRun
 	if err != nil {
 		return ManualStepContext{}, err
 	}
-	latest, ok := taskstate.LatestRun(view)
-	if !ok {
-		return ManualStepContext{}, fmt.Errorf("task has no Orpheus run attempts; run `orpheus task run %s` first", opts.TaskID)
-	}
-	if latest.Completion == nil {
-		return ManualStepContext{}, fmt.Errorf("latest run attempt %d has no completion block; run `orpheus agent done` first", latest.Attempt)
-	}
-	candidate, err := CommittedInput(view, opts.Attempt.Address)
+	scope, err := current.ResolveReviewScope(opts.Attempt.Address)
 	if err != nil {
 		return ManualStepContext{}, fmt.Errorf("resolve review scope: %w", err)
 	}
-	baseline := current.Workflows[opts.Attempt.Address.Workflow].Context().Baseline.Commit
-	stat, err := opts.CandidateGit.DiffStat(ctx, opts.Workdir, baseline, candidate.Revision.Commit)
+	stat, err := opts.CandidateGit.DiffStat(ctx, opts.Workdir, scope.Baseline.Commit, scope.Revision.Commit)
 	if err != nil {
 		return ManualStepContext{}, fmt.Errorf("read task diff stat: %w", err)
 	}
@@ -73,7 +65,7 @@ func manualStepContext(ctx context.Context, current work.State, opts PipelineRun
 	return ManualStepContext{
 		Source: opts.Source, Task: opts.Task, Workdir: opts.Workdir,
 		Review: opts.Attempt, TaskState: view, Step: step, GitStatus: status,
-		BaselineCommit: baseline, RevisionCommit: candidate.Revision.Commit, GitDiffStat: stat,
+		BaselineCommit: scope.Baseline.Commit, RevisionCommit: scope.Revision.Commit, GitDiffStat: stat,
 	}, nil
 }
 

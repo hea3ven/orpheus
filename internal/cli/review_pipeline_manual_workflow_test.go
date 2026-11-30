@@ -61,6 +61,9 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 				return script.runCheck(opts)
 			}
 			const confirmation = `Run manual command for step "inspect" ("manual" "diff" "$base" "literal $base" "$HOME")`
+			repo := fixture.options.Dependencies.FinalizationGit.(reviewPublicationPreview).worktree.repo
+			reviewedDestination := checkout.head
+			repo.originHeads["main"] = reviewedDestination
 
 			stdout, stderr := fixture.run("\nv\nNote\nRetain this observation.\nConsider later.\nq\n", "task", "run", "--pipeline", "standard", taskID)
 			assert.Contains(t, stdout, "manual command ran inspect")
@@ -70,14 +73,13 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 			require.Len(t, paused.Reviews[0].Steps, 1)
 			owner := paused.Reviews[0].Steps[0].Address
 			pausedReview := paused.Work.Workflows[0].Phases[owner.Phase].(*work.ReviewPhase)
-			require.Equal(t, &work.Destination{Remote: "origin", Branch: "main", Commit: checkout.initial}, pausedReview.Scope.Destination)
+			require.Equal(t, &work.Destination{Remote: "origin", Branch: "main", Commit: reviewedDestination}, pausedReview.Scope.Destination)
 			initial := pausedReview.Steps[0].(*work.ManualReviewStep)
 			require.NotNil(t, initial.CommandResult)
 			require.Empty(t, initial.Findings, "pause discards unsubmitted edits, not command observations")
 			assert.Nil(t, initial.Decision)
 
-			repo := fixture.options.Dependencies.FinalizationGit.(reviewPublicationPreview).worktree.repo
-			repo.originHeads["main"] = checkout.head // Resume still uses the original review base.
+			repo.originHeads["main"] = checkout.initial
 			stdout, stderr, err := fixture.runError("\na\n", "task", "run", taskID)
 			assert.Contains(t, stdout, "manual command reopened inspect")
 			assert.Contains(t, stderr, confirmation)

@@ -663,8 +663,11 @@ or publication of the old review. Unresolved checkout recovery still runs first.
 
 `review.CaptureCommittedCandidate` composes that admission with verified raw-file
 and index rollback, including canceled reviewers. The application pipeline uses this committed candidate for every check, reviewer,
-and manual command. Agent context exposes full-task baseline/output and optional
-repair-delta input/output endpoints, together with captured requirements.
+and manual command. Manual review, agent context, and historical inspection
+resolve retained scope from the addressed review phase in `internal/work`.
+Manual review compares the Task Baseline to the reviewed Revision; its
+`$base` command argument uses that same baseline. Agent context and historical
+inspection also expose the Review Delta when that attempt recorded one.
 
 `git.VerifyRetainedRevision` verifies retained commit/tree and owned-ref identity
 without requiring the checkout to represent that revision. It does not establish
