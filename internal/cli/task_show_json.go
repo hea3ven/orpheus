@@ -13,20 +13,12 @@ import (
 // taskViewJSONTask embeds the summary so both views share fields and serialization.
 type taskViewJSONTask struct {
 	taskViewJSONTaskSummary
-	CancelReason       string                    `json:"cancel_reason,omitempty"`
-	Description        string                    `json:"description"`
-	Design             string                    `json:"design"`
-	AcceptanceCriteria string                    `json:"acceptance_criteria"`
-	ExternalRef        string                    `json:"external_ref"`
-	Labels             []string                  `json:"labels"`
-	Relationships      taskViewJSONRelationships `json:"relationships"`
-}
-
-type taskViewJSONRelationships struct {
-	Parent       *string  `json:"parent"`
-	Children     []string `json:"children"`
-	Dependencies []string `json:"dependencies"`
-	Dependents   []string `json:"dependents"`
+	CancelReason       string   `json:"cancel_reason,omitempty"`
+	Description        string   `json:"description"`
+	Design             string   `json:"design"`
+	AcceptanceCriteria string   `json:"acceptance_criteria"`
+	ExternalRef        string   `json:"external_ref"`
+	Labels             []string `json:"labels"`
 }
 
 func renderResolvedTaskJSON(command *cobra.Command, deps *invocationDependencies, resolved resolvedTaskContext) error {
@@ -55,7 +47,7 @@ func renderResolvedTaskJSON(command *cobra.Command, deps *invocationDependencies
 	projection := status.ProjectWithLocalTaskStates(snapshot, states)
 	for _, group := range projection.Groups {
 		for _, entry := range group.Entries {
-			if entry.Kind == status.EntryTask && entry.Task.ID == candidate.Task.ID && entry.Repository.ID == candidate.Repository.ID {
+			if entry.Task.ID == candidate.Task.ID && entry.Repository.ID == candidate.Repository.ID {
 				return json.NewEncoder(command.OutOrStdout()).Encode(taskViewJSONTaskFor(statusDisplayRow{GroupID: group.ID, Entry: entry}))
 			}
 		}
@@ -65,24 +57,18 @@ func renderResolvedTaskJSON(command *cobra.Command, deps *invocationDependencies
 
 func taskViewJSONTaskFor(row statusDisplayRow) taskViewJSONTask {
 	item := row.Entry.Task
-	relations := taskViewJSONRelationships{
-		Children:     sortedTaskRelationshipIDs(item.Relations.ChildIDs),
-		Dependencies: sortedTaskRelationshipIDs(item.Relations.DependencyIDs),
-		Dependents:   sortedTaskRelationshipIDs(item.Relations.DependentIDs),
-	}
-	if item.Relations.ParentID != "" {
-		parent := item.Relations.ParentID
-		relations.Parent = &parent
-	}
+	summary := taskViewJSONTaskSummaryFor(row)
+	summary.Relationships.Children = sortedTaskRelationshipIDs(item.Relations.ChildIDs)
+	summary.Relationships.Dependencies = sortedTaskRelationshipIDs(item.Relations.DependencyIDs)
+	summary.Relationships.Dependents = sortedTaskRelationshipIDs(item.Relations.DependentIDs)
 	return taskViewJSONTask{
-		taskViewJSONTaskSummary: taskViewJSONTaskSummaryFor(row),
+		taskViewJSONTaskSummary: summary,
 		CancelReason:            item.CancelReason,
 		Description:             item.Description,
 		Design:                  item.Design,
 		AcceptanceCriteria:      item.AcceptanceCriteria,
 		ExternalRef:             item.ExternalRef,
 		Labels:                  append([]string{}, item.Labels...),
-		Relationships:           relations,
 	}
 }
 

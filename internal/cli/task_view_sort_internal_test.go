@@ -178,7 +178,6 @@ func taskViewSortEntry(
 	parentID string,
 ) status.Entry {
 	return status.Entry{
-		Kind:       status.EntryTask,
 		Repository: task.Repository{ID: repositoryID, Name: repositoryID},
 		Task: task.Task{
 			ID:        taskID,
@@ -201,9 +200,7 @@ func assertTaskViewSortIDs(t *testing.T, rows []statusDisplayRow, want []string)
 	t.Helper()
 	got := make([]string, 0, len(rows))
 	for _, row := range rows {
-		if row.Entry.Kind == status.EntryTask {
-			got = append(got, row.Entry.Task.ID)
-		}
+		got = append(got, row.Entry.Task.ID)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("task IDs = %#v, want %#v", got, want)

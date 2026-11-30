@@ -34,8 +34,8 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 			return runStatus(command, opts, full, jsonOutput, noTruncate, sortValue)
 		},
 	}
-	cmd.Flags().BoolVar(&full, "full", false, "include closed items and keep blocked items in epic trees")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write selected status entries as JSON")
+	cmd.Flags().BoolVar(&full, "full", false, "include closed and cancelled items and keep blocked items in epic trees")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write selected task summaries as JSON")
 	cmd.Flags().BoolVar(&noTruncate, "no-truncate", false, "preserve unbounded status table output")
 	cmd.Flags().StringVar(&sortValue, "sort", string(taskViewSortStatus), "order by status, created, or updated")
 	return cmd
@@ -79,7 +79,7 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 
 	output := command.OutOrStdout()
 	if jsonOutput {
-		if err := renderTaskViewJSON(output, projection, full, sortMode, false); err != nil {
+		if err := renderTaskViewJSON(output, projection, full, sortMode); err != nil {
 			return err
 		}
 	} else {
@@ -458,12 +458,7 @@ func statusEntryTable(
 
 	rows := make([][]string, 0, len(statusRows))
 	for _, row := range statusRows {
-		switch row.Entry.Kind {
-		case status.EntryTask:
-			rows = append(rows, statusTaskEntryTableRow(row, includeDetail, layout))
-		case status.EntryRepoFailure:
-			rows = append(rows, statusFailureEntryTableRow(row, includeDetail, layout))
-		}
+		rows = append(rows, statusTaskEntryTableRow(row, includeDetail, layout))
 	}
 	return headers, rows
 }
@@ -484,34 +479,6 @@ func statusTaskEntryTableRow(
 		row = append(row, entry.Repository.Name)
 	}
 	if includeDetail {
-		row = append(row, statusRenderedDetail(entryRow, layout))
-	}
-	return row
-}
-
-func statusFailureEntryTableRow(
-	entryRow statusDisplayRow,
-	includeDetail bool,
-	layout statusRenderLayout,
-) []string {
-	entry := entryRow.Entry
-	detail := entryRow.Detail
-	if detail == "" && entry.Failure != nil {
-		detail = entry.Failure.Error()
-	}
-	title := fmt.Sprintf("repo %s (prefix %s)", entry.Repository.ID, entry.Repository.TaskIDPrefix)
-
-	row := make([]string, 0, 6)
-	row = append(row, "-", statusRowLabel(entryRow, layout.SymbolStatus))
-	if layout.IncludePriority {
-		row = append(row, "-")
-	}
-	row = append(row, title)
-	if layout.IncludeRepo {
-		row = append(row, entry.Repository.Name)
-	}
-	if includeDetail {
-		entryRow.Detail = detail
 		row = append(row, statusRenderedDetail(entryRow, layout))
 	}
 	return row
@@ -570,18 +537,16 @@ func statusDisplayRows(visibleGroups []status.Group) []statusDisplayRow {
 				GroupID:        group.ID,
 				StatusOrder:    statusOrder,
 				Status:         statusDisplayLabel(group),
+				TaskID:         entry.Task.ID,
 				Detail:         entry.Detail,
 				SemanticDetail: entry.SemanticDetail,
 				EpicProgress:   entry.EpicProgress,
 				ShowDetail:     statusGroupShowsDetail(group.ID),
 			}
-			if entry.Kind == status.EntryTask {
-				row.TaskID = entry.Task.ID
-				if entry.Task.IssueType == taskmodel.IssueTypeEpic {
-					row.ShowDetail = true
-					if entry.Task.Status == taskmodel.StatusInProgress {
-						row.Status = "Working"
-					}
+			if entry.Task.IssueType == taskmodel.IssueTypeEpic {
+				row.ShowDetail = true
+				if entry.Task.Status == taskmodel.StatusInProgress {
+					row.Status = "Working"
 				}
 			}
 			rows = append(rows, row)
@@ -602,8 +567,8 @@ func statusDisplayRowLess(left statusDisplayRow, right statusDisplayRow, sortMod
 		if left.StatusOrder != right.StatusOrder {
 			return left.StatusOrder < right.StatusOrder
 		}
-		if comparison := compareStatusDisplayRowPriority(left, right); comparison != 0 {
-			return comparison < 0
+		if left.Entry.Task.Priority != right.Entry.Task.Priority {
+			return left.Entry.Task.Priority < right.Entry.Task.Priority
 		}
 		if comparison := compareDescendingTimestamps(left.Entry.Task.CreatedAt, right.Entry.Task.CreatedAt); comparison != 0 {
 			return comparison < 0
@@ -618,32 +583,6 @@ func statusDisplayRowLess(left statusDisplayRow, right statusDisplayRow, sortMod
 		}
 	}
 	return statusDisplayRowIdentityLess(left, right)
-}
-
-func compareStatusDisplayRowPriority(left statusDisplayRow, right statusDisplayRow) int {
-	leftPriority, leftOK := statusDisplayRowPriority(left)
-	rightPriority, rightOK := statusDisplayRowPriority(right)
-	switch {
-	case leftOK && !rightOK:
-		return -1
-	case !leftOK && rightOK:
-		return 1
-	case !leftOK && !rightOK:
-		return 0
-	case leftPriority < rightPriority:
-		return -1
-	case leftPriority > rightPriority:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func statusDisplayRowPriority(row statusDisplayRow) (int, bool) {
-	if row.Entry.Kind != status.EntryTask {
-		return 0, false
-	}
-	return row.Entry.Task.Priority, true
 }
 
 func compareDescendingTimestamps(left *time.Time, right *time.Time) int {
@@ -669,15 +608,6 @@ func statusDisplayRowIdentityLess(left statusDisplayRow, right statusDisplayRow)
 	}
 	if left.Entry.Task.ID != right.Entry.Task.ID {
 		return left.Entry.Task.ID < right.Entry.Task.ID
-	}
-	if left.Entry.Kind != right.Entry.Kind {
-		return left.Entry.Kind < right.Entry.Kind
-	}
-	if left.Entry.Source != right.Entry.Source {
-		return left.Entry.Source < right.Entry.Source
-	}
-	if left.Entry.Operation != right.Entry.Operation {
-		return left.Entry.Operation < right.Entry.Operation
 	}
 	return left.Entry.Detail < right.Entry.Detail
 }
@@ -712,7 +642,7 @@ func statusTreeRows(rows []statusDisplayRow) []statusDisplayRow {
 
 		row := rows[index]
 		row.TreeDepth = depth
-		if marker != "" && row.Entry.Kind == status.EntryTask {
+		if marker != "" {
 			row.TaskID = displayPrefix + marker + row.Entry.Task.ID
 		}
 		ordered = append(ordered, row)
@@ -749,7 +679,7 @@ func statusTreeRows(rows []statusDisplayRow) []statusDisplayRow {
 func visibleEpicKeys(rows []statusDisplayRow) map[string]statusTaskKey {
 	visibleEpics := make(map[string]statusTaskKey)
 	for _, row := range rows {
-		if row.Entry.Kind == status.EntryTask && row.Entry.Task.IssueType == taskmodel.IssueTypeEpic {
+		if row.Entry.Task.IssueType == taskmodel.IssueTypeEpic {
 			visibleEpics[row.Entry.Task.ID] = statusKey(row.Entry.Repository.ID, row.Entry.Task.ID)
 		}
 	}
@@ -763,9 +693,6 @@ func statusTreeChildIndex(
 	childrenByParent := make(map[statusTaskKey][]int)
 	hasVisibleParent := make(map[int]struct{})
 	for i, row := range rows {
-		if row.Entry.Kind != status.EntryTask {
-			continue
-		}
 		parentID := strings.TrimSpace(row.Entry.Task.Relations.ParentID)
 		if parentID == "" {
 			continue
@@ -781,7 +708,7 @@ func statusTreeChildIndex(
 }
 
 func rowTreeKey(row statusDisplayRow) (statusTaskKey, bool) {
-	if row.Entry.Kind != status.EntryTask || row.Entry.Task.IssueType != taskmodel.IssueTypeEpic {
+	if row.Entry.Task.IssueType != taskmodel.IssueTypeEpic {
 		return statusTaskKey{}, false
 	}
 	return statusKey(row.Entry.Repository.ID, row.Entry.Task.ID), true
@@ -848,7 +775,7 @@ func statusRenderedDetail(row statusDisplayRow, layout statusRenderLayout) strin
 
 func fullStatusDetail(row statusDisplayRow) string {
 	detail := strings.TrimSpace(row.Detail)
-	progress := fullEpicProgressDetail(row.EpicProgress)
+	progress := renderEpicProgressDetail(row.EpicProgress, false)
 	if progress == "" {
 		return detail
 	}
@@ -860,12 +787,12 @@ func fullStatusDetail(row statusDisplayRow) string {
 
 func compactStatusDetailForRow(row statusDisplayRow) string {
 	if epicProgressIsPrimaryDetail(row) {
-		return compactEpicProgressDetail(row.EpicProgress)
+		return renderEpicProgressDetail(row.EpicProgress, true)
 	}
 	if row.SemanticDetail.Kind != status.DetailNone && row.SemanticDetail.Kind != status.DetailClosed {
 		return compactStatusDetail(row.SemanticDetail, row.Detail)
 	}
-	progress := compactEpicProgressDetail(row.EpicProgress)
+	progress := renderEpicProgressDetail(row.EpicProgress, true)
 	if progress != "" {
 		return progress
 	}
@@ -875,7 +802,7 @@ func compactStatusDetailForRow(row statusDisplayRow) string {
 // epicProgressIsPrimaryDetail reports whether an epic's child progress should
 // replace its non-actionable workflow detail.
 func epicProgressIsPrimaryDetail(row statusDisplayRow) bool {
-	if compactEpicProgressDetail(row.EpicProgress) == "" {
+	if row.EpicProgress.Kind != status.DetailEpicProgress {
 		return false
 	}
 	switch row.SemanticDetail.Kind {
@@ -894,7 +821,7 @@ func compactStatusDetail(detail status.Detail, fallback string) string {
 	case status.DetailPullRequest:
 		return compactPullRequestDetail(detail.URL)
 	case status.DetailEpicProgress:
-		return compactEpicProgressDetail(detail)
+		return renderEpicProgressDetail(detail, true)
 	case status.DetailMissingExternalRef:
 		return "missing ext ref"
 	case status.DetailWrongPRTarget:
@@ -911,8 +838,6 @@ func compactStatusDetail(detail status.Detail, fallback string) string {
 		return "finalized but open"
 	case status.DetailUnknownTaskStatus:
 		return "status " + valueOrUnknown(detail.State)
-	case status.DetailRepoFailure:
-		return valueOrUnknown(detail.Source) + "/" + valueOrUnknown(detail.Operation) + " failed"
 	}
 	if compact, ok := compactReviewDetail(detail); ok {
 		return compact
@@ -929,33 +854,26 @@ func compactStatusDetail(detail status.Detail, fallback string) string {
 	return fallback
 }
 
-func fullEpicProgressDetail(detail status.Detail) string {
-	progress := epicProgressCount(detail)
-	if progress == "" {
-		return ""
-	}
-	progress += " done"
-	if detail.Cancelled > 0 {
-		progress += fmt.Sprintf(", %d cancelled", detail.Cancelled)
-	}
-	return progress
-}
-
-func compactEpicProgressDetail(detail status.Detail) string {
-	progress := epicProgressCount(detail)
-	if detail.Cancelled > 0 {
-		progress += fmt.Sprintf(" · %d ⊘", detail.Cancelled)
-	}
-	return progress
-}
-
-func epicProgressCount(detail status.Detail) string {
+func renderEpicProgressDetail(detail status.Detail, compact bool) string {
 	if detail.Kind != status.DetailEpicProgress {
 		return ""
+	}
+	if detail.Total == 0 && !detail.Incomplete {
+		return "no child tasks"
 	}
 	progress := fmt.Sprintf("%d/%d", detail.Completed, detail.Total)
 	if detail.Incomplete {
 		progress += " (incomplete)"
+	}
+	if compact {
+		if detail.Cancelled > 0 {
+			progress += fmt.Sprintf(" · %d ⊘", detail.Cancelled)
+		}
+		return progress
+	}
+	progress += " done"
+	if detail.Cancelled > 0 {
+		progress += fmt.Sprintf(", %d cancelled", detail.Cancelled)
 	}
 	return progress
 }
@@ -1101,9 +1019,6 @@ func valueOrUnknown(value string) string {
 func maxStatusTitleWidth(rows []statusDisplayRow) int {
 	maxWidth := 1
 	for _, row := range rows {
-		if row.Entry.Kind != status.EntryTask {
-			continue
-		}
 		maxWidth = max(maxWidth, displayWidth(statusDisplayTitle(row.Entry.Task)))
 	}
 	return maxWidth
@@ -1406,7 +1321,7 @@ func statusHeaderTitleBudget(headers []string, widths []int, titleIndex int, lay
 }
 
 func statusTitleBudgetRowEligible(row statusDisplayRow) bool {
-	return row.Entry.Kind != status.EntryTask || row.TreeDepth <= 1
+	return row.TreeDepth <= 1
 }
 
 func statusHeaderIndex(headers []string, name string) int {

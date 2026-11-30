@@ -19,7 +19,7 @@ import (
 type GroupID string
 
 const (
-	// GroupNeedsAttention contains items or repo diagnostics that need human correction or retry.
+	// GroupNeedsAttention contains tasks that need human correction or retry.
 	GroupNeedsAttention GroupID = "needs_attention"
 
 	// GroupWorking contains in-progress items with a currently running attached run.
@@ -43,25 +43,10 @@ const (
 	GroupCancelled GroupID = "cancelled"
 )
 
-// EntryKind identifies whether a projected status entry is a task or a repository diagnostic.
-type EntryKind string
-
-const (
-	// EntryTask is a projected backend item.
-	EntryTask EntryKind = "task"
-
-	// EntryRepoFailure is a per-repository query diagnostic.
-	EntryRepoFailure EntryKind = "repo_failure"
-)
-
-// Entry is one row in a status group.
+// Entry is one task in a status group.
 type Entry struct {
-	Kind           EntryKind
 	Repository     task.Repository
 	Task           task.Task
-	Failure        error
-	Source         string
-	Operation      string
 	Detail         string
 	SemanticDetail Detail
 	EpicProgress   Detail
@@ -115,7 +100,6 @@ const (
 	DetailBlockedDependency              DetailKind = "blocked_dependency"
 	DetailBlockedDependencies            DetailKind = "blocked_dependencies"
 	DetailUnknownTaskStatus              DetailKind = "unknown_task_status"
-	DetailRepoFailure                    DetailKind = "repo_failure"
 	DetailEpicProgress                   DetailKind = "epic_progress"
 )
 
@@ -133,8 +117,6 @@ type Detail struct {
 	Cancelled  int
 	Incomplete bool
 	Total      int
-	Source     string
-	Operation  string
 }
 
 // Group is an ordered collection of status entries.
@@ -218,9 +200,6 @@ func ProjectWithLocalTaskStates(snapshot task.SnapshotResult, localStates LocalT
 
 	for _, repoSnapshot := range snapshot.Repositories {
 		projectRepository(&projection, repoSnapshot, localStates)
-	}
-	for _, failure := range snapshot.Failures {
-		projection.add(GroupNeedsAttention, failureEntry(failure))
 	}
 	return projection
 }
@@ -1011,29 +990,11 @@ func groupForState(state readinessState) GroupID {
 
 func taskEntry(repository task.Repository, taskItem task.Task, result policyResult, epicProgress Detail) Entry {
 	return Entry{
-		Kind:           EntryTask,
 		Repository:     repository,
 		Task:           taskItem.Clone(),
 		Detail:         strings.TrimSpace(result.detail),
 		SemanticDetail: result.semanticDetail,
 		EpicProgress:   epicProgress,
-	}
-}
-
-func failureEntry(failure task.RepoFailure) Entry {
-	detail := fmt.Sprintf("%s/%s: %v", valueOrUnknown(failure.Source), valueOrUnknown(failure.Operation), failure.Err)
-	return Entry{
-		Kind:       EntryRepoFailure,
-		Repository: failure.Repository,
-		Failure:    failure.Err,
-		Source:     failure.Source,
-		Operation:  failure.Operation,
-		Detail:     detail,
-		SemanticDetail: Detail{
-			Kind:      DetailRepoFailure,
-			Source:    valueOrUnknown(failure.Source),
-			Operation: valueOrUnknown(failure.Operation),
-		},
 	}
 }
 

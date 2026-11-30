@@ -31,6 +31,7 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 		taskWFTask("op-epic", "Epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
 		taskWFTask("op-child", "Child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-closed", "Closed child", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
+		taskWFTask("op-retired", "Cancelled child", taskmodel.StatusCancelled, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-pr", "Pull request", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
 		taskWFTask("op-working", "Working", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
 	}
@@ -42,14 +43,26 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 
 	listed, stderr := fixture.mustExecute("task", "list", "--repo", "alpha", "--json")
 	assert.Empty(t, stderr)
-	closed, stderr := fixture.mustExecute("task", "list", "--repo", "alpha", "--status", "closed", "--json")
+	terminal, stderr := fixture.mustExecute("task", "list", "--repo", "alpha", "--status", "closed", "--status", "cancelled", "--json")
 	assert.Empty(t, stderr)
-	var summaries, closedSummaries []map[string]any
-	require.NoError(t, json.Unmarshal([]byte(listed), &summaries))
-	require.NoError(t, json.Unmarshal([]byte(closed), &closedSummaries))
-	summaries = append(summaries, closedSummaries...)
-	require.Len(t, summaries, len(items))
-	wantStatuses := map[string]string{"op-ready": "ready", "op-blocked": "blocked", "op-native-blocked": "blocked", "op-missing": "needs_attention", "op-closed": "closed", "op-pr": "reviewing", "op-working": "working"}
+	var activeSummaries, terminalSummaries []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(listed), &activeSummaries))
+	require.NoError(t, json.Unmarshal([]byte(terminal), &terminalSummaries))
+	wantStatuses := map[string]string{
+		"op-ready": "ready", "op-blocked": "blocked", "op-native-blocked": "blocked", "op-missing": "needs_attention",
+		"op-epic": "idle", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "reviewing", "op-working": "working",
+	}
+	wantParents := map[string]string{"op-child": "op-epic", "op-closed": "op-epic", "op-retired": "op-epic"}
+	var activeIDs, terminalIDs []any
+	for _, summary := range activeSummaries {
+		activeIDs = append(activeIDs, summary["id"])
+	}
+	for _, summary := range terminalSummaries {
+		terminalIDs = append(terminalIDs, summary["id"])
+	}
+	assert.ElementsMatch(t, []any{"op-ready", "op-blocked", "op-native-blocked", "op-missing", "op-epic", "op-child", "op-pr", "op-working"}, activeIDs)
+	assert.Equal(t, []any{"op-closed", "op-retired"}, terminalIDs)
+	summaries := append(activeSummaries, terminalSummaries...)
 	for _, summary := range summaries {
 		id := summary["id"].(string)
 		t.Run(id, func(t *testing.T) {
@@ -57,17 +70,28 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 			assert.Empty(t, stderr)
 			var detail map[string]any
 			require.NoError(t, json.Unmarshal([]byte(shown), &detail))
+			var wantParent any
+			if parent, ok := wantParents[id]; ok {
+				wantParent = parent
+			}
+			assert.Equal(t, wantStatuses[id], summary["status"])
+			assert.Equal(t, "Alpha", summary["repository_name"])
+			assert.Equal(t, map[string]any{"parent": wantParent}, summary["relationships"])
 			for field, value := range summary {
 				assert.Contains(t, detail, field)
+				if field == "relationships" {
+					relations, ok := detail[field].(map[string]any)
+					require.True(t, ok)
+					assert.Contains(t, relations, "parent")
+					assert.Equal(t, wantParent, relations["parent"])
+					continue
+				}
 				assert.Equal(t, value, detail[field], "summary field %s", field)
 			}
-			assert.Len(t, detail, len(summary)+6, "only the six documented fields extend TaskSummary")
-			if want, ok := wantStatuses[id]; ok {
-				assert.Equal(t, want, detail["status"])
-			}
+			assert.Len(t, detail, len(summary)+5, "show adds four text fields and labels at the top level")
 			if id == "op-epic" {
-				assert.Equal(t, map[string]any{"completed": float64(1), "total": float64(2)}, detail["epic_progress"])
-				assert.Equal(t, map[string]any{"parent": nil, "children": []any{"op-child", "op-closed"}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
+				assert.Equal(t, map[string]any{"completed": float64(1), "cancelled": float64(1), "total": float64(3)}, detail["epic_progress"])
+				assert.Equal(t, map[string]any{"parent": nil, "children": []any{"op-child", "op-closed", "op-retired"}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
 			}
 			if id == "op-native-blocked" {
 				assert.Equal(t, map[string]any{"kind": "none"}, detail["detail"])

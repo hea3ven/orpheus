@@ -6,27 +6,25 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/status"
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
 )
 
-type taskViewJSONRepository struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	TaskIDPrefix string `json:"task_id_prefix,omitempty"`
+// A summary fills only Parent. Show fills the arrays (even when empty).
+type taskViewJSONRelationships struct {
+	Parent       *string  `json:"parent"`
+	Children     []string `json:"children,omitzero"`
+	Dependencies []string `json:"dependencies,omitzero"`
+	Dependents   []string `json:"dependents,omitzero"`
 }
 
 type taskViewJSONDetail struct {
-	Kind      string   `json:"kind"`
-	URL       string   `json:"url,omitempty"`
-	ID        string   `json:"id,omitempty"`
-	IDs       []string `json:"ids,omitempty"`
-	Attempt   int      `json:"attempt,omitempty"`
-	State     string   `json:"state,omitempty"`
-	Step      string   `json:"step,omitempty"`
-	Count     int      `json:"count,omitempty"`
-	Source    string   `json:"source,omitempty"`
-	Operation string   `json:"operation,omitempty"`
-	Message   string   `json:"message,omitempty"`
+	Kind    string   `json:"kind"`
+	URL     string   `json:"url,omitempty"`
+	ID      string   `json:"id,omitempty"`
+	IDs     []string `json:"ids,omitempty"`
+	Attempt int      `json:"attempt,omitempty"`
+	State   string   `json:"state,omitempty"`
+	Step    string   `json:"step,omitempty"`
+	Count   int      `json:"count,omitempty"`
 }
 
 type taskViewJSONEpicProgress struct {
@@ -37,24 +35,17 @@ type taskViewJSONEpicProgress struct {
 }
 
 type taskViewJSONTaskSummary struct {
-	Kind         string                    `json:"kind"`
-	Repository   taskViewJSONRepository    `json:"repository"`
-	ID           string                    `json:"id"`
-	Title        string                    `json:"title"`
-	IssueType    string                    `json:"issue_type"`
-	Priority     int                       `json:"priority"`
-	Status       string                    `json:"status"`
-	Detail       taskViewJSONDetail        `json:"detail"`
-	EpicProgress *taskViewJSONEpicProgress `json:"epic_progress,omitempty"`
-	CreatedAt    *time.Time                `json:"created_at"`
-	UpdatedAt    *time.Time                `json:"updated_at"`
-}
-
-type taskViewJSONRepoFailureEntry struct {
-	Kind       string                 `json:"kind"`
-	Repository taskViewJSONRepository `json:"repository"`
-	Status     string                 `json:"status"`
-	Detail     taskViewJSONDetail     `json:"detail"`
+	RepositoryName string                    `json:"repository_name"`
+	ID             string                    `json:"id"`
+	Title          string                    `json:"title"`
+	IssueType      string                    `json:"issue_type"`
+	Priority       int                       `json:"priority"`
+	Status         string                    `json:"status"`
+	Detail         taskViewJSONDetail        `json:"detail"`
+	EpicProgress   *taskViewJSONEpicProgress `json:"epic_progress,omitempty"`
+	CreatedAt      *time.Time                `json:"created_at"`
+	UpdatedAt      *time.Time                `json:"updated_at"`
+	Relationships  taskViewJSONRelationships `json:"relationships"`
 }
 
 // renderTaskViewJSON serializes the final, selected status projection order.
@@ -65,20 +56,11 @@ func renderTaskViewJSON(
 	projection status.Projection,
 	full bool,
 	sortMode taskViewSort,
-	tasksOnly bool,
 ) error {
 	rows := selectedTaskViewRows(projection, full, sortMode)
-	entries := make([]any, 0, len(rows))
+	entries := make([]taskViewJSONTaskSummary, 0, len(rows))
 	for _, row := range rows {
-		if tasksOnly && row.Entry.Kind != status.EntryTask {
-			continue
-		}
-		switch row.Entry.Kind {
-		case status.EntryTask:
-			entries = append(entries, taskViewJSONTaskSummaryFor(row))
-		case status.EntryRepoFailure:
-			entries = append(entries, taskViewJSONRepoFailureEntryFor(row))
-		}
+		entries = append(entries, taskViewJSONTaskSummaryFor(row))
 	}
 	return json.NewEncoder(output).Encode(entries)
 }
@@ -87,16 +69,18 @@ func taskViewJSONTaskSummaryFor(row statusDisplayRow) taskViewJSONTaskSummary {
 	entry := row.Entry
 	taskItem := entry.Task
 	result := taskViewJSONTaskSummary{
-		Kind:       string(entry.Kind),
-		Repository: taskViewJSONRepositoryFor(entry.Repository),
-		ID:         taskItem.ID,
-		Title:      taskItem.Title,
-		IssueType:  string(taskItem.IssueType),
-		Priority:   taskItem.Priority,
-		Status:     taskViewJSONStatus(row.GroupID),
-		Detail:     taskViewJSONDetailFor(entry.SemanticDetail, nil),
-		CreatedAt:  cloneTaskViewJSONTime(taskItem.CreatedAt),
-		UpdatedAt:  cloneTaskViewJSONTime(taskItem.UpdatedAt),
+		RepositoryName: entry.Repository.Name,
+		ID:             taskItem.ID,
+		Title:          taskItem.Title,
+		IssueType:      string(taskItem.IssueType),
+		Priority:       taskItem.Priority,
+		Status:         taskViewJSONStatus(row.GroupID),
+		Detail:         taskViewJSONDetailFor(entry.SemanticDetail),
+		CreatedAt:      cloneTaskViewJSONTime(taskItem.CreatedAt),
+		UpdatedAt:      cloneTaskViewJSONTime(taskItem.UpdatedAt),
+	}
+	if parent := taskItem.Relations.ParentID; parent != "" {
+		result.Relationships.Parent = &parent
 	}
 	if entry.EpicProgress.Kind == status.DetailEpicProgress {
 		result.EpicProgress = &taskViewJSONEpicProgress{
@@ -107,24 +91,6 @@ func taskViewJSONTaskSummaryFor(row statusDisplayRow) taskViewJSONTaskSummary {
 		}
 	}
 	return result
-}
-
-func taskViewJSONRepoFailureEntryFor(row statusDisplayRow) taskViewJSONRepoFailureEntry {
-	entry := row.Entry
-	return taskViewJSONRepoFailureEntry{
-		Kind:       string(entry.Kind),
-		Repository: taskViewJSONRepositoryFor(entry.Repository),
-		Status:     taskViewJSONStatus(row.GroupID),
-		Detail:     taskViewJSONDetailFor(entry.SemanticDetail, entry.Failure),
-	}
-}
-
-func taskViewJSONRepositoryFor(repository taskmodel.Repository) taskViewJSONRepository {
-	return taskViewJSONRepository{
-		ID:           repository.ID,
-		Name:         repository.Name,
-		TaskIDPrefix: repository.TaskIDPrefix,
-	}
 }
 
 func taskViewJSONStatus(groupID status.GroupID) string {
@@ -148,27 +114,21 @@ func taskViewJSONStatus(groupID status.GroupID) string {
 	}
 }
 
-func taskViewJSONDetailFor(detail status.Detail, failure error) taskViewJSONDetail {
+func taskViewJSONDetailFor(detail status.Detail) taskViewJSONDetail {
 	kind := string(detail.Kind)
 	if kind == "" {
 		kind = "none"
 	}
-	result := taskViewJSONDetail{
-		Kind:      kind,
-		URL:       detail.URL,
-		ID:        detail.ID,
-		IDs:       append([]string(nil), detail.IDs...),
-		Attempt:   detail.Attempt,
-		State:     taskViewJSONDetailState(detail),
-		Step:      detail.Step,
-		Count:     detail.Count,
-		Source:    detail.Source,
-		Operation: detail.Operation,
+	return taskViewJSONDetail{
+		Kind:    kind,
+		URL:     detail.URL,
+		ID:      detail.ID,
+		IDs:     append([]string(nil), detail.IDs...),
+		Attempt: detail.Attempt,
+		State:   taskViewJSONDetailState(detail),
+		Step:    detail.Step,
+		Count:   detail.Count,
 	}
-	if failure != nil {
-		result.Message = failure.Error()
-	}
-	return result
 }
 
 // taskViewJSONDetailState retains only state values owned by Orpheus. Task
