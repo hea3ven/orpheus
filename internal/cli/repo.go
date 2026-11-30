@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -858,9 +859,11 @@ func saveRepoRegistration(registryCtx registryContext, reg registry.Registry, ma
 }
 
 func newRepoListCommand(opts *rootOptions) *cobra.Command {
+	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List registered repositories",
+		Long:  "List registered repositories in a human-readable table by default, or use --json for agents and tooling.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			logger := opts.log().With(
@@ -879,6 +882,9 @@ func newRepoListCommand(opts *rootOptions) *cobra.Command {
 			}
 			reg := registryCtx.Registry
 			logger.DebugContext(command.Context(), "loaded registered repos", slog.Int("repo_count", len(reg.Repos)))
+			if jsonOutput {
+				return renderRepoListJSON(command.OutOrStdout(), reg.Repos)
+			}
 
 			rows := make([][]string, 0, len(reg.Repos))
 			for _, repo := range reg.Repos {
@@ -900,7 +906,38 @@ func newRepoListCommand(opts *rootOptions) *cobra.Command {
 			)
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write repository registrations as JSON")
 	return cmd
+}
+
+type repoListJSONEntry struct {
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name"`
+	Path          string                 `json:"path"`
+	Remote        string                 `json:"remote"`
+	DefaultBranch string                 `json:"default_branch"`
+	TaskSource    repoListJSONTaskSource `json:"task_source"`
+}
+
+type repoListJSONTaskSource struct {
+	Kind   string `json:"kind"`
+	Mode   string `json:"mode"`
+	Prefix string `json:"prefix"`
+}
+
+func renderRepoListJSON(output io.Writer, repos []registry.Repo) error {
+	entries := make([]repoListJSONEntry, 0, len(repos))
+	for _, repo := range repos {
+		entries = append(entries, repoListJSONEntry{
+			ID:            repo.ID,
+			Name:          repo.Name,
+			Path:          repo.Path,
+			Remote:        repo.Remote,
+			DefaultBranch: repo.DefaultBranch,
+			TaskSource:    repoListJSONTaskSource{Kind: repo.Source(), Mode: repo.StorageMode(), Prefix: repo.Prefix()},
+		})
+	}
+	return json.NewEncoder(output).Encode(entries)
 }
 
 func newRepoBeadsDirCommand(opts *rootOptions) *cobra.Command {

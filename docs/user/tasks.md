@@ -16,8 +16,20 @@ orpheus task show op-123
 
 Registration defaults to gig, even when the repository contains local Beads state.
 Use `orpheus repo add /path/to/repository --task-source beads` to select Beads,
-or `--task-source gig` to select gig explicitly. `repo list` shows each source,
-storage mode, and task prefix. Source selection is fixed at registration.
+or `--task-source gig` to select gig explicitly. Source selection is fixed at
+registration.
+
+`orpheus repo list` shows registration details in a human-readable table. For
+agents and tooling, `orpheus repo list --json` returns an array in registration
+order (`[]` when empty). Each object contains `id`, `name`, `path` (the registered
+root), `remote`, `default_branch`, and a `task_source` object with `kind`
+(`gig` or `beads`), `mode` (`managed` or `local`), and `prefix` (the task ID
+prefix). These fields are always present; an unset value such as a missing
+remote is an empty string.
+
+Listing reads the registry without opening task sources or counting tasks. A
+registry read failure reports an error on stderr, exits nonzero, and emits no
+JSON. Use `orpheus repo config get <repo>` for effective configuration.
 
 For new managed Gig or Beads storage, choose a task prefix with
 `orpheus repo add /path/to/repository --prefix op` (add `--task-source beads`
