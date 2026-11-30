@@ -87,7 +87,7 @@ func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.
 	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
 	interrupted := errors.New("packaging interrupted")
 	git.hook = func(*memoryWorktree) error { return interrupted }
-	_, _, err := f.runError("a\n", "task", "run", id)
+	_, _, err := f.runError("p\n", "task", "run", id)
 	require.ErrorIs(t, err, interrupted)
 	before, item := f.loadFinalTask(id)
 

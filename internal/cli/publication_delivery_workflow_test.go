@@ -40,7 +40,7 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	assert.NotContains(t, repo.originHeads, branch)
 	assert.Nil(t, pr.request)
 
-	output, _ := f.run("a\n", "task", "run", taskID)
+	output, _ := f.run("p\n", "task", "run", taskID)
 
 	assert.Contains(t, output, "Published "+taskID)
 	assert.Contains(t, output, "authorized input "+reviewedCommit)

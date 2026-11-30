@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/publication"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/spf13/cobra"
@@ -37,7 +38,7 @@ func TestIntegrationAdapterContractPublicationPromptsDiscardTerminalTypeahead(t 
 		}, time.Second, time.Millisecond, "input %q never reached the terminal queue", input)
 	}
 	command := &cobra.Command{}
-	answers := []string{"invalid\np\n", "i\n\n", "direct-merge\n"}
+	answers := []string{"invalid\n\n", "i\n\n", "direct-merge\n"}
 	var prompts []string
 	command.SetErr(promptTestWriter(func(p []byte) (int, error) {
 		require.NotEmpty(t, answers, "unexpected prompt: %s", p)
@@ -48,7 +49,10 @@ func TestIntegrationAdapterContractPublicationPromptsDiscardTerminalTypeahead(t 
 	}))
 
 	queue("\n")
-	view := workflow.View{Publication: &workflow.PublicationView{Flow: string(publication.IntegrationFlowPullRequest)}}
+	view := workflow.View{Publication: &workflow.PublicationView{
+		Flow:  string(publication.IntegrationFlowPullRequest),
+		Input: work.PublicationInput{Provenance: work.InputReviewed},
+	}}
 	answer, err := promptPublicationResponse(command, newPromptInput(terminal), view)
 
 	require.NoError(t, err)

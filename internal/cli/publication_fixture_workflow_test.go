@@ -30,7 +30,7 @@ func (f *taskWorkflowFixture) withDeliveredPR(options ...string) (string, *memor
 	f.t.Helper()
 	taskID, checkout, pr := f.withCapturedPRInput(options...)
 	f.run("a\n", "task", "run", taskID)
-	f.run("a\n", "task", "run", taskID)
+	f.run("p\n", "task", "run", taskID)
 	_, item := f.loadFinalTask(taskID)
 	require.Equal(f.t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	return taskID, checkout, pr

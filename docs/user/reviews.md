@@ -31,13 +31,13 @@ orpheus agent done --commit-subject 'fix: handle unknown repositories' \
   --technical-explanation-file /tmp/repair-technical.md
 ```
 
-Before operator proceed, `--publication-commit-subject`,
+Before the first publication consent, `--publication-commit-subject`,
 `--publication-commit-body-file`, and `--pr-description-file` replace only supplied
 publication fields. Body and description fields also accept inline forms without
 `-file`; use exactly one source per supplied field. Maintain one cumulative PR
 description rather than a full description for each repair. Local and publication
 commit bodies remain mandatory. Review approval alone does not lock publication
-content; the first explicit proceed does, including across publication retries.
+content; the first consent does, including across publication retries.
 See [publication](publication.md#publication-content).
 
 The handoff records completion, not approval, process exit, or a commit. Its

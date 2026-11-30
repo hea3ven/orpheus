@@ -253,7 +253,7 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 					repo = direct.repo
 					f.run("a\n", "task", "run", id)
 					if failure != "phase entry" {
-						f.run("a\n", "task", "run", id)
+						f.run("p\n", "task", "run", id)
 					}
 				}
 				closes := 0
@@ -310,7 +310,7 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 				}
 
 				if direct != nil && failure == "phase entry" {
-					_, _, err := f.runError("a\n", "task", "run", id)
+					_, _, err := f.runError("p\n", "task", "run", id)
 					require.ErrorIs(t, err, injected)
 					delivered, item := f.loadFinalTask(id)
 					assert.Equal(t, taskmodel.StatusInProgress, item.Status)
@@ -394,7 +394,7 @@ func TestIntegrationWorkflowPublicationRetriesPRLookupWithoutRepublishing(t *tes
 	f.run("a\n", "task", "run", taskID)
 	pr.findError = errors.New("PR lookup unavailable")
 
-	_, _, err := f.runError("a\n", "task", "run", taskID)
+	_, _, err := f.runError("p\n", "task", "run", taskID)
 
 	require.ErrorIs(t, err, pr.findError)
 	assert.Nil(t, pr.request)
