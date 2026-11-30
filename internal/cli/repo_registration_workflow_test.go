@@ -297,35 +297,65 @@ func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *
 		t.Run(map[bool]string{false: "stored prefix", true: "matching flag"}[explicit], func(t *testing.T) {
 			local := aGitRepository("localrepo")
 			managed := aGitRepository("managedrepo")
-			fixture := newCommandWorkflow(t).withRepoDiscovery(local, managed)
+			gig := aGitRepository("app")
+			gig.remote, gig.defaultBranch = "", "trunk"
+			fixture := newCommandWorkflow(t).withRepoDiscovery(local, managed, gig)
 			fixture.withLocalBeads(local, "op")
 			wantLocal := local.registeredWithManagedBeads()
 			wantLocal.BeadsMode, wantLocal.BeadsPrefix = registry.BeadsModeLocal, "op"
 			wantManaged := managed.registeredWithManagedBeads()
+			wantGig := registry.Repo{ID: "app", Name: "app", Path: "/fixture/repos/app", DefaultBranch: "trunk",
+				TaskSource: "gig", TaskMode: "managed", TaskPrefix: "app-tasks"}
+
+			empty, stderr := fixture.mustExecute("repo", "list", "--json")
+			assert.JSONEq(t, `[]`, empty)
+			assert.Empty(t, stderr)
 
 			fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return true }}
 			args := []string{"repo", "add", "--task-source", "beads", local.path}
 			if explicit {
 				args = append(args, "--prefix", "op")
 			}
-			localOutput, stderr, err := fixture.executeWithInput("\n\n\n\n", args...)
+			wantLocal.SummaryGuidanceStyle, wantLocal.TitleTemplate = "capitalized", "[OPS] {{summary}}"
+			localOutput, stderr, err := fixture.executeWithInput("\n\ncapitalized\n[OPS] {{summary}}\n", args...)
 			require.NoError(t, err, "stderr: %s", stderr)
 			assert.NotContains(t, stderr, "Task prefix")
 			fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{}
 			managedOutput, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", managed.path)
 			require.NoError(t, err, "stderr: %s", stderr)
 			assert.Empty(t, stderr)
-			listed, stderr, err := fixture.execute("repo", "list")
-			require.NoError(t, err, "stderr: %s", stderr)
-
-			final := fixture.loadFinalRegistry()
-			assert.ElementsMatch(t, []registry.Repo{wantLocal, wantManaged}, final.Repos)
+			fixture.mustExecute("repo", "add", gig.path, "--prefix", "app-tasks")
 			assertRepoAdded(t, localOutput, wantLocal)
 			assertRepoAdded(t, managedOutput, wantManaged)
+			assert.Equal(t, map[string]string{fixture.dataRoot + "/repos/managedrepo/beads": "managedrepo"}, fixture.beadsStores)
+
+			delete(fixture.localBeads, local.path)
+			fixture.beadsInspections = nil
+			fixture.initialize = func(path, _ string) error {
+				t.Errorf("repo list requested task source initialization at %q", path)
+				return os.ErrNotExist
+			}
+			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+				t.Errorf("repo list requested a task backend for %q", source.Repository.ID)
+				return nil, os.ErrNotExist
+			}
+			listed, stderr := fixture.mustExecute("repo", "list")
+			assert.Empty(t, stderr)
 			assertRepoListed(t, listed, wantLocal)
 			assertRepoListed(t, listed, wantManaged)
+			assertRepoListed(t, listed, wantGig)
+			structured, stderr := fixture.mustExecute("repo", "list", "--json")
 			assert.Empty(t, stderr)
-			assert.Equal(t, map[string]string{fixture.dataRoot + "/repos/managedrepo/beads": "managedrepo"}, fixture.beadsStores)
+			assert.JSONEq(t, `[
+				{"id":"localrepo","name":"localrepo","path":"/fixture/repos/localrepo","remote":"git@example.com:org/localrepo.git",
+				 "default_branch":"main","task_source":{"kind":"beads","mode":"local","prefix":"op"}},
+				{"id":"managedrepo","name":"managedrepo","path":"/fixture/repos/managedrepo","remote":"git@example.com:org/managedrepo.git",
+				 "default_branch":"main","task_source":{"kind":"beads","mode":"managed","prefix":"managedrepo"}},
+				{"id":"app","name":"app","path":"/fixture/repos/app","remote":"",
+				 "default_branch":"trunk","task_source":{"kind":"gig","mode":"managed","prefix":"app-tasks"}}
+			]`, structured)
+			assert.Empty(t, fixture.beadsInspections, "discovery must not inspect local Beads storage")
+			assert.Equal(t, []registry.Repo{wantLocal, wantManaged, wantGig}, fixture.loadFinalRegistry().Repos)
 			for _, lookup := range []struct{ token, dir string }{
 				{"localrepo", local.path}, {"op", local.path}, {"managedrepo", fixture.dataRoot + "/repos/managedrepo/beads"},
 			} {

@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -32,7 +33,8 @@ func TestIntegrationBinaryE2EEmbeddedGigWorksAcrossInvocationsWithoutTaskCLIs(t 
 	require.NoError(t, os.Symlink(git, filepath.Join(bin, "git")))
 	repo := filepath.Join(root, "sample")
 	require.NoError(t, os.Mkdir(repo, 0o700))
-	environment := []string{"HOME=" + root, "XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_DATA_HOME=" + filepath.Join(root, "data"), "PATH=" + bin, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	dataHome := filepath.Join(root, "data")
+	environment := []string{"HOME=" + root, "XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_DATA_HOME=" + dataHome, "PATH=" + bin, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
 	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"}} {
 		command := exec.CommandContext(t.Context(), git, args...)
 		command.Dir, command.Env = repo, environment
@@ -62,7 +64,18 @@ func TestIntegrationBinaryE2EEmbeddedGigWorksAcrossInvocationsWithoutTaskCLIs(t 
 	assert.Regexp(t, `^sdk-app-[a-z0-9]+$`, rows[0].ID)
 	assert.Equal(t, "Embedded task", rows[0].Title)
 	assert.Contains(t, run("task", "show", rows[0].ID), "Acceptance")
-	listed := run("repo", "list")
-	assert.Contains(t, listed, "gig")
-	assert.Contains(t, listed, "sdk-app")
+
+	// The process must distinguish an unreadable registry from an empty one.
+	registryPath := filepath.Join(dataHome, "orpheus", "registry.yaml")
+	require.NoError(t, os.WriteFile(registryPath, []byte("repos: ["), 0o600))
+	command := exec.CommandContext(t.Context(), binary, "repo", "list", "--json")
+	command.Dir, command.Env = repo, environment
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	stdout, err := command.Output()
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr.String(), "load repo registry")
 }
