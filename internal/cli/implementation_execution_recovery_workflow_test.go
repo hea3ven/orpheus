@@ -105,6 +105,9 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	fixture.withAbsentProcesses(before.Runs[0].Execution.SupervisorPID, before.Runs[0].Execution.ChildPID)
 	inspection, _, err := fixture.execute("task", "show", "workflow", taskID, "--json")
 	require.NoError(t, err)
+	var publicFields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(inspection), &publicFields))
+	assert.NotContains(t, publicFields, "SourceStatus")
 	var view workflow.View
 	require.NoError(t, json.Unmarshal([]byte(inspection), &view))
 	require.NotNil(t, view.Next.Recovery)

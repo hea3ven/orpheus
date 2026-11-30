@@ -55,8 +55,8 @@ reports an error for gig repositories. No task data is rewritten or imported.
 There is no source-switching, migration, or import/export command.
 
 Gig and Beads repositories can share one workspace. Task IDs resolve through
-registered repository prefixes. `task show` includes
-relationships and execution history; showing an epic includes its direct children.
+registered repository prefixes. `task show` includes direct relationships and
+recorded work; add `--history` for retained events.
 
 ## Local workflow state
 
@@ -158,12 +158,22 @@ For scripts, use JSON rather than parsing tables:
 orpheus status --full --json
 orpheus task list --repo my-repo --type task --json
 orpheus task show op-123 --json
+orpheus task show op-123 --history
 ```
 
 List and status return arrays of task summaries with repository names and direct
 parent IDs, even if a parent is not selected. Summaries omit requirements, work
-paths, and histories. Show returns one task with its content and direct
-relationships, without execution or review history. All use projected status.
+paths, and histories.
+
+Show returns one task, including closed and cancelled items, with projected status
+and its explanation, task content, and direct relationships. Prerequisites block
+the task; dependents are blocked by it. For epics, text includes direct child
+summaries and progress. Show also includes recorded location, branch, baseline,
+and PR facts when available. A recorded path may no longer exist, and the workflow
+next action is informational.
+
+Add `--history` to either format for chronological retained task events. Use
+`task show review` for findings and `task show workflow` for workflow decisions.
 
 On partial repository failures, list and status retain successful task rows,
 print repository-attributed diagnostics to stderr without `--verbose`, and exit

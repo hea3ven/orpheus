@@ -597,7 +597,8 @@ type Event struct {
 	InterruptionReason  string `yaml:"interruption_reason,omitempty"`
 	InterruptionTrigger string `yaml:"interruption_trigger,omitempty"`
 
-	Message string `yaml:"message,omitempty"`
+	Message    string                 `yaml:"message,omitempty"`
+	Checkpoint SyncConflictCheckpoint `yaml:"-" json:"-"`
 
 	PRURL           string `yaml:"pr_url,omitempty"`
 	ObservedPRState string `yaml:"observed_pr_state,omitempty"`

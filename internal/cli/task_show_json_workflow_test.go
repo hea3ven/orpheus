@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"testing"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/testutil"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,18 +29,24 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 			taskWFCreated("2026-07-01T12:00:00Z"), taskWFUpdated("2026-07-02T12:00:00Z")),
 		taskWFTask("op-blocked", "Blocked", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("op-ready")),
 		taskWFTask("op-native-blocked", "Native blocked", taskmodel.StatusBlocked, taskmodel.IssueTypeTask),
-		taskWFTask("op-missing", "Missing dependency", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("op-absent")),
+		taskWFTask("op-missing", "Missing dependency", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("op-absent", "op-closed")),
 		taskWFTask("op-epic", "Epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
 		taskWFTask("op-child", "Child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-closed", "Closed child", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-retired", "Cancelled child", taskmodel.StatusCancelled, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-pr", "Pull request", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
-		taskWFTask("op-working", "Working", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+		taskWFTask("op-working", "Working", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFMetadata(map[string]string{
+			taskmodel.MetadataBranch: "stale-branch", taskmodel.MetadataWorktree: "/fixture/stale", taskmodel.MetadataPRURL: "https://example.test/pr/old",
+		})),
+		taskWFTask("op-delivered", "Delivered", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
 	}
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{
 		repos["alpha"]: {tasks: items}, repos["other"]: {},
 	})
-	_, err := workfixture.NewStore(fixture.paths).SeedImplementation("alpha", "op-working", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repos["alpha"], TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "implementer", Branch: "main", Worktree: repos["alpha"]})
+	delivery, err := testutil.DeliveredPRWork("alpha", "op-delivered", "/fixture/delivered", "task/op-delivered", "https://example.test/pr/2")
+	require.NoError(t, err)
+	saveReaderHistory(t, fixture, delivery)
+	_, err = workfixture.NewStore(fixture.paths).SeedImplementation("alpha", "op-working", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repos["alpha"], TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "implementer", Branch: "main", Worktree: repos["alpha"]})
 	require.NoError(t, err)
 
 	listed, stderr := fixture.mustExecute("task", "list", "--repo", "alpha", "--json")
@@ -50,7 +58,7 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	require.NoError(t, json.Unmarshal([]byte(terminal), &terminalSummaries))
 	wantStatuses := map[string]string{
 		"op-ready": "ready", "op-blocked": "blocked", "op-native-blocked": "blocked", "op-missing": "needs_attention",
-		"op-epic": "idle", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "reviewing", "op-working": "working",
+		"op-epic": "idle", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "reviewing", "op-working": "working", "op-delivered": "reviewing",
 	}
 	wantParents := map[string]string{"op-child": "op-epic", "op-closed": "op-epic", "op-retired": "op-epic"}
 	var activeIDs, terminalIDs []any
@@ -60,7 +68,7 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	for _, summary := range terminalSummaries {
 		terminalIDs = append(terminalIDs, summary["id"])
 	}
-	assert.ElementsMatch(t, []any{"op-ready", "op-blocked", "op-native-blocked", "op-missing", "op-epic", "op-child", "op-pr", "op-working"}, activeIDs)
+	assert.ElementsMatch(t, []any{"op-ready", "op-blocked", "op-native-blocked", "op-missing", "op-epic", "op-child", "op-pr", "op-working", "op-delivered"}, activeIDs)
 	assert.Equal(t, []any{"op-closed", "op-retired"}, terminalIDs)
 	summaries := append(activeSummaries, terminalSummaries...)
 	for _, summary := range summaries {
@@ -88,7 +96,12 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 				}
 				assert.Equal(t, value, detail[field], "summary field %s", field)
 			}
-			assert.Len(t, detail, len(summary)+5, "show adds four text fields and labels at the top level")
+			assert.Len(t, detail, len(summary)+8, "show adds five content fields and three recorded-work fields")
+			assert.NotContains(t, detail, "history")
+			assertTaskShowWork(t, id, repos["alpha"], detail)
+			if id == "op-missing" {
+				assert.Equal(t, map[string]any{"parent": nil, "children": []any{}, "dependencies": []any{"op-absent", "op-closed"}, "dependents": []any{}}, detail["relationships"])
+			}
 			if id == "op-epic" {
 				assert.Equal(t, map[string]any{"completed": float64(1), "cancelled": float64(1), "total": float64(3)}, detail["epic_progress"])
 				assert.Equal(t, map[string]any{"parent": nil, "children": []any{"op-child", "op-closed", "op-retired"}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
@@ -114,6 +127,35 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	}
 	assert.Contains(t, reads.directories(), repos["other"], "epics discover remote children even when output is repository-filtered")
 	assert.Equal(t, 2, reads.count("list"), "show uses targeted membership queries, not full inventories")
+
+	retained, err := workstate.NewStore(fixture.paths).Load("alpha", "op-delivered")
+	require.NoError(t, err)
+	assert.Equal(t, delivery.Workflows, retained.Workflows, "inspection does not alter retained work")
+}
+
+func assertTaskShowWork(t *testing.T, id, repo string, detail map[string]any) {
+	t.Helper()
+	for _, field := range []string{"work", "pull_request", "next_action"} {
+		require.Contains(t, detail, field)
+	}
+	switch id {
+	case "op-working":
+		assert.Equal(t, map[string]any{"directory": repo, "branch": "main", "baseline_commit": "initial-commit"}, detail["work"])
+		assert.Equal(t, map[string]any{"url": "https://example.test/pr/old"}, detail["pull_request"], "the PR is a recorded fact despite active implementation")
+		assert.Equal(t, "implementation_active", detail["next_action"])
+	case "op-delivered":
+		assert.Equal(t, map[string]any{"directory": "/fixture/delivered", "branch": "task/op-delivered", "baseline_commit": "initial-commit"}, detail["work"])
+		assert.Equal(t, map[string]any{"url": "https://example.test/pr/2"}, detail["pull_request"])
+		assert.Equal(t, "open_pr", detail["next_action"])
+	case "op-pr":
+		assert.Nil(t, detail["work"], "a link alone does not establish a work location")
+		assert.Equal(t, map[string]any{"url": "https://example.test/pr/1"}, detail["pull_request"])
+		assert.Equal(t, "open_pr", detail["next_action"])
+	default:
+		assert.Nil(t, detail["work"])
+		assert.Nil(t, detail["pull_request"])
+		assert.Nil(t, detail["next_action"])
+	}
 }
 
 func TestIntegrationWorkflowTaskShowJSONReadFailuresProduceNoJSON(t *testing.T) {
@@ -138,7 +180,7 @@ func TestIntegrationWorkflowTaskShowJSONReadFailuresProduceNoJSON(t *testing.T) 
 				writeMismatchedTaskState(t, fixture, "alpha", "op-1")
 			}
 
-			stdout, stderr, err := fixture.execute("task", "show", "op-1", "--json")
+			stdout, stderr, err := fixture.execute("task", "show", "op-1", "--json", "--history")
 
 			require.Error(t, err, "main exits nonzero for command errors")
 			assert.Empty(t, stdout)

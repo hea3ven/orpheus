@@ -240,6 +240,15 @@ func loadLocalTaskState(
 	if err != nil {
 		return status.LocalTaskState{}, false, err
 	}
+	return projectLocalTaskState(paths, repository, taskItem, state)
+}
+
+func projectLocalTaskState(
+	paths state.Paths,
+	repository taskmodel.Repository,
+	taskItem taskmodel.Task,
+	state taskstate.TaskState,
+) (status.LocalTaskState, bool, error) {
 	latest, hasLatestRun := taskstate.LatestRun(state)
 	if !hasLatestRun && state.ActiveSyncConflict == nil && (state.Work == nil || len(state.Work.Workflows) == 0) {
 		return status.LocalTaskState{}, false, nil
@@ -820,6 +829,10 @@ func compactStatusDetail(detail status.Detail, fallback string) string {
 		return ""
 	case status.DetailPullRequest:
 		return compactPullRequestDetail(detail.URL)
+	case status.DetailPRClosedUnmerged:
+		return "PR closed unmerged"
+	case status.DetailSyncConflictRecovery:
+		return "sync recovery"
 	case status.DetailEpicProgress:
 		return renderEpicProgressDetail(detail, true)
 	case status.DetailMissingExternalRef:
@@ -886,6 +899,8 @@ func compactReviewDetail(detail status.Detail) (string, bool) {
 		return "record output", true
 	case status.DetailReviewContinuation:
 		return "continue review", true
+	case status.DetailReviewCheckoutRecovery:
+		return "checkout recovery", true
 	case status.DetailReviewRunning:
 		return "running", true
 	case status.DetailReviewManualStep:
@@ -932,8 +947,8 @@ func compactRunDetail(detail status.Detail) (string, bool) {
 		return runAttemptCompact(detail.Attempt) + " incomplete", true
 	case status.DetailRunUnknownState:
 		return runAttemptCompact(detail.Attempt) + " " + valueOrUnknown(detail.State), true
-	case status.DetailOpenTaskRunHistory:
-		return "open; " + runAttemptCompact(detail.Attempt), true
+	case status.DetailLifecycleRunConflict:
+		return "lifecycle conflict; " + runAttemptCompact(detail.Attempt), true
 	default:
 		return "", false
 	}

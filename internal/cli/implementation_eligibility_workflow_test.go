@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"testing"
@@ -168,7 +169,8 @@ func TestIntegrationWorkflowTaskRunRejectsOpenTaskWithLocalRunHistory(t *testing
 
 	stdout, stderr, err := fixture.execute("task", "run", item.ID)
 
-	require.ErrorContains(t, err, "backend status is open but local run attempt 1 succeeded")
+	const conflict = "task lifecycle conflicts with local run attempt 1 (succeeded)"
+	require.ErrorContains(t, err, conflict)
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
 	after, afterTask := fixture.loadFinalTask(item.ID)
@@ -180,7 +182,29 @@ func TestIntegrationWorkflowTaskRunRejectsOpenTaskWithLocalRunHistory(t *testing
 	inspection, _, err := fixture.execute("task", "show", "workflow", item.ID)
 	require.NoError(t, err)
 	assert.Contains(t, inspection, "Workflow next action: needs_attention")
-	assert.Contains(t, inspection, "backend status is open but local run attempt 1 succeeded")
+	assert.Contains(t, inspection, conflict)
+	assert.NotContains(t, inspection, "backend status is open")
+	inspectionJSON, _ := fixture.mustExecute("task", "show", "workflow", item.ID, "--json")
+	var view struct {
+		Next struct{ Action, Advice string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(inspectionJSON), &view))
+	assert.Equal(t, "needs_attention", view.Next.Action)
+	assert.Contains(t, view.Next.Advice, conflict)
+	assert.NotContains(t, view.Next.Advice, "backend status is open")
+
+	detailJSON, _ := fixture.mustExecute("task", "show", item.ID, "--json")
+	var detail struct {
+		Status string
+		Detail struct {
+			Kind    string
+			Attempt int
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(detailJSON), &detail))
+	assert.Equal(t, "needs_attention", detail.Status)
+	assert.Equal(t, "lifecycle_run_conflict", detail.Detail.Kind)
+	assert.Equal(t, 1, detail.Detail.Attempt)
 }
 
 func TestIntegrationWorkflowTaskRunRetriesAfterActivationIgnoreNewEligibilityProblems(t *testing.T) {
@@ -307,8 +331,8 @@ func TestIntegrationWorkflowTaskRunDispatchesChildOfInProgressEpic(t *testing.T)
 	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
 	parentID := fixture.createOpenTask("Parent epic", "--type", "epic")
 	fixture.mustExecute("task", "start", parentID)
-	_, parent := fixture.loadFinalTask(parentID)
 	taskID := fixture.createOpenTask("Child task", "--parent", parentID)
+	_, parent := fixture.loadFinalTask(parentID)
 	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.withAgentExitingWithoutCompletion(1)
 
@@ -321,6 +345,8 @@ func TestIntegrationWorkflowTaskRunDispatchesChildOfInProgressEpic(t *testing.T)
 	is.Equal(taskstate.RunStatusSucceeded, childState.Runs[0].Status)
 	is.Equal(taskmodel.StatusInProgress, child.Status)
 	is.Equal(parent.ID, child.Relations.ParentID)
+	// Related rows reflect the child's new status, not a change to the parent.
+	parent.RelatedItems, finalParent.RelatedItems = nil, nil
 	is.Equal(parent, finalParent, "dispatching a child must not mutate its parent")
 	is.Empty(parentState.Runs, "only the child should be dispatched")
 }

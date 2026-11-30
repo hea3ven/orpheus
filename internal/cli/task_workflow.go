@@ -55,7 +55,7 @@ func workflowControllerForCommand(command *cobra.Command, opts *rootOptions) (wo
 
 func renderWorkflowNext(output io.Writer, view workflow.View) error {
 	if view.ResetPending {
-		if _, err := fmt.Fprintln(output, "Restart pending: the next task run will discard checkout changes during Preparation."); err != nil {
+		if err := renderWorkflowRestartPending(output); err != nil {
 			return err
 		}
 	}
@@ -74,6 +74,11 @@ func renderWorkflowNext(output io.Writer, view workflow.View) error {
 		return err
 	}
 	return nil
+}
+
+func renderWorkflowRestartPending(output io.Writer) error {
+	_, err := fmt.Fprintln(output, "Restart pending: the next task run will discard checkout changes during Preparation.")
+	return err
 }
 
 func renderPublicationContent(c *work.PublicationContent) string {

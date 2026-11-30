@@ -109,6 +109,7 @@ func TestProjectNativeBlockedPreservesNeedsAttentionDiagnostics(t *testing.T) {
 		failures   []task.RelationshipContextFailure
 		localState status.LocalTaskState
 		wantKind   status.DetailKind
+		wantText   string
 	}{
 		{name: "missing dependency", relations: task.RelationSummary{DependencyIDs: []string{"a-missing"}}, wantKind: status.DetailMissingDependency},
 		{name: "missing dependency details", relations: task.RelationSummary{BlockedByCount: 1}, wantKind: status.DetailDependencyDetailsMissing},
@@ -125,7 +126,24 @@ func TestProjectNativeBlockedPreservesNeedsAttentionDiagnostics(t *testing.T) {
 			localState: status.LocalTaskState{ActiveSyncConflict: &taskstate.SyncConflictOperation{
 				Phase: taskstate.SyncConflictPhaseUnresolved, Reason: "recovery required",
 			}},
-			wantKind: status.DetailUnknownTaskStatus,
+			wantKind: status.DetailSyncConflictRecovery,
+			wantText: "unresolved sync conflict recovery: recovery required",
+		},
+		{
+			name:      "retained idle work with a missing dependency",
+			relations: task.RelationSummary{DependencyIDs: []string{"a-missing"}},
+			localState: status.LocalTaskState{
+				Workflow:  &workflow.View{Next: workflow.TaskRunRoute{Action: workflow.TaskRunActionStartImplementation}},
+				LatestRun: &taskstate.RunAttempt{Status: taskstate.RunStatusSucceeded, Attempt: 1},
+			},
+			wantKind: status.DetailMissingDependency,
+		},
+		{
+			name: "retained checkout recovery",
+			localState: status.LocalTaskState{Workflow: &workflow.View{Next: workflow.TaskRunRoute{
+				Action: workflow.TaskRunActionRecoverReviewCheckout, Advice: "Review checkout changed",
+			}}},
+			wantKind: status.DetailReviewCheckoutRecovery,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -144,6 +162,9 @@ func TestProjectNativeBlockedPreservesNeedsAttentionDiagnostics(t *testing.T) {
 			entries := groupEntries(t, projection, status.GroupNeedsAttention)
 			if len(entries) == 0 || entries[0].Task.ID != "a-blocked" || entries[0].SemanticDetail.Kind != tt.wantKind || entries[0].Detail == "" {
 				t.Fatalf("needs-attention entries = %#v, want a-blocked with %s diagnostic", entries, tt.wantKind)
+			}
+			if tt.wantText != "" && entries[0].Detail != tt.wantText {
+				t.Errorf("detail = %q, want %q", entries[0].Detail, tt.wantText)
 			}
 			assertGroupTaskIDs(t, projection, status.GroupBlocked, nil)
 		})
@@ -551,17 +572,19 @@ func TestProjectUsesControllerActionsBeforeHistoricalPRAndReviewFacts(t *testing
 		{workflow.TaskRunActionOpenPR, status.GroupInReview, status.DetailPullRequest, "https://example.test/pr/current"},
 		{workflow.TaskRunActionImplementationActive, status.GroupWorking, status.DetailRunRunning, "run attempt 2 is running"},
 		{workflow.TaskRunActionFinishImplementation, status.GroupInReview, status.DetailImplementationOutputPending, "implementation output pending; run task run"},
-		{workflow.TaskRunActionNeedsAttention, status.GroupNeedsAttention, status.DetailOpenTaskRunHistory, "Workflow requires operator correction"},
+		{workflow.TaskRunActionNeedsAttention, status.GroupNeedsAttention, status.DetailPRClosedUnmerged, "PR is closed without merge"},
 	} {
 		t.Run(string(tc.action), func(t *testing.T) {
 			item := task.Task{ID: "a-task", Status: task.StatusInProgress, IssueType: task.IssueTypeTask, Metadata: task.Metadata{task.MetadataPRURL: "https://example.test/pr/historical"}}
+			route := workflow.TaskRunRoute{Action: tc.action, PRURL: "https://example.test/pr/current"}
 			if tc.action == workflow.TaskRunActionNeedsAttention {
-				item.Status = task.StatusOpen
+				route.AttentionReason = workflow.TaskRunAttentionPRClosedUnmerged
+				route.Advice = "PR is closed without merge"
 			}
 			snapshot := task.SnapshotResult{Repositories: []task.RepositorySnapshot{{Repository: task.Repository{ID: "alpha"}, Tasks: []task.Task{item}}}}
 			run := taskstate.RunAttempt{Attempt: 2, Status: taskstate.RunStatusRunning}
 			historicalReview := reviewAttempt(1, taskstate.ReviewStatusWaitingForManual, nil)
-			locals := status.LocalTaskStateIndex{status.RunStateKey("alpha", item.ID): {LatestRun: &run, LatestReview: &historicalReview, Workflow: &workflow.View{Next: workflow.TaskRunRoute{Action: tc.action, PRURL: "https://example.test/pr/current", Advice: "Workflow requires operator correction"}}}}
+			locals := status.LocalTaskStateIndex{status.RunStateKey("alpha", item.ID): {LatestRun: &run, LatestReview: &historicalReview, Workflow: &workflow.View{Next: route}}}
 
 			projected := status.ProjectWithLocalTaskStates(snapshot, locals)
 
@@ -698,15 +721,15 @@ func assertLatestAttachedAttemptProjection(t *testing.T, got status.Projection) 
 	if attention[0].Task.ID != "a-failed" || attention[0].Detail != "run attempt 3 failed" {
 		t.Fatalf("needs-attention entries = %#v, want failed attempt detail first", attention)
 	}
-	hasOpenStatusDetail := strings.Contains(
+	hasLifecycleConflict := strings.Contains(
 		attention[1].Detail,
-		"backend status is open",
+		"task lifecycle conflicts with local work",
 	)
 	hasFailedRunDetail := strings.Contains(
 		attention[1].Detail,
 		"run attempt 1 failed",
 	)
-	if attention[1].Task.ID != "a-open-history" || !hasOpenStatusDetail || !hasFailedRunDetail {
+	if attention[1].Task.ID != "a-open-history" || !hasLifecycleConflict || !hasFailedRunDetail {
 		t.Fatalf("needs-attention entries = %#v, want open task run-history detail", attention)
 	}
 }

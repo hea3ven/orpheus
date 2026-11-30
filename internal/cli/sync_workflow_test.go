@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -229,6 +230,17 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				assert.Nil(t, taskstate.FinalizationFacts(saved).ClosedAt)
 				inspection := inspectTaskRunWorkflow(t, f.taskWorkflowFixture, before.ID)
 				assert.Equal(t, "closed_unmerged", inspection.Publication.PRState)
+				shown, _ := f.run("", "task", "show", before.ID)
+				assert.Contains(t, shown, "Status: needs_attention")
+				assert.Contains(t, shown, "PR is closed without merge")
+				assert.Contains(t, shown, "orpheus task cancel")
+				assert.NotContains(t, shown, "lifecycle conflicts")
+				shownJSON, _ := f.run("", "task", "show", before.ID, "--json")
+				var detail struct {
+					Detail struct{ Kind string }
+				}
+				require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
+				assert.Equal(t, "pr_closed_unmerged", detail.Detail.Kind)
 				_, _, retryErr := f.runError("", "task", "sync", before.ID)
 				require.ErrorContains(t, retryErr, "orpheus task cancel "+before.ID)
 				assert.Equal(t, reads+1, f.pr.statusReads)

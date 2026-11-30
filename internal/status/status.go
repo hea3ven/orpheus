@@ -60,10 +60,13 @@ const (
 
 	DetailClosed                         DetailKind = "closed"
 	DetailPullRequest                    DetailKind = "pull_request"
+	DetailPRClosedUnmerged               DetailKind = "pr_closed_unmerged"
+	DetailSyncConflictRecovery           DetailKind = "sync_conflict_recovery"
 	DetailLocalReview                    DetailKind = "local_review"
 	DetailImplementationOutputPending    DetailKind = "implementation_output_pending"
 	DetailReviewRunning                  DetailKind = "review_running"
 	DetailReviewContinuation             DetailKind = "review_continuation"
+	DetailReviewCheckoutRecovery         DetailKind = "review_checkout_recovery"
 	DetailReviewManualStep               DetailKind = "review_manual_step"
 	DetailReviewDecisionLost             DetailKind = "review_decision_lost"
 	DetailReviewDecisionRequired         DetailKind = "review_decision_required"
@@ -85,7 +88,7 @@ const (
 	DetailRunInterrupted                 DetailKind = "run_interrupted"
 	DetailRunIncomplete                  DetailKind = "run_incomplete"
 	DetailRunUnknownState                DetailKind = "run_unknown_state"
-	DetailOpenTaskRunHistory             DetailKind = "open_task_run_history"
+	DetailLifecycleRunConflict           DetailKind = "lifecycle_run_conflict"
 	DetailParentMissing                  DetailKind = "parent_missing"
 	DetailParentNotEpic                  DetailKind = "parent_not_epic"
 	DetailParentNotReady                 DetailKind = "parent_not_ready"
@@ -301,13 +304,13 @@ func classify(
 		return newPolicyResult(readinessCancelled, "cancelled", Detail{})
 	}
 	if localState != nil && localState.ActiveSyncConflict != nil && localState.ActiveSyncConflict.Phase == taskstate.SyncConflictPhaseUnresolved {
-		return newPolicyResult(readinessAttention, "unresolved sync conflict recovery: "+localState.ActiveSyncConflict.Reason, Detail{Kind: DetailUnknownTaskStatus, State: "sync_conflict_recovery"})
+		return classifySyncConflictRecovery(localState.ActiveSyncConflict)
 	}
 	if taskItem.Status == task.StatusOpen && latestRun != nil && (localState == nil || localState.Workflow == nil) {
-		return newPolicyResult(readinessAttention, openTaskRunHistoryDetail(*latestRun), runHistoryDetail(*latestRun))
+		return newPolicyResult(readinessAttention, lifecycleRunConflictText(*latestRun), lifecycleRunConflictDetail(*latestRun))
 	}
-	if localState != nil && localState.Workflow != nil {
-		return classifyWorkflow(localState)
+	if result, ok := classifyRetainedWorkflow(taskItem.Status, localState); ok {
+		return result
 	}
 	if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" {
 		return newPolicyResult(
@@ -346,6 +349,14 @@ func classify(
 		return classifyInProgress(latestRun)
 	}
 	return classifyOpenOrUnknownTask(taskItem, index, latestRun, relationshipFailures)
+}
+
+func classifySyncConflictRecovery(operation *taskstate.SyncConflictOperation) policyResult {
+	detail := "unresolved sync conflict recovery; inspect the checkout before retrying task sync"
+	if reason := strings.TrimSpace(operation.Reason); reason != "" {
+		detail = "unresolved sync conflict recovery: " + reason
+	}
+	return newPolicyResult(readinessAttention, detail, Detail{Kind: DetailSyncConflictRecovery})
 }
 
 func relationshipContextFailureIndex(
@@ -419,8 +430,8 @@ func classifyOpenOrUnknownTask(
 	if taskItem.Status == task.StatusOpen && latestRun != nil {
 		return newPolicyResult(
 			readinessAttention,
-			openTaskRunHistoryDetail(*latestRun),
-			runHistoryDetail(*latestRun),
+			lifecycleRunConflictText(*latestRun),
+			lifecycleRunConflictDetail(*latestRun),
 		)
 	}
 	deps := dependencyIDs(taskItem)
@@ -703,8 +714,8 @@ func classifyInProgress(latestRun *taskstate.RunAttempt) policyResult {
 	}
 }
 
-func openTaskRunHistoryDetail(latestRun taskstate.RunAttempt) string {
-	return fmt.Sprintf("backend status is open but local %s", runAttemptDetail(latestRun))
+func lifecycleRunConflictText(latestRun taskstate.RunAttempt) string {
+	return fmt.Sprintf("task lifecycle conflicts with local work: %s", runAttemptDetail(latestRun))
 }
 
 func newPolicyResult(state readinessState, detail string, semanticDetail Detail) policyResult {
@@ -730,9 +741,9 @@ func missingExternalRefDetail(taskID string) string {
 	)
 }
 
-func runHistoryDetail(run taskstate.RunAttempt) Detail {
+func lifecycleRunConflictDetail(run taskstate.RunAttempt) Detail {
 	detail := runDetail(run)
-	detail.Kind = DetailOpenTaskRunHistory
+	detail.Kind = DetailLifecycleRunConflict
 	return detail
 }
 
@@ -1022,6 +1033,17 @@ func (p *Projection) add(groupID GroupID, entry Entry) {
 	}
 }
 
+func classifyRetainedWorkflow(lifecycle task.Status, local *LocalTaskState) (policyResult, bool) {
+	if local == nil || local.Workflow == nil {
+		return policyResult{}, false
+	}
+	result := classifyWorkflow(local)
+	// Blocking can verify that processes are absent without reconciling the
+	// retained running record. Neither that record nor idle work takes
+	// precedence over the blocked gates; actionable diagnostics still do.
+	return result, lifecycle != task.StatusBlocked || (result.state != readinessIdle && result.state != readinessWorking)
+}
+
 // classifyWorkflow uses controller-selected actions before task-wide metadata.
 // Retained historical PR URLs cannot hide a new local review or decision.
 func classifyWorkflow(local *LocalTaskState) policyResult {
@@ -1032,8 +1054,13 @@ func classifyWorkflow(local *LocalTaskState) policyResult {
 	switch view.Next.Action {
 	case workflow.TaskRunActionNeedsAttention:
 		detail := Detail{Kind: DetailUnknownTaskStatus, State: "workflow"}
-		if local.LatestRun != nil {
-			detail = runHistoryDetail(*local.LatestRun)
+		switch view.Next.AttentionReason {
+		case workflow.TaskRunAttentionSourceConflict:
+			if local.LatestRun != nil {
+				detail = lifecycleRunConflictDetail(*local.LatestRun)
+			}
+		case workflow.TaskRunAttentionPRClosedUnmerged:
+			detail = Detail{Kind: DetailPRClosedUnmerged}
 		}
 		return newPolicyResult(readinessAttention, view.Next.Advice, detail)
 	case workflow.TaskRunActionAwaitDecision:
@@ -1050,6 +1077,8 @@ func classifyWorkflow(local *LocalTaskState) policyResult {
 		return classifyInProgress(local.LatestRun)
 	case workflow.TaskRunActionFinishImplementation:
 		return newPolicyResult(readinessReview, "implementation output pending; run task run", Detail{Kind: DetailImplementationOutputPending})
+	case workflow.TaskRunActionRecoverReviewCheckout:
+		return newPolicyResult(readinessAttention, view.Next.Advice, Detail{Kind: DetailReviewCheckoutRecovery, Attempt: view.Next.Attempt})
 	case workflow.TaskRunActionStartReview, workflow.TaskRunActionResumeReview, workflow.TaskRunActionReviewActive, workflow.TaskRunActionTargetedRepair:
 		if result, ok := classifyLatestReview(local.Runs, local.LatestReview); ok {
 			return result
