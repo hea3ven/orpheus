@@ -30,7 +30,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	f := newCommandWorkflow(t).withTaskRunner()
 	id, checkout, pr := f.withCapturedPRInput()
 	branch, reviewed := checkout.branch, checkout.head
-	f.run("a\nq\n", "task", "run", id)
+	f.run("a\nq\np\n", "task", "run", id)
 	original := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, original.Pending)
 	assert.Equal(t, "create-pr", original.Publication.Operation)
@@ -38,6 +38,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Equal(t, checkout.initial, original.Publication.Destination.Commit)
 	assert.Equal(t, work.ReviewPassed, original.Publication.ReviewOutcome)
 	assert.Equal(t, reviewed, original.Revision.Code.Commit)
+	assert.False(t, original.Publication.Consented, "q returns without reading another answer")
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, branch)
 
@@ -64,7 +65,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Equal(t, edited.Pending.ID, inspectTaskRunWorkflow(t, f, id).Pending.ID, "unchanged intent does not create a new operation")
 
 	advanced := pr.repo.advanceOriginMain("Advance destination")
-	_, notice := f.run("b\n", "task", "run", id)
+	_, notice := f.run("q\n", "task", "run", id)
 	assert.Contains(t, notice, advanced)
 	refreshed := inspectTaskRunWorkflow(t, f, id)
 	assert.Equal(t, advanced, refreshed.Publication.Destination.Commit)
@@ -73,7 +74,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Equal(t, original.Publication.Review, refreshed.Publication.Review, "same-branch advancement does not replay review")
 	before, _ := f.loadFinalTask(id)
 	checkout.write("operator.txt", "dirty operator changes\n")
-	_, _, err := f.runError("a\n", "task", "run", id)
+	_, _, err := f.runError("p\n", "task", "run", id)
 	require.ErrorContains(t, err, "uncommitted changes")
 	refused, _ := f.loadFinalTask(id)
 	assert.Equal(t, before, refused)
@@ -84,7 +85,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	// Authorization continues immediately; interrupt after PR creation succeeded
 	// but before its observation can be saved. The same operation must reconcile.
 	pr.statusError = errors.New("observation disconnected")
-	_, _, err = f.runError("a\n", "task", "run", id)
+	_, _, err = f.runError("p\n", "task", "run", id)
 	require.ErrorIs(t, err, pr.statusError)
 	authorized, _ := f.loadFinalTask(id)
 	grant := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
@@ -164,15 +165,15 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Equal(t, remoteHead, pr.repo.originHeads[branch])
 }
 
-func TestIntegrationWorkflowPublicationPromptPausesOnEOFAndContinuesDeliveryWithRedirectedOutput(t *testing.T) {
+func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOutput(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout, pr := f.withCapturedPRInput()
 	direct := &memoryDirectGit{repo: pr.repo}
 	f.options.Dependencies.DirectPublicationGit = direct
 	f.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return true }, OutputIsTerminal: func(io.Writer) bool { return false }}
 	f.setConfig("publication", map[string]any{"pr_draft": true})
-	_, output := f.run("a\nd\nauthorize", "task", "run", taskID)
-	for _, fact := range []string{"PUBLICATION", "publication-decision (manual)", "PUBLICATION COMMIT", aCompletion().CommitSubject, "FLOW", "DESTINATION", "EFFECTS", "PR MODE", "ready for review", "d=change draft/ready", "Publication decision"} {
+	_, output := f.run("a\nd\np", "task", "run", taskID)
+	for _, fact := range []string{"PUBLICATION", "publication-decision (manual)", "PUBLICATION COMMIT", aCompletion().CommitSubject, "FLOW", "DESTINATION", "EFFECTS", "PR MODE", "ready for review", "d=change draft/ready", "Publication decision [p=publish (Enter), i=flow, q=pause"} {
 		assert.Contains(t, output, fact)
 	}
 	assert.NotContains(t, output, "\x1b")
@@ -188,6 +189,7 @@ func TestIntegrationWorkflowPublicationPromptPausesOnEOFAndContinuesDeliveryWith
 	// The last displayed decision belongs to direct merge, which has no PR mode editor.
 	require.Contains(t, output, "Publication decision")
 	directPrompt := output[strings.LastIndex(output, "Publication decision"):]
+	assert.Contains(t, directPrompt, "p=publish (Enter)")
 	assert.NotContains(t, directPrompt, "draft")
 	changed := inspectTaskRunWorkflow(t, f, taskID)
 	require.NotNil(t, changed.Pending)
@@ -196,8 +198,23 @@ func TestIntegrationWorkflowPublicationPromptPausesOnEOFAndContinuesDeliveryWith
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	command := cli.NewRootCommandWithOptions(f.options)
+	command.SetIn(strings.NewReader("\n"))
+	command.SetOut(io.Discard)
+	command.SetErr(&publicationConsentMutation{Writer: io.Discard, trigger: "Publication decision [", mutate: cancel})
+	command.SetArgs([]string{"task", "run", taskID})
+	require.ErrorIs(t, command.ExecuteContext(ctx), context.Canceled)
+	canceled := inspectTaskRunWorkflow(t, f, taskID)
+	require.NotNil(t, canceled.Pending)
+	assert.Equal(t, changed.Pending.ID, canceled.Pending.ID)
+	assert.False(t, canceled.Publication.Consented)
+	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
+
 	var diagnostics bytes.Buffer
-	err := f.runWithWriters("a\n", unavailableOutput{}, &diagnostics, "task", "run", taskID)
+	err := f.runWithWriters("\n", unavailableOutput{}, &diagnostics, "task", "run", taskID)
 	require.ErrorContains(t, err, "output unavailable")
 	accepted := inspectTaskRunWorkflow(t, f, taskID)
 	assert.Nil(t, accepted.Pending)
@@ -219,23 +236,23 @@ func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutRep
 			script := f.withReviewCommands()
 			prior := script.check("prior", checkResult{})
 			steps := []map[string]any{{"kind": "check", "name": "prior", "command": prior}}
-			input := "a\n"
+			input := "\n"
 			switch boundary {
 			case "manual assessment":
 				steps = append(steps, map[string]any{"kind": "manual", "name": "assessment"})
-				input = "a\na\n"
+				input = "a\np\n"
 			case "manual command":
 				command := script.check("inspection", checkResult{})
 				steps = append(steps, map[string]any{"kind": "manual", "name": "assessment", "command": command})
-				input = "y\na\na\n"
+				input = "y\na\np\n"
 			case "findings":
 				command := script.check("blocker", checkResult{code: 7})
 				steps = append(steps, map[string]any{"kind": "check", "name": "blocker", "command": command})
-				input = "w\nAccepted risk\na\n"
+				input = "w\nAccepted risk\np\n"
 			case "follow-up selection":
 				f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeSeparateTask, Title: "Follow up", Description: "Retain this proposal", TaskProposal: taskstate.ReviewTaskProposal{Title: "Separate improvement", Description: "Improve it later", AcceptanceCriteria: "Verified separately"}}}})
 				steps = append(steps, map[string]any{"kind": "agent_review", "name": "reviewer"})
-				input = "n\na\n"
+				input = "n\np\n"
 			}
 			f.pipelines("standard", map[string][]map[string]any{"standard": steps})
 			f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
@@ -289,7 +306,7 @@ func (r *countedDecisionInput) Read(p []byte) (int, error) {
 	return r.Reader.Read(p)
 }
 
-func TestIntegrationWorkflowPublicationOperatorInputIsDistinctFromReviewAndRequiresProceed(t *testing.T) {
+func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *testing.T) {
 	for _, flow := range []string{"pull-request", "direct-merge"} {
 		for _, repoRoot := range []bool{false, true} {
 			for _, kind := range []string{"added", "amended", "rewritten"} {
@@ -327,13 +344,15 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDistinctFromReviewAndRequi
 					registered := f.loadFinalRegistry()
 					registered.Repos[0].DefaultBranch = "other-default"
 					require.NoError(t, f.registryStore.Save(registered))
-					_, notice := f.run("b\n", "task", "run", id)
-					for _, fact := range []string{"NOTICE", reviewedCommit, actual, relation, "review gap"} {
+					_, notice := f.run("\np\n", "task", "run", id)
+					for _, fact := range []string{"NOTICE", reviewedCommit, actual, relation, "review gap", "Publication decision [p=publish, i=flow, q=pause"} {
 						assert.Contains(t, notice, fact)
 					}
+					assert.NotContains(t, notice, "(Enter)")
 					assert.NotContains(t, notice, "d=destination")
 					pending := inspectTaskRunWorkflow(t, f, id)
 					require.NotNil(t, pending.Pending)
+					assert.False(t, pending.Publication.Consented, "blank input does not accept a review gap")
 					assert.Equal(t, work.InputOperator, pending.Publication.Input.Provenance)
 					assert.Equal(t, actual, pending.Publication.Input.Code.Commit)
 					assert.Equal(t, actualTree, pending.Publication.Input.Code.Tree)
@@ -409,7 +428,7 @@ func TestIntegrationWorkflowPublicationInputChangingBetweenConsentAndDeliveryNee
 	old := accepted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 	require.NotNil(t, old.Consent)
 	assert.Equal(t, reviewed, old.Input.Code.Commit)
-	f.run("b\n", "task", "run", taskID)
+	f.run("q\n", "task", "run", taskID)
 	pending := inspectTaskRunWorkflow(t, f, taskID)
 	require.NotNil(t, pending.Pending)
 	assert.Equal(t, moved, pending.Publication.Input.Code.Commit)
@@ -460,7 +479,7 @@ func TestIntegrationWorkflowInitialPublicationRefusesUnrelatedRemoteHistory(t *t
 					pr.state = pullrequest.StateOpen
 				}
 			}
-			_, _, err := f.runError("a\n", "task", "run", id)
+			_, _, err := f.runError("p\n", "task", "run", id)
 			if remoteChange == "branch exists" {
 				require.ErrorContains(t, err, "unexpected public head")
 				assert.Equal(t, "unexpected-remote", pr.repo.originHeads[checkout.branch])
@@ -493,7 +512,7 @@ func TestIntegrationWorkflowPackagingTreeChangesRequireActualInputAndRenewedCons
 		w.stageWorkingFiles()
 		return nil
 	}
-	_, _, err := f.runError("a\n", "task", "run", id)
+	_, _, err := f.runError("p\n", "task", "run", id)
 	require.ErrorContains(t, err, "packaging changed authorized tree")
 	saved, _ := f.loadFinalTask(id)
 	p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
@@ -505,7 +524,7 @@ func TestIntegrationWorkflowPackagingTreeChangesRequireActualInputAndRenewedCons
 	assert.Nil(t, pr.request)
 	grant := *p.Consent
 	git.hook = nil
-	f.run("b\n", "task", "run", id)
+	f.run("q\n", "task", "run", id)
 	pending := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, pending.Pending)
 	assert.Equal(t, hookCommit, pending.Publication.Input.Code.Commit)
@@ -605,7 +624,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				require.NotNil(t, p.Delivery, "verified delivery must be durable before private ref deletion")
 				require.NotNil(t, p.Consent)
 			}
-			_, _, err := f.runError("a\n", "task", "run", id)
+			_, _, err := f.runError("p\n", "task", "run", id)
 			require.Error(t, err)
 			interrupted, _ := f.loadFinalTask(id)
 			p := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)

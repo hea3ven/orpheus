@@ -71,7 +71,7 @@ func TestIntegrationWorkflowGigRegistrationToCompletionAndSyncInMixedWorkspace(t
 	require.Len(t, state.Runs, 1)
 	assert.Equal(t, taskstate.RunStatusSucceeded, state.Runs[0].Status)
 	f.run("a\n", "task", "run", id)
-	f.run("a\n", "task", "run", id)
+	f.run("p\n", "task", "run", id)
 	_, published := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, published.OrpheusMetadata().PRURL)
 	pr.state = pullrequest.StateMerged

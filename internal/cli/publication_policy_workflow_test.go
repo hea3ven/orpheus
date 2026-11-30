@@ -58,7 +58,7 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			assertCompletionRecorded(t, completion, state.Runs[0].Completion)
 			f.run("a\n", "task", "run", taskID)
 
-			stdout, stderr = f.run("a\n", "task", "run", taskID)
+			stdout, stderr = f.run("p\n", "task", "run", taskID)
 
 			assert.Contains(t, stderr, "TASK")
 			assert.Contains(t, stdout, "observed PR "+fixturePRURL)
@@ -110,7 +110,7 @@ func TestIntegrationWorkflowMissingPublicationExternalReferenceBlocksDispatchAnd
 	f.run("a\n", "task", "run", taskID)
 	f.run("", "repo", "config", "set", "alpha", "title-template", "[{{external_ref}}] {{summary}}")
 
-	stdout, stderr, err = f.runError("a\n", "task", "run", taskID)
+	stdout, stderr, err = f.runError("p\n", "task", "run", taskID)
 
 	require.ErrorContains(t, err, "requires a task external reference")
 	assert.NotContains(t, stdout, "Published "+taskID)

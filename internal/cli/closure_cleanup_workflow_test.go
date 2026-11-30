@@ -34,7 +34,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 				taskID, checkout, direct = f.withCapturedDirectInput()
 				repo = direct.repo
 				f.run("a\n", "task", "run", taskID)
-				f.run("a\n", "task", "run", taskID)
+				f.run("p\n", "task", "run", taskID)
 			}
 			f.withWorktreeCleanup(repo)
 			dir := checkout.dir

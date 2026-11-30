@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/publication"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/spf13/cobra"
@@ -26,8 +27,8 @@ func presentPublicationDecision(command *cobra.Command, controller workflow.Cont
 		if _, err := fmt.Fprintln(command.ErrOrStderr(), renderPublicationContent(view.PublicationContent)); err != nil {
 			return view, err
 		}
-		if view.Publication.Input.Provenance != "reviewed_output" {
-			if _, err := fmt.Fprintf(command.ErrOrStderr(), "NOTICE: publication input differs from reviewed output; it has not passed that review.\nReviewed commit: %s\nActual input: %s (tree %s)\nRelationship: %s\nChanges from review:\n%s\nProceed explicitly accepts this review gap; abort leaves publication pending.\n", view.Revision.Code.Commit, view.Publication.Input.Code.Commit, view.Publication.Input.Code.Tree, view.Publication.Comparison.Relationship, view.Publication.Comparison.Changes); err != nil {
+		if view.Publication.Input.Provenance != work.InputReviewed {
+			if _, err := fmt.Fprintf(command.ErrOrStderr(), "NOTICE: publication input differs from reviewed output; it has not passed that review.\nReviewed commit: %s\nActual input: %s (tree %s)\nRelationship: %s\nChanges from review:\n%s\nChoose p to publish despite this review gap, or q to pause.\n", view.Revision.Code.Commit, view.Publication.Input.Code.Commit, view.Publication.Input.Code.Tree, view.Publication.Comparison.Relationship, view.Publication.Comparison.Changes); err != nil {
 				return view, err
 			}
 		}
@@ -50,11 +51,17 @@ func presentPublicationDecision(command *cobra.Command, controller workflow.Cont
 }
 
 func promptPublicationResponse(command *cobra.Command, reader *promptInput, view workflow.View) (delivery.Answer, error) {
+	reviewed := view.Publication.Input.Provenance == work.InputReviewed
+	pullRequest := view.Publication.Flow == string(publication.IntegrationFlowPullRequest)
+	choices := "p=publish"
+	if reviewed {
+		choices += " (Enter)"
+	}
+	choices += ", i=flow, q=pause"
+	if pullRequest {
+		choices += ", d=change draft/ready"
+	}
 	for {
-		choices := "p=proceed with this exact input and content, b=abort, i=flow, q=pause"
-		if view.Publication.Flow == string(publication.IntegrationFlowPullRequest) {
-			choices += ", d=change draft/ready"
-		}
 		if err := reader.showPrompt(command.ErrOrStderr(), "Publication decision [%s]: ", choices); err != nil {
 			return nil, err
 		}
@@ -66,15 +73,18 @@ func promptPublicationResponse(command *cobra.Command, reader *promptInput, view
 			return nil, err
 		}
 		action := strings.ToLower(strings.TrimSpace(line))
+		if action == "" && reviewed {
+			action = "p"
+		}
 		switch action {
-		case "p", "proceed", "a", "authorize":
-			return delivery.ConsentAnswer{Evidence: "Operator chose proceed for the displayed exact publication input, content and delivery choices, including PR mode and any disclosed review gap"}, nil
-		case "", "b", "abort", "q", "pause":
+		case "p", "publish":
+			return delivery.ConsentAnswer{Evidence: "Operator authorized the displayed publication input, content and delivery choices, including PR mode and any disclosed review gap"}, nil
+		case "", "q", "pause":
 			return delivery.PauseAnswer{}, nil
 		case "i", "flow":
 			return promptPublicationFlowChange(command, reader)
 		case "d", "draft":
-			if view.Publication.Flow == string(publication.IntegrationFlowPullRequest) {
+			if pullRequest {
 				draft := !view.Publication.PRDraft
 				return delivery.FlowAnswer{Flow: publication.IntegrationFlowPullRequest, PRDraft: &draft}, nil
 			}

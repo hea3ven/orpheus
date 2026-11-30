@@ -27,7 +27,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	fixture.reviewers(semanticAgentOutcome{captureContext: true})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-	stdout, stderr, err := fixture.runError("authorize\n", "task", "run", taskID)
+	stdout, stderr, err := fixture.runError("p\n", "task", "run", taskID)
 	must.ErrorIs(err, review.ErrInteractionRequired)
 
 	is.Contains(stdout, "Review passed for "+taskID)

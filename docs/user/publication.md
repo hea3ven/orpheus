@@ -5,15 +5,19 @@ for its exact publication input, content, flow, PR mode, and destination. `task 
 stops at a distinct publication decision, including after fully automated review.
 The prompt displays the reviewed revision/evidence separately from the actual
 publication commit/tree, authored content, flow, fixed destination, and intended
-effects. Use `orpheus task run <task-id>` with interactive stdin. Choosing
-`p=proceed` records consent and delivers in that same invocation, including when
-resuming a pending decision. `b=abort` or `q=pause` leaves publication pending.
+effects. Use `orpheus task run <task-id>` with interactive stdin. Choose
+`p=publish`, or press Enter once the prompt is displayed if the input is the
+reviewed output. Either records consent and continues delivery in the same
+invocation, including when resuming a pending decision. Orpheus discards queued
+terminal input before showing the prompt. Choose `q=pause` to leave publication
+pending.
 
 After review, you may add commits, amend a commit, or rewrite history on the owned
 task branch. If its clean committed HEAD differs from reviewed output, Orpheus
-shows both commits, their relationship, and a diff before asking proceed or abort.
-Proceed explicitly accepts that review gap; it does not claim that operator
-changes passed review. The actual selected input is retained with operator
+shows both commits, their relationship, and a diff. There is no Enter default
+for changed input: a blank answer leaves publication pending. Choosing `p`
+explicitly accepts the review gap; it does not claim that operator changes
+passed review. The actual selected input is retained with operator
 provenance, without creating an agent effort, completion, or review result.
 
 Uncommitted and untracked output is not included: commit or otherwise resolve it
@@ -96,8 +100,9 @@ histories. Integration then fast-forwards the destination without a second merge
 commit. If the tips are already identical, no branch update is needed.
 Conflicts use the configured sync-conflict resolver. Neither clean sync nor resolver
 edits run another task-review pipeline; the actual output and resolver execution
-are recorded as not separately reviewed. Changed input receives fresh proceed-or-abort
-consent. Direct delivery never queries/creates a PR or pushes the task branch.
+are recorded as not separately reviewed. Changed input requires a fresh `p`
+answer to publish. Direct delivery never queries/creates a PR or pushes the task
+branch.
 Destination advancement that invalidates a checkpoint stops for reconciliation,
 not overwrite, retargeting, or an automatic review/retry loop.
 
@@ -127,7 +132,7 @@ orpheus repo config set my-repo pr-draft ''
 The publication choice takes precedence over the repository override, global
 setting, then `false`. An explicit repository `false` overrides global `true`;
 clearing it restores inheritance. At the PR publication decision, `PR MODE`
-shows `draft` or `ready for review`; `d` toggles the mode before proceed.
+shows `draft` or `ready for review`; `d` toggles the mode before publishing.
 Changing it does not grant consent. Direct merge offers no draft choice.
 
 The saved selection and its consent retain this mode across pauses and
@@ -246,7 +251,7 @@ PR description, not author a full PR description for every repair. See the
 [handoff commands](reviews.md#completion-and-approval).
 
 Publication content stays editable through handoffs after review passes, until
-the first explicit operator proceed. Then all three fields are read-only for the
+the first publication consent. Then all three fields are read-only for the
 workflow. Renewed consent, recovery, and unchanged publication retries do not
 unlock or replace them. Later handoffs may still describe local work without
 publication updates. There is no standalone publication-content editor.

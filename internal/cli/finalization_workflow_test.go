@@ -58,7 +58,7 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			owner := anInProgressTask("alpha-root-owner")
 			owner.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: "unrelated-branch", taskmodel.MetadataWorktree: taskWorkflowRepoRoot}
 			f.backend.tasks[owner.ID] = owner
-			_, _, ownershipErr := f.runError("a\n", "task", "run", id)
+			_, _, ownershipErr := f.runError("p\n", "task", "run", id)
 			require.ErrorContains(t, ownershipErr, "alpha-root-owner owning repo-root metadata")
 			assert.Equal(t, reviewed, checkout.head)
 			delete(f.backend.tasks, owner.ID)
@@ -99,7 +99,7 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				assert.Nil(t, p.Delivery)
 			}
 
-			stdout, stderr, err := f.runError("a\n", "task", "run", id)
+			stdout, stderr, err := f.runError("p\n", "task", "run", id)
 
 			require.ErrorIs(t, err, direct.pushError, "stdout: %s; stderr: %s", stdout, stderr)
 			assert.Empty(t, stdout)
@@ -198,7 +198,7 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				baseline := checkout.initial
 				f.run("a\n", "task", "run", id)
 				direct.pushError = errors.New("destination push unavailable")
-				_, _, err := f.runError("a\n", "task", "run", id)
+				_, _, err := f.runError("p\n", "task", "run", id)
 				require.ErrorIs(t, err, direct.pushError)
 				recorded, _ := f.loadFinalTask(id)
 				original := recorded.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
@@ -266,9 +266,9 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				assert.Equal(t, recorded.Reviews, renewed.Reviews)
 				assert.Equal(t, recorded.Runs, renewed.Runs)
 				assert.Equal(t, selectedCommit, checkout.head, "manual repair never requires a later destructive reset")
-				f.run("b\n", "task", "run", id)
-				aborted, _ := f.loadFinalTask(id)
-				assert.Equal(t, renewed, aborted, "abort leaves the amended input and pending consent intact")
+				f.run("q\n", "task", "run", id)
+				paused, _ := f.loadFinalTask(id)
+				assert.Equal(t, renewed, paused, "pause leaves the amended input and pending consent intact")
 
 				f.run("p\n", "task", "run", id)
 
@@ -313,7 +313,7 @@ func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshCo
 				})})
 			}
 
-			_, notice := f.run("a\nq\n", "task", "run", id)
+			_, notice := f.run("p\n\n", "task", "run", id)
 			synced := checkout.head
 
 			assert.Contains(t, notice, "Actual input: "+synced)
@@ -395,7 +395,7 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					}
 					return nil
 				}))
-				_, _, err := f.runError("a\n", "task", "run", id)
+				_, _, err := f.runError("p\n", "task", "run", id)
 				require.ErrorContains(t, err, "local result recording lost")
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 				delete(checkout.commits, reviewed)
@@ -491,7 +491,7 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 				}))
 			}
 
-			_, _, err := f.runError("a\n", "task", "run", id)
+			_, _, err := f.runError("p\n", "task", "run", id)
 
 			require.Error(t, err)
 			snapshot, item := f.loadFinalTask(id)
