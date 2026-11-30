@@ -11,7 +11,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/spf13/cobra"
 )
@@ -825,21 +824,21 @@ func renderCommittedReviewScope(output io.Writer, view taskstate.TaskState, revi
 	if view.Work == nil {
 		return nil
 	}
-	w := &view.Work.Workflows[review.Address.Workflow]
-	phase := w.Phases[review.Address.Phase].(*work.ReviewPhase)
-	code, err := w.Output(phase.Scope.RevisionRef(review.Address.Phase))
+	scope, err := view.Work.ResolveReviewScope(review.Address)
 	if err != nil {
 		return err
 	}
-	lines := []string{fmt.Sprintf("\nCommitted scope (workflow %d, phase %d):", review.Address.Workflow, review.Address.Phase), fmt.Sprintf("  Full-task comparison: %s -> %s", w.Context().Baseline.Commit, code.Commit), "  Reviewed tree: " + code.Tree, "  Retained ref: " + code.RetainedRef, "  Captured requirements: " + phase.Scope.Requirements}
-	if phase.Scope.DeltaFrom != nil {
-		input, err := w.Output(*phase.Scope.DeltaFrom)
-		if err != nil {
-			return err
-		}
-		lines = append(lines, fmt.Sprintf("  Repair-delta comparison: %s -> %s", input.Commit, code.Commit))
+	lines := []string{
+		fmt.Sprintf("\nCommitted scope (workflow %d, phase %d):", review.Address.Workflow, review.Address.Phase),
+		fmt.Sprintf("  Full-task comparison: %s -> %s", scope.Baseline.Commit, scope.Revision.Commit),
+		"  Reviewed tree: " + scope.Revision.Tree,
+		"  Retained ref: " + scope.Revision.RetainedRef,
+		"  Captured requirements: " + scope.Requirements,
 	}
-	destination := phase.Scope.Destination
+	if scope.DeltaFrom != nil {
+		lines = append(lines, fmt.Sprintf("  Repair-delta comparison: %s -> %s", scope.DeltaFrom.Commit, scope.Revision.Commit))
+	}
+	destination := scope.Destination
 	lines = append(lines, fmt.Sprintf("  Reviewed destination: %s/%s at %s", destination.Remote, destination.Branch, destination.Commit))
 	_, err = fmt.Fprintln(output, strings.Join(lines, "\n"))
 	return err

@@ -195,16 +195,17 @@ func appendReviewFindingValidationRules(builder *strings.Builder) {
 
 func appendCommittedReviewScope(builder *strings.Builder, review ContextReview) {
 	builder.WriteString("\nCommitted review scope:\n")
-	appendPromptLine(builder, "- Full-task baseline", review.Baseline.Commit)
-	appendPromptLine(builder, "- Reviewed output", review.Output.Commit)
-	appendPromptLine(builder, "- Reviewed tree", review.Output.Tree)
-	if review.RepairInput != nil {
-		appendPromptLine(builder, "- Repair-delta input", review.RepairInput.Commit)
-		appendPromptLine(builder, "- Repair-delta output", review.Output.Commit)
+	scope := review.Scope
+	appendPromptLine(builder, "- Full-task baseline", scope.Baseline.Commit)
+	appendPromptLine(builder, "- Reviewed output", scope.Revision.Commit)
+	appendPromptLine(builder, "- Reviewed tree", scope.Revision.Tree)
+	if scope.DeltaFrom != nil {
+		appendPromptLine(builder, "- Repair-delta input", scope.DeltaFrom.Commit)
+		appendPromptLine(builder, "- Repair-delta output", scope.Revision.Commit)
 	}
-	appendPromptBlock(builder, "- Captured task requirements", review.Scope.Requirements)
-	if review.Scope.Destination != nil {
-		appendPromptLine(builder, "- Automated review destination", review.Scope.Destination.Remote+"/"+review.Scope.Destination.Branch+" at "+review.Scope.Destination.Commit)
+	appendPromptBlock(builder, "- Captured task requirements", scope.Requirements)
+	if destination := scope.Destination; destination.Remote != "" {
+		appendPromptLine(builder, "- Automated review destination", destination.Remote+"/"+destination.Branch+" at "+destination.Commit)
 	}
 	builder.WriteString("Review the complete task from the full-task baseline to the reviewed output; use the repair delta as additional context, not a replacement for full-task coverage. Do not review a moving HEAD or uncommitted changes.\n")
 }

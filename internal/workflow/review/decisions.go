@@ -253,7 +253,7 @@ func (s Assessments) decisionOperation(id phaseexec.InputID, name string, pause 
 			if pause {
 				return phaseexec.Result{}
 			}
-			candidate, err := CommittedInput(taskstate.TaskState{Work: &frozen}, id.Owner)
+			candidate, err := committedInput(&frozen, id.Owner)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}

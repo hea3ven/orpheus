@@ -27,7 +27,12 @@ func TestManualReviewContextComparesRecordedBaselineWithScopedOutput(t *testing.
 			w := &snapshot.Workflows[0]
 			w.ReviewContracts = []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}}
 			w.Phases = append(w.Phases, &work.ReviewPhase{
-				Scope:     work.ReviewScope{Requirements: "Task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "different-destination"}},
+				Scope: work.ReviewScope{
+					Requirements: "Task requirements", Output: work.OutputRef{Phase: 1},
+					Selected:    &work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "reviewed-tip", Tree: "reviewed-tree"}, RetainedRef: "refs/orpheus/reviewed"},
+					DeltaFrom:   &work.OutputRef{Phase: 1},
+					Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "different-destination"},
+				},
 				StartedAt: w.Phases[1].(*work.ImplementationPhase).Execution.StartedAt.Add(time.Minute),
 			})
 			later := *w.Phases[1].(*work.ImplementationPhase)
@@ -37,13 +42,13 @@ func TestManualReviewContextComparesRecordedBaselineWithScopedOutput(t *testing.
 			if fail {
 				boundary.err = statError
 			}
-			opts := PipelineRunOptions{Source: task.RepositorySource{Repository: task.Repository{ID: "alpha"}}, Task: task.Task{ID: "op-review"}, Workdir: "/fixture/candidate", Attempt: taskstate.ReviewAttempt{Address: work.AttemptRef{Workflow: 0, Phase: 2}}, CandidateGit: boundary, ReadStatus: func(context.Context, string) (string, error) { return "", nil }}
+			opts := PipelineRunOptions{Source: task.RepositorySource{Repository: task.Repository{ID: "alpha"}}, Task: task.Task{ID: "op-review"}, Workdir: "/fixture/candidate", Attempt: taskstate.ReviewAttempt{Address: work.AttemptRef{RepositoryID: "alpha", TaskID: "op-review", Phase: 2}}, CandidateGit: boundary, ReadStatus: func(context.Context, string) (string, error) { return "", nil }}
 
 			got, err := manualStepContext(context.Background(), snapshot, opts, Step{Name: "inspect"})
 
 			assert.Equal(t, "/fixture/candidate", boundary.dir)
 			assert.Equal(t, "initial-commit", boundary.baseline)
-			assert.Equal(t, "fixture-output", boundary.comparedRevision)
+			assert.Equal(t, "reviewed-tip", boundary.comparedRevision)
 			if fail {
 				require.ErrorIs(t, err, statError)
 				assert.Empty(t, got.GitDiffStat)
@@ -51,7 +56,7 @@ func TestManualReviewContextComparesRecordedBaselineWithScopedOutput(t *testing.
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "initial-commit", got.BaselineCommit)
-			assert.Equal(t, "fixture-output", got.RevisionCommit)
+			assert.Equal(t, "reviewed-tip", got.RevisionCommit)
 			assert.Equal(t, boundary.stat, got.GitDiffStat)
 			assert.Empty(t, got.GitStatus)
 		})

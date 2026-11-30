@@ -44,11 +44,13 @@ func TestIntegrationWorkflowRepairCapturesOutputOnSelectedReviewRevision(t *test
 		"filters.conf": "alpha\n", "operator-change.txt": "Operator extension\n", "repair.txt": "Repair based on the operator's commit\n",
 	}, checkout.filesAt(repaired))
 	w := state.Work.ActiveWorkflow()
-	fresh := w.Phases[state.Reviews[1].Address.Phase].(*work.ReviewPhase)
-	require.NotNil(t, fresh.Scope.DeltaFrom)
-	delta, err := w.Output(*fresh.Scope.DeltaFrom)
-	require.NoError(t, err)
-	assert.Equal(t, selected, delta.Commit)
+	earlier, _ := f.run("", "task", "show", "review", taskID, "1")
+	assert.Contains(t, earlier, "Full-task comparison: "+checkout.initial+" -> "+selected+"\n")
+	assert.NotContains(t, earlier, "Repair-delta comparison:")
+
+	later, _ := f.run("", "task", "show", "review", taskID, "2")
+	assert.Contains(t, later, "Full-task comparison: "+checkout.initial+" -> "+repaired+"\n")
+	assert.Contains(t, later, "Repair-delta comparison: "+selected+" -> "+repaired+"\n")
 	assertUnconsentedPublication(t, state)
 	assert.Equal(t, repaired, w.LastPhase().(*work.PublicationPhase).Input.Code.Commit)
 }

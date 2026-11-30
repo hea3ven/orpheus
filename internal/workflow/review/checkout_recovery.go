@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
@@ -50,7 +49,7 @@ func (s *CheckoutRecovery) Next(current work.State, owner work.AttemptRef) (phas
 	if recovery == nil || recovery.RestoredAt != nil || s.answered {
 		return phaseexec.Return[CheckoutRecoveryRequest](CheckoutRecoveryOutcome{Restored: recovery != nil && recovery.RestoredAt != nil}), nil
 	}
-	candidate, err := CommittedInput(taskstate.TaskState{Work: &current}, owner)
+	candidate, err := committedInput(&current, owner)
 	if err != nil {
 		return phaseexec.Selection[CheckoutRecoveryRequest, CheckoutRecoveryOutcome]{}, err
 	}

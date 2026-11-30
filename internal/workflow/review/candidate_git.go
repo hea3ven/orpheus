@@ -2,10 +2,8 @@ package review
 
 import (
 	"context"
-	"fmt"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
@@ -68,21 +66,14 @@ func (LocalReviewCandidateGit) ObserveDestination(ctx context.Context, dir, bran
 	return work.Destination{Remote: "origin", Branch: branch, Commit: commit}, nil
 }
 
-func CommittedInput(snapshot taskstate.TaskState, ref work.AttemptRef) (CommittedCandidate, error) {
-	if snapshot.Work == nil || ref.Workflow < 0 || ref.Workflow >= len(snapshot.Work.Workflows) {
-		return CommittedCandidate{}, fmt.Errorf("review has no workflow-owned scope")
-	}
-	w := &snapshot.Work.Workflows[ref.Workflow]
-	if ref.Phase < 0 || ref.Phase >= len(w.Phases) {
-		return CommittedCandidate{}, fmt.Errorf("invalid review phase")
-	}
-	p, ok := w.Phases[ref.Phase].(*work.ReviewPhase)
-	if !ok {
-		return CommittedCandidate{}, fmt.Errorf("expected review phase")
-	}
-	output, err := w.Output(p.Scope.RevisionRef(ref.Phase))
+func committedInput(snapshot *work.State, ref work.AttemptRef) (CommittedCandidate, error) {
+	scope, err := snapshot.ResolveReviewScope(ref)
 	if err != nil {
 		return CommittedCandidate{}, err
 	}
-	return CommittedCandidate{Identity: gitmeta.CheckoutIdentity{Commit: output.Commit, Ref: "refs/heads/" + w.Context().TaskBranch}, Revision: gitmeta.Revision{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}}, nil
+	revision := scope.Revision
+	return CommittedCandidate{
+		Identity: gitmeta.CheckoutIdentity{Commit: revision.Commit, Ref: "refs/heads/" + scope.TaskBranch},
+		Revision: gitmeta.Revision{Commit: revision.Commit, Tree: revision.Tree, RetainedRef: revision.RetainedRef},
+	}, nil
 }

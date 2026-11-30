@@ -106,7 +106,7 @@ func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) 
 
 func (s *Admission) admitCheckout(ctx context.Context, current work.State, intent AdmissionIntent, observed *admittedCheckout) error {
 	if intent.Mode == AdmissionResume {
-		candidate, err := CommittedInput(taskstate.TaskState{Work: &current}, intent.Owner)
+		candidate, err := committedInput(&current, intent.Owner)
 		if err != nil {
 			return err
 		}
@@ -120,8 +120,7 @@ func (s *Admission) admitCheckout(ctx context.Context, current work.State, inten
 	comparison := gitmeta.Revision{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
 	afterFailedCheck := endedWithFailedCheck(w)
 	if afterFailedCheck {
-		snapshot := taskstate.TaskState{Work: &current}
-		prior, err := CommittedInput(snapshot, intent.Owner)
+		prior, err := committedInput(&current, intent.Owner)
 		if err != nil {
 			return err
 		}

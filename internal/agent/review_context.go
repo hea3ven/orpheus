@@ -23,10 +23,7 @@ type ReviewContext struct {
 
 // ContextReview describes the active review attempt and step.
 type ContextReview struct {
-	Scope               work.ReviewScope
-	Baseline            work.CodeIdentity
-	Output              work.CodeIdentity
-	RepairInput         *work.CodeIdentity
+	Scope               work.ResolvedReviewScope
 	Address             work.AttemptRef
 	Attempt             int
 	Step                string
@@ -100,32 +97,20 @@ func (r ActiveContextResolver) ResolveReview(ctx context.Context) (ReviewContext
 		return ReviewContext{}, err
 	}
 
-	activeContext.Target.BaselineCommit = state.BaselineCommit
-	completion := reviewCompletionContext(completions)
-	w := &state.Work.Workflows[review.Address.Workflow]
-	phase := w.Phases[review.Address.Phase].(*work.ReviewPhase)
-	output, err := w.Output(phase.Scope.RevisionRef(review.Address.Phase))
+	scope, err := state.Work.ResolveReviewScope(review.Address)
 	if err != nil {
 		return ReviewContext{}, err
 	}
-	var repairInput *work.CodeIdentity
-	if phase.Scope.DeltaFrom != nil {
-		prior, err := w.Output(*phase.Scope.DeltaFrom)
-		if err != nil {
-			return ReviewContext{}, err
-		}
-		identity := prior.CodeIdentity
-		repairInput = &identity
-	}
-
-	publication, locked := workflowPublicationContext(w)
+	activeContext.Target.BaselineCommit = scope.Baseline.Commit
+	completion := reviewCompletionContext(completions)
+	publication, locked := workflowPublicationContext(&state.Work.Workflows[review.Address.Workflow])
 	return ReviewContext{Publication: publication, PublicationLocked: locked,
 		Repository: activeContext.Repository,
 		Task:       activeContext.Task,
 		Run:        activeContext.Run,
 		Target:     activeContext.Target,
 		Review: ContextReview{
-			Scope: phase.Scope, Baseline: w.Context().Baseline, Output: output.CodeIdentity, RepairInput: repairInput,
+			Scope:               scope,
 			Address:             latestReviewStep(review).Address,
 			Attempt:             review.Attempt,
 			Step:                latestReviewStep(review).Name,

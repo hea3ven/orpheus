@@ -175,7 +175,7 @@ func (s *PipelineExecution) initialize(current work.State) error {
 func (s *PipelineExecution) captureOperation() phaseexec.Operation {
 	a, opts := s.active, s.opts
 	return phaseexec.Operation{Name: "admit review step checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		candidate, err := CommittedInput(taskstate.TaskState{Work: current}, opts.Attempt.Address)
+		candidate, err := committedInput(current, opts.Attempt.Address)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}

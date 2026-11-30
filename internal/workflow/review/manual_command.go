@@ -17,15 +17,18 @@ type manualCommand struct {
 func (c *manualCommand) operation(opts PipelineRunOptions, step Step, env []string) phaseexec.Operation {
 	return phaseexec.Operation{Name: "inspect manual review", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		owner := opts.Attempt.Address
+		scope, err := current.ResolveReviewScope(owner)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
 		if err := setManualInspectionPending(current, owner, true); err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		baseline := current.Workflows[owner.Workflow].Context().Baseline.Commit
 		launch := step
 		launch.Args = slices.Clone(step.Args)
 		for i, arg := range launch.Args {
 			if arg == "$base" {
-				launch.Args[i] = baseline
+				launch.Args[i] = scope.Baseline.Commit
 			}
 		}
 		return phaseexec.Prepared{Changed: true, Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
