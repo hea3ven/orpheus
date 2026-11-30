@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -46,10 +45,11 @@ func confirmTaskReset(command *cobra.Command, terminal TerminalCapabilities, d w
 	if !terminal.withDefaults().InputIsTerminal(command.InOrStdin()) {
 		return false, fmt.Errorf("task reset %s requires confirmation from an interactive terminal; no restart scheduled", d.TaskID)
 	}
-	if _, err := fmt.Fprint(command.ErrOrStderr(), "Schedule this restart? [y/N] "); err != nil {
+	input := newPromptInput(command.InOrStdin())
+	if err := input.showPrompt(command.ErrOrStderr(), "Schedule this restart? [y/N] "); err != nil {
 		return false, err
 	}
-	answer, err := bufio.NewReader(command.InOrStdin()).ReadString('\n')
+	answer, err := input.readLine()
 	if errors.Is(err, io.EOF) {
 		return false, nil
 	}

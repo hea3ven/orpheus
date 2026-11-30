@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -57,10 +56,11 @@ func confirmTaskCancel(command *cobra.Command, terminal TerminalCapabilities, di
 	if !terminal.withDefaults().InputIsTerminal(command.InOrStdin()) {
 		return false, errors.New("cancellation with a dedicated worktree requires confirmation from an interactive terminal")
 	}
-	if _, err := fmt.Fprint(command.ErrOrStderr(), "Cancel the task and ask Git to remove this worktree? [y/N] "); err != nil {
+	input := newPromptInput(command.InOrStdin())
+	if err := input.showPrompt(command.ErrOrStderr(), "Cancel the task and ask Git to remove this worktree? [y/N] "); err != nil {
 		return false, err
 	}
-	answer, err := bufio.NewReader(command.InOrStdin()).ReadString('\n')
+	answer, err := input.readLine()
 	if errors.Is(err, io.EOF) {
 		return false, nil
 	}

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"log/slog"
@@ -37,7 +36,7 @@ func TestTaskReviewPipelinePresentationRequiresBothOutputStreamsTerminal(t *test
 	presentation := taskReviewPipelinePresentation(
 		command,
 		minimalTaskReviewStart(),
-		bufio.NewReader(bytes.NewReader(nil)),
+		newPromptInput(bytes.NewReader(nil)),
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if presentation.OpenOutput(true).Stdout != stdout {
@@ -50,7 +49,7 @@ func TestTaskReviewPipelinePresentationRequiresBothOutputStreamsTerminal(t *test
 	presentation = taskReviewPipelinePresentation(
 		command,
 		minimalTaskReviewStart(),
-		bufio.NewReader(bytes.NewReader(nil)),
+		newPromptInput(bytes.NewReader(nil)),
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if presentation.OpenOutput(true).Stdout == stdout {
@@ -140,7 +139,7 @@ func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *tes
 			if err := renderManualReviewContext(command, ctx); err != nil {
 				t.Fatalf("render manual context: %v", err)
 			}
-			confirmed, err := promptManualCommandConfirmation(command, bufio.NewReader(strings.NewReader("y\n")), review.Step{Name: "manual", Command: "hunk", Args: []string{"diff"}})
+			confirmed, err := promptManualCommandConfirmation(command, newPromptInput(strings.NewReader("y\n")), review.Step{Name: "manual", Command: "hunk", Args: []string{"diff"}})
 			if err != nil || !confirmed {
 				t.Fatalf("confirmation = %t, %v", confirmed, err)
 			}

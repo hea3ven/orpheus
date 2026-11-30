@@ -127,6 +127,10 @@ interactive terminal to resume that decision; completed review steps and recorde
 findings are retained. Redirecting stdout or stderr does not prevent interactive
 input; output remains understandable without terminal formatting.
 
+Wait for each Orpheus prompt before typing. Orpheus discards queued terminal
+input before displaying a prompt, including follow-ups and retries. If it cannot
+clear the terminal input, it reports an error instead of accepting an answer.
+
 EOF (including an unterminated answer), cancellation, explicit pause, and failed
 prompt output preserve unanswered decisions. A review pass never grants publication
 consent. A distinct publication prompt displays the exact plan, and its explicit

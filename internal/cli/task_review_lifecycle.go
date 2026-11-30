@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -25,7 +24,7 @@ type taskReviewLifecycleFrontend struct {
 	terminal TerminalCapabilities
 	command  *cobra.Command
 	logger   *slog.Logger
-	reader   *bufio.Reader
+	reader   *promptInput
 }
 
 func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAttemptContext) (workflow.ReviewPipelinePresentation, error) {
@@ -133,10 +132,10 @@ func (f taskReviewLifecycleFrontend) SelectSeparateTaskCandidates(
 			return nil, err
 		}
 	}
-	if _, err := fmt.Fprint(output, "Create follow-up tasks [numbers, a=all, n=none]: "); err != nil {
+	if err := f.reader.showPrompt(output, "Create follow-up tasks [numbers, a=all, n=none]: "); err != nil {
 		return nil, err
 	}
-	line, err := f.reader.ReadString('\n')
+	line, err := f.reader.readLine()
 	if err != nil {
 		return nil, operatorInteractionError(ctx.TaskID(), err)
 	}
@@ -178,10 +177,10 @@ func (f taskReviewLifecycleFrontend) ContinueAfterFollowUpCreationFailure(
 	); err != nil {
 		return false, err
 	}
-	if _, err := fmt.Fprint(output, "Continue publication without creating this follow-up task? [y/N]: "); err != nil {
+	if err := f.reader.showPrompt(output, "Continue publication without creating this follow-up task? [y/N]: "); err != nil {
 		return false, err
 	}
-	line, err := f.reader.ReadString('\n')
+	line, err := f.reader.readLine()
 	if err != nil {
 		return false, operatorInteractionError(ctx.TaskID(), err)
 	}
@@ -255,7 +254,7 @@ func newTaskWorkflowController(
 	deps *invocationDependencies,
 	taskCtx taskContext,
 	logger *slog.Logger,
-	reader *bufio.Reader,
+	reader *promptInput,
 ) workflow.Controller {
 	effects := deps.reviewEffects
 	if effects.CaptureUsage == nil {

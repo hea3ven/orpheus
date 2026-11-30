@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -540,7 +539,7 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 	logger.DebugContext(command.Context(), "derived repo identity", slog.String("repo_id", repo.ID), slog.String("repo_name", repo.Name))
 
 	wizard := repoAddWizard{
-		reader:      bufio.NewReader(command.InOrStdin()),
+		reader:      newPromptInput(command.InOrStdin()),
 		output:      command.ErrOrStderr(),
 		interactive: deps.terminal.withDefaults().InputIsTerminal(command.InOrStdin()),
 	}
@@ -1019,7 +1018,7 @@ func emitGitInspectionWarnings(output io.Writer, inspection gitmeta.Inspection) 
 }
 
 type repoAddWizard struct {
-	reader      *bufio.Reader
+	reader      *promptInput
 	output      io.Writer
 	interactive bool
 }
@@ -1071,7 +1070,7 @@ func (w repoAddWizard) promptOverrideValue(label string, defaultValue string) (s
 		return "", err
 	}
 
-	line, err := w.reader.ReadString('\n')
+	line, err := w.reader.readLine()
 	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 		return "", fmt.Errorf("read %s prompt: %w", strings.ToLower(label), err)
 	}
@@ -1084,7 +1083,7 @@ func (w repoAddWizard) promptValue(label string, defaultValue string, required b
 		return "", err
 	}
 
-	line, err := w.reader.ReadString('\n')
+	line, err := w.reader.readLine()
 	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
 		return "", fmt.Errorf("read %s prompt: %w", strings.ToLower(label), err)
 	}
@@ -1101,15 +1100,12 @@ func (w repoAddWizard) promptValue(label string, defaultValue string, required b
 
 func (w repoAddWizard) promptLabel(label string, defaultValue string, required bool) error {
 	if defaultValue != "" {
-		_, err := fmt.Fprintf(w.output, "%s [%s]: ", label, defaultValue)
-		return err
+		return w.reader.showPrompt(w.output, "%s [%s]: ", label, defaultValue)
 	}
 	if required {
-		_, err := fmt.Fprintf(w.output, "%s: ", label)
-		return err
+		return w.reader.showPrompt(w.output, "%s: ", label)
 	}
-	_, err := fmt.Fprintf(w.output, "%s (optional): ", label)
-	return err
+	return w.reader.showPrompt(w.output, "%s (optional): ", label)
 }
 
 func readerIsTerminal(reader io.Reader) bool {

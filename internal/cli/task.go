@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -984,7 +983,7 @@ func executeTaskRun(command *cobra.Command, execution taskRunExecution, opts wor
 	if err != nil {
 		return err
 	}
-	reader := bufio.NewReader(command.InOrStdin())
+	reader := newPromptInput(command.InOrStdin())
 	controller := newTaskWorkflowController(command, execution.deps, taskCtx, execution.logger, reader)
 	for {
 		result, advanceErr := controller.Advance(command.Context(), opts)
@@ -1163,7 +1162,7 @@ type taskReviewExecutionOptions struct {
 
 func taskReviewPipelinePresentation(command *cobra.Command,
 	start taskReviewStart,
-	reviewInput *bufio.Reader,
+	reviewInput *promptInput,
 	logger *slog.Logger,
 	execOptions ...taskReviewExecutionOptions,
 ) workflow.ReviewPipelinePresentation {
@@ -1195,7 +1194,7 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 func attachInteractiveReviewHooks(
 	command *cobra.Command,
 	start taskReviewStart,
-	reviewInput *bufio.Reader,
+	reviewInput *promptInput,
 	presentation workflow.ReviewPipelinePresentation,
 	terminal TerminalCapabilities,
 ) workflow.ReviewPipelinePresentation {
@@ -1468,7 +1467,7 @@ func renderManualReviewCompletion(
 
 func runManualReviewPrompt(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	draft *review.ManualDraft,
 	taskID string,
 	stepName string,
@@ -1504,7 +1503,7 @@ type manualReviewSession struct {
 	stepName string
 }
 
-func (s manualReviewSession) importHunkNotes(reader *bufio.Reader, notes []review.HunkNote) error {
+func (s manualReviewSession) importHunkNotes(reader *promptInput, notes []review.HunkNote) error {
 	if len(notes) == 0 {
 		return nil
 	}
@@ -1534,7 +1533,7 @@ func (s manualReviewSession) importHunkNotes(reader *bufio.Reader, notes []revie
 
 func (s *manualReviewSession) handleManualReviewAction(
 	action string,
-	reader *bufio.Reader,
+	reader *promptInput,
 	actions manualReviewActions,
 ) (manualReviewOutcome, bool, error) {
 	switch action {
@@ -1587,12 +1586,12 @@ func (s manualReviewSession) approve() (manualReviewOutcome, bool, error) {
 	}, true, nil
 }
 
-func (s manualReviewSession) block(reader *bufio.Reader) (manualReviewOutcome, bool, error) {
+func (s manualReviewSession) block(reader *promptInput) (manualReviewOutcome, bool, error) {
 	return s.recordFinding(reader, taskstate.FindingTypeBlocking, "blocking")
 }
 
 func (s manualReviewSession) recordFinding(
-	reader *bufio.Reader,
+	reader *promptInput,
 	findingType taskstate.FindingType,
 	label string,
 ) (manualReviewOutcome, bool, error) {
@@ -1606,7 +1605,7 @@ func (s manualReviewSession) recordFinding(
 	return manualReviewOutcome{}, false, nil
 }
 
-func (s manualReviewSession) reviewPriorAdvisories(reader *bufio.Reader) (manualReviewOutcome, bool, error) {
+func (s manualReviewSession) reviewPriorAdvisories(reader *promptInput) (manualReviewOutcome, bool, error) {
 	latest := taskstate.ReviewAttempt{Findings: s.draft.View().Findings}
 	advisories := unresolvedPriorReviewAdvisories(latest, s.stepName)
 	if len(advisories) == 0 {
@@ -1718,14 +1717,14 @@ func renderHunkNoteForImport(output io.Writer, index int, note review.HunkNote) 
 
 func promptHunkNoteFinding(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	note review.HunkNote,
 ) (taskstate.ReviewFinding, bool, error) {
 	for {
-		if _, err := fmt.Fprintf(command.ErrOrStderr(), "Classify Hunk note %s [b=blocking, v=advisory, t=task, s=skip]: ", hunkNoteID(note)); err != nil {
+		if err := reader.showPrompt(command.ErrOrStderr(), "Classify Hunk note %s [b=blocking, v=advisory, t=task, s=skip]: ", hunkNoteID(note)); err != nil {
 			return taskstate.ReviewFinding{}, false, err
 		}
-		line, err := reader.ReadString('\n')
+		line, err := reader.readLine()
 		if err != nil {
 			return taskstate.ReviewFinding{}, false, manualInputReadError("read Hunk note classification", err)
 		}
@@ -1750,7 +1749,7 @@ func promptHunkNoteFinding(
 	}
 }
 
-func promptHunkNoteTaskProposal(command *cobra.Command, reader *bufio.Reader) (taskstate.ReviewTaskProposal, error) {
+func promptHunkNoteTaskProposal(command *cobra.Command, reader *promptInput) (taskstate.ReviewTaskProposal, error) {
 	taskTitle, err := promptReviewLine(command, reader, "Separate task title")
 	if err != nil {
 		return taskstate.ReviewTaskProposal{}, err
@@ -1873,13 +1872,13 @@ func formatHunkNoteRange(side string, lineRange []int) string {
 
 func promptManualReviewAction(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	actions manualReviewActions,
 ) (string, error) {
-	if _, err := fmt.Fprintf(command.ErrOrStderr(), "\nReview action [%s]: ", actions.promptChoices()); err != nil {
+	if err := reader.showPrompt(command.ErrOrStderr(), "\nReview action [%s]: ", actions.promptChoices()); err != nil {
 		return "", err
 	}
-	line, err := reader.ReadString('\n')
+	line, err := reader.readLine()
 	if err != nil {
 		return "", manualInputReadError("read review action", err)
 	}
@@ -1888,7 +1887,7 @@ func promptManualReviewAction(
 
 func promptFreshReviewBlockerDispositions(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	taskID string,
 	blockers []review.FreshReviewBlocker,
 ) ([]review.FreshReviewBlockerDisposition, error) {
@@ -1939,11 +1938,11 @@ func renderFreshReviewBlocker(output io.Writer, blocker review.FreshReviewBlocke
 
 func promptFreshReviewBlockerDisposition(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	blocker review.FreshReviewBlocker,
 ) (review.FreshReviewBlockerDisposition, error) {
 	for {
-		if _, err := fmt.Fprintf(
+		if err := reader.showPrompt(
 			command.ErrOrStderr(),
 			"Decision for finding %d [k=keep, a=addressed manually, w=waive, q=cancel]: ",
 			blocker.Index+1,
@@ -1998,7 +1997,7 @@ func promptFreshReviewBlockerDisposition(
 
 func promptAutomatedBlockerDecisions(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	blockerReview review.AutomatedBlockerReview,
 ) ([]review.AutomatedBlockerDecision, error) {
 	if len(blockerReview.Blockers) == 0 {
@@ -2057,11 +2056,11 @@ func automatedBlockerDisplayNumber(blocker review.AutomatedBlocker) int {
 
 func promptAutomatedBlockerDecision(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	blocker review.AutomatedBlocker,
 ) (review.AutomatedBlockerDecision, error) {
 	for {
-		if _, err := fmt.Fprintf(
+		if err := reader.showPrompt(
 			command.ErrOrStderr(),
 			"Decision for finding %d [k=keep, d=downgrade advisory, w=waive/cancel, r=restart step, p=pause]: ",
 			automatedBlockerDisplayNumber(blocker),
@@ -2119,13 +2118,13 @@ func keepAutomatedBlockerDecision(blocker review.AutomatedBlocker) review.Automa
 	}
 }
 
-func promptRequiredAutomatedBlockerReason(command *cobra.Command, reader *bufio.Reader, label string) (string, error) {
+func promptRequiredAutomatedBlockerReason(command *cobra.Command, reader *promptInput, label string) (string, error) {
 	return promptRequiredReviewReasonWithReadError(command, reader, label, automatedBlockerInputReadError)
 }
 
 func promptRequiredReviewReasonWithReadError(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	label string,
 	readError func(string, error) error,
 ) (string, error) {
@@ -2326,18 +2325,18 @@ const (
 
 func promptReviewAdvisoryDecision(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	findingIndex int,
 ) (reviewAdvisoryDecision, error) {
 	for {
-		if _, err := fmt.Fprintf(
+		if err := reader.showPrompt(
 			command.ErrOrStderr(),
 			"Advisory finding %d [k=keep advisory, p=promote, q=return]: ",
 			findingIndex+1,
 		); err != nil {
 			return reviewAdvisoryDecisionReturn, err
 		}
-		line, err := reader.ReadString('\n')
+		line, err := reader.readLine()
 		if err != nil {
 			return reviewAdvisoryDecisionReturn, manualInputReadError("read advisory decision", err)
 		}
@@ -2356,12 +2355,12 @@ func promptReviewAdvisoryDecision(
 	}
 }
 
-func promptCheckoutRecovery(output io.Writer, reader *bufio.Reader) (bool, error) {
+func promptCheckoutRecovery(output io.Writer, reader *promptInput) (bool, error) {
 	for {
-		if _, err := fmt.Fprint(output, "[r] Roll back (discard changes), [q] Quit without restoring: "); err != nil {
+		if err := reader.showPrompt(output, "[r] Roll back (discard changes), [q] Quit without restoring: "); err != nil {
 			return false, err
 		}
-		line, err := reader.ReadString('\n')
+		line, err := reader.readLine()
 		if err != nil {
 			return false, err
 		}
@@ -2376,11 +2375,11 @@ func promptCheckoutRecovery(output io.Writer, reader *bufio.Reader) (bool, error
 
 func promptManualCommandConfirmation(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	step review.Step,
 ) (bool, error) {
 	style := newManualReviewStyle(command)
-	if _, err := fmt.Fprintf(
+	if err := reader.showPrompt(
 		command.ErrOrStderr(),
 		"\n%s  Run manual command for step %q (%s)? [Y/n]: ",
 		style.cyan("↳ NEXT"),
@@ -2389,7 +2388,7 @@ func promptManualCommandConfirmation(
 	); err != nil {
 		return false, err
 	}
-	line, err := reader.ReadString('\n')
+	line, err := reader.readLine()
 	if err != nil {
 		return false, manualInputReadError("read manual command confirmation", err)
 	}
@@ -2414,7 +2413,7 @@ func commandLineForReviewStep(step review.Step) string {
 
 func promptReviewFinding(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	findingType taskstate.FindingType,
 ) (taskstate.ReviewFinding, error) {
 	title, err := promptReviewLine(command, reader, "Finding title")
@@ -2458,28 +2457,28 @@ func promptReviewFinding(
 	return finding, nil
 }
 
-func promptReviewLine(command *cobra.Command, reader *bufio.Reader, label string) (string, error) {
+func promptReviewLine(command *cobra.Command, reader *promptInput, label string) (string, error) {
 	return promptReviewLineWithReadError(command, reader, label, manualInputReadError)
 }
 
 func promptReviewLineWithReadError(
 	command *cobra.Command,
-	reader *bufio.Reader,
+	reader *promptInput,
 	label string,
 	readError func(string, error) error,
 ) (string, error) {
-	if _, err := fmt.Fprintf(command.ErrOrStderr(), "%s: ", label); err != nil {
+	if err := reader.showPrompt(command.ErrOrStderr(), "%s: ", label); err != nil {
 		return "", err
 	}
 	return readReviewLineWithReadError(reader, "read "+strings.ToLower(label), readError)
 }
 
 func readReviewLineWithReadError(
-	reader *bufio.Reader,
+	reader *promptInput,
 	operation string,
 	readError func(string, error) error,
 ) (string, error) {
-	line, err := reader.ReadString('\n')
+	line, err := reader.readLine()
 	if err != nil {
 		return "", readError(operation, err)
 	}
