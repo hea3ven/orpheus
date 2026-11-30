@@ -5,6 +5,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -366,6 +367,28 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			} else {
 				assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
 				assert.Equal(t, "reviewer mutation\n", checkout.files["filters.conf"])
+				if tc.name == "quit" {
+					shown, _ := fixture.mustExecute("task", "show", taskID)
+					assert.Contains(t, shown, "Status: needs_attention")
+					assert.Contains(t, shown, "Review checkout changed")
+					assert.Contains(t, shown, "run task run to choose rollback or quit without restoring")
+					assert.NotContains(t, shown, "agent exited without completion")
+
+					shownJSON, _ := fixture.mustExecute("task", "show", taskID, "--json")
+					var detail struct {
+						Status     string
+						NextAction string `json:"next_action"`
+						Detail     struct {
+							Kind    string
+							Attempt int
+						}
+					}
+					require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
+					assert.Equal(t, "needs_attention", detail.Status)
+					assert.Equal(t, "review_checkout_recovery", detail.Detail.Kind)
+					assert.Equal(t, 1, detail.Detail.Attempt)
+					assert.Equal(t, "recover_review_checkout", detail.NextAction)
+				}
 				if tc.failRestore {
 					require.ErrorContains(t, err, "rollback failed or incomplete")
 					assert.NotContains(t, stderr, "Checkout restored.")

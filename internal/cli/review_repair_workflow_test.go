@@ -270,7 +270,7 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewLoopExhaustsPersistentCheckBl
 	is.Contains(showStdout, "Autonomous review: attempt budget exhausted")
 	is.Contains(showStdout, "Workflow next action: targeted_repair")
 
-	taskStdout, taskStderr := fixture.run("", "task", "show", taskID)
+	taskStdout, taskStderr := fixture.run("", "task", "show", taskID, "--history")
 	is.Empty(taskStderr)
 	is.Contains(taskStdout, "Review attempt 2 blocked (autonomous review budget exhausted)")
 }

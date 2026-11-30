@@ -113,7 +113,8 @@ func (a Aggregator) FilteredSnapshot(ctx context.Context, filter ListFilter) (Fi
 			result.Candidates = append(result.Candidates, RepoTask{Repository: source.Repository, Task: taskItem.Clone()})
 		}
 	}
-	a.completeFilteredSnapshotContext(ctx, &result.Snapshot, result.Candidates)
+	a.completeRelationshipContext(ctx, &result.Snapshot, result.Candidates, true)
+	a.completeEpicMembership(ctx, &result.Snapshot, result.Candidates, false)
 
 	span.Finish(ctx, aggregationStatus(result.Snapshot.Failures),
 		slog.Int("repository_count", len(result.Snapshot.Repositories)),
@@ -127,12 +128,26 @@ func (a Aggregator) FilteredSnapshot(ctx context.Context, filter ListFilter) (Fi
 // It uses the same context reads as filtered inventory without listing unrelated
 // tasks or repositories. Read failures remain separate from policy diagnostics.
 func (a Aggregator) SnapshotForTask(ctx context.Context, candidate RepoTask) SnapshotResult {
-	snapshot := SnapshotResult{Repositories: []RepositorySnapshot{{
+	snapshot := taskSnapshot(candidate)
+	a.completeRelationshipContext(ctx, &snapshot, []RepoTask{candidate}, true)
+	a.completeEpicMembership(ctx, &snapshot, []RepoTask{candidate}, false)
+	return snapshot
+}
+
+// SnapshotForTaskStatus reads readiness context without discovering epic descendants.
+func (a Aggregator) SnapshotForTaskStatus(ctx context.Context, candidate RepoTask) SnapshotResult {
+	snapshot := taskSnapshot(candidate)
+	if !candidate.Task.Status.Terminal() {
+		a.completeRelationshipContext(ctx, &snapshot, []RepoTask{candidate}, false)
+	}
+	return snapshot
+}
+
+func taskSnapshot(candidate RepoTask) SnapshotResult {
+	return SnapshotResult{Repositories: []RepositorySnapshot{{
 		Repository: candidate.Repository,
 		Tasks:      []Task{candidate.Task.Clone()},
 	}}}
-	a.completeFilteredSnapshotContext(ctx, &snapshot, []RepoTask{candidate})
-	return snapshot
 }
 
 // Snapshot reads visible task-backend snapshots for local status projection.
@@ -299,11 +314,9 @@ func (a Aggregator) readSnapshotSource(ctx context.Context, source RepositorySou
 	return snapshotOutcome{tasks: cloneTasks(listed)}
 }
 
-// completeFilteredSnapshotContext adds only the relationship rows required to
-// classify selected tasks. It deliberately does not use the output filter for
-// these lookups: an excluded parent, dependency, or child must still affect
-// classification and epic progress without becoming an output row.
-func (a Aggregator) completeFilteredSnapshotContext(ctx context.Context, snapshot *SnapshotResult, candidates []RepoTask) {
+// completeRelationshipContext loads direct references independently of output
+// filters. Callers projecting epic progress also need declared child rows.
+func (a Aggregator) completeRelationshipContext(ctx context.Context, snapshot *SnapshotResult, candidates []RepoTask, includeChildren bool) {
 	seen := snapshotTaskIDs(snapshot)
 	available := make(map[string]map[string]Task)
 	for _, repository := range snapshot.Repositories {
@@ -337,11 +350,10 @@ func (a Aggregator) completeFilteredSnapshotContext(ctx context.Context, snapsho
 			continue
 		}
 
-		for _, referenceID := range relationshipReferenceIDs(candidate.Task) {
+		for _, referenceID := range relationshipReferenceIDs(candidate.Task, includeChildren) {
 			a.addRelationshipContext(ctx, snapshot, seen, source, backend, available[source.Repository.ID], candidate.Task.ID, referenceID)
 		}
 	}
-	a.completeEpicMembership(ctx, snapshot, candidates, false)
 }
 
 func (a Aggregator) sourceForRepository(repositoryID string) (RepositorySource, bool) {
@@ -465,13 +477,13 @@ func cacheRelatedItems(available map[string]Task, item Task) {
 	}
 }
 
-func relationshipReferenceIDs(taskItem Task) []string {
+func relationshipReferenceIDs(taskItem Task, includeChildren bool) []string {
 	ids := make([]string, 0, 1+len(taskItem.Relations.DependencyIDs))
 	if parentID := strings.TrimSpace(taskItem.Relations.ParentID); parentID != "" {
 		ids = append(ids, parentID)
 	}
 	ids = append(ids, taskItem.Relations.DependencyIDs...)
-	if taskItem.IssueType == IssueTypeEpic && taskItem.Relations.Complete {
+	if includeChildren && taskItem.IssueType == IssueTypeEpic && taskItem.Relations.Complete {
 		ids = append(ids, taskItem.Relations.ChildIDs...)
 	}
 	sort.Strings(ids)

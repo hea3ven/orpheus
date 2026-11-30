@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +115,32 @@ func TestIntegrationWorkflowTaskBlockingAcrossSourcesPreservesExecutionsAndWorkf
 	assert.Contains(t, stdout, "already blocked")
 	_, _, err := fixture.execute("task", "run", "op-running")
 	require.ErrorContains(t, err, "status blocked")
+	shown, _ := fixture.mustExecute("task", "show", "op-running")
+	assert.Contains(t, shown, "Status: blocked")
+	assert.NotContains(t, shown, "agent exited without completion")
+	assert.NotContains(t, shown, "Workflow next action:")
+	shownJSON, _ := fixture.mustExecute("task", "show", "op-running", "--json")
+	var detail map[string]any
+	require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
+	assert.Equal(t, "blocked", detail["status"])
+	assert.Equal(t, map[string]any{"kind": "parent_not_ready", "id": parent.ID}, detail["detail"])
+	assert.Contains(t, detail, "next_action")
+	assert.Nil(t, detail["next_action"])
+	metadata := beforeTask.OrpheusMetadata()
+	assert.Equal(t, map[string]any{"directory": metadata.Worktree, "branch": metadata.Branch, "baseline_commit": before.BaselineCommit}, detail["work"])
+	listedJSON, _ := fixture.mustExecute("task", "list", "--repo", "alpha", "--status", "blocked", "--json")
+	var listed []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(listedJSON), &listed))
+	var pausedSummary map[string]any
+	for _, summary := range listed {
+		if summary["id"] == "op-running" {
+			pausedSummary = summary
+			break
+		}
+	}
+	require.NotNil(t, pausedSummary, "the blocked inventory includes the paused task")
+	assert.Equal(t, detail["status"], pausedSummary["status"])
+	assert.Equal(t, detail["detail"], pausedSummary["detail"])
 	fixture.mustExecute("task", "unblock", "op-running")
 	after, afterTask := fixture.loadFinalTask("op-running")
 	assert.Equal(t, before, after, "block/unblock retains run, review and usage history")

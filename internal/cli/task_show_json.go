@@ -1,58 +1,37 @@
 package cli
 
 import (
-	"encoding/json"
-	"fmt"
 	"slices"
+	"strings"
 
-	"github.com/hea3ven/orpheus/internal/status"
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/spf13/cobra"
+	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow"
 )
 
 // taskViewJSONTask embeds the summary so both views share fields and serialization.
 type taskViewJSONTask struct {
 	taskViewJSONTaskSummary
-	CancelReason       string   `json:"cancel_reason,omitempty"`
-	Description        string   `json:"description"`
-	Design             string   `json:"design"`
-	AcceptanceCriteria string   `json:"acceptance_criteria"`
-	ExternalRef        string   `json:"external_ref"`
-	Labels             []string `json:"labels"`
+	CancelReason       string                  `json:"cancel_reason,omitempty"`
+	Description        string                  `json:"description"`
+	Design             string                  `json:"design"`
+	AcceptanceCriteria string                  `json:"acceptance_criteria"`
+	ExternalRef        string                  `json:"external_ref"`
+	Labels             []string                `json:"labels"`
+	Work               *taskShowWork           `json:"work"`
+	PullRequest        *taskShowPullRequest    `json:"pull_request"`
+	NextAction         *workflow.TaskRunAction `json:"next_action"`
+	History            []taskShowHistoryEvent  `json:"history,omitzero"`
 }
 
-func renderResolvedTaskJSON(command *cobra.Command, deps *invocationDependencies, resolved resolvedTaskContext) error {
-	if !resolved.Task.Relations.Complete {
-		return fmt.Errorf("task show %s: task source returned incomplete relationships", resolved.Task.ID)
-	}
-	taskCtx, err := loadTaskContextFromInvocation(deps)
-	if err != nil {
-		return err
-	}
-	candidate := taskmodel.RepoTask{Repository: resolved.Resolved.Source.Repository, Task: resolved.Task}
-	snapshot := taskCtx.Aggregator.SnapshotForTask(command.Context(), candidate)
-	if snapshot.HasFailures() {
-		writeRepoFailures(command.ErrOrStderr(), "task show", snapshot.Failures)
-		return partialRepoFailureError{operation: "task show", failures: snapshot.Failures}
-	}
+type taskShowWork struct {
+	Directory      *string `json:"directory"`
+	Branch         *string `json:"branch"`
+	BaselineCommit *string `json:"baseline_commit"`
+}
 
-	localState, hasState, err := loadLocalTaskState(deps.paths, deps.taskStateStore, candidate.Repository, candidate.Task)
-	if err != nil {
-		return fmt.Errorf("task show %s: load local task-state for repo %s: %w", candidate.Task.ID, candidate.Repository.ID, err)
-	}
-	states := status.LocalTaskStateIndex{}
-	if hasState && status.LocalTaskStateCandidates(snapshot.Repositories[0])[candidate.Task.ID] {
-		states[status.RunStateKey(candidate.Repository.ID, candidate.Task.ID)] = localState
-	}
-	projection := status.ProjectWithLocalTaskStates(snapshot, states)
-	for _, group := range projection.Groups {
-		for _, entry := range group.Entries {
-			if entry.Task.ID == candidate.Task.ID && entry.Repository.ID == candidate.Repository.ID {
-				return json.NewEncoder(command.OutOrStdout()).Encode(taskViewJSONTaskFor(statusDisplayRow{GroupID: group.ID, Entry: entry}))
-			}
-		}
-	}
-	return fmt.Errorf("task show %s: task missing from status projection", candidate.Task.ID)
+type taskShowPullRequest struct {
+	URL string `json:"url"`
 }
 
 func taskViewJSONTaskFor(row statusDisplayRow) taskViewJSONTask {
@@ -76,4 +55,48 @@ func sortedTaskRelationshipIDs(ids []string) []string {
 	result := append([]string{}, ids...)
 	slices.Sort(result)
 	return slices.Compact(result)
+}
+
+func taskShowWorkFacts(item task.Task, state taskstate.TaskState, view *workflow.View) (*taskShowWork, *taskShowPullRequest, *workflow.TaskRunAction) {
+	metadata := item.OrpheusMetadata()
+	branch, directory := metadata.Branch, metadata.Worktree
+	if !state.GitFacts.IsZero() {
+		branch, directory = state.GitFacts.Branch, state.GitFacts.Worktree
+	}
+	var location *taskShowWork
+	if firstNonEmpty(directory, branch, state.BaselineCommit) != "" {
+		location = &taskShowWork{Directory: optionalTaskShowString(directory), Branch: optionalTaskShowString(branch), BaselineCommit: optionalTaskShowString(state.BaselineCommit)}
+	}
+
+	prURL := strings.TrimSpace(metadata.PRURL)
+	for i := len(state.Events) - 1; i >= 0; i-- {
+		if event := state.Events[i]; event.Type == taskstate.EventPRObserved {
+			prURL = event.PRURL
+			break
+		}
+	}
+	var pr *taskShowPullRequest
+	if prURL != "" {
+		pr = &taskShowPullRequest{URL: prURL}
+	}
+	if item.Status == task.StatusBlocked {
+		return location, pr, nil
+	}
+	if view != nil && view.Next.Action != "" {
+		return location, pr, &view.Next.Action
+	}
+	// With a source-only PR, report the existing route, not a guess at readiness.
+	if !item.Status.Terminal() && metadata.HasPRURL && pr != nil {
+		if route, err := workflow.SelectTaskRunRoute(item, state); err == nil {
+			return location, pr, &route.Action
+		}
+	}
+	return location, pr, nil
+}
+
+func optionalTaskShowString(value string) *string {
+	if value = strings.TrimSpace(value); value == "" {
+		return nil
+	}
+	return &value
 }

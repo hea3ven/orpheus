@@ -3,7 +3,6 @@
 package cli_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,88 +226,74 @@ func TestIntegrationWorkflowTaskShowResolvesPrefixQueriesOnlyResolvedRepoAndRend
 	is := assert.New(t)
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("local-alpha", "Local Alpha", "la"), taskWorkflowRepoSpec("managed-beta", "Managed Beta", "mb"))
+	item := taskWFTask("la-42", "Implement local task show", taskmodel.StatusOpen, taskmodel.IssueTypeTask,
+		taskWFPriority(2), taskWFExternalRef("TREX-1234"), taskWFLabels("m2", "task-show"),
+		taskWFDetails("Render a backend-neutral detail view.\nKeep it read-only.", "Use prefix resolution and the task backend.", "Only the resolved repo is queried."),
+		taskWFParent("la-epic"), taskWFBlocks("la-done", "la-open"),
+		func(item *taskmodel.Task) { item.Relations.DependentIDs = []string{"la-later"} })
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{
-		repos["local-alpha"]:  {tasks: []taskmodel.Task{taskWFTask("la-42", "Implement local task show", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFExternalRef("TREX-1234"), taskWFDetails("Render a backend-neutral detail view.\nKeep it read-only.", "Use prefix resolution and the task backend.", "Only the resolved repo is queried."), taskWFLabels("m2", "task-show"), taskWFMetadata(map[string]string{taskmodel.MetadataBranch: "task/la-42", taskmodel.MetadataWorktree: "/fixture/la-42", taskmodel.MetadataPRURL: "https://example.test/pr/42"}))}},
-		repos["managed-beta"]: {},
+		repos["local-alpha"]: {tasks: []taskmodel.Task{
+			item,
+			taskWFTask("la-epic", "Active epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
+			taskWFTask("la-done", "Closed prerequisite", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+			taskWFTask("la-open", "Open prerequisite", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+		}},
+		repos["managed-beta"]: {err: errors.New("unrelated repository unavailable")},
 	})
 
 	stdout, stderr := fixture.mustExecute("task", "show", "la-42")
 
 	is.Empty(stderr)
-	for _, want := range []string{"Repository:", "ID: local-alpha", "Name: Local Alpha", "Task prefix: la", "Task:", "ID: la-42", "Title: Implement local task show", "External reference: TREX-1234", "Status: in_progress", "Priority: 2", "Type: task", "Labels: m2, task-show", "Description:", "Render a backend-neutral detail view.", "Keep it read-only.", "Design: Use prefix resolution and the task backend.", "Acceptance criteria: Only the resolved repo is queried.", "Orpheus metadata:", "Branch: task/la-42", "Worktree: /fixture/la-42", "PR: https://example.test/pr/42", "History:", "  -"} {
+	for _, want := range []string{"Repository: Local Alpha", "ID: la-42", "Title: Implement local task show", "External reference: TREX-1234", "Status: blocked", "Status detail: blocked by la-open", "Priority: 2", "Type: task", "Labels: m2, task-show", "Description:", "Render a backend-neutral detail view.", "Keep it read-only.", "Design: Use prefix resolution and the task backend.", "Acceptance criteria: Only the resolved repo is queried.", "Parent epic: la-epic", "Prerequisites (block this task): la-done, la-open", "Dependents (blocked by this task): la-later"} {
 		is.Contains(stdout, want)
 	}
-	for _, hidden := range []string{"orpheus.branch", "managed-beta", "Children:"} {
+	for _, hidden := range []string{"local-alpha", "Task prefix:", "Status: open", "managed-beta", "Work directory:", "Workflow next action:", "Children:", "History:"} {
 		is.NotContains(stdout, hidden)
 	}
 	is.NotContains(reads.directories(), repos["managed-beta"])
 }
 
-func TestIntegrationWorkflowTaskShowEpicRendersSortedDirectChildrenFromResolvedRepo(t *testing.T) {
-	for _, empty := range []bool{false, true} {
-		t.Run(fmt.Sprintf("empty_%t", empty), func(t *testing.T) {
+func TestIntegrationWorkflowTaskShowEpicRendersSortedDirectChildrenWithProjectedStatus(t *testing.T) {
+	for _, scenario := range []string{"empty", "with children"} {
+		t.Run(scenario, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
-			is := assert.New(t)
-
 			repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("local-alpha", "Local Alpha", "la"), taskWorkflowRepoSpec("managed-beta", "Managed Beta", "mb"))
-			reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["local-alpha"]: {tasks: []taskmodel.Task{
-				taskWFTask("la-epic", "Plan release", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
-				taskWFTask("la-child-z", "Closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("la-epic")),
-				taskWFTask("la-child-b", "Nested epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic, taskWFParent("la-epic")),
-				taskWFTask("la-grandchild", "Must not appear", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("la-child-a")),
-			}}, repos["managed-beta"]: {}})
-
-			if empty {
-				reads = withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["local-alpha"]: {tasks: []taskmodel.Task{taskWFTask("la-epic", "Empty epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic)}}, repos["managed-beta"]: {}})
+			epic := taskWFTask("la-epic", "Plan release", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic)
+			local, remote := []taskmodel.Task{epic}, []taskmodel.Task{}
+			if scenario == "with children" {
+				epic.Relations.ChildIDs = []string{"la-missing"}
+				local[0] = epic
+				local = append(local,
+					taskWFTask("la-child-z", "Closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("la-epic")),
+					taskWFTask("la-child-b", "Nested epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic, taskWFParent("la-epic")),
+					taskWFTask("la-grandchild", "Must not appear", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("la-child-b")),
+				)
+				remote = append(remote, taskWFTask("mb-child", "Cancelled task", taskmodel.StatusCancelled, taskmodel.IssueTypeTask, taskWFParent("la-epic")))
 			}
+			withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["local-alpha"]: {tasks: local}, repos["managed-beta"]: {tasks: remote}})
+
 			stdout, stderr := fixture.mustExecute("task", "show", "la-epic")
 
-			is.Empty(stderr)
-			if empty {
-				is.Contains(stdout, "Children:\n  - No direct children.\n")
+			assert.Empty(t, stderr)
+			if scenario == "empty" {
+				assert.Contains(t, stdout, "Epic progress: no child tasks")
+				assert.NotContains(t, stdout, "Children:")
 				return
 			}
-			is.Equal(1, reads.count("get"))
-			is.Zero(reads.count("list"))
-			for _, want := range []string{"Children:", "ID: la-child-b, Status: in_progress, Type: epic, Title: Nested epic", "ID: la-child-z, Status: closed, Type: task, Title: Closed task", "Orpheus metadata:", "History:"} {
-				is.Contains(stdout, want)
+			assert.Contains(t, stdout, "Epic progress: 1/4 (incomplete) done, 1 cancelled")
+			previous := strings.Index(stdout, "Children:")
+			require.NotEqual(t, -1, previous)
+			for _, want := range []string{"la-child-b · idle · epic · Nested epic", "la-child-z · closed · task · Closed task", "la-missing (details unavailable)", "mb-child · cancelled · task · Cancelled task"} {
+				index := strings.Index(stdout, want)
+				assert.Greater(t, index, previous, want)
+				previous = index
 			}
-			is.NotContains(stdout, "la-child-a")
-			is.NotContains(stdout, "la-grandchild")
-			is.Less(strings.Index(stdout, "la-child-b"), strings.Index(stdout, "la-child-z"))
+			assert.NotContains(t, stdout, "la-grandchild")
+			assert.NotContains(t, stdout, "in_progress")
 		})
 	}
 }
 
-func TestIntegrationWorkflowTaskShowEpicReportsChildQueryFailureWithRepositoryAndParent(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-
-	registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-		return workflowChildFailureBackend{}, nil
-	}
-
-	stdout, stderr, err := fixture.execute("task", "show", "op-epic")
-
-	require.Error(t, err)
-	assert.Empty(t, stdout)
-	assert.Empty(t, stderr)
-	assert.ErrorContains(t, err, "task show op-epic: query direct children for parent task op-epic in repo alpha")
-	assert.ErrorContains(t, err, "backend unavailable")
-}
-
-type workflowChildFailureBackend struct{}
-
-func (b workflowChildFailureBackend) Get(_ context.Context, id string) (taskmodel.Task, error) {
-	if id == "op-epic" {
-		return taskWFTask("op-epic", "Epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic, taskWFChildCount(1), func(item *taskmodel.Task) { item.Relations.ChildIDs = []string{"op-child"} }), nil
-	}
-	return taskmodel.Task{}, errors.New("backend unavailable")
-}
-func (b workflowChildFailureBackend) List(context.Context) ([]taskmodel.Task, error) {
-	return nil, errors.New("backend unavailable")
-}
 func TestIntegrationWorkflowTaskStatsRendersImplementationExecutionUsage(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
@@ -645,6 +630,26 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 	assert.Contains(t, detail, "op-current (finding 1, step approval)")
 	assert.NotContains(t, detail, "op-archived")
 	assert.NotContains(t, detail, "Run attempt 2: failed")
+
+	shown, _ := f.mustExecute("task", "show", taskID, "--json", "--history")
+	var history struct {
+		History []struct {
+			Kind, At      string
+			Attempt       int
+			WorkflowIndex *int `json:"workflow_index"`
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(shown), &history))
+	workflowsByStart := map[string][]int{}
+	startAt := map[string]string{"run_started": "2026-01-01T00:00:01Z", "review_started": "2026-01-02T03:04:05Z"}
+	for _, event := range history.History {
+		if expectedAt, ok := startAt[event.Kind]; ok && event.Attempt == 1 {
+			assert.Equal(t, expectedAt, event.At)
+			require.NotNil(t, event.WorkflowIndex, "workflow index zero must be explicit")
+			workflowsByStart[event.Kind] = append(workflowsByStart[event.Kind], *event.WorkflowIndex)
+		}
+	}
+	assert.Equal(t, map[string][]int{"run_started": {0, 1}, "review_started": {0, 1}}, workflowsByStart)
 }
 
 func TestIntegrationWorkflowTaskShowRendersChronologicalHistoryForClosedEpic(t *testing.T) {
@@ -674,11 +679,19 @@ func TestIntegrationWorkflowTaskShowRendersChronologicalHistoryForClosedEpic(t *
 			w.Phases = append(w.Phases, &workmodel.FinalizationPhase{ClosureIntentAt: &intent, Closure: &workmodel.TaskClosure{At: at.Add(7 * time.Minute), Reason: "destination_published"}})
 			saveReaderHistory(t, f, snapshot)
 
-			stdout, stderr := f.mustExecute("task", "show", "op-epic")
-
+			summary, stderr := f.mustExecute("task", "show", "op-epic")
 			assert.Empty(t, stderr)
-			assert.Contains(t, stdout, "ID: op-epic")
-			assert.Contains(t, stdout, "Status: closed")
+			assert.Contains(t, summary, "ID: op-epic")
+			assert.Contains(t, summary, "Status: closed")
+			assert.Contains(t, summary, "Work directory: "+repo)
+			assert.Contains(t, summary, "Branch: orpheus/op-epic")
+			assert.Contains(t, summary, "Task baseline: initial-commit")
+			assert.NotContains(t, summary, "History:")
+			assert.NotContains(t, summary, "Workflow next action:")
+
+			stdout, stderr := f.mustExecute("task", "show", "op-epic", "--history")
+			assert.Empty(t, stderr)
+			require.True(t, strings.HasPrefix(stdout, summary+"History:\n"))
 			previous := strings.Index(stdout, "History:")
 			for _, want := range []string{"2026-01-02T03:04:05Z Work prepared", "2026-01-02T03:06:05Z Run started", "2026-01-02T03:07:05Z Completion recorded", "2026-01-02T03:08:05Z Run finished", "2026-01-02T03:10:05Z Pushed main", "2026-01-02T03:11:05Z Task closed"} {
 				index := strings.Index(stdout, want)
@@ -686,6 +699,29 @@ func TestIntegrationWorkflowTaskShowRendersChronologicalHistoryForClosedEpic(t *
 				previous = index
 			}
 			assert.NotContains(t, stdout, "Worktree reused", "unsupported generic event journals cannot become a second history authority")
+			defaultJSON, _ := f.mustExecute("task", "show", "op-epic", "--json")
+			historyJSON, _ := f.mustExecute("task", "show", "op-epic", "--json", "--history")
+			var detail, withHistory map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(defaultJSON), &detail))
+			require.NoError(t, json.Unmarshal([]byte(historyJSON), &withHistory))
+			assert.NotContains(t, detail, "history")
+			var events []struct{ At, Kind string }
+			require.NoError(t, json.Unmarshal(withHistory["history"], &events))
+			assert.Equal(t, []struct{ At, Kind string }{
+				{"2026-01-02T03:04:05Z", "work_prepared"},
+				{"2026-01-02T03:06:05Z", "run_started"},
+				{"2026-01-02T03:07:05Z", "completion_recorded"},
+				{"2026-01-02T03:08:05Z", "run_finished"},
+				{"2026-01-02T03:08:06Z", "review_started"},
+				{"2026-01-02T03:09:05Z", "review_finished"},
+				{"2026-01-02T03:10:05Z", "changes_pushed"},
+				{"2026-01-02T03:11:05Z", "task_closed"},
+			}, events)
+			delete(withHistory, "history")
+			assert.Equal(t, detail, withHistory, "the history flag adds only events")
+			assert.NotContains(t, historyJSON, "Record task history")
+			assert.NotContains(t, historyJSON, "Closed epic requirements")
+			assert.NotContains(t, historyJSON, "Synthetic PR description")
 		})
 	}
 }
@@ -716,7 +752,7 @@ func TestIntegrationWorkflowTaskShowProjectsReviewAttemptMilestonesIntoHistory(t
 	)
 	saveReaderHistory(t, f, snapshot)
 
-	stdout, stderr := f.mustExecute("task", "show", "op-review")
+	stdout, stderr := f.mustExecute("task", "show", "op-review", "--history")
 
 	assert.Empty(t, stderr)
 	previous := strings.Index(stdout, "History:")
@@ -725,6 +761,20 @@ func TestIntegrationWorkflowTaskShowProjectsReviewAttemptMilestonesIntoHistory(t
 		assert.Greater(t, index, previous, want)
 		previous = index
 	}
+	out, _ := f.mustExecute("task", "show", "op-review", "--history", "--json")
+	var detail struct{ History []json.RawMessage }
+	require.NoError(t, json.Unmarshal([]byte(out), &detail))
+	var outcomes []string
+	for _, raw := range detail.History {
+		var event struct{ Kind, Outcome string }
+		require.NoError(t, json.Unmarshal(raw, &event))
+		if event.Kind == "review_finished" {
+			outcomes = append(outcomes, event.Outcome)
+		}
+	}
+	assert.Equal(t, []string{"passed", "blocked", "failed", "aborted"}, outcomes)
+	assert.NotContains(t, out, "Fixture blocker")
+	assert.NotContains(t, out, "Review history requirements")
 }
 
 func saveReaderHistory(t *testing.T, f *workflowFixture, snapshot workmodel.State) {

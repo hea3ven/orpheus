@@ -37,14 +37,23 @@ const (
 	TaskRunActionNeedsAttention        TaskRunAction = "needs_attention"
 )
 
+// TaskRunAttentionReason distinguishes workflow-owned reasons to stop.
+type TaskRunAttentionReason string
+
+const (
+	TaskRunAttentionSourceConflict   TaskRunAttentionReason = "source_conflict"
+	TaskRunAttentionPRClosedUnmerged TaskRunAttentionReason = "pr_closed_unmerged"
+)
+
 // TaskRunRoute is the next action selected for task run.
 type TaskRunRoute struct {
-	Action   TaskRunAction
-	Attempt  int
-	Step     string
-	PRURL    string
-	Advice   string
-	Recovery *phaseexec.AttachedExecutionInspection
+	Action          TaskRunAction
+	Attempt         int
+	Step            string
+	PRURL           string
+	Advice          string
+	Recovery        *phaseexec.AttachedExecutionInspection
+	AttentionReason TaskRunAttentionReason `json:"-"`
 	// Owner and Version are an invocation's expected state, not a persisted cursor.
 	Owner   *work.AttemptRef
 	Version work.StateVersion
@@ -154,7 +163,7 @@ func SelectTaskRunRoute(item task.Task, view taskstate.TaskState) (TaskRunRoute,
 
 func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (TaskRunRoute, error) {
 	if advice := sourceWorkAdvice(item, view); advice != "" {
-		return TaskRunRoute{Action: TaskRunActionNeedsAttention, Advice: advice}, nil
+		return TaskRunRoute{Action: TaskRunActionNeedsAttention, AttentionReason: TaskRunAttentionSourceConflict, Advice: advice}, nil
 	}
 	switch p := w.LastPhase().(type) {
 	case nil, *work.PreparationPhase:
@@ -303,12 +312,12 @@ func sourceWorkAdvice(item task.Task, view taskstate.TaskState) string {
 	if run.Status == taskstate.RunStatusRunning {
 		activity = "is running"
 	}
-	return fmt.Sprintf("backend status is open but local run attempt %d %s; inspect task state before continuing", run.Attempt, activity)
+	return fmt.Sprintf("task lifecycle conflicts with local run attempt %d (%s); inspect workflow state before continuing", run.Attempt, activity)
 }
 
 func externalReviewRoute(w *work.Workflow, p *work.ExternalReviewPhase) TaskRunRoute {
 	if p.Outcome != nil && p.Outcome.State == work.PRClosedUnmerged {
-		return TaskRunRoute{Action: TaskRunActionNeedsAttention, Advice: "PR is closed without merge; use `orpheus task cancel` to retire this task"}
+		return TaskRunRoute{Action: TaskRunActionNeedsAttention, AttentionReason: TaskRunAttentionPRClosedUnmerged, Advice: "PR is closed without merge; use `orpheus task cancel` to retire this task"}
 	}
 	if p.Outcome != nil && p.Outcome.State == work.PRMerged {
 		return TaskRunRoute{Action: TaskRunActionRetryFinalization}

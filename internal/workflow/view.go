@@ -28,7 +28,6 @@ const (
 // second persistence aggregate. Callers may retain it across terminal rendering.
 type View struct {
 	TaskID                   string
-	SourceStatus             task.Status
 	Title                    string
 	Workflow                 int
 	WorkflowCount            int
@@ -156,7 +155,7 @@ func inspectTask(item task.Task, snapshot taskstate.TaskState, probe phaseexec.P
 		return View{}, err
 	}
 	applyExecutionRecovery(&route, snapshot, probe)
-	v := View{TaskID: item.ID, SourceStatus: item.Status, Title: item.Title, Next: route, Owner: route.Owner, Phase: PhasePreparation, PhaseAttempt: 1, Step: &StepView{Name: "prepare-workdir", Kind: "system", Attempt: 1}}
+	v := View{TaskID: item.ID, Title: item.Title, Next: route, Owner: route.Owner, Phase: PhasePreparation, PhaseAttempt: 1, Step: &StepView{Name: "prepare-workdir", Kind: "system", Attempt: 1}}
 	if snapshot.Work == nil || len(snapshot.Work.Workflows) == 0 {
 		return v, nil
 	}

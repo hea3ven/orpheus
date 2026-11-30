@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	"path/filepath"
@@ -174,6 +175,19 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 					assert.Zero(t, observed.rollbacks)
 					assert.True(t, f.syncGit.mergeActive)
 				}
+			}
+			if tc.name == "local result" {
+				shown, _ := f.mustExecute("task", "show", f.taskID)
+				assert.Contains(t, shown, "Status: needs_attention")
+				assert.Contains(t, shown, "unresolved sync conflict recovery; inspect the checkout before retrying task sync")
+				shownJSON, _ := f.mustExecute("task", "show", f.taskID, "--json")
+				var detail struct {
+					Status string
+					Detail struct{ Kind string }
+				}
+				require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
+				assert.Equal(t, "needs_attention", detail.Status)
+				assert.Equal(t, "sync_conflict_recovery", detail.Detail.Kind)
 			}
 			if tc.name == "resolver usage" {
 				require.NotNil(t, owned.ConflictResolution)

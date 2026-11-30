@@ -391,7 +391,7 @@ func projectBranchSync(view *TaskState, w *work.Workflow, sync *work.BranchSync,
 	publicationPhase := w.Phases[external.Publication.Phase].(*work.PublicationPhase)
 	destination := &publicationPhase.Destination
 	operation := SyncConflictOperation{Address: address, ID: fmt.Sprintf("%d/%d/%d", address.Workflow, address.Phase, *address.BranchSync), Branch: prepared.TaskBranch, Worktree: prepared.Directory, DefaultBranch: destination.Branch, Checkpoint: SyncConflictCheckpoint(sync.Checkpoint), CreatedAt: sync.StartedAt, UpdatedAt: sync.StartedAt, Phase: SyncConflictPhasePrepared}
-	view.Events = append(view.Events, Event{Address: address, Type: EventBranchSyncStarted, At: sync.StartedAt, Branch: prepared.TaskBranch, DefaultBranch: destination.Branch, Worktree: prepared.Directory, Commit: sync.Checkpoint.LocalHead, Message: fmt.Sprintf("local %s; remote %s; merge source %s", sync.Checkpoint.LocalHead, sync.Checkpoint.RemoteHead, sync.Checkpoint.MergeSource)})
+	view.Events = append(view.Events, Event{Address: address, Type: EventBranchSyncStarted, At: sync.StartedAt, Branch: prepared.TaskBranch, DefaultBranch: destination.Branch, Worktree: prepared.Directory, Commit: sync.Checkpoint.LocalHead, Checkpoint: operation.Checkpoint})
 	if sync.ConflictResolution != nil {
 		resolution := sync.ConflictResolution
 		operation.ConflictFiles = cloneStrings(resolution.Files)

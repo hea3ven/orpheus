@@ -204,7 +204,7 @@ func TestIntegrationWorkflowStatusAndTaskListUseLocalRunHistoryOnOpenTaskAsNeeds
 	is.Empty(stderr)
 	is.Contains(stdout, "Needs attention")
 	is.Contains(stdout, "ar-running")
-	is.Contains(stdout, "backend status is open but local run attempt 1 is running")
+	is.Contains(stdout, "task lifecycle conflicts with local run attempt 1 (is running)")
 	is.Contains(stdout, "Ready")
 	is.Contains(stdout, "ar-ready")
 	listStdout, listStderr := fixture.mustExecute("task", "list")
@@ -214,7 +214,7 @@ func TestIntegrationWorkflowStatusAndTaskListUseLocalRunHistoryOnOpenTaskAsNeeds
 	row := tableRowForTask(listStdout, "ar-running")
 	require.NotEmpty(t, row)
 	is.Contains(row, "Needs attention")
-	is.Contains(row, "backend status is open but local run attempt 1 is running")
+	is.Contains(row, "task lifecycle conflicts with local run attempt 1 (is running)")
 }
 
 func TestIntegrationWorkflowStatusAndTaskListRenderEquivalentRowsIdentically(t *testing.T) {

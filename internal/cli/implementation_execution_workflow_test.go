@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -90,6 +91,29 @@ func TestIntegrationWorkflowTaskRunAbsentProcessesInterruptPreviousAttemptBefore
 	require.Equal(t, taskstate.RunStatusRunning, before.Runs[0].Status)
 	supervisorPID, childPID := before.Runs[0].Execution.SupervisorPID, before.Runs[0].Execution.ChildPID
 	fixture.withAbsentProcesses(supervisorPID, childPID)
+
+	fixture.mustExecute("task", "block", taskID)
+	is.Contains(fixture.probedPIDs, supervisorPID)
+	is.Contains(fixture.probedPIDs, childPID)
+	shown, _ := fixture.mustExecute("task", "show", taskID)
+	is.Contains(shown, "Status: blocked")
+	is.NotContains(shown, "run attempt 1 is running")
+	shownJSON, _ := fixture.mustExecute("task", "show", taskID, "--json")
+	var detail taskViewJSONTaskEntry
+	require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
+	is.Equal("blocked", detail.Status)
+	is.Equal("none", detail.Detail.Kind)
+
+	listedJSON, _ := fixture.mustExecute("task", "list", "--status", "blocked", "--json")
+	var listed []taskViewJSONTaskEntry
+	require.NoError(t, json.Unmarshal([]byte(listedJSON), &listed))
+	require.Len(t, listed, 1)
+	is.Equal(taskID, listed[0].ID)
+	is.Equal("blocked", listed[0].Status)
+	blocked, _ := fixture.loadFinalTask(taskID)
+	is.Equal(before, blocked, "blocking and inspection must not reconcile the running record")
+	fixture.mustExecute("task", "unblock", taskID)
+	clear(fixture.probedPIDs)
 	fixture.withAgentExitingWithoutCompletion(1)
 
 	_, stderr, err := fixture.execute("task", "run", taskID)

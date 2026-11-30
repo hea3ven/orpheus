@@ -19,10 +19,13 @@ func TestTaskHistoryEventDisplaysFreshFallbackReason(t *testing.T) {
 		}},
 	}}
 
-	got := taskHistoryEventDisplay(event, runs)
+	got := taskShowEventFor(event, runs)
+	if got.Launch == nil || got.Launch.Mode != taskstate.AgentLaunchFresh || got.Launch.FallbackReason != "session log was deleted" {
+		t.Fatalf("history launch = %+v, want recorded fresh fallback", got.Launch)
+	}
 	want := "Run attempt 2 started (fresh); resume fallback: session log was deleted"
-	if got != want {
-		t.Fatalf("history = %q, want %q", got, want)
+	if got.Summary != want {
+		t.Fatalf("history = %q, want %q", got.Summary, want)
 	}
 }
 

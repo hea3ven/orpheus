@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -25,6 +26,7 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	f := newDeliveredSyncFixture(t)
 	f.syncGit.behind = true
 	f.syncGit.pushError = errors.New("origin unavailable")
+	originalLocal, originalRemote := f.checkout.head, f.remoteHead()
 
 	stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
 
@@ -39,12 +41,48 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "already includes main")
 	assert.Equal(t, head, f.remoteHead())
+	branch, worktree := f.expectedTarget(f.taskID)
+	out, _ := f.run("", "task", "show", f.taskID, "--json", "--history")
+	var detail struct {
+		History []struct {
+			Kind, Branch, Commit string
+			BranchSync           *struct {
+				WorkflowIndex int    `json:"workflow_index"`
+				PhaseIndex    int    `json:"phase_index"`
+				SyncIndex     int    `json:"sync_index"`
+				LocalHead     string `json:"local_head"`
+				RemoteHead    string `json:"remote_head"`
+				MergeSource   string `json:"merge_source"`
+			} `json:"branch_sync"`
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &detail))
+	var started, pushed bool
+	for _, event := range detail.History {
+		if event.BranchSync == nil {
+			continue
+		}
+		if event.Kind == "branch_sync_started" && event.BranchSync.SyncIndex == 0 {
+			started = true
+			assert.Equal(t, originalLocal, event.BranchSync.LocalHead)
+			assert.Equal(t, originalRemote, event.BranchSync.RemoteHead)
+			assert.Equal(t, "default-head", event.BranchSync.MergeSource)
+		}
+		if event.Kind == "branch_sync_pushed" && event.Commit == head {
+			pushed = true
+			assert.Equal(t, branch, event.Branch)
+			assert.Equal(t, 0, event.BranchSync.WorkflowIndex)
+			assert.Equal(t, 4, event.BranchSync.PhaseIndex)
+		}
+	}
+	assert.True(t, started, "history includes the original sync checkpoint")
+	assert.True(t, pushed, "history includes the observed push and its commit")
+
 	currentOut, currentErr := f.run("", "task", "sync", f.taskID)
 	assert.Contains(t, currentErr, "EXTERNAL REVIEW")
 	assert.Contains(t, currentOut, "already includes main")
 	assert.Equal(t, 1, f.syncGit.commits)
 	assert.Len(t, f.agent.launches, 1)
-	branch, worktree := f.expectedTarget(f.taskID)
 	for _, call := range f.syncGit.calls {
 		assert.Equal(t, taskWorkflowRepoRoot, call.RepoPath)
 		assert.Equal(t, "main", call.DefaultBranch)
@@ -352,7 +390,8 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 					expectedSource = taskmodel.StatusClosed
 				}
 				// Source lifecycle remains independent of the local closure receipt.
-				assert.Equal(t, expectedSource, inspection.SourceStatus)
+				_, sourceItem := f.loadFinalTask(id)
+				assert.Equal(t, expectedSource, sourceItem.Status)
 				assert.Nil(t, inspection.Closure)
 				if flow == publication.IntegrationFlowPullRequest && failure != "terminal observation" {
 					require.NotNil(t, inspection.Publication.PROutcome)
