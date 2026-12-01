@@ -65,6 +65,9 @@ func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptio
 	if opts.Model != "" {
 		execution.ObservedModel = opts.Model
 	}
+	if opts.SessionAmbiguityCount != 0 {
+		execution.SessionAmbiguityCount = opts.SessionAmbiguityCount
+	}
 	if !opts.UsageCapture.IsZero() {
 		capture := opts.UsageCapture
 		if capture.CapturedAt == nil {
@@ -92,7 +95,7 @@ func ObservedExecution(view AgentExecution) (work.AgentExecution, error) {
 	if execution.Profile == "" {
 		execution.Profile = view.Agent
 	}
-	ApplyObservedUsage(&execution, RecordRunUsageOptions{Session: view.Session, Usage: view.Usage, UsageCost: view.UsageCost, UsageCapture: view.UsageCapture}, view.StartedAt)
+	ApplyObservedUsage(&execution, RecordRunUsageOptions{Session: view.Session, Usage: view.Usage, UsageCost: view.UsageCost, UsageCapture: view.UsageCapture, SessionAmbiguityCount: view.SessionAmbiguityCount}, view.StartedAt)
 	return execution, nil
 }
 

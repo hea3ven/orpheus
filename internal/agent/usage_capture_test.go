@@ -32,10 +32,11 @@ func TestUsageCaptureDoesNotReadOperatorHomeWithoutExplicitFixture(t *testing.T)
 			for _, harness := range []string{"codex", "pi"} {
 				t.Run(harness, func(t *testing.T) {
 					got := agent.CaptureUsage(agent.UsageCaptureOptions{
-						Harness:      harness,
-						ExecutionDir: workdir,
-						StartedAt:    startedAt,
-						Env:          env,
+						Harness:        harness,
+						ExecutionDir:   workdir,
+						StartedAt:      startedAt,
+						ObservedExitAt: startedAt.Add(time.Minute),
+						Env:            env,
 					})
 					require.Nil(t, got.Session, "CaptureUsage(%s) discovered operator session", harness)
 				})
@@ -51,9 +52,10 @@ func TestUsageCaptureDoesNotReadOperatorHomeWithoutExplicitFixture(t *testing.T)
 		})
 		t.Run("capture pi usage", func(t *testing.T) {
 			got := agent.CapturePiUsage(agent.PiUsageCaptureOptions{
-				ExecutionDir: workdir,
-				StartedAt:    startedAt,
-				Env:          env,
+				ExecutionDir:   workdir,
+				StartedAt:      startedAt,
+				ObservedExitAt: startedAt.Add(time.Minute),
+				Env:            env,
 			})
 			require.Nil(t, got.Session, "CapturePiUsage discovered operator session")
 		})

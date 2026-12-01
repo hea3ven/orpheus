@@ -17,9 +17,7 @@ func TestNextResumedUsageBoundaryFailsClosedWithoutLaterUsageBaseline(t *testing
 	require.NoError(t, os.WriteFile(path, []byte("session\n"), 0o644))
 	session := &taskstate.AgentSession{ID: "session-1", LogPath: path}
 	initialUsage := &taskstate.AgentUsage{TotalTokens: 10}
-	initialCost := int64(100)
-	laterCost := int64(200)
-	runs := resumedPiBoundaryRuns(session, initialUsage, &initialCost, nil, &laterCost)
+	runs := resumedCodexBoundaryRuns(session, initialUsage, nil)
 
 	boundary, reason := nextResumedUsageBoundary(runs, 0, agent.SameCanonicalSession)
 
@@ -27,48 +25,44 @@ func TestNextResumedUsageBoundaryFailsClosedWithoutLaterUsageBaseline(t *testing
 	assert.Contains(t, reason, "without_usage_upper_bound")
 }
 
-func TestNextResumedUsageBoundaryAllowsMissingLaterCostBaseline(t *testing.T) {
+func TestNextResumedUsageBoundaryUsesLaterCodexUsageBaseline(t *testing.T) {
 	path := filepath.Join(testutil.CanonicalTempDir(t), "session.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("session\n"), 0o644))
 	session := &taskstate.AgentSession{ID: "session-1", LogPath: path}
 	initialUsage := &taskstate.AgentUsage{TotalTokens: 10}
-	initialCost := int64(100)
 	laterUsage := &taskstate.AgentUsage{TotalTokens: 20}
-	runs := resumedPiBoundaryRuns(session, initialUsage, &initialCost, laterUsage, nil)
+	runs := resumedCodexBoundaryRuns(session, initialUsage, laterUsage)
 
 	boundary, reason := nextResumedUsageBoundary(runs, 0, agent.SameCanonicalSession)
 
 	require.NotNil(t, boundary)
 	assert.Same(t, laterUsage, boundary.Usage)
-	assert.Nil(t, boundary.CostMicroUSD)
 	assert.Empty(t, reason)
 }
 
-func resumedPiBoundaryRuns(
+func resumedCodexBoundaryRuns(
 	session *taskstate.AgentSession,
 	initialUsage *taskstate.AgentUsage,
-	initialCost *int64,
 	laterUsage *taskstate.AgentUsage,
-	laterCost *int64,
 ) []taskstate.RunAttempt {
 	return []taskstate.RunAttempt{
 		{
 			Attempt: 2,
 			Execution: taskstate.AgentExecution{
-				Harness: "pi",
+				Harness: "codex",
 				Launch: &taskstate.AgentLaunch{
 					Mode: taskstate.AgentLaunchResumed, SourceRunAttempt: 1, SourceSession: session,
-					UsageBaseline: initialUsage, CostBaseline: initialCost,
+					UsageBaseline: initialUsage,
 				},
 			},
 		},
 		{
 			Attempt: 3,
 			Execution: taskstate.AgentExecution{
-				Harness: "pi",
+				Harness: "codex",
 				Launch: &taskstate.AgentLaunch{
 					Mode: taskstate.AgentLaunchResumed, SourceRunAttempt: 2, SourceSession: session,
-					UsageBaseline: laterUsage, CostBaseline: laterCost,
+					UsageBaseline: laterUsage,
 				},
 			},
 		},

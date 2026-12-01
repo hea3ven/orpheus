@@ -65,6 +65,10 @@ func Execute(ctx context.Context, launcher agentexec.Launcher, opts ExecutionOpt
 	}
 	opts.Usage.Harness = opts.Command.Harness
 	opts.Usage.ExecutionDir = opts.Launch.Dir
+	opts.Usage.ObservedExitAt = time.Time{}
+	if result.Exit != nil {
+		opts.Usage.ObservedExitAt = result.Exit.At
+	}
 	// Accounting must remain possible after cancellation of the attached process.
 	opts.Usage.Context = context.WithoutCancel(ctx)
 	result.Usage = opts.CaptureUsage(opts.Usage)

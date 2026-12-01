@@ -10,7 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,30 +20,42 @@ import (
 	"github.com/hea3ven/orpheus/internal/testguard"
 )
 
-const (
-	piUsageCorrelationSlack       = 2 * time.Minute
-	piUsageClosestSessionMaxDelay = 15 * time.Second
-	piUsageClosestSessionMinGap   = 30 * time.Second
-	piUsageClosestSessionRatio    = 5
-)
+const piFreshLaunchWindow = 2 * time.Minute
+
+var piSessionNameLineBreaks = regexp.MustCompile("[\r\n]+")
 
 // PiUsageCaptureOptions describes the launched Pi-backed process.
 type PiUsageCaptureOptions struct {
-	ExecutionDir  string
-	ExecutionDirs []string
-	SessionName   string
-	StartedAt     time.Time
-	Env           map[string]string
+	ExecutionDir   string
+	ExecutionDirs  []string
+	SessionName    string
+	StartedAt      time.Time
+	ObservedExitAt time.Time
+	Env            map[string]string
+}
+
+// piUsageWindow bounds native append times by the recorded execution interval.
+type piUsageWindow struct {
+	start time.Time
+	exit  time.Time
+}
+
+func (w piUsageWindow) valid() bool {
+	return !w.start.IsZero() && !w.exit.Before(w.start)
 }
 
 // CapturePiUsage correlates an Orpheus run with one Pi session log.
 func CapturePiUsage(opts PiUsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	window := piUsageWindow{start: opts.StartedAt, exit: opts.ObservedExitAt}
+	if !window.valid() {
+		return unknownUsage("pi_execution_window_unavailable", 0)
+	}
 	root, err := piSessionRoot(opts.Env)
 	if err != nil {
 		return unknownUsage("pi_session_dir_unavailable: "+err.Error(), 0)
 	}
 
-	candidates, err := matchingPiSessions(root, opts)
+	candidates, err := matchingPiSessions(root, opts, window)
 	if err != nil {
 		return unknownUsage("read_pi_sessions_failed: "+err.Error(), 0)
 	}
@@ -53,18 +65,8 @@ func CapturePiUsage(opts PiUsageCaptureOptions) taskstate.RecordRunUsageOptions 
 	case 1:
 		return usageFromPiSession(candidates[0])
 	default:
-		descriptors := piUsageCaptureCandidates(candidates, opts.StartedAt)
-		if candidate, ok := closestPiSession(candidates, opts.StartedAt); ok {
-			result := usageFromPiSession(candidate)
-			if result.Usage != nil {
-				result.UsageCapture.Reason = "matched_closest_pi_session"
-			}
-			result.UsageCapture.CandidateCount = len(candidates)
-			result.Candidates = descriptors
-			return result
-		}
 		return taskstate.RecordRunUsageOptions{
-			Candidates: descriptors,
+			Candidates: piUsageCaptureCandidates(candidates, opts.StartedAt),
 			UsageCapture: taskstate.AgentUsageCapture{
 				Status:         taskstate.UsageCaptureAmbiguous,
 				Reason:         "multiple_matching_pi_sessions",
@@ -80,6 +82,10 @@ func piUsageCaptureCandidates(
 ) []taskstate.UsageCaptureCandidate {
 	descriptors := make([]taskstate.UsageCaptureCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
+		var offsetMillis int64
+		if !candidate.startedAt.IsZero() {
+			offsetMillis = candidate.startedAt.Sub(startedAt).Abs().Milliseconds()
+		}
 		descriptors = append(descriptors, taskstate.UsageCaptureCandidate{
 			SessionID:         candidate.id,
 			SessionName:       candidate.name,
@@ -87,31 +93,10 @@ func piUsageCaptureCandidates(
 			CWD:               candidate.cwd,
 			Model:             candidate.model,
 			StartedAt:         candidate.startedAt,
-			StartOffsetMillis: piSessionStartOffset(candidate, startedAt).Milliseconds(),
+			StartOffsetMillis: offsetMillis,
 		})
 	}
 	return descriptors
-}
-
-func closestPiSession(candidates []piSessionCandidate, startedAt time.Time) (piSessionCandidate, bool) {
-	sort.Slice(candidates, func(i int, j int) bool {
-		return piSessionStartOffset(candidates[i], startedAt) <
-			piSessionStartOffset(candidates[j], startedAt)
-	})
-	closestOffset := piSessionStartOffset(candidates[0], startedAt)
-	secondOffset := piSessionStartOffset(candidates[1], startedAt)
-	closeEnough := closestOffset <= piUsageClosestSessionMaxDelay
-	clearlyCloser := secondOffset >= closestOffset*piUsageClosestSessionRatio
-	largeEnoughGap := secondOffset-closestOffset >= piUsageClosestSessionMinGap
-	return candidates[0], closeEnough && clearlyCloser && largeEnoughGap
-}
-
-func piSessionStartOffset(candidate piSessionCandidate, startedAt time.Time) time.Duration {
-	offset := candidate.startedAt.Sub(startedAt)
-	if offset < 0 {
-		return -offset
-	}
-	return offset
 }
 
 func piSessionRoot(env map[string]string) (string, error) {
@@ -149,51 +134,74 @@ func piSessionRoot(env map[string]string) (string, error) {
 }
 
 type piSessionCandidate struct {
-	path      string
-	id        string
-	name      string
-	cwd       string
-	model     string
-	startedAt time.Time
-	usage     *taskstate.AgentUsage
-	cost      *taskstate.AgentUsageCost
+	path        string
+	id          string
+	name        string
+	cwd         string
+	model       string
+	startedAt   time.Time
+	totals      piUsageTotals
+	beforeStart piUsageTotals
+	recordErr   error
+	unsafeUsage bool
+	headerSeen  bool
+	messageSeen bool
+	hasParent   bool
 }
 
-func matchingPiSessions(root string, opts PiUsageCaptureOptions) ([]piSessionCandidate, error) {
+type piUsageTotals struct {
+	usage *taskstate.AgentUsage
+	cost  *taskstate.AgentUsageCost
+}
+
+func matchingPiSessions(root string, opts PiUsageCaptureOptions, window piUsageWindow) ([]piSessionCandidate, error) {
 	var candidates []piSessionCandidate
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if path == root && entry == nil && errors.Is(walkErr, os.ErrNotExist) {
+			return nil
+		}
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
 			return nil
 		}
-		session, parseErr := parsePiSession(path)
-		if parseErr == nil && piSessionMatches(session, opts) {
+		session, parseErr := parsePiSession(path, window)
+		if parseErr != nil {
+			session.recordErr = parseErr
+		}
+		if piSessionMatches(session, opts, window) {
 			candidates = append(candidates, session)
 		}
 		return nil
 	})
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
 	return candidates, nil
 }
 
-func piSessionMatches(session piSessionCandidate, opts PiUsageCaptureOptions) bool {
-	if !piSessionCWDMatches(session.cwd, opts) {
+func piSessionMatches(session piSessionCandidate, opts PiUsageCaptureOptions, window piUsageWindow) bool {
+	// A derived session can contain copied usage inside this launch's window.
+	if session.hasParent {
 		return false
 	}
-	expectedName := strings.TrimSpace(opts.SessionName)
-	if expectedName != "" && session.name != "" && session.name != expectedName {
+	// Unreadable identity metadata cannot rule a log out. Known directory or
+	// time evidence still can, including a native filename timestamp.
+	if session.cwd != "" && !piSessionCWDMatches(session.cwd, opts) {
 		return false
 	}
-	started := opts.StartedAt.Add(-piUsageCorrelationSlack)
-	finished := opts.StartedAt.Add(piUsageCorrelationSlack)
-	return !session.startedAt.Before(started) && !session.startedAt.After(finished)
+	if !session.startedAt.IsZero() && (session.startedAt.Before(window.start) ||
+		session.startedAt.After(window.exit) || session.startedAt.After(window.start.Add(piFreshLaunchWindow))) {
+		return false
+	}
+	return piLaunchNameMatches(opts.SessionName, session.name)
+}
+
+func piLaunchNameMatches(expected, native string) bool {
+	// Pi's session_info replaces each run of CR/LF characters with one space.
+	expected = strings.TrimSpace(piSessionNameLineBreaks.ReplaceAllString(expected, " "))
+	return expected == "" || native == "" || expected == native
 }
 
 func piSessionCWDMatches(cwd string, opts PiUsageCaptureOptions) bool {
@@ -245,15 +253,16 @@ func cleanPiExecutionDir(dir string) string {
 }
 
 type piLogRecord struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	Timestamp string          `json:"timestamp"`
-	CWD       string          `json:"cwd"`
-	Name      string          `json:"name"`
-	Title     string          `json:"title"`
-	Provider  string          `json:"provider"`
-	ModelID   string          `json:"modelId"`
-	Message   piMessageRecord `json:"message"`
+	Type          string          `json:"type"`
+	ID            string          `json:"id"`
+	Timestamp     string          `json:"timestamp"`
+	CWD           string          `json:"cwd"`
+	ParentSession string          `json:"parentSession"`
+	Name          string          `json:"name"`
+	Title         string          `json:"title"`
+	Provider      string          `json:"provider"`
+	ModelID       string          `json:"modelId"`
+	Message       piMessageRecord `json:"message"`
 }
 
 type piMessageRecord struct {
@@ -275,51 +284,79 @@ type piUsageCostRecord struct {
 	Total json.Number `json:"total"`
 }
 
-func parsePiSession(path string) (piSessionCandidate, error) {
+func parsePiSession(path string, window piUsageWindow) (piSessionCandidate, error) {
+	session := piSessionCandidate{path: path, startedAt: piTimestampFromFilename(path)}
 	file, err := os.Open(path)
 	if err != nil {
-		return piSessionCandidate{}, err
+		return session, err
 	}
 	defer func() {
 		_ = file.Close()
 	}()
 
-	session := piSessionCandidate{path: path}
 	scanner := bufio.NewScanner(file)
 	buffer := make([]byte, 0, 64*1024)
 	scanner.Buffer(buffer, 4*1024*1024)
 	for scanner.Scan() {
-		var record piLogRecord
-		decoder := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
-		decoder.UseNumber()
-		if err := decoder.Decode(&record); err != nil {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
-		recordedAt, _ := time.Parse(time.RFC3339Nano, record.Timestamp)
-		switch record.Type {
-		case "session":
-			applyPiSessionMeta(&session, record, recordedAt)
-		case "model_change":
-			applyPiModelChange(&session, record)
-		case "message":
-			applyPiAssistantUsage(&session, record)
+		var record piLogRecord
+		if err := json.Unmarshal(line, &record); err != nil {
+			if session.recordErr == nil {
+				session.recordErr = fmt.Errorf("decode session entry: %w", err)
+			}
+			continue
 		}
+		session.applyRecord(record, window)
 	}
+	if session.startedAt.IsZero() || session.id == "" || session.cwd == "" {
+		return session, errors.Join(errors.New("missing session metadata"), scanner.Err())
+	}
+	// Even when the body cannot be read, keep the header for candidate discovery.
 	if err := scanner.Err(); err != nil {
-		return piSessionCandidate{}, err
-	}
-	if session.startedAt.IsZero() {
-		session.startedAt = piTimestampFromFilename(path)
-	}
-	if session.startedAt.IsZero() || strings.TrimSpace(session.cwd) == "" {
-		return piSessionCandidate{}, errors.New("missing session metadata")
+		session.recordErr = fmt.Errorf("read session entries: %w", err)
 	}
 	return session, nil
+}
+
+func (session *piSessionCandidate) applyRecord(record piLogRecord, window piUsageWindow) {
+	recordedAt, _ := time.Parse(time.RFC3339Nano, record.Timestamp)
+	if record.Type == "session" {
+		if session.headerSeen {
+			session.recordErr = errors.New("multiple session headers")
+			return
+		}
+		session.headerSeen = true
+		applyPiSessionMeta(session, record, recordedAt)
+		return
+	}
+	if !window.exit.IsZero() && recordedAt.After(window.exit) {
+		return
+	}
+	switch record.Type {
+	case "session_info":
+		// The launch name is set before conversation; a later rename is not launch evidence.
+		if !session.messageSeen && session.name == "" && !recordedAt.IsZero() {
+			session.name = strings.TrimSpace(record.Name)
+		}
+	case "model_change":
+		if window.exit.IsZero() || !recordedAt.IsZero() {
+			applyPiModelChange(session, record)
+		}
+	case "message":
+		if record.Message.Role == "user" || record.Message.Role == "assistant" {
+			session.messageSeen = true
+		}
+		session.addAssistantUsage(record.Message, recordedAt, window)
+	}
 }
 
 func applyPiSessionMeta(session *piSessionCandidate, record piLogRecord, fallback time.Time) {
 	session.id = strings.TrimSpace(record.ID)
 	session.cwd = strings.TrimSpace(record.CWD)
+	session.hasParent = record.ParentSession != ""
 	session.name = firstNonEmptyString(record.Name, record.Title)
 	if !fallback.IsZero() {
 		session.startedAt = fallback.UTC()
@@ -337,14 +374,89 @@ func applyPiModelChange(session *piSessionCandidate, record piLogRecord) {
 	}
 }
 
-func applyPiAssistantUsage(session *piSessionCandidate, record piLogRecord) {
-	usageRecord := record.Message.Usage
-	if record.Message.Role != "assistant" || piUsageRecordIsZero(usageRecord) {
+func (session *piSessionCandidate) addAssistantUsage(message piMessageRecord, recordedAt time.Time, window piUsageWindow) {
+	if message.Role != "assistant" || piUsageRecordIsZero(message.Usage) {
 		return
 	}
+	if !window.exit.IsZero() && recordedAt.IsZero() {
+		session.unsafeUsage = true
+		return
+	}
+	if recordedAt.Before(window.start) {
+		session.beforeStart.add(message.Usage)
+		return
+	}
+	session.totals.add(message.Usage)
+}
+
+// captureResumedPiUsage requires both a verified pre-launch prefix and an
+// observed exit. A later launch's baseline could include work done between
+// executions, so it cannot substitute for the Pi exit boundary.
+func captureResumedPiUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	launch := opts.Launch
+	result := taskstate.RecordRunUsageOptions{Session: cloneAgentSession(launch.SourceSession)}
+	window := piUsageWindow{start: opts.StartedAt, exit: opts.ObservedExitAt}
+	if !window.valid() {
+		return unknownResumedCapture(result, "pi_execution_window_unavailable")
+	}
+	session, err := resumeSessionFile(launch.SourceSession)
+	if err != nil {
+		return unknownResumedCapture(result, "read_resumed_session_failed: "+err.Error())
+	}
+	parsed, err := readPiResumeSession(session, window, usageExecutionDirs(opts))
+	if err != nil {
+		return unknownResumedCapture(result, "read_resumed_session_failed: "+err.Error())
+	}
+	if parsed.unsafeUsage || !parsed.startedAt.Before(window.start) ||
+		parsed.beforeStart.usage == nil || *parsed.beforeStart.usage != *launch.UsageBaseline {
+		return unknownResumedCapture(result, "resumed_pi_session_usage_window_unsafe")
+	}
+	if parsed.totals.usage == nil || resumeUsageIsZero(*parsed.totals.usage) {
+		return unknownResumedCapture(result, "resumed_session_has_no_incremental_usage")
+	}
+	result.Model = parsed.model
+	result.Usage = parsed.totals.usage
+	if baseline := parsed.beforeStart.costMicroUSD(); baseline != nil && launch.CostBaseline != nil && *baseline == *launch.CostBaseline {
+		result.UsageCost = parsed.totals.cost
+	}
+	result.UsageCapture = taskstate.AgentUsageCapture{
+		Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_pi_session", CandidateCount: 1,
+	}
+	return result
+}
+
+func readPiResumeSession(session taskstate.AgentSession, window piUsageWindow, dirs []string) (piSessionCandidate, error) {
+	parsed, err := parsePiSession(session.LogPath, window)
+	if err != nil {
+		return piSessionCandidate{}, fmt.Errorf("parse Pi session log: %w", err)
+	}
+	if parsed.recordErr != nil {
+		return piSessionCandidate{}, fmt.Errorf("parse Pi session log: %w", parsed.recordErr)
+	}
+	if len(dirs) == 0 {
+		return piSessionCandidate{}, errors.New("execution directory is missing")
+	}
+	for _, dir := range dirs {
+		err = validateResumeSessionIdentity(session, parsed.id, parsed.cwd, dir)
+		if err == nil {
+			return parsed, nil
+		}
+	}
+	return piSessionCandidate{}, err
+}
+
+func (totals piUsageTotals) costMicroUSD() *int64 {
+	if totals.cost == nil {
+		return nil
+	}
+	cost := totals.cost.AmountMicroUSD
+	return &cost
+}
+
+func (totals *piUsageTotals) add(usageRecord piUsageRecord) {
 	usage := taskstate.AgentUsage{}
-	if session.usage != nil {
-		usage = *session.usage
+	if totals.usage != nil {
+		usage = *totals.usage
 	}
 	inputTokens := piJSONInt(usageRecord.Input)
 	outputTokens := piJSONInt(usageRecord.Output)
@@ -357,17 +469,17 @@ func applyPiAssistantUsage(session *piSessionCandidate, record piLogRecord) {
 	usage.OutputTokens += outputTokens
 	usage.ReasoningOutputTokens += piJSONInt(usageRecord.Reasoning)
 	usage.TotalTokens += totalTokens
-	session.usage = &usage
+	totals.usage = &usage
 
 	costMicroUSD := piCostMicroUSD(usageRecord.Cost.Total)
 	if costMicroUSD <= 0 {
 		return
 	}
 	cost := PiReportedUsageCost(costMicroUSD)
-	if session.cost != nil {
-		cost.AmountMicroUSD += session.cost.AmountMicroUSD
+	if totals.cost != nil {
+		cost.AmountMicroUSD += totals.cost.AmountMicroUSD
 	}
-	session.cost = &cost
+	totals.cost = &cost
 }
 
 func piUsageRecordIsZero(usage piUsageRecord) bool {
@@ -458,6 +570,9 @@ func piTimestampFromFilename(path string) time.Time {
 }
 
 func usageFromPiSession(session piSessionCandidate) taskstate.RecordRunUsageOptions {
+	if session.recordErr != nil || session.unsafeUsage || session.beforeStart.usage != nil {
+		return unknownUsage("pi_session_usage_window_unsafe", 1)
+	}
 	result := taskstate.RecordRunUsageOptions{
 		Session: &taskstate.AgentSession{
 			ID:      session.id,
@@ -465,7 +580,7 @@ func usageFromPiSession(session piSessionCandidate) taskstate.RecordRunUsageOpti
 		},
 		Model: session.model,
 	}
-	if session.usage == nil {
+	if session.totals.usage == nil {
 		result.UsageCapture = taskstate.AgentUsageCapture{
 			Status:         taskstate.UsageCaptureUnknown,
 			Reason:         "matching_pi_session_has_no_assistant_usage",
@@ -473,8 +588,8 @@ func usageFromPiSession(session piSessionCandidate) taskstate.RecordRunUsageOpti
 		}
 		return result
 	}
-	result.Usage = session.usage
-	result.UsageCost = session.cost
+	result.Usage = session.totals.usage
+	result.UsageCost = session.totals.cost
 	result.UsageCapture = taskstate.AgentUsageCapture{
 		Status:         taskstate.UsageCaptureCaptured,
 		Reason:         "matched_pi_session",

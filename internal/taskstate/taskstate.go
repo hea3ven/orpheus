@@ -328,11 +328,12 @@ type AgentExecution struct {
 	InterruptionReason  string `yaml:"interruption_reason,omitempty"`
 	InterruptionTrigger string `yaml:"interruption_trigger,omitempty"`
 
-	Launch       *AgentLaunch      `yaml:"launch,omitempty"`
-	Session      *AgentSession     `yaml:"session,omitempty"`
-	Usage        *AgentUsage       `yaml:"usage,omitempty"`
-	UsageCost    *AgentUsageCost   `yaml:"usage_cost,omitempty"`
-	UsageCapture AgentUsageCapture `yaml:"usage_capture,omitempty"`
+	Launch                *AgentLaunch      `yaml:"launch,omitempty"`
+	Session               *AgentSession     `yaml:"session,omitempty"`
+	Usage                 *AgentUsage       `yaml:"usage,omitempty"`
+	UsageCost             *AgentUsageCost   `yaml:"usage_cost,omitempty"`
+	UsageCapture          AgentUsageCapture `yaml:"usage_capture,omitempty"`
+	SessionAmbiguityCount int               `yaml:"session_ambiguity_count,omitempty"`
 }
 
 // ObservedDuration measures a child lifetime only when an exit was observed.
@@ -343,6 +344,13 @@ func (e AgentExecution) ObservedDuration() (time.Duration, bool) {
 		return 0, false
 	}
 	return exit.At.Sub(e.StartedAt), true
+}
+
+// HasAmbiguousFreshSession reports whether capture could not distinguish the
+// candidates for a fresh launch, even if it historically stored a guess.
+func (e AgentExecution) HasAmbiguousFreshSession() bool {
+	return (e.Launch == nil || e.Launch.Mode != AgentLaunchResumed) &&
+		(e.UsageCapture.Status == UsageCaptureAmbiguous || e.UsageCapture.CandidateCount > 1 || e.SessionAmbiguityCount > 1)
 }
 
 // AgentLaunchMode identifies whether an implementation process started a new
@@ -664,12 +672,13 @@ type CompleteRunOptions struct {
 
 // RecordRunUsageOptions describes usage and correlation facts to attach to a run.
 type RecordRunUsageOptions struct {
-	Session      *AgentSession
-	Usage        *AgentUsage
-	UsageCost    *AgentUsageCost
-	UsageCapture AgentUsageCapture
-	Candidates   []UsageCaptureCandidate
-	Model        string
+	Session               *AgentSession
+	Usage                 *AgentUsage
+	UsageCost             *AgentUsageCost
+	UsageCapture          AgentUsageCapture
+	SessionAmbiguityCount int
+	Candidates            []UsageCaptureCandidate
+	Model                 string
 }
 
 // UsageCaptureCandidate describes a session candidate considered during usage capture.
