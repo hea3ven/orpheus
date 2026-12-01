@@ -13,16 +13,33 @@ import (
 func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 	var jsonOutput bool
 	cmd := &cobra.Command{Use: "workflow <task-id>", Short: "Inspect workflow context, next action, and pending typed decisions", Args: cobra.ExactArgs(1), RunE: func(command *cobra.Command, args []string) error {
-		controller, err := workflowControllerForCommand(command, opts)
+		deps, err := opts.invocation(command)
 		if err != nil {
 			return err
 		}
-		view, err := controller.Inspect(command.Context(), args[0])
+		resolved, err := resolveTaskContextWithScope(command, deps, "task show workflow", args[0], false)
 		if err != nil {
 			return err
+		}
+		repo := resolved.Resolved.Source.Repository
+		taskID := resolved.Resolved.TaskID
+		if resolved.Task.ID != taskID {
+			return fmt.Errorf("task show workflow %s: task source returned a different task identity", taskID)
+		}
+		state, err := deps.taskStateStore.Load(repo.ID, taskID)
+		if err != nil {
+			return fmt.Errorf("task show workflow %s: load local task-state for repo %s: %w", taskID, repo.ID, err)
+		}
+		view, err := workflow.InspectTaskWithProcessProbe(resolved.Task, state, deps.processProbe)
+		if err != nil {
+			return fmt.Errorf("task show workflow %s: %w", taskID, err)
 		}
 		if jsonOutput {
-			return json.NewEncoder(command.OutOrStdout()).Encode(view)
+			read, err := newWorkflowRead(repo.Name, view, state.Reviews)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(command.OutOrStdout()).Encode(read)
 		}
 		headers := newWorkflowHeaders(command, TerminalCapabilities{})
 		headers.output = command.OutOrStdout()

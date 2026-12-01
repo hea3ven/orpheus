@@ -25,6 +25,12 @@ func TestIntegrationWorkflowTaskRunBlockingReviewDispatchesTargetedRepair(t *tes
 	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{finding}})
 	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{completion: &repair, editWorktree: func(dir string) error {
 		require.Equal(t, checkout.dir, dir)
+		inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
+		assert.Equal(t, "implementation", inspection["phase"])
+		assert.Equal(t, float64(2), inspection["phase_attempt"])
+		assert.Equal(t, []any{map[string]any{"workflow": float64(1), "attempt": float64(1), "step": float64(1), "finding": float64(1), "report_number": nil}}, inspection["findings"])
+		start := workflowJSONObject(t, inspection["start_revision"])
+		assert.Equal(t, map[string]any{"commit": baselineReview, "tree": memoryTreeID(checkout.filesAt(baselineReview))}, start["code"])
 		checkout.write("filters.conf", "repaired\n")
 		return nil
 	}}, semanticAgentOutcome{review: true})

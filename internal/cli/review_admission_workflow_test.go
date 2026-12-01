@@ -47,7 +47,9 @@ func TestIntegrationWorkflowTaskRunPreservesCheckoutChangesWhileAwaitingReview(t
 	checkout.stageWorkingFiles()
 	resumed := runWithoutReviewDecision(t, fixture, taskID)
 	resumedReview := requirePendingManualReview(t, resumed)
-	assert.True(t, pausedReview.ID.Owner.Equal(resumedReview.ID.Owner), "review resumes the same manual assessment")
+	assert.Equal(t, paused.PhaseNumber, resumed.PhaseNumber, "review resumes the same phase")
+	assert.Equal(t, paused.Step, resumed.Step, "review resumes the same manual assessment")
+	assert.NotEmpty(t, resumedReview.ID)
 	assert.Equal(t, paused.Revision, resumed.Revision)
 	assert.Len(t, checkout.commits, 2, "retry must not create another commit")
 }

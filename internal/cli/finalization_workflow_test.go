@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -15,7 +16,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -173,6 +173,18 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			closed, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.NotNil(t, taskstate.FinalizationFacts(closed).ClosedAt)
+			terminal := readWorkflowInspection(t, f.workflowFixture, id)
+			assert.Equal(t, "finalization", terminal["phase"])
+			assert.Equal(t, "completed", workflowJSONObject(t, terminal["next"])["action"])
+			assert.Equal(t, map[string]any{"reason": "destination_published", "at": taskstate.FinalizationFacts(closed).ClosedAt.UTC().Format(time.RFC3339Nano)}, terminal["closure"])
+			assert.NotNil(t, terminal["closure_intent_at"])
+			assert.Nil(t, terminal["published"], "there was no PR delivery")
+			assert.Nil(t, terminal["pending"])
+			publication := workflowJSONObject(t, terminal["publication"])
+			assert.Equal(t, true, publication["consented"])
+			assert.Equal(t, facts.PushedAt.UTC().Format(time.RFC3339Nano), publication["delivery_observed_at"])
+			assert.Nil(t, publication["pr_draft"], "draft is not a direct-merge choice")
+			assert.Nil(t, publication["pr_url"])
 			assert.Equal(t, "feat: public cumulative outcome\n\nPublic change rationale", repo.commits[public].message)
 			assert.NotContains(t, repo.originHeads, branch)
 			assert.Nil(t, pr.request)
@@ -240,7 +252,7 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				assert.Equal(t, baseline, direct.repo.originHeads["main"])
 				pending := inspectTaskRunWorkflow(t, f, id)
 				require.NotNil(t, pending.Pending)
-				assert.Equal(t, workflow.InteractionPublicationRecovery, pending.Pending.ID.Kind)
+				assert.Equal(t, "publication_recovery", pending.Pending.Kind)
 				if amend {
 					_, _, err = f.runError("c\n", "task", "run", id)
 					require.ErrorContains(t, err, "still needs repair")
@@ -402,7 +414,7 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 				direct.syncEdit = nil
 				pending := inspectTaskRunWorkflow(t, f, id)
 				require.NotNil(t, pending.Pending)
-				assert.Equal(t, workflow.InteractionPublicationRecovery, pending.Pending.ID.Kind)
+				assert.Equal(t, "publication_recovery", pending.Pending.Kind)
 				before, item := f.loadFinalTask(id)
 				item.Title = "Edited title before public-checkpoint recovery"
 				item.Description = "Edited description before public-checkpoint recovery"

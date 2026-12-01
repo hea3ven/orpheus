@@ -193,8 +193,12 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 	} {
 		t.Run(message, func(t *testing.T) {
 			f := newDeliveredSyncFixture(t)
+			if message == "closed without merge" {
+				f.syncGit.behind = true
+				f.run("", "task", "sync", f.taskID)
+			}
 			initial, before := f.loadFinalTask(f.taskID)
-			reads := f.pr.statusReads
+			reads, syncCalls := f.pr.statusReads, len(f.syncGit.calls)
 			if message == "closed without merge" {
 				f.pr.state = pullrequest.StateClosed
 				_, _, err := f.runError("y\n", "task", "cancel", before.ID)
@@ -219,7 +223,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			}
 			assert.Equal(t, reads+1, f.pr.statusReads)
-			assert.Empty(t, f.syncGit.calls)
+			assert.Len(t, f.syncGit.calls, syncCalls, "provider failure or closure must not start another branch sync")
 			if message == "closed without merge" {
 				require.ErrorContains(t, err, "orpheus task cancel "+before.ID)
 				saved, item := f.loadFinalTask(before.ID)
@@ -228,8 +232,11 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				require.NotNil(t, external.Outcome)
 				assert.Equal(t, work.PRClosedUnmerged, external.Outcome.State)
 				assert.Nil(t, taskstate.FinalizationFacts(saved).ClosedAt)
-				inspection := inspectTaskRunWorkflow(t, f.taskWorkflowFixture, before.ID)
-				assert.Equal(t, "closed_unmerged", inspection.Publication.PRState)
+				inspection := readWorkflowInspection(t, f.workflowFixture, before.ID)
+				assert.Equal(t, float64(1), inspection["branch_sync"])
+				assert.Equal(t, "needs_attention", workflowJSONObject(t, inspection["next"])["action"])
+				publication := workflowJSONObject(t, inspection["publication"])
+				assert.Equal(t, "closed_unmerged", workflowJSONObject(t, publication["pr_outcome"])["state"])
 				shown, _ := f.run("", "task", "show", before.ID)
 				assert.Contains(t, shown, "Status: needs_attention")
 				assert.Contains(t, shown, "PR is closed without merge")

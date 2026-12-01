@@ -184,11 +184,7 @@ func TestIntegrationWorkflowTaskRunRejectsOpenTaskWithLocalRunHistory(t *testing
 	assert.Contains(t, inspection, "Workflow next action: needs_attention")
 	assert.Contains(t, inspection, conflict)
 	assert.NotContains(t, inspection, "backend status is open")
-	inspectionJSON, _ := fixture.mustExecute("task", "show", "workflow", item.ID, "--json")
-	var view struct {
-		Next struct{ Action, Advice string }
-	}
-	require.NoError(t, json.Unmarshal([]byte(inspectionJSON), &view))
+	view := inspectTaskRunWorkflow(t, fixture, item.ID)
 	assert.Equal(t, "needs_attention", view.Next.Action)
 	assert.Contains(t, view.Next.Advice, conflict)
 	assert.NotContains(t, view.Next.Advice, "backend status is open")

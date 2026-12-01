@@ -5,7 +5,6 @@ package cli_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -313,13 +311,11 @@ func TestIntegrationWorkflowTaskReviewManualCommandEOFConfirmationHandlesUnavail
 			assert.False(t, step.CommandInterruptions[0].At.IsZero())
 			require.Equal(t, taskstate.ReviewStatusWaitingForManual, paused.Status)
 			require.Len(t, paused.Steps, 2)
-			inspection, _ := fixture.run("", "task", "show", "workflow", taskID, "--json")
-			var view workflow.View
-			require.NoError(t, json.Unmarshal([]byte(inspection), &view))
-			require.NotNil(t, view.Pending)
-			assert.Equal(t, workflow.InteractionManualReview, view.Pending.ID.Kind)
-			assert.Equal(t, paused.Steps[1].Address, view.Pending.ID.Owner)
-			assert.Equal(t, workflow.TaskRunActionResumeReview, view.Next.Action)
+			view := inspectTaskRunWorkflow(t, fixture, taskID)
+			requirePendingManualReview(t, view)
+			require.NotNil(t, view.Step)
+			assert.Equal(t, 2, view.Step.Number)
+			assert.Equal(t, "resume_review", view.Next.Action)
 			assert.Len(t, fixture.agent.launches, 1)
 
 			fixture.options.Dependencies.ReviewEffects.RunCommand = script.runCheck

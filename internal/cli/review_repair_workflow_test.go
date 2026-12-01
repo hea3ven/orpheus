@@ -10,7 +10,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -157,10 +156,10 @@ func TestIntegrationWorkflowTaskRunAttachedManualBlockerRepairsAndApprovalPrepar
 	is.Equal([]string{"scope-check", "scope-check"}, script.checkCalls)
 	view = inspectTaskRunWorkflow(t, fixture, taskID)
 	must.NotNil(view.Pending)
-	is.Equal(workflow.InteractionPublication, view.Pending.ID.Kind)
+	is.Equal("publication_consent", view.Pending.Kind)
 	is.Equal("pull-request", view.Publication.Flow)
 	is.Equal(priorReview, view.Publication.Review)
-	is.Equal(work.InputReviewed, view.Publication.Input.Provenance)
+	is.Equal("reviewed_output", view.Publication.Input.Provenance)
 	is.Equal(checkout.head, view.Revision.Code.Commit, "requirement edits preserve the reviewed output")
 	is.Equal("main", view.Publication.Destination.Branch)
 	is.Equal(checkout.initial, view.Publication.Destination.Commit)
