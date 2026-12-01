@@ -115,6 +115,24 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 			if id == "op-child" {
 				assert.Equal(t, map[string]any{"parent": "op-epic", "children": []any{}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
 			}
+			if id == "op-ready" || id == "op-retired" {
+				view := readWorkflowInspection(t, fixture, id)
+				assert.Equal(t, id, view["task_id"])
+				assert.Equal(t, "Alpha", view["repository_name"])
+				assert.Equal(t, float64(0), view["workflow_count"])
+				assert.Equal(t, "preparation", view["phase"])
+				assert.Equal(t, []any{}, view["findings"])
+				assert.NotContains(t, view, "status")
+				for _, key := range []string{"workflow", "phase_number", "phase_attempt", "step", "work", "closure", "pending"} {
+					assert.Contains(t, view, key)
+					assert.Nil(t, view[key])
+				}
+				action, advice := "start_implementation", ""
+				if id == "op-retired" {
+					action, advice = "completed", "Task is cancelled."
+				}
+				assert.Equal(t, map[string]any{"action": action, "advice": advice, "attempt": nil, "step": nil, "pr_url": nil, "recovery": nil}, view["next"])
+			}
 			if id == "op-ready" {
 				assert.Equal(t, "Description\nwith newline", detail["description"])
 				assert.Equal(t, "Design", detail["design"])
@@ -186,6 +204,13 @@ func TestIntegrationWorkflowTaskShowJSONReadFailuresProduceNoJSON(t *testing.T) 
 			assert.Empty(t, stdout)
 			// main writes returned errors to stderr; relationship diagnostics may already be there.
 			assert.Contains(t, stderr+err.Error(), scenario.want)
+
+			if scenario.name == "task read" || scenario.corrupt {
+				stdout, stderr, err := fixture.execute("task", "show", "workflow", "op-1", "--json")
+				require.Error(t, err, "main exits nonzero and prints the command error to stderr")
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr+err.Error(), scenario.want)
+			}
 		})
 	}
 }

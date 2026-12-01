@@ -13,7 +13,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/stretchr/testify/require"
 )
@@ -38,11 +37,11 @@ func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, r
 	_, stderr, err := f.execute(append([]string{"task", "run", taskID}, options...)...)
 	require.ErrorContains(f.t, err, "uncommitted changes", "task run; stderr: %s", stderr)
 	view := inspectTaskRunWorkflow(f.t, f, taskID)
-	require.NotNil(f.t, view.Context)
-	checkout, err := repo.checkout(view.Context.Directory)
+	require.NotNil(f.t, view.Work)
+	checkout, err := repo.checkout(view.Work.Directory)
 	require.NoError(f.t, err)
 	checkout.remove(leftover)
-	require.Equal(f.t, workflow.TaskRunActionStartReview, view.Next.Action)
+	require.Equal(f.t, "start_review", view.Next.Action)
 	require.NotNil(f.t, view.Revision)
 	require.Equal(f.t, checkout.head, view.Revision.Code.Commit)
 	f.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)

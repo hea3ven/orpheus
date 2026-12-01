@@ -242,24 +242,6 @@ func (l *unstartedReviewLauncher) Run(context.Context, agentexec.Command, agente
 	return errors.New("unexpected agent launch")
 }
 
-func TestInteractionJSONRequiresExplicitContainment(t *testing.T) {
-	valid := `{"Owner":{"RepositoryID":"alpha","TaskID":"op-review","Workflow":0,"Phase":2,"Step":0},"Version":4,"Kind":"manual_review"}`
-	var id InteractionID
-	require.NoError(t, json.Unmarshal([]byte(valid), &id))
-	assert.Equal(t, work.AttemptRef{RepositoryID: "alpha", TaskID: "op-review", Workflow: 0, Phase: 2, Step: routeNumber(0)}, id.Owner)
-	assert.Equal(t, work.StateVersion(4), id.Version)
-	assert.Equal(t, InteractionManualReview, id.Kind)
-	for _, input := range []string{
-		`{}`, `{"Owner":null,"Version":4,"Kind":"manual_review"}`,
-		`{"Owner":{"RepositoryID":"alpha","TaskID":"op-review","Phase":2},"Version":4,"Kind":"manual_review"}`,
-		`{"Owner":{"RepositoryID":"alpha","TaskID":"op-review","Workflow":null,"Phase":2},"Version":4,"Kind":"manual_review"}`,
-		`{"Owner":{"RepositoryID":"alpha","TaskID":"op-review","Workflow":0,"Phase":2},"Kind":"manual_review"}`,
-		`{"Owner":{"RepositoryID":"alpha","TaskID":"op-review","Workflow":0,"Phase":2},"Version":4,"Kind":"manual_review","extra":true}`,
-	} {
-		assert.Error(t, json.Unmarshal([]byte(input), &id))
-	}
-}
-
 type interactionBackend struct {
 	ReviewLifecycleBackend
 	item task.Task

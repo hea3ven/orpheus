@@ -8,7 +8,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,18 +25,45 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 		checkout.write("README.md", "Filter by repository.\n")
 	})
 
-	view := runWithoutReviewDecision(t, fixture, taskID)
+	fixture.mustExecute("task", "run", taskID)
 
 	checkout := fixture.requireTaskWorktree(repo, taskID)
-	requirePendingManualReview(t, view)
-	commit := assertCapturedFiles(t, view, checkout, map[string]string{
-		"filters.conf": "alpha\n",
-		"README.md":    "Filter by repository.\n",
-	})
+	commit := checkout.head
+	assert.Equal(t, map[string]string{"filters.conf": "alpha\n", "README.md": "Filter by repository.\n"}, checkout.filesAt(commit))
 	assertReviewUsesRetainedOutput(t, fixture, taskID, checkout, commit)
 	assert.Equal(t, baseline, checkout.filesAt(checkout.initial), "the baseline is unchanged")
-	assert.Nil(t, view.Publication)
-	assert.Nil(t, view.Published)
+
+	before, item := fixture.loadFinalTask(taskID)
+	view := readWorkflowInspection(t, fixture.workflowFixture, taskID)
+	pending := workflowJSONObject(t, view["pending"])
+	id, ok := pending["id"].(string)
+	require.True(t, ok)
+	assert.NotEmpty(t, id)
+	assert.Equal(t, map[string]any{
+		"task_id": taskID, "repository_name": "alpha", "title": "An open task",
+		"workflow": float64(1), "workflow_count": float64(1), "phase": "review",
+		"phase_number": float64(3), "phase_attempt": float64(1),
+		"step":        map[string]any{"name": "local-review", "kind": "manual", "attempt": float64(1), "number": float64(1)},
+		"branch_sync": nil,
+		"work": map[string]any{
+			"directory": checkout.dir, "branch": checkout.branch, "checkpoint_ref": before.Work.ActiveWorkflow().Context().CheckpointRef,
+			"baseline": map[string]any{"commit": checkout.initial, "tree": memoryTreeID(baseline)},
+		},
+		"execution":      nil,
+		"revision":       map[string]any{"number": float64(1), "code": map[string]any{"commit": commit, "tree": memoryTreeID(checkout.filesAt(commit))}},
+		"start_revision": nil, "scope": map[string]any{"baseline": checkout.initial, "head": commit}, "findings": []any{},
+		"publication": nil, "published": nil, "publication_content_locked": false,
+		"publication_content": map[string]any{
+			"commit_subject": aCompletion().CommitSubject, "commit_body": aCompletion().CommitBody, "pr_description": aCompletion().PRDescription,
+		},
+		"reset_pending": false, "closure_intent_at": nil, "closure": nil,
+		"next":    map[string]any{"action": "resume_review", "attempt": float64(1), "step": "local-review", "advice": "", "pr_url": nil, "recovery": nil},
+		"pending": map[string]any{"id": id, "kind": "manual_review", "responses": []any{"pause", "abort", "approve"}, "findings": []any{}},
+	}, view)
+	after, afterItem := fixture.loadFinalTask(taskID)
+	assert.Equal(t, before, after)
+	assert.Equal(t, item, afterItem)
+	assert.Len(t, fixture.agent.launches, 1)
 }
 
 func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting(t *testing.T) {
@@ -86,7 +112,7 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			require.NotEqual(t, checkout.initial, originalCommit, "Git committed before the result was lost")
 			assert.Equal(t, map[string]string{file: "all\n"}, checkout.filesAt(checkout.initial), "checkout starts from origin/main")
 			interrupted := inspectTaskRunWorkflow(t, fixture, taskID)
-			assert.Equal(t, workflow.TaskRunActionFinishImplementation, interrupted.Next.Action)
+			assert.Equal(t, "finish_implementation", interrupted.Next.Action)
 			assert.Nil(t, interrupted.Next.Recovery)
 			assert.Nil(t, interrupted.Revision, "the commit has not been recorded in the workflow")
 			assert.Nil(t, interrupted.Pending)

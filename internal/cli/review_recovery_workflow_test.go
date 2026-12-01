@@ -4,7 +4,6 @@ package cli_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"io"
@@ -17,7 +16,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -64,15 +62,13 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			fixture.setConfig("reviews", map[string]any{"max_autonomous_review_attempts": 0})
 
 			before, beforeTask := fixture.loadFinalTask(taskID)
-			inspection, _ := fixture.run("", "task", "show", "workflow", taskID, "--json")
-			var view workflow.View
-			require.NoError(t, json.Unmarshal([]byte(inspection), &view))
+			view := inspectTaskRunWorkflow(t, fixture, taskID)
 			require.NotNil(t, view.Next.Recovery)
-			condition := map[agentexec.ProcessLiveness]phaseexec.AttachedExecutionCondition{agentexec.ProcessAbsent: phaseexec.AttachedExecutionRecoverable, agentexec.ProcessLive: phaseexec.AttachedExecutionLive, agentexec.ProcessUnknown: phaseexec.AttachedExecutionUnverifiable}[test.liveness]
+			condition := map[agentexec.ProcessLiveness]string{agentexec.ProcessAbsent: "recoverable", agentexec.ProcessLive: "live", agentexec.ProcessUnknown: "unverifiable"}[test.liveness]
 			assert.Equal(t, condition, view.Next.Recovery.Condition)
 			assert.NotEmpty(t, view.Next.Recovery.Reason)
-			assert.Equal(t, workflow.TaskRunActionReviewActive, view.Next.Action)
-			if condition == phaseexec.AttachedExecutionUnverifiable {
+			assert.Equal(t, "review_active", view.Next.Action)
+			if condition == "unverifiable" {
 				assert.Contains(t, view.Next.Advice, "is unverifiable")
 				assert.Contains(t, view.Next.Advice, "orpheus doctor")
 				assert.NotContains(t, view.Next.Advice, "wait for it to finish")
@@ -101,6 +97,10 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			assert.Len(t, fixture.agent.launches, 1, "only implementation launched")
 			assertTaskNotPublished(t, loaded, task)
 			if test.liveness == agentexec.ProcessAbsent {
+				failed := inspectTaskRunWorkflow(t, fixture, taskID)
+				assert.Equal(t, "start_review", failed.Next.Action)
+				assert.Nil(t, failed.Next.Recovery, "unsuccessful but no longer running")
+				assert.Nil(t, failed.Pending)
 				stdout, _ := fixture.run("", "task", "show", "review", taskID, "1", "--step", "1")
 				assert.Contains(t, stdout, "Audit-only: interrupted reviewer")
 				assert.Contains(t, stdout, "Unfinished finding")

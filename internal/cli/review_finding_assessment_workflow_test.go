@@ -42,7 +42,7 @@ func TestIntegrationWorkflowFailedCheckDowngradeContinuesToManualReview(t *testi
 	assert.Contains(t, stderr, "Downgrade reason")
 	assert.NotContains(t, stdout, "Review passed")
 	view := inspectTaskRunWorkflow(t, fixture, taskID)
-	pending := requirePendingManualReview(t, view)
+	requirePendingManualReview(t, view)
 	require.NotNil(t, view.Revision)
 	assert.Equal(t, capturedCommit, view.Revision.Code.Commit)
 	assert.Nil(t, view.Publication)
@@ -58,7 +58,8 @@ func TestIntegrationWorkflowFailedCheckDowngradeContinuesToManualReview(t *testi
 	require.NotNil(t, check.ExitCode)
 	assert.Equal(t, 7, *check.ExitCode, "the disposition does not rewrite the failed check")
 	assert.Equal(t, "inspect", manual.Name)
-	assert.True(t, manual.Address.Equal(pending.ID.Owner))
+	require.NotNil(t, view.Step)
+	assert.Equal(t, 2, view.Step.Number, "the manual assessment follows the failed check")
 	require.Len(t, assessment.Findings, 1)
 	finding := assessment.Findings[0]
 	assert.Equal(t, checkName, finding.Step)

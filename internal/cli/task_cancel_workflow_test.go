@@ -141,6 +141,10 @@ func checkCancellationAfterClosedPR(t *testing.T, f *syncWorkflowFixture, observ
 	assert.Equal(t, taskmodel.StatusCancelled, cancelled.Status)
 	assert.Contains(t, f.pr.repo.worktrees, worktree)
 	assert.Equal(t, observed, afterFailure, "cancellation must not impersonate delivery finalization")
+	inspection := readWorkflowInspection(t, f.workflowFixture, item.ID)
+	assert.Equal(t, "external_review", inspection["phase"])
+	assert.Equal(t, "completed", workflowJSONObject(t, inspection["next"])["action"])
+	assert.Equal(t, float64(1), inspection["branch_sync"], "cancellation preserves the recorded sync occurrence")
 
 	f.checkout.remove("untracked.txt")
 	output, _ = f.run("", "doctor", "--fix")

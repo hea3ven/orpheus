@@ -13,7 +13,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,7 +61,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	assertUnconsentedPublication(t, state)
 	pending := inspectTaskRunWorkflow(t, fixture, taskID)
 	must.NotNil(pending.Pending)
-	is.Equal("publication_consent", string(pending.Pending.ID.Kind))
+	is.Equal("publication_consent", pending.Pending.Kind)
 	for _, fact := range []string{"PUBLICATION", "PUBLICATION COMMIT", aCompletion().CommitSubject, "FLOW", "DESTINATION", "EFFECTS"} {
 		is.Contains(stderr, fact)
 	}
@@ -94,10 +93,16 @@ func TestIntegrationWorkflowTaskReviewAgentReviewBlockingFindingStopsPipeline(t 
 	must.Len(latest.Findings, 1)
 	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
 	is.Equal("ai-review", latest.Findings[0].Step)
-	pending := inspectTaskRunWorkflow(t, fixture, taskID).Pending
+	inspection := inspectTaskRunWorkflow(t, fixture, taskID)
+	pending := inspection.Pending
 	must.NotNil(pending)
-	is.Equal(workflow.InteractionFindings, pending.ID.Kind)
-	is.Equal(latest.Steps[0].Address, pending.ID.Owner)
+	is.Equal("finding_dispositions", pending.Kind)
+	is.NotEmpty(pending.ID)
+	is.Equal(1, inspection.Step.Number)
+	is.Equal([]string{"keep", "waive", "downgrade", "pause"}, pending.Responses)
+	is.Equal([]map[string]any{{"title": "Generated blocker", "ref": map[string]any{
+		"workflow": float64(1), "attempt": float64(1), "step": float64(1), "finding": float64(1), "report_number": nil,
+	}}}, pending.Findings)
 	_, item := fixture.loadFinalTask(taskID)
 	assertTaskNotPublished(t, state, item)
 }
@@ -281,6 +286,10 @@ func TestIntegrationWorkflowTaskReviewPromotesAgentReviewAdvisoryAndTargetsFollo
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(latest.Attempt, state.Runs[1].ReviewFollowUp.ReviewAttempt)
 	is.Equal([]int{1}, state.Runs[1].ReviewFollowUp.FindingIndexes)
+	inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
+	is.Equal([]any{map[string]any{
+		"workflow": float64(1), "attempt": float64(1), "step": float64(1), "finding": float64(2), "report_number": nil,
+	}}, inspection["findings"])
 }
 
 func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStartedUsage(t *testing.T) {

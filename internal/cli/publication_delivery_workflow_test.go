@@ -8,7 +8,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +31,7 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	assert.Contains(t, reviewOutput, "publication awaits explicit authorization")
 	pending := inspectTaskRunWorkflow(t, f, taskID)
 	require.NotNil(t, pending.Pending)
-	assert.Equal(t, workflow.InteractionPublication, pending.Pending.ID.Kind)
+	assert.Equal(t, "publication_consent", pending.Pending.Kind)
 	before, item := f.loadFinalTask(taskID)
 	assertUnconsentedPublication(t, before)
 	assert.Empty(t, item.OrpheusMetadata().PRURL)

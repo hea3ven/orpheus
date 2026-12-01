@@ -19,7 +19,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -34,11 +33,14 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	original := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, original.Pending)
 	assert.Equal(t, "create-pr", original.Publication.Operation)
-	assert.False(t, original.Publication.PRDraft, "unconfigured publication is ready for review")
+	assert.False(t, *original.Publication.PRDraft, "unconfigured publication is ready for review")
 	assert.Equal(t, checkout.initial, original.Publication.Destination.Commit)
-	assert.Equal(t, work.ReviewPassed, original.Publication.ReviewOutcome)
+	assert.Equal(t, "passed", original.Publication.ReviewOutcome)
 	assert.Equal(t, reviewed, original.Revision.Code.Commit)
 	assert.False(t, original.Publication.Consented, "q returns without reading another answer")
+	assert.Equal(t, "publication_consent", original.Pending.Kind)
+	assert.Equal(t, []string{"authorize", "revise", "pause"}, original.Pending.Responses)
+	assert.NotEmpty(t, original.Pending.ID)
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, branch)
 
@@ -55,12 +57,12 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	f.run("i\ndirect-merge\ni\npull-request\nd\nq\n", "task", "run", id)
 	edited := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, edited.Pending)
-	assert.NotEqual(t, original.Pending.ID.Owner, edited.Pending.ID.Owner)
+	assert.NotEqual(t, original.Pending.ID, edited.Pending.ID)
 	assert.Equal(t, original.Publication.Review, edited.Publication.Review)
 	assert.Equal(t, original.Revision, edited.Revision)
 	assert.Equal(t, original.PublicationContent, edited.PublicationContent)
 	assert.False(t, edited.Publication.Consented)
-	assert.True(t, edited.Publication.PRDraft, "explicit draft selection survives pause")
+	assert.True(t, *edited.Publication.PRDraft, "explicit draft selection survives pause")
 	f.run("i\npull-request\nq\n", "task", "run", id)
 	assert.Equal(t, edited.Pending.ID, inspectTaskRunWorkflow(t, f, id).Pending.ID, "unchanged intent does not create a new operation")
 
@@ -69,7 +71,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Contains(t, notice, advanced)
 	refreshed := inspectTaskRunWorkflow(t, f, id)
 	assert.Equal(t, advanced, refreshed.Publication.Destination.Commit)
-	assert.True(t, refreshed.Publication.PRDraft, "selection survives refreshed input context")
+	assert.True(t, *refreshed.Publication.PRDraft, "selection survives refreshed input context")
 	assert.Equal(t, checkout.initial, refreshed.Publication.ReviewedDestination.Commit)
 	assert.Equal(t, original.Publication.Review, refreshed.Publication.Review, "same-branch advancement does not replay review")
 	before, _ := f.loadFinalTask(id)
@@ -91,8 +93,27 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	grant := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
 	require.NotNil(t, grant)
 	assert.NotZero(t, grant.IntentDigest)
-	assert.True(t, authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Target.(*work.PullRequestTarget).Draft)
-	assert.Nil(t, authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Delivery)
+	plan := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	assert.True(t, plan.Target.(*work.PullRequestTarget).Draft)
+	assert.Nil(t, plan.Delivery)
+	unobserved := readWorkflowInspection(t, f.workflowFixture, id)
+	assert.Equal(t, true, unobserved["publication_content_locked"])
+	assert.Nil(t, unobserved["published"], "provider creation without recorded observation is not delivery")
+	assert.Equal(t, map[string]any{
+		"phase_number": float64(len(authorized.Work.ActiveWorkflow().Phases)), "review": map[string]any{"workflow": float64(1), "attempt": float64(1)}, "review_outcome": "passed",
+		"reviewed_destination": map[string]any{"remote": "origin", "branch": "main", "commit": checkout.initial},
+		"input": map[string]any{
+			"code":         map[string]any{"commit": reviewed, "tree": memoryTreeID(checkout.filesAt(reviewed))},
+			"retained_ref": plan.Input.Code.RetainedRef, "provenance": "reviewed_output",
+		},
+		"comparison": map[string]any{"relationship": "reviewed", "changes": ""},
+		"flow":       "pull-request", "pr_draft": true, "destination": map[string]any{"remote": "origin", "branch": "main", "commit": advanced},
+		"operation": "create-pr", "effects": []any{
+			"Squash authorized input in the existing task checkout", "Push task branch", "Create pull request",
+			"Release obsolete private refs after durable delivery", "Record pull request URL; keep task open",
+		},
+		"consented": true, "public_commit": pr.repo.originHeads[branch], "delivery_observed_at": nil, "pr_url": nil, "pr_outcome": nil,
+	}, unobserved["publication"])
 	assert.Len(t, authorized.Reviews, 1, "flow edits do not repeat review")
 	require.NotNil(t, pr.request)
 	assert.True(t, pr.request.Draft)
@@ -125,13 +146,24 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	final, item := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	assert.Same(t, created, pr.request)
-	assert.Equal(t, grant, final.Work.Workflows[0].Phases[refreshed.Publication.Phase.Phase].(*work.PublicationPhase).Consent)
+	assert.Equal(t, grant, final.Work.Workflows[0].Phases[refreshed.Publication.PhaseNumber-1].(*work.PublicationPhase).Consent)
 	assert.Len(t, final.Reviews, 1, "task and configuration edits do not retrospectively invalidate reviewed evidence")
 	assert.Equal(t, authorized.Reviews, final.Reviews, "task and configuration edits preserve actual review results and findings")
 	assert.Equal(t, authorized.Work.Workflows[0].ReviewContracts, final.Work.Workflows[0].ReviewContracts, "delivery does not reconcile earlier review requirements")
 	assert.Equal(t, authorized.Runs, final.Runs, "requirement edits do not launch agents")
 	assert.Equal(t, "Changed "+aCompletion().CommitSubject, pr.request.Title, "current title template uses the locked authored subject")
-	assert.True(t, inspectTaskRunWorkflow(t, f, id).Publication.PRDraft)
+	observed := readWorkflowInspection(t, f.workflowFixture, id)
+	publication := workflowJSONObject(t, observed["publication"])
+	assert.Equal(t, true, publication["pr_draft"])
+	assert.Equal(t, fixturePRURL, publication["pr_url"])
+	assert.NotEmpty(t, publication["delivery_observed_at"])
+	assert.Nil(t, publication["pr_outcome"], "PR delivery is not a terminal PR observation")
+	assert.Equal(t, map[string]any{
+		"input":         map[string]any{"commit": reviewed, "tree": memoryTreeID(checkout.filesAt(reviewed))},
+		"revision":      map[string]any{"number": float64(1), "code": map[string]any{"commit": reviewed, "tree": memoryTreeID(checkout.filesAt(reviewed))}},
+		"public_commit": pr.repo.originHeads[branch], "pr_url": fixturePRURL,
+	}, observed["published"])
+	assert.Equal(t, map[string]any{"action": "open_pr", "attempt": nil, "step": nil, "advice": "", "pr_url": fixturePRURL, "recovery": nil}, observed["next"])
 
 	// A confirmed restart preserves this delivered workflow without lending its
 	// review pass or publication consent to the new work, or touching the PR.
@@ -179,7 +211,7 @@ func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOut
 	assert.NotContains(t, output, "\x1b")
 	paused := inspectTaskRunWorkflow(t, f, taskID)
 	require.NotNil(t, paused.Pending, "an unterminated answer at EOF is not consent")
-	assert.False(t, paused.Publication.PRDraft, "explicit ready selection overrides global draft default")
+	assert.False(t, *paused.Publication.PRDraft, "explicit ready selection overrides global draft default")
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
@@ -194,7 +226,7 @@ func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOut
 	changed := inspectTaskRunWorkflow(t, f, taskID)
 	require.NotNil(t, changed.Pending)
 	assert.Equal(t, "direct-merge", changed.Publication.Flow)
-	assert.NotEqual(t, paused.Pending.ID.Owner, changed.Pending.ID.Owner)
+	assert.NotEqual(t, paused.Pending.ID, changed.Pending.ID)
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
@@ -353,7 +385,7 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 					pending := inspectTaskRunWorkflow(t, f, id)
 					require.NotNil(t, pending.Pending)
 					assert.False(t, pending.Publication.Consented, "blank input does not accept a review gap")
-					assert.Equal(t, work.InputOperator, pending.Publication.Input.Provenance)
+					assert.Equal(t, "operator_selected", pending.Publication.Input.Provenance)
 					assert.Equal(t, actual, pending.Publication.Input.Code.Commit)
 					assert.Equal(t, actualTree, pending.Publication.Input.Code.Tree)
 					assert.NotEqual(t, reviewedCommit, pending.Publication.Input.Code.Commit)
@@ -375,14 +407,14 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 						direct.pushError = nil
 						f.run("", "task", "run", id)
 						recovered, _ := f.loadFinalTask(id)
-						assert.Equal(t, grant, *recovered.Work.Workflows[0].Phases[pending.Publication.Phase.Phase].(*work.PublicationPhase).Consent)
+						assert.Equal(t, grant, *recovered.Work.Workflows[0].Phases[pending.Publication.PhaseNumber-1].(*work.PublicationPhase).Consent)
 					} else {
 						f.run("p\n", "task", "run", id)
 					}
 					final, item := f.loadFinalTask(id)
 					assert.Equal(t, before.Reviews, final.Reviews, "operator input must not replay or fabricate review")
 					assert.Equal(t, before.Runs, final.Runs, "operator commits must not manufacture an agent effort or completion")
-					plan := final.Work.Workflows[0].Phases[pending.Publication.Phase.Phase].(*work.PublicationPhase)
+					plan := final.Work.Workflows[0].Phases[pending.Publication.PhaseNumber-1].(*work.PublicationPhase)
 					require.NotNil(t, plan.Consent)
 					assert.Equal(t, actual, plan.Input.Code.Commit)
 					assert.Equal(t, reviewedCommit, final.Runs[0].Completion.Commit)
@@ -528,7 +560,7 @@ func TestIntegrationWorkflowPackagingTreeChangesRequireActualInputAndRenewedCons
 	pending := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, pending.Pending)
 	assert.Equal(t, hookCommit, pending.Publication.Input.Code.Commit)
-	assert.Equal(t, work.InputOperator, pending.Publication.Input.Provenance)
+	assert.Equal(t, "operator_selected", pending.Publication.Input.Provenance)
 	f.run("p\n", "task", "run", id)
 	final, _ := f.loadFinalTask(id)
 	assert.Equal(t, grant, *final.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
@@ -675,7 +707,11 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			if requiresRecovery {
 				pending := inspectTaskRunWorkflow(t, f, id)
 				require.NotNil(t, pending.Pending)
-				assert.Equal(t, workflow.InteractionPublicationRecovery, pending.Pending.ID.Kind)
+				assert.Equal(t, "publication_recovery", pending.Pending.Kind)
+				assert.Equal(t, "await_decision", pending.Next.Action)
+				assert.Equal(t, []string{"pause", "authorize"}, pending.Pending.Responses)
+				assert.Empty(t, pending.Pending.Findings)
+				assert.NotEmpty(t, pending.Pending.ID)
 				beforeHead, beforeContents := checkout.head, checkout.files["filters.conf"]
 				_, notice := f.run("m\n", "task", "run", id)
 				assert.Contains(t, notice, "Saved input: "+reviewed)

@@ -148,6 +148,137 @@ process stdout or stderr. Invalid selectors, missing workflow/attempt/step/findi
 selections, and required read failures exit nonzero without JSON. A failed review
 or an empty history is valid data.
 
+## Workflow inspection
+
+`task show workflow <task-id> --json` returns one object for the latest workflow
+(or the unstarted task). It needs no active agent environment. It reads recorded
+state and may probe local process liveness, but does not check the live checkout,
+contact the PR provider, prompt, reconcile, or advance work. Closed and cancelled
+tasks remain inspectable. A pending decision, interrupted execution, unsuccessful
+review, or needs-attention route is data, not a read error. A required read or
+projection failure returns a nonzero exit with stderr diagnostics and no JSON.
+
+The [CLI serializer](../../internal/cli/task_workflow_json.go) defines all keys.
+Keys are always present in their respective objects. Unavailable objects,
+positions, observations, and optional scalar values are `null`. Empty lists are
+`[]`, empty text is `""`, booleans are JSON booleans, and timestamps are UTC RFC 3339
+strings with optional fractional seconds. All numbers used as positions, attempt
+numbers, or selectors are one-based; only `workflow_count` can be zero. There is
+no native task-source status, repository ID, or persistence version field.
+
+### Identity and recorded work
+
+| Field | Type and meaning |
+| --- | --- |
+| `task_id`, `repository_name`, `title` | Strings from the resolved task and registered repository. |
+| `workflow`, `workflow_count` | Latest workflow number (integer or null) and number of recorded workflows (integer). |
+| `phase` | String: `preparation`, `implementation`, `review`, `publication`, `external_review`, or `finalization`. With no recorded phase, `preparation` is the initial workflow position, not a recorded attempt. |
+| `phase_number`, `phase_attempt` | Integers or null. Phase occurrence within this workflow, and attempt among phases of the same kind. |
+| `step` | Object or null: `name` and `kind` are strings; `attempt` is the integer attempt of that step. `number` is the recorded review step occurrence (integer), or null for a phase-owned operation. |
+| `branch_sync` | Integer or null; latest branch sync occurrence in the current external review phase. |
+| `work` | Object or null: recorded `directory`, task `branch`, and `checkpoint_ref` strings, and `baseline` code identity. A recorded directory need not still exist. |
+| `execution` | Object or null: `profile` and `purpose` strings for the projected agent effort. This is execution context, not proof of liveness or success. |
+| `revision`, `start_revision` | Revision objects or null. `revision` is retained output for the current phase (the **reviewed** revision during publication); `start_revision` identifies a selected implementation input. |
+| `scope` | Object or null: full-task comparison endpoints during review, `baseline` and `head` (commit strings or null). |
+| `findings` | Array of finding references targeted by the current repair, otherwise empty. |
+| `reset_pending` | Boolean: a restart was scheduled but preparation has not consumed it. A new workflow does not inherit the previous workflow's work, review, or publication facts. |
+| `closure_intent_at`, `closure` | Timestamp or null for local closure intent; object or null for recorded closure, with `at` (timestamp) and `reason` (string). Intent is not closure. A terminal source task need not have an Orpheus closure receipt. |
+
+A code identity is `{"commit": "…", "tree": "…"}` (both strings). A revision
+object contains `number` (integer within the workflow) and `code` (code identity).
+Finding references contain integers `workflow`, `attempt`, and `step`, plus
+`finding` (integer or null) and `report_number` (integer or null). Read an
+authoritative finding with `task show review <task-id> <attempt> <finding> --workflow <workflow>`.
+For audit-only evidence `finding` is null; read the reporting step with
+`task show review <task-id> <attempt> --workflow <workflow> --step <step>`.
+`report_number` identifies the original report's position within that step and is
+not a review selector; it is null for authoritative findings.
+
+### Publication
+
+- `publication_content` is null until initialized, then contains authored strings
+  `commit_subject`, `commit_body`, and `pr_description`. The boolean
+  `publication_content_locked` reflects the first explicit proceed, even if a
+  later plan needs renewed consent.
+- `publication` is null when no publication plan is projected for the phase.
+  It refers to the plan in effect, including during external review and finalization.
+- `published` is null until the workflow has a recorded PR delivery. Otherwise
+  it contains `input` (delivered input's code identity), `revision` (reviewed
+  revision), `public_commit` and `pr_url` (strings). It is separate from the
+  current plan and is not populated for a direct merge.
+
+| Field of `publication` | Type and meaning |
+| --- | --- |
+| `phase_number` | Integer identifying the publication plan in the current workflow. |
+| `review`, `review_outcome` | Review reference with integer `workflow` and `attempt` (same selectors as review inspection), and the review's outcome string. |
+| `reviewed_destination`, `destination` | Objects with string `remote`, `branch`, and `commit`. The first is captured by review; the second is selected for publication. Neither is the task baseline. |
+| `input` | Actual selected input: `code` (code identity), `retained_ref` (string; historical evidence, not proof of reachability), and `provenance` (`reviewed_output`, `operator_selected`, or `direct_sync_not_reviewed`). |
+| `comparison` | Object with `relationship` and `changes` strings describing input versus reviewed code. It does not extend review approval to different input. |
+| `flow`, `pr_draft` | Flow string (`pull-request` or `direct-merge`); draft is a boolean for PRs, null for direct merge. |
+| `operation`, `effects` | String (`create-pr` or `direct-merge`) and array of human-readable strings describing planned effects, not receipts. |
+| `consented`, `delivery_observed_at` | Boolean for consent to this plan and timestamp or null for observed PR or destination delivery. Consent and local preparation are not evidence of delivery. |
+| `public_commit`, `pr_url` | Strings or null. Public commit is the prepared publication history (or the known commit of a recorded PR delivery), not necessarily the final integrated commit. PR URL is recorded only on observed PR delivery. |
+| `pr_outcome` | Object with `state` (`merged` or `closed_unmerged`) and `observed_at` (timestamp) for a terminal PR observation. Null means no terminal observation, not necessarily an open PR. |
+
+### Next action and pending decision
+
+`next` is always an object. Its `action` is a continuation key:
+`start_implementation`, `targeted_repair`, `finish_implementation`,
+`start_review`, `resume_review`, `recover_review_checkout`,
+`prepare_publication`, `publish`, `await_decision`, `retry_finalization`,
+`implementation_active`, `review_active`, `open_pr`, `completed`, or
+`needs_attention`. `advice` is human-readable explanation (possibly empty).
+`attempt` (integer), `step` (name string), and `pr_url` (string, including a
+source-only PR when applicable) describe route-specific context or are null.
+`recovery` is null unless attached execution recovery was inspected. It contains
+`condition` (`live`, `recoverable`, or `unverifiable`) and `reason` (diagnostic
+key string). Liveness does not establish a successful exit.
+
+`pending` is null when no typed decision is projected. Otherwise it contains
+`kind` (string), `id` (opaque string scoped to the observed decision),
+`responses` (array of legal response strings), and `findings` (array of
+`{ref, title}` objects where `ref` is a finding reference and `title` is a string).
+Compare IDs for equality only: an unchanged decision has the same ID; a change
+to the owning effort or recorded workflow version changes it. IDs and responses
+are informational, not CLI arguments or authorization; decisions still happen in
+interactive `task run`. In particular, inspection does not revalidate the checkout
+for a paused check; continuing may select fresh review if the branch tip changed.
+
+| `kind` | Responses projected at that boundary |
+| --- | --- |
+| `manual_review` | `pause`, `abort`, and either `approve` or `request_changes`, depending on open blockers. |
+| `finding_dispositions` | `keep`, `waive`, `downgrade`, `pause`. Non-pause responses apply to the referenced blockers. |
+| `publication_consent` | `authorize`, `revise`, `pause`. A passed review does not supply consent. |
+| `publication_recovery` | `pause`, `authorize`. Authorizing recovery is not a recorded delivery. |
+
+For example, the following are excerpts from paused review and interrupted
+implementation output, respectively (unrelated fields omitted and ID shortened):
+
+```json
+{
+  "phase": "review",
+  "next": {"action": "resume_review", "advice": "", "attempt": 1, "step": "inspect", "pr_url": null, "recovery": null},
+  "pending": {"id": "3f4b…", "kind": "manual_review", "responses": ["pause", "abort", "approve"], "findings": []}
+}
+```
+
+```json
+{
+  "phase": "implementation",
+  "execution": {"profile": "implementer", "purpose": "implementation"},
+  "revision": null,
+  "next": {
+    "action": "implementation_active",
+    "advice": "Task op-123: implementation attempt 1 stopped and is recoverable (supervisor_and_child_pids_absent); run `orpheus task run op-123` to reconcile the interruption and continue unfinished work from the existing files. Recovery does not imply a successful exit.",
+    "attempt": 1,
+    "step": null,
+    "pr_url": null,
+    "recovery": {"condition": "recoverable", "reason": "supervisor_and_child_pids_absent"}
+  },
+  "pending": null
+}
+```
+
 ## Read failures
 
 Show completes required task, relationship-context, and local-state reads before

@@ -395,7 +395,7 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 				assert.Nil(t, inspection.Closure)
 				if flow == publication.IntegrationFlowPullRequest && failure != "terminal observation" {
 					require.NotNil(t, inspection.Publication.PROutcome)
-					assert.Equal(t, work.PRMerged, inspection.Publication.PROutcome.State)
+					assert.Equal(t, "merged", inspection.Publication.PROutcome.State)
 				}
 				backend.closeError, backend.afterCloseError, backend.closedReadError = nil, nil, nil
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))

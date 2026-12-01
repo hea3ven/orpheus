@@ -114,8 +114,9 @@ orpheus task show workflow op-123
 orpheus task show workflow op-123 --json
 ```
 
-Inspection reports current facts, the next action, and pending work. It never
-advances work or supplies consent. `status`, task inspection, and `task run` use
+Inspection reports current facts, the next action, and pending work. See the
+[workflow JSON reference](../developer/task-json.md#workflow-inspection) for
+machine-readable fields. Inspection never advances work or supplies consent. `status`, task inspection, and `task run` use
 the same continuation facts. Inspection does not check the branch tip for a
 paused check; its displayed resume action and responses apply only if the
 checkout is still on the reviewed commit.

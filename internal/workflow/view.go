@@ -32,7 +32,9 @@ type View struct {
 	Workflow                 int
 	WorkflowCount            int
 	Phase                    PhaseKind
+	PhaseNumber              int
 	PhaseAttempt             int
+	BranchSyncNumber         int // One-based recorded branch sync occurrence, if applicable.
 	Owner                    *work.AttemptRef
 	Step                     *StepView
 	Context                  *work.WorkContext
@@ -56,6 +58,7 @@ type View struct {
 type StepView struct {
 	Name, Kind string
 	Attempt    int
+	Number     int // One-based recorded review step occurrence, if applicable.
 }
 
 // ExecutionView contains execution context, not process streams.
@@ -96,6 +99,7 @@ type PublicationView struct {
 	PRDraft             bool
 	Destination         work.Destination
 	Consented           bool
+	DeliveryObservedAt  *time.Time
 	PRURL               string
 	PRState             string
 	PROutcome           *work.PROutcome
@@ -119,7 +123,7 @@ func (s Controller) Inspect(ctx context.Context, taskID string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	return inspectTask(base.Task, snapshot, s.ProcessProbe)
+	return InspectTaskWithProcessProbe(base.Task, snapshot, s.ProcessProbe)
 }
 
 // InspectTask projects the same next action used by advancement. All exported
@@ -127,10 +131,12 @@ func (s Controller) Inspect(ctx context.Context, taskID string) (View, error) {
 // Without process observations, running executions remain explicitly unverifiable;
 // Controller.Inspect supplies the configured process probe.
 func InspectTask(item task.Task, snapshot taskstate.TaskState) (View, error) {
-	return inspectTask(item, snapshot, nil)
+	return InspectTaskWithProcessProbe(item, snapshot, nil)
 }
 
-func inspectTask(item task.Task, snapshot taskstate.TaskState, probe phaseexec.ProcessProbe) (View, error) {
+// InspectTaskWithProcessProbe also observes attached execution liveness without
+// reconciling or changing the snapshot.
+func InspectTaskWithProcessProbe(item task.Task, snapshot taskstate.TaskState, probe phaseexec.ProcessProbe) (View, error) {
 	if snapshot.Work != nil {
 		canonical, err := taskstate.Project(*snapshot.Work)
 		if err != nil {
@@ -170,6 +176,7 @@ func inspectTask(item task.Task, snapshot taskstate.TaskState, probe phaseexec.P
 		}
 	}
 	v.PhaseAttempt--
+	v.PhaseNumber = len(w.Phases)
 	v.Phase = phaseKind(w.LastPhase())
 	fillPublishedView(&v, w)
 	if err := fillPhaseView(&v, w); err != nil {
@@ -210,6 +217,7 @@ func fillPhaseView(v *View, w *work.Workflow) error {
 	case *work.ExternalReviewPhase:
 		fillPublicationView(v, w, w.Phases[p.Publication.Phase].(*work.PublicationPhase))
 		v.Step = &StepView{Name: "observe-pr", Kind: "system", Attempt: 1}
+		v.BranchSyncNumber = len(p.BranchSyncs)
 		if p.Outcome != nil {
 			outcome := *p.Outcome
 			v.Publication.PROutcome = &outcome
@@ -340,7 +348,7 @@ func reviewStepView(w *work.Workflow, p *work.ReviewPhase, index int) *StepView 
 			attempt++
 		}
 	}
-	return &StepView{Name: required.ConfigKey, Kind: string(required.Kind), Attempt: attempt}
+	return &StepView{Name: required.ConfigKey, Kind: string(required.Kind), Attempt: attempt, Number: index + 1}
 }
 
 func reviewSlotIndex(step work.ReviewStep) int {
@@ -387,8 +395,14 @@ func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
 	if public, ok := w.PublicCode(p); ok {
 		info.PublicCommit = public.Commit
 	}
-	if delivered, ok := p.Delivery.(*work.PullRequestDelivery); ok {
+	switch delivered := p.Delivery.(type) {
+	case *work.PullRequestDelivery:
 		info.PRURL = delivered.PullRequest.URL
+		observed := delivered.ObservedAt
+		info.DeliveryObservedAt = &observed
+	case *work.DirectDelivery:
+		observed := delivered.ObservedAt
+		info.DeliveryObservedAt = &observed
 	}
 	v.Publication = info
 }

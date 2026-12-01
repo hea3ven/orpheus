@@ -76,6 +76,15 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			require.NoError(t, err)
 			assert.Contains(t, inspect, "Restart pending")
 			assert.Regexp(t, `WORKFLOW\s+2`, inspect)
+			workflowJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
+			assert.Equal(t, true, workflowJSON["reset_pending"])
+			assert.Equal(t, float64(2), workflowJSON["workflow"])
+			assert.Equal(t, float64(2), workflowJSON["workflow_count"])
+			assert.Equal(t, "preparation", workflowJSON["phase"])
+			for _, key := range []string{"work", "phase_number", "phase_attempt", "step", "revision", "pending", "publication_content"} {
+				assert.Contains(t, workflowJSON, key)
+				assert.Nil(t, workflowJSON[key], "a pending restart does not take %s from the previous workflow", key)
+			}
 
 			fetchFailure := errors.New("fetch unavailable")
 			git.fetchError = fetchFailure

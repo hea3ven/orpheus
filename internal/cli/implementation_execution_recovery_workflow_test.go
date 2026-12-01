@@ -3,16 +3,13 @@
 package cli_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,16 +100,15 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	require.Len(t, before.Runs, 1)
 	assertCompletionRecorded(t, aCompletion(), before.Runs[0].Completion)
 	fixture.withAbsentProcesses(before.Runs[0].Execution.SupervisorPID, before.Runs[0].Execution.ChildPID)
-	inspection, _, err := fixture.execute("task", "show", "workflow", taskID, "--json")
-	require.NoError(t, err)
-	var publicFields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal([]byte(inspection), &publicFields))
-	assert.NotContains(t, publicFields, "SourceStatus")
-	var view workflow.View
-	require.NoError(t, json.Unmarshal([]byte(inspection), &view))
-	require.NotNil(t, view.Next.Recovery)
-	assert.Equal(t, phaseexec.AttachedExecutionRecoverable, view.Next.Recovery.Condition)
-	assert.Contains(t, view.Next.Advice, "orpheus task run "+taskID)
+	inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
+	next := workflowJSONObject(t, inspection["next"])
+	assert.Equal(t, map[string]any{"profile": before.Runs[0].Execution.Profile, "purpose": "implementation"}, inspection["execution"])
+	assert.Equal(t, "implementation_active", next["action"])
+	assert.Equal(t, float64(1), next["attempt"])
+	assert.Equal(t, map[string]any{"condition": "recoverable", "reason": "supervisor_and_child_pids_absent"}, next["recovery"])
+	assert.Contains(t, next["advice"], "orpheus task run "+taskID)
+	assert.Nil(t, inspection["revision"], "an agent handoff is not a captured revision")
+	assert.Nil(t, inspection["pending"])
 	unchanged, _ := fixture.loadFinalTask(taskID)
 	assert.Equal(t, before, unchanged)
 	completion := aCompletion()
@@ -178,18 +174,15 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 					}
 				}
 				mutations := len(fixture.backend.markCalls)
-				inspection, _, err := fixture.execute("task", "show", "workflow", taskID, "--json")
-				require.NoError(t, err)
-				var view workflow.View
-				require.NoError(t, json.Unmarshal([]byte(inspection), &view))
+				view := inspectTaskRunWorkflow(t, fixture, taskID)
 				require.NotNil(t, view.Next.Recovery)
-				expectedCondition := phaseexec.AttachedExecutionLive
+				expectedCondition := "live"
 				if test.supervisor == agentexec.ProcessUnknown || test.child == agentexec.ProcessUnknown {
-					expectedCondition = phaseexec.AttachedExecutionUnverifiable
+					expectedCondition = "unverifiable"
 				}
 				assert.Equal(t, expectedCondition, view.Next.Recovery.Condition)
 				assert.NotEmpty(t, view.Next.Recovery.Reason)
-				inspection, _, err = fixture.execute("task", "show", "workflow", taskID)
+				inspection, _, err := fixture.execute("task", "show", "workflow", taskID)
 				require.NoError(t, err)
 				afterInspect, afterTask := fixture.loadFinalTask(taskID)
 				assert.Equal(t, before, afterInspect, "read-only inspection must not reconcile or capture")
@@ -199,7 +192,7 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 
 				require.NoError(t, err)
 				assert.Contains(t, stderr, "IMPLEMENTATION")
-				if expectedCondition == phaseexec.AttachedExecutionLive {
+				if expectedCondition == "live" {
 					assert.Contains(t, stdout, "implementation attempt 1 is still active")
 					assert.Contains(t, inspection, "wait for it to finish")
 				} else {
