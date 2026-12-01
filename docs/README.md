@@ -25,6 +25,7 @@ Build instructions and shell completion remain in the [project README](../README
 | [Testing](developer/testing.md) | Test ownership, fixtures, isolation, quality policy, and CI. |
 | [Task sources](developer/task-sources.md) | Adapter selection, managed gig storage, lifecycle semantics, and build requirements. |
 | [Task JSON](developer/task-json.md) | Agent/tooling contract, serializer definitions, relationships, and read failures. |
+| [Repository configuration JSON](developer/repo-config-json.md) | Stored and effective settings, origins, and value types. |
 | [CLI test isolation](../internal/cli/TESTING.md) | Package-local command and workflow fixtures. |
 | [Diagnostic logging](developer/logging.md) | Logging ownership and safety rules. |
 

@@ -29,7 +29,7 @@ remote is an empty string.
 
 Listing reads the registry without opening task sources or counting tasks. A
 registry read failure reports an error on stderr, exits nonzero, and emits no
-JSON. Use `orpheus repo config get <repo>` for effective configuration.
+JSON.
 
 For new managed Gig or Beads storage, choose a task prefix with
 `orpheus repo add /path/to/repository --prefix op` (add `--task-source beads`
@@ -69,6 +69,19 @@ There is no source-switching, migration, or import/export command.
 Gig and Beads repositories can share one workspace. Task IDs resolve through
 registered repository prefixes. `task show` includes direct relationships and
 recorded work; add `--history` for retained events.
+
+### Inspect effective repository configuration
+
+`orpheus repo config get <repo>` shows a table of repository overrides, effective
+values, their origins, and what each setting controls. When the terminal is
+narrow, descriptions appear beneath the corresponding rows. Use
+`orpheus repo config get <repo> summary-guidance` to read one setting, including
+the full instructions given to agents.
+
+Use `--json` on either form for scripts; see the
+[repository configuration JSON format](../developer/repo-config-json.md).
+These commands read current defaults and overrides, not choices already recorded
+for a workflow. For available settings, run `orpheus repo config get --help`.
 
 ## Local workflow state
 

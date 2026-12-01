@@ -23,6 +23,8 @@ const (
 	SummaryGuidanceStyleTyped = "typed"
 	// SummaryGuidanceStyleCapitalized guides agents to write capitalized plain-English summaries.
 	SummaryGuidanceStyleCapitalized = "capitalized"
+	// SummaryGuidanceStyleCustom identifies instructions supplied as free text.
+	SummaryGuidanceStyleCustom = "custom"
 )
 
 // Policy is the resolved publication configuration used by publication consumers.
@@ -32,6 +34,21 @@ type Policy struct {
 	TitleTemplate        string
 }
 
+// EffectiveSummaryGuidance returns the active style and complete instructions.
+func (p Policy) EffectiveSummaryGuidance() (style, text string) {
+	if guidance := strings.TrimSpace(p.SummaryGuidance); guidance != "" {
+		return SummaryGuidanceStyleCustom, guidance
+	}
+	if strings.TrimSpace(p.SummaryGuidanceStyle) == SummaryGuidanceStyleCapitalized {
+		return SummaryGuidanceStyleCapitalized, "Use one capitalized plain-English summary line, 80 characters or fewer, " +
+			"with no task type prefix, for example \"Replaced the config for abc\"; " +
+			"do not include the task/bead ID; do not mention tests even if included."
+	}
+	return SummaryGuidanceStyleTyped, "Use one commit-style summary line, 80 characters or fewer, " +
+		"formatted as \"<type(fix,feat,test,chore,conf,etc)>: <description>\"; " +
+		"do not include the task/bead ID; do not mention tests even if included."
+}
+
 // Config is the publication section of Orpheus' global configuration.
 type Config struct {
 	PRDraft              bool
@@ -39,7 +56,11 @@ type Config struct {
 	SummaryGuidance      string
 	SummaryGuidanceStyle string
 	TitleTemplate        string
+	prDraftConfigured    bool
 }
+
+// PRDraftConfigured reports whether the global draft policy was explicitly set.
+func (c Config) PRDraftConfigured() bool { return c.prDraftConfigured }
 
 // UnmarshalYAML decodes the publication section from the shared global configuration file.
 func (c *Config) UnmarshalYAML(value *yaml.Node) error {
@@ -54,7 +75,7 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	}
 	var nested struct {
-		PRDraft              bool            `yaml:"pr_draft"`
+		PRDraft              *bool           `yaml:"pr_draft"`
 		IntegrationFlow      IntegrationFlow `yaml:"integration_flow"`
 		SummaryGuidance      string          `yaml:"summary_guidance"`
 		SummaryGuidanceStyle string          `yaml:"summary_guidance_style"`
@@ -63,7 +84,10 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	if err := raw.Publication.Decode(&nested); err != nil {
 		return err
 	}
-	c.PRDraft = nested.PRDraft
+	if nested.PRDraft != nil {
+		c.PRDraft = *nested.PRDraft
+		c.prDraftConfigured = true
+	}
 	c.IntegrationFlow = nested.IntegrationFlow
 	c.SummaryGuidance = nested.SummaryGuidance
 	c.SummaryGuidanceStyle = nested.SummaryGuidanceStyle
@@ -71,13 +95,13 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// LoadConfig reads the global publication configuration. Missing configuration
-// retains the compatible pull-request default.
+// LoadConfig reads global publication settings. Missing configuration leaves
+// them unset so the resolvers apply built-in defaults.
 func LoadConfig(paths state.Paths) (Config, error) {
 	var config Config
 	if err := paths.ReadConfigYAML("config.yaml", &config); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return Config{IntegrationFlow: IntegrationFlowPullRequest}, nil
+			return Config{}, nil
 		}
 		return Config{}, fmt.Errorf("load publication configuration from config.yaml: %w", err)
 	}

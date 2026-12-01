@@ -78,4 +78,14 @@ func TestIntegrationBinaryE2EEmbeddedGigWorksAcrossInvocationsWithoutTaskCLIs(t 
 	assert.Equal(t, 1, exitErr.ExitCode())
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr.String(), "load repo registry")
+
+	command = exec.CommandContext(t.Context(), binary, "repo", "config", "get", "sample", "--json")
+	command.Dir, command.Env = repo, environment
+	stderr.Reset()
+	command.Stderr = &stderr
+	stdout, err = command.Output()
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr.String(), "load repo registry")
 }

@@ -3,8 +3,7 @@
 package cli_test
 
 import (
-	"fmt"
-	"strings"
+	"encoding/json"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/registry"
@@ -12,61 +11,106 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowRepoConfigUsesGlobalPublicationPolicyFallbacks(t *testing.T) {
-	is := assert.New(t)
+func TestIntegrationWorkflowRepoConfigExplainsPublicationPolicyPrecedence(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
-	must := require.New(t)
+	const typed = "Use one commit-style summary line, 80 characters or fewer, formatted as \"<type(fix,feat,test,chore,conf,etc)>: <description>\"; do not include the task/bead ID; do not mention tests even if included."
+	const capitalized = "Use one capitalized plain-English summary line, 80 characters or fewer, with no task type prefix, for example \"Replaced the config for abc\"; do not include the task/bead ID; do not mention tests even if included."
+	const custom = "Write a concise global release note.\n\nExplain the operator-visible outcome."
+
+	settings := fixture.readRepoConfigJSON()
+	require.Len(t, settings, 8)
+	assertRepoConfigSetting(t, settings, "summary-guidance", nil, summaryInstructions("typed", typed), "built-in")
+	assertRepoConfigSetting(t, settings, "summary-style", nil, "typed", "built-in")
+	assertRepoConfigSetting(t, settings, "title-template", nil, "{{summary}}", "built-in")
+	assertRepoConfigSetting(t, settings, "branch-template", nil, "orpheus/{{task_id}}", "built-in")
+	assertRepoConfigSetting(t, settings, "integration-flow", nil, "pull-request", "built-in")
+	assertRepoConfigSetting(t, settings, "pr-draft", nil, false, "built-in")
+	assertRepoConfigSetting(t, settings, "include-pr-review-process", nil, true, "built-in")
+	assertRepoConfigSetting(t, settings, "review-pipeline", nil, "default", "built-in")
+	stdout, stderr := fixture.mustExecute("repo", "config", "get", "alpha")
+	assert.Empty(t, stderr)
+	assert.Contains(t, stdout, "CONFIG")
+	assert.Contains(t, stdout, "Names task branches.")
+
+	fixture.setConfig("publication", map[string]any{"summary_guidance_style": "capitalized"})
+	settings = fixture.readRepoConfigJSON("summary-guidance")
+	assertRepoConfigSetting(t, settings, "summary-guidance", nil, summaryInstructions("capitalized", capitalized), "global")
 
 	fixture.setConfig("publication", map[string]any{
-		"summary_guidance":       "Write a concise global release note.",
-		"summary_guidance_style": registry.SummaryGuidanceStyleCapitalized,
-		"title_template":         "[GLOBAL] {{summary}}",
+		"summary_guidance": custom, "summary_guidance_style": "capitalized",
+		"title_template": "[GLOBAL] {{summary}}", "integration_flow": "direct-merge",
 	})
+	settings = fixture.readRepoConfigJSON()
+	assertRepoConfigSetting(t, settings, "summary-guidance", nil, summaryInstructions("custom", custom), "global")
+	assertRepoConfigSetting(t, settings, "summary-style", nil, "capitalized", "global")
+	assertRepoConfigSetting(t, settings, "title-template", nil, "[GLOBAL] {{summary}}", "global")
+	assertRepoConfigSetting(t, settings, "integration-flow", nil, "direct-merge", "global")
 
-	stdout, stderr, err := fixture.execute("repo", "config", "get", "alpha")
-	require.NoError(t, err)
-	is.Empty(stderr)
-	is.Contains(stdout, "Write a concise global release note.")
-	is.Contains(stdout, "overridden by custom guidance")
-	is.Contains(stdout, "[GLOBAL] {{summary}}")
-
-	for _, args := range [][]string{
-		{"repo", "config", "set", "alpha", "summary-guidance", "Write a repository release note."},
-		{"repo", "config", "set", "alpha", "summary-style", registry.SummaryGuidanceStyleTyped},
-		{"repo", "config", "set", "alpha", "title-template", "[REPO] {{summary}}"},
-	} {
-		_, configErr, err := fixture.execute(args...)
-		require.NoError(t, err)
-		is.Empty(configErr)
+	const repoGuidance = "Write a repository release note.\nKeep the title short."
+	const repoTitle = "[{{external_ref}}] {{summary}}"
+	for _, setting := range [][2]string{{"summary-guidance", repoGuidance}, {"summary-style", "typed"}, {"title-template", repoTitle}} {
+		fixture.mustExecute("repo", "config", "set", "alpha", setting[0], setting[1])
 	}
-	stdout, stderr, err = fixture.execute("repo", "config", "get", "alpha")
-	require.NoError(t, err)
-	is.Empty(stderr)
-	is.Contains(stdout, "Write a repository release note.")
-	is.Contains(stdout, "[REPO] {{summary}}")
-	is.Contains(stdout, "overridden by custom guidance")
+	before := fixture.loadFinalRegistry()
+	settings = fixture.readRepoConfigJSON()
+	assertRepoConfigSetting(t, settings, "summary-guidance", repoGuidance, summaryInstructions("custom", repoGuidance), "repository")
+	assertRepoConfigSetting(t, settings, "summary-style", "typed", "typed", "repository")
+	assertRepoConfigSetting(t, settings, "title-template", repoTitle, repoTitle, "repository")
+	assert.Equal(t, settings["title-template"], fixture.readRepoConfigJSON("title-template")["title-template"])
+	stdout, stderr = fixture.mustExecute("repo", "config", "get", "alpha", "title-template")
+	assert.Empty(t, stderr)
+	assert.Contains(t, stdout, "Formats the pull request title.")
+	assert.Contains(t, stdout, repoTitle)
+	assert.NotContains(t, stdout, "summary-style")
+	assert.Equal(t, before, fixture.loadFinalRegistry(), "reads must not change stored overrides")
 
-	for _, args := range [][]string{
-		{"repo", "config", "set", "alpha", "summary-guidance", ""},
-		{"repo", "config", "set", "alpha", "summary-style", ""},
-		{"repo", "config", "set", "alpha", "title-template", ""},
-	} {
-		_, configErr, err := fixture.execute(args...)
-		require.NoError(t, err)
-		is.Empty(configErr)
+	for _, key := range []string{"summary-guidance", "summary-style", "title-template"} {
+		fixture.mustExecute("repo", "config", "set", "alpha", key, "")
 	}
-	stdout, stderr, err = fixture.execute("repo", "config", "get", "alpha")
-	require.NoError(t, err)
-	is.Empty(stderr)
-	is.Contains(stdout, "Write a concise global release note.")
-	is.Contains(stdout, "[GLOBAL] {{summary}}")
-
+	settings = fixture.readRepoConfigJSON()
+	assertRepoConfigSetting(t, settings, "summary-guidance", nil, summaryInstructions("custom", custom), "global")
+	assertRepoConfigSetting(t, settings, "summary-style", nil, "capitalized", "global")
+	assertRepoConfigSetting(t, settings, "title-template", nil, "[GLOBAL] {{summary}}", "global")
 	reg := fixture.loadFinalRegistry()
-	must.Len(reg.Repos, 1)
-	is.Empty(reg.Repos[0].SummaryGuidance)
-	is.Empty(reg.Repos[0].SummaryGuidanceStyle)
-	is.Empty(reg.Repos[0].TitleTemplate)
+	require.Len(t, reg.Repos, 1)
+	assert.Empty(t, reg.Repos[0].SummaryGuidance)
+	assert.Empty(t, reg.Repos[0].SummaryGuidanceStyle)
+	assert.Empty(t, reg.Repos[0].TitleTemplate)
+}
+
+func summaryInstructions(style, instructions string) map[string]any {
+	return map[string]any{"style": style, "instructions": instructions}
+}
+
+func (f *workflowFixture) readRepoConfigJSON(keys ...string) map[string]map[string]any {
+	f.t.Helper()
+	args := append([]string{"repo", "config", "get", "alpha", "--json"}, keys...)
+	stdout, stderr := f.mustExecute(args...)
+	require.Empty(f.t, stderr)
+	var read struct {
+		RepositoryName string                    `json:"repository_name"`
+		Settings       map[string]map[string]any `json:"settings"`
+	}
+	require.NoError(f.t, json.Unmarshal([]byte(stdout), &read), "output: %s", stdout)
+	require.Equal(f.t, "alpha", read.RepositoryName)
+	if len(keys) == 1 {
+		require.Len(f.t, read.Settings, 1)
+		require.Contains(f.t, read.Settings, keys[0])
+	}
+	return read.Settings
+}
+
+func assertRepoConfigSetting(t *testing.T, settings map[string]map[string]any, name string, stored, effective any, origin string) {
+	t.Helper()
+	setting, exists := settings[name]
+	require.True(t, exists, "missing setting %q", name)
+	assert.NotEmpty(t, setting["description"], name)
+	assert.Contains(t, setting, "stored", name)
+	assert.Equal(t, stored, setting["stored"], name)
+	assert.Contains(t, setting, "effective", name)
+	assert.Equal(t, effective, setting["effective"], name)
+	assert.Equal(t, origin, setting["origin"], name)
 }
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsBranchTemplateWithGlobalFallback(t *testing.T) {
@@ -83,6 +127,7 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsBranchTemplateWithGlobalFallb
 	is.Contains(stdout, "branch-template")
 	is.Contains(stdout, "(not set)")
 	is.Contains(stdout, "global/{{task_title}}")
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON("branch-template"), "branch-template", nil, "global/{{task_title}}", "global")
 
 	stdout, stderr, err = fixture.execute("repo", "config", "set", "alpha", "branch-template", "repo/{{external_ref}}/{{task_id}}")
 	require.NoError(t, err)
@@ -110,18 +155,22 @@ func TestIntegrationWorkflowRepoConfigPRDraftOverridesAndRestoresInheritance(t *
 	assert.Contains(t, stdout, "(not set)")
 	assert.Contains(t, stdout, "false")
 
+	f.setConfig("publication", map[string]any{"pr_draft": false})
+	assertRepoConfigSetting(t, f.readRepoConfigJSON("pr-draft"), "pr-draft", nil, false, "global")
 	f.setConfig("publication", map[string]any{"pr_draft": true})
 	for _, choice := range []struct {
-		value, stored, effective string
+		value     string
+		stored    any
+		effective bool
+		origin    string
 	}{
-		{"false", "false", "false"},
-		{"true", "true", "true"},
-		{"", "(not set)", "true"},
+		{"false", false, false, "repository"},
+		{"true", true, true, "repository"},
+		{"", nil, true, "global"},
 	} {
-		stdout, stderr, err = f.execute("repo", "config", "set", "alpha", "pr-draft", choice.value)
-		require.NoError(t, err)
+		_, stderr := f.mustExecute("repo", "config", "set", "alpha", "pr-draft", choice.value)
 		assert.Empty(t, stderr)
-		assert.Equal(t, "CONFIG STORED EFFECTIVE pr-draft "+choice.stored+" "+choice.effective, strings.Join(strings.Fields(stdout), " "))
+		assertRepoConfigSetting(t, f.readRepoConfigJSON("pr-draft"), "pr-draft", choice.stored, choice.effective, choice.origin)
 		reg := f.loadFinalRegistry()
 		if choice.value == "" {
 			assert.Nil(t, reg.Repos[0].PRDraft)
@@ -167,6 +216,7 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsIncludePRReviewProcess(t *tes
 	must.Len(reg.Repos, 1)
 	must.NotNil(reg.Repos[0].IncludePRReviewProcess)
 	is.False(*reg.Repos[0].IncludePRReviewProcess)
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON("include-pr-review-process"), "include-pr-review-process", false, false, "repository")
 
 	fixture.setConfig("reviews", map[string]any{"include_pr_review_process": false})
 	stdout, stderr, err = fixture.execute(
@@ -192,6 +242,7 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsIncludePRReviewProcess(t *tes
 	reg = fixture.loadFinalRegistry()
 	must.Len(reg.Repos, 1)
 	is.Nil(reg.Repos[0].IncludePRReviewProcess)
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON("include-pr-review-process"), "include-pr-review-process", nil, false, "global")
 }
 
 func TestIntegrationWorkflowRepoConfigSetInvalidGlobalPublicationFlowDoesNotMutateRegistry(t *testing.T) {
@@ -210,6 +261,11 @@ func TestIntegrationWorkflowRepoConfigSetInvalidGlobalPublicationFlowDoesNotMuta
 	is.Empty(stdout)
 	after := fixture.loadFinalRegistry()
 	is.Equal(before, after)
+
+	stdout, _, err = fixture.execute("repo", "config", "get", "alpha", "--json")
+	must.ErrorContains(err, "invalid-flow")
+	is.Empty(stdout)
+	is.Equal(before, fixture.loadFinalRegistry())
 }
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineDefault(t *testing.T) {
@@ -235,6 +291,7 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineDefault(t *test
 	is.Contains(stdout, "review-pipeline")
 	is.Contains(stdout, "go")
 	is.NotContains(stdout, "summary-guidance")
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON("review-pipeline"), "review-pipeline", "go", "go", "repository")
 
 	reg := fixture.loadFinalRegistry()
 	must.Len(reg.Repos, 1)
@@ -249,6 +306,7 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineDefault(t *test
 	reg = fixture.loadFinalRegistry()
 	must.Len(reg.Repos, 1)
 	is.Empty(reg.Repos[0].ReviewPipeline)
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON("review-pipeline"), "review-pipeline", nil, "standard", "global")
 }
 
 func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineAlias(t *testing.T) {
@@ -279,6 +337,18 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineAlias(t *testin
 	reg := fixture.loadFinalRegistry()
 	must.Len(reg.Repos, 1)
 	is.Equal(map[string]string{"quick": "go"}, reg.Repos[0].ReviewPipelineAliases)
+	const key = "review-pipeline-alias.quick"
+	settings := fixture.readRepoConfigJSON()
+	assertRepoConfigSetting(t, settings, key, "go", "go", "repository")
+	assert.Equal(t, settings[key], fixture.readRepoConfigJSON(key)[key])
+
+	fixture.withReviewPipelines("standard", map[string][]map[string]any{
+		"standard": {{"kind": "manual", "name": "standard-review"}},
+	})
+	stdout, _, err = fixture.execute("repo", "config", "get", "alpha", "--json", key)
+	require.ErrorContains(t, err, "does not match a configured global review pipeline")
+	assert.Empty(t, stdout)
+	assert.Equal(t, reg, fixture.loadFinalRegistry())
 
 	stdout, stderr, err = fixture.execute(
 		"repo", "config", "set", "alpha", "review-pipeline-alias.quick", "",
@@ -291,6 +361,8 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsReviewPipelineAlias(t *testin
 	reg = fixture.loadFinalRegistry()
 	must.Len(reg.Repos, 1)
 	is.Empty(reg.Repos[0].ReviewPipelineAliases)
+	assert.NotContains(t, fixture.readRepoConfigJSON(), key)
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON(key), key, nil, nil, "unset")
 }
 
 func TestIntegrationWorkflowRepoConfigRejectsUnknownReviewPipelineWithoutMutatingRegistry(t *testing.T) {
@@ -328,67 +400,16 @@ func (f *workflowFixture) withReviewPipelines(defaultPipeline string, pipelines 
 	}
 	f.setConfig("reviews", map[string]any{"default_pipeline": defaultPipeline, "pipelines": configured})
 }
-func TestIntegrationWorkflowRepoConfigPublicationPolicyLifecycle(t *testing.T) {
-	for _, global := range []bool{false, true} {
-		t.Run(fmt.Sprintf("global_%t", global), func(t *testing.T) {
-			fixture := newCommandWorkflow(t)
-			fixture.withRegisteredGigRepos("/fixture/repos/alpha")
-			fallbackGuidance, fallbackTitle := "typed", "completion summary"
-			if global {
-				fallbackGuidance, fallbackTitle = "Write a concise global release note.", "[GLOBAL] {{summary}}"
-				fixture.setConfig("publication", map[string]any{"summary_guidance": fallbackGuidance, "summary_guidance_style": registry.SummaryGuidanceStyleCapitalized, "title_template": fallbackTitle})
-			}
-			stdout, stderr, err := fixture.execute("repo", "config", "get", "alpha")
-			require.NoError(t, err)
-			assert.Empty(t, stderr)
-			for _, want := range []string{"CONFIG", "summary-guidance", "(not set)", fallbackGuidance, "title-template", fallbackTitle, "review-pipeline", "default"} {
-				assert.Contains(t, stdout, want)
-			}
-			if global {
-				assert.Contains(t, stdout, "overridden by custom guidance")
-			}
-			guidance, template := "Use sentence-case summaries without a type prefix.", "[{{external_ref}}] {{summary}}"
-			for _, setting := range [][2]string{{"summary-guidance", guidance}, {"summary-style", registry.SummaryGuidanceStyleCapitalized}, {"title-template", template}} {
-				stdout, stderr, err = fixture.execute("repo", "config", "set", "alpha", setting[0], setting[1])
-				require.NoError(t, err)
-				assert.Empty(t, stderr)
-				assert.Contains(t, stdout, setting[1])
-			}
-			reg := fixture.loadFinalRegistry()
-			require.Len(t, reg.Repos, 1)
-			assert.Equal(t, guidance, reg.Repos[0].SummaryGuidance)
-			assert.Equal(t, registry.SummaryGuidanceStyleCapitalized, reg.Repos[0].SummaryGuidanceStyle)
-			assert.Equal(t, template, reg.Repos[0].TitleTemplate)
-			stdout, stderr, err = fixture.execute("repo", "config", "get", "alpha", "title-template")
-			require.NoError(t, err)
-			assert.Empty(t, stderr)
-			assert.Contains(t, stdout, "title-template")
-			assert.Contains(t, stdout, template)
-			assert.NotContains(t, stdout, "summary-style")
-			for _, key := range []string{"summary-guidance", "summary-style", "title-template"} {
-				_, stderr, err = fixture.execute("repo", "config", "set", "alpha", key, "")
-				require.NoError(t, err)
-				assert.Empty(t, stderr)
-			}
-			stdout, stderr, err = fixture.execute("repo", "config", "get", "alpha")
-			require.NoError(t, err)
-			assert.Empty(t, stderr)
-			assert.Contains(t, stdout, fallbackGuidance)
-			assert.Contains(t, stdout, fallbackTitle)
-			reg = fixture.loadFinalRegistry()
-			assert.Empty(t, reg.Repos[0].SummaryGuidance)
-			assert.Empty(t, reg.Repos[0].SummaryGuidanceStyle)
-			assert.Empty(t, reg.Repos[0].TitleTemplate)
-		})
-	}
-}
-
 func TestIntegrationWorkflowRepoConfigRejectsInvalidPublicationSettingWithoutMutation(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	fixture.withRegisteredGigRepos("/fixture/repos/alpha")
 	_, _, err := fixture.execute("repo", "config", "set", "alpha", "title-template", "[OPS] {{summary}}")
 	require.NoError(t, err)
 	before := fixture.loadFinalRegistry()
+	help, _ := fixture.mustExecute("repo", "config", "get", "--help")
+	for _, name := range []string{"summary-guidance", "summary-style", "title-template", "branch-template", "integration-flow", "pr-draft", "include-pr-review-process", "review-pipeline", "review-pipeline-alias.<alias>", "--json"} {
+		assert.Contains(t, help, name)
+	}
 	for _, test := range []struct{ key, value, want string }{
 		{"summary-style", "informal", "invalid"},
 		{"title-template", "{{task_id}}: {{summary}}", "unsupported placeholder"},

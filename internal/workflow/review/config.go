@@ -38,6 +38,17 @@ type Config struct {
 	includePRReviewProcessSet      bool
 }
 
+// IncludePRReviewProcessConfigured reports whether the global policy was explicitly set.
+func (c Config) IncludePRReviewProcessConfigured() bool { return c.includePRReviewProcessSet }
+
+// ResolveIncludePRReviewProcess applies a repository override to the loaded global policy.
+func (c Config) ResolveIncludePRReviewProcess(repository *bool) bool {
+	if repository != nil {
+		return *repository
+	}
+	return c.IncludePRReviewProcess
+}
+
 // Pipeline is a named ordered list of review steps.
 type Pipeline struct {
 	Name  string
@@ -216,7 +227,7 @@ func (c Config) normalized() (Config, error) {
 		IncludePRReviewProcess:         includePRReviewProcess,
 		Pipelines:                      pipelines,
 		maxAutonomousReviewAttemptsSet: true,
-		includePRReviewProcessSet:      true,
+		includePRReviewProcessSet:      c.includePRReviewProcessSet,
 	}, nil
 }
 
