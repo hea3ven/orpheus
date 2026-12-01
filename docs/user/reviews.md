@@ -293,12 +293,33 @@ retry later or explicitly continue without creating that task.
 ```sh
 orpheus task show review op-123
 orpheus task show review op-123 2
+orpheus task show review op-123 2 --step 3
 orpheus task show review op-123 2 1
 ```
 
-These show authoritative finding history, one attempt, or one finding.
-`<attempt>/<finding>` references identify findings across reviews. Inspection is
-read-only and includes dispositions, repair runs, and created follow-up tasks.
+These show compact history, attempt detail, one recorded step occurrence, and one
+full finding. Add `--json` at any level. History lists all retained workflows;
+numbered reads default to the current workflow. After a reset, use the displayed
+one-based workflow number, for example `orpheus task show review op-123 2 1 --workflow 1`.
+Use `--workflow` without an attempt to filter history. Step IDs are occurrence
+numbers, not names: retries can have the same name but different IDs. Select a
+step or a finding, not both in one read.
+
+Attempt detail shows the captured requirements, comparison endpoints, required
+steps, and follow-up links. Step detail shows only recorded results and execution
+facts, not captured stdout or stderr. It distinguishes a reviewer's selected and
+observed model and links a manual request for changes to any earlier findings it
+targeted. Reports from superseded steps and unsuccessful reviewers are audit-only:
+read them through the reporting step, not as numbered findings. A task already
+created from an audit-only proposal still appears in the follow-up links. A
+failed check can still report authoritative findings. The last observed result
+can predate a later decision, such as a waiver; it is not a review finish time.
+
+Finding status is `open`, `waived`, or `fixed`. Inspect a finding for its recorded
+reason and any type change. Only an explicit addressed decision marks it fixed;
+repair assignment, successful repair execution, and a later passing review do
+not. Inspection works for terminal tasks without an attached agent and never
+advances work or grants approval. See the [JSON read contract](../developer/task-json.md#review-inspection).
 
 Fresh reviewers receive the technical explanation and a compact history of prior
 authoritative findings. Earlier waivers supply context, not permission to ignore

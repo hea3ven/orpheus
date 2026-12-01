@@ -192,36 +192,36 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 			view.Findings = append(view.Findings, projectFinding(w, finding, findingRef, view.Step, ref))
 		}
 	}
-	outcome, _ := w.ReviewOutcome(work.ReviewRef{Phase: address.Phase})
-	view.Status = projectReviewStatus(outcome, p)
+	view.Outcome, _ = w.ReviewOutcome(work.ReviewRef{Phase: address.Phase})
+	view.Status = projectReviewStatus(view.Outcome, p)
 	view.AutonomousBudgetExhausted = len(p.RepairBudgetStops) > 0
 	projectAutomatedDecisions(&view, p)
+	view.LastResultObservedAt = reviewObservedBoundary(p)
 	if view.Status == ReviewStatusPassed || view.Status == ReviewStatusFailed || view.Status == ReviewStatusBlocked || view.Status == ReviewStatusAborted {
-		view.FinishedAt = reviewObservedBoundary(p)
+		view.FinishedAt = view.LastResultObservedAt
 	}
 	return view
 }
 
 func projectReviewStep(w *work.Workflow, contract *work.ReviewContract, step work.ReviewStep, address work.AttemptRef) ReviewStep {
-	view := ReviewStep{Address: address}
-	slot := 0
+	view := ReviewStep{Address: address, Slot: stepSlot(step)}
 	switch step := step.(type) {
 	case *work.CheckStep:
-		slot, view.Kind = step.Slot, ReviewStepKindCheck
+		view.Kind = ReviewStepKindCheck
 		if step.Result != nil {
 			view.ExitCode = cloneIntPointer(step.Result.ExitCode)
 		}
 	case *work.AgentReviewStep:
-		slot, view.Kind = step.Slot, ReviewStepKindAgentReview
+		view.Kind = ReviewStepKindAgentReview
 		e := projectExecution(w, &step.Execution, AgentExecutionPurposeReview, address)
 		view.Execution = &e
 	case *work.ManualReviewStep:
-		slot, view.Kind = step.Slot, ReviewStepKindManual
+		view.Kind = ReviewStepKindManual
 		if exit, ok := step.CommandResult.(*work.ExitedProcess); ok {
 			view.ExitCode = cloneIntPointer(exit.Code)
 		}
 	}
-	view.Name = contract.Slots[slot].ConfigKey
+	view.Name = contract.Slots[view.Slot].ConfigKey
 	return view
 }
 

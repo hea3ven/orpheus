@@ -190,12 +190,7 @@ func recordWorkflowTaskStatsAggregateRun(
 	require.NoError(t, err)
 }
 
-func setupTaskShowReviewWorkflowRepo(t *testing.T, fixture *workflowFixture, taskID string) (workfixture.Store, string) {
-	t.Helper()
-	return setupTaskShowReviewWorkflowRepoWithStatus(t, fixture, taskID, taskmodel.StatusInProgress)
-}
-
-func setupTaskShowReviewWorkflowRepoWithStatus(t *testing.T, fixture *workflowFixture, taskID string, status taskmodel.Status) (workfixture.Store, string) {
+func setupTaskShowReviewWorkflowRepo(t *testing.T, fixture *workflowFixture, taskID string, status taskmodel.Status) string {
 	t.Helper()
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "op"))
@@ -203,5 +198,5 @@ func setupTaskShowReviewWorkflowRepoWithStatus(t *testing.T, fixture *workflowFi
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repoPath: {tasks: []taskmodel.Task{
 		taskWFTask(taskID, "Ready for review show", status, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFMetadata(map[string]string{taskmodel.MetadataBranch: "main", taskmodel.MetadataWorktree: repoPath})),
 	}}})
-	return workfixture.NewStore(fixture.paths), repoPath
+	return repoPath
 }

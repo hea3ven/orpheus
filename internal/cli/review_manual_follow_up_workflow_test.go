@@ -66,7 +66,7 @@ func TestIntegrationWorkflowManualReviewCreatesOnlySelectedFollowUp(t *testing.T
 			assertUnconsentedPublication(t, state)
 			shown, _ := fixture.mustExecute("task", "show", taskID, "--history")
 			assert.Contains(t, shown, latest.StartedAt.Format(time.RFC3339)+" Review attempt 1 started")
-			assert.Contains(t, shown, latest.Findings[0].CreatedTaskAt.Format(time.RFC3339)+" Review attempt 1 finding 1 created follow-up task "+followUp)
+			assert.Contains(t, shown, latest.Findings[0].CreatedTaskAt.Format(time.RFC3339)+" Review attempt 1 finding 1 (workflow 1) created follow-up task "+followUp)
 
 			_, stderr = fixture.run("", "task", "run", taskID)
 			assert.NotContains(t, stderr, "Create follow-up tasks")

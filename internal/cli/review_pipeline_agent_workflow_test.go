@@ -28,7 +28,7 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	})
 	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{review: true})
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-		return taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{TotalTokens: 42}}
+		return taskstate.RecordRunUsageOptions{Model: "openai-codex/gpt-5.4", Usage: &taskstate.AgentUsage{TotalTokens: 42}}
 	}
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review", "agent": "reviewer"}}})
 
@@ -43,6 +43,7 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is.Equal("ai-review", launch.environment["ORPHEUS_REVIEW_STEP"])
 	is.Equal(wantPrompt, launch.environment["ORPHEUS_AGENT_PROMPT"])
 	must.NotEmpty(launch.command.Args)
+	is.Contains(launch.command.Args, "openai-codex/gpt-5.4-mini")
 	is.Equal(wantPrompt, launch.command.Args[len(launch.command.Args)-1])
 
 	state, _ := fixture.loadFinalTask(taskID)
@@ -53,12 +54,17 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	execution := latest.Steps[0].Execution
 	is.Equal(taskstate.RunStatusSucceeded, execution.Status)
 	is.Equal("pi", execution.Harness)
-	is.Equal("openai-codex/gpt-5.4-mini", execution.Model)
+	is.Equal("openai-codex/gpt-5.4", execution.ObservedModel)
 	is.Equal(4243, execution.ChildPID)
-	show, _ := fixture.run("", "task", "show", "review", taskID, "1")
-	for _, want := range []string{"Execution:", "Profile: reviewer", "Harness: pi", "Model: openai-codex/gpt-5.4-mini", "Child PID: 4243", "Usage: input=0 cached_input=0 output=0 reasoning_output=0 total=42"} {
+	show, _ := fixture.run("", "task", "show", "review", taskID, "1", "--step", "1")
+	for _, want := range []string{"Execution:", "Profile: reviewer", "Harness: pi", "Model: openai-codex/gpt-5.4-mini\n", "Observed model: openai-codex/gpt-5.4\n", "Child PID: 4243", "Usage: input=0 cached_input=0 output=0 reasoning_output=0 total=42"} {
 		is.Contains(show, want)
 	}
+	step := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--step", "1")
+	facts, ok := step["execution"].(map[string]any)
+	must.True(ok)
+	is.Equal("openai-codex/gpt-5.4-mini", facts["model"])
+	is.Equal("openai-codex/gpt-5.4", facts["observed_model"])
 	is.Positive(execution.SupervisorPID)
 	is.Contains(execution.SessionName, "Reviewing "+taskID)
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -100,9 +101,19 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			assert.Len(t, fixture.agent.launches, 1, "only implementation launched")
 			assertTaskNotPublished(t, loaded, task)
 			if test.liveness == agentexec.ProcessAbsent {
-				stdout, _ := fixture.run("", "task", "show", "review", taskID, "1")
-				assert.Contains(t, stdout, "audit-only")
+				stdout, _ := fixture.run("", "task", "show", "review", taskID, "1", "--step", "1")
+				assert.Contains(t, stdout, "Audit-only: interrupted reviewer")
 				assert.Contains(t, stdout, "Unfinished finding")
+				execution := latest.Steps[0].Execution
+				interrupted, ok := execution.Process.(*work.InterruptedProcess)
+				require.True(t, ok)
+				step := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--step", "1")
+				result, ok := step["result"].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, "interrupted", result["kind"])
+				assert.Equal(t, interrupted.At.UTC().Format(time.RFC3339Nano), result["observed_at"])
+				assert.NotContains(t, result, "finished_at")
+				assert.NotContains(t, result, "exit_code")
 			}
 			_, _, resetErr := fixture.runError("y\n", "task", "reset", taskID)
 			afterReset, _ := fixture.loadFinalTask(taskID)

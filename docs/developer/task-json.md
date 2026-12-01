@@ -83,11 +83,70 @@ chronological retained events, or `[]` if none are recorded. The
 3339), `kind`, `summary`, and a zero-based `workflow_index`. Run and review
 attempt numbers are scoped to that workflow and can repeat after a reset.
 Applicable facts include attempt/outcome, run launch provenance, branch sync
-indexes, and follow-up task IDs. For `branch_sync_started`,
+indexes, and follow-up task IDs. A `review_follow_up_created` event uses the
+public `finding_number`, or `review_step` for an audit-only report. To follow the
+link with `task show review`, use `workflow_index + 1` as `--workflow` and
+`review_step` as `--step` when no finding number is present. For `branch_sync_started`,
 `branch_sync` also contains the checkpoint's `local_head`, `remote_head`, and
 `merge_source` recorded before the sync. History does not expose
 execution records, findings, review scope, completion explanations, or publication
 bodies. Use `kind` and the semantic fields for tooling rather than parsing `summary`.
+
+## Review inspection
+
+`task show review <task-id> [review-attempt] [finding-number] --json` returns one
+object with `task_id` and `repository_name`. The four shapes are defined by
+[history and attempt DTOs](../../internal/cli/task_show_review_read.go), the
+[step DTO](../../internal/cli/task_show_review_step.go), and the
+[finding DTO](../../internal/cli/task_show_review_finding.go).
+
+| Selection | Additional fields |
+| --- | --- |
+| History | `current_workflow` (omitted if none), optional `workflow` filter, and `attempts`. Each attempt includes `workflow`, `attempt`, `pipeline`, `status` (workflow-facing review state), `outcome` (evaluated contract result), and `findings`. |
+| Attempt | The attempt summary, recorded times and policy facts, `scope`, `required_steps`, `steps`, `pending_requirements`, `follow_up_runs`, and `created_tasks`. |
+| Attempt + `--step <id>` | The selected occurrence with identity, requirement, outcome, and `superseded`. Includes observed `result`, reviewer `execution`, manual `assessment`, and other execution observations when recorded. `findings` contains authoritative references; `audit_findings` contains separate report content with `audit_reason`, no public ID or status. |
+| Attempt + finding number | The authoritative finding with owning `step`, full description, any suggested action and proposal, `status_reason`, `status_recorded_at`, optional `type_change`, and recorded follow-up links. |
+
+Use the attempt's `workflow` as `--workflow` and its `attempt` as the first positional
+number. Workflow numbers are one-based here (unlike `workflow_index` in task
+events). Without `--workflow`, history lists all workflows, and numbered reads
+select within the current workflow. `steps[].id` selects a recorded occurrence;
+a requirement's `step` points to its latest occurrence and is omitted if unstarted.
+`pending_requirements` lists required-step IDs whose latest result is pending or
+unstarted. It does not imply the attempt can advance. `scope` contains captured
+requirements, full-task `baseline` and reviewed `revision`, optional repair
+`delta_from`, and the reviewed `destination`. Retained refs are historical evidence,
+not a promise of current Git reachability.
+
+Finding references contain exactly `id`, `title`, `type`, and `status`. IDs number
+only authoritative findings within an attempt; use the ID as the second
+positional number. Follow-up links use the same finding IDs. `waived` reflects a
+recorded waiver or dismissal; `fixed` reflects an explicit addressed decision.
+Other findings are `open` regardless of type, linked repair runs, created tasks,
+or later reviews. A recorded promotion or downgrade is reported separately as
+`type_change`. Unrecorded status reasons and timestamps are `""` and `null`.
+Created-task receipts from audit-only reports are still recorded side effects:
+`created_tasks` links them by `step` instead of `finding`, and the audit report
+includes its own `created_task` receipt.
+
+Core lists (`attempts`, `required_steps`, `steps`, `pending_requirements`,
+`findings`, `audit_findings`, and follow-up lists) are `[]` when empty.
+
+When a manual assessment requests changes, `assessment.targets` records links
+to the earlier findings it targeted, separate from the step's own `findings`.
+Use each target's `workflow`, `attempt`, and `finding` to read it. An audit-only
+target instead links to its `step` and identifies the report by title and audit reason.
+
+Optional observations are absent when not recorded. Reviewer `execution.model` is
+the launch selection; `observed_model` is separate session evidence. An attempt's
+`last_result_observed_at` reports the latest recorded result or assessment
+boundary, even while the attempt is running or paused. It is not the time the
+attempt completed: a waiver can be recorded after the last check exited. In a
+step's `result`, `finished_at` records an observed exit; interruption or failed
+start instead uses `observed_at`, with no exit code or duration. Step detail does not contain
+process stdout or stderr. Invalid selectors, missing workflow/attempt/step/finding
+selections, and required read failures exit nonzero without JSON. A failed review
+or an empty history is valid data.
 
 ## Read failures
 

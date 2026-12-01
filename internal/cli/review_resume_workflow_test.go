@@ -4,8 +4,10 @@ package cli_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -151,6 +153,13 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	must.Len(pausedAgain.Findings, 2)
 	is.True(pausedAgain.Findings[0].Superseded)
 
+	exit := state.Work.ActiveWorkflow().Phases[pausedAgain.Address.Phase].(*work.ReviewPhase).Steps[2].(*work.CheckStep).Result.FinishedAt
+	waiting := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1")
+	is.Equal("waiting_for_automated_decision", waiting["status"])
+	is.Equal(exit.UTC().Format(time.RFC3339Nano), waiting["last_result_observed_at"])
+	is.NotContains(waiting, "finished_at")
+	is.Nil(pausedAgain.FinishedAt, "a recorded result does not finish a paused attempt")
+
 	finalStdout, finalStderr := fixture.run("w\nAccepted for this task.\n", "task", "run", taskID)
 	is.Contains(finalStdout, "Review passed for "+taskID)
 	is.Contains(finalStderr, "Resuming review attempt 1 at automated blocker decision for step \"blocked\".")
@@ -168,4 +177,17 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	is.True(latest.Findings[0].Superseded)
 	is.Equal("Accepted for this task.", latest.Findings[1].Waiver)
 	is.Equal([]string{"first", "blocked", "blocked"}, script.checkCalls)
+
+	waiver := latest.Findings[1].Decision.(*work.WaivedFinding)
+	must.True(exit.Before(waiver.At), "the waiver was recorded after the check exited")
+
+	attempt := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1")
+	is.Equal("passed_with_waivers", attempt["outcome"])
+	is.NotContains(attempt, "finished_at")
+	is.Equal(exit.UTC().Format(time.RFC3339Nano), attempt["last_result_observed_at"])
+	attemptText, _ := fixture.run("", "task", "show", "review", taskID, "1")
+	is.Contains(attemptText, "Last result observed: "+exit.UTC().Format(time.RFC3339))
+	is.NotContains(attemptText, "Finished:")
+	step := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--step", "3")
+	is.JSONEq(`{"kind":"exited","exit_code":7,"finished_at":"`+exit.UTC().Format(time.RFC3339Nano)+`"}`, reviewInspectionJSON(t, step["result"]))
 }

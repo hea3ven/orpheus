@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
@@ -14,14 +15,14 @@ import (
 func TestRenderAuthoritativeFindingUsesPersistedIndexForDuplicateFindings(t *testing.T) {
 	finding := taskstate.ReviewFinding{Type: taskstate.FindingTypeBlocking, Title: "duplicate", Description: "same fields"}
 	reviewAttempt := taskstate.ReviewAttempt{Attempt: 1, Findings: []taskstate.ReviewFinding{finding, finding}}
-	state := taskstate.TaskState{Runs: []taskstate.RunAttempt{
+	state := taskstate.TaskState{Reviews: []taskstate.ReviewAttempt{reviewAttempt}, Runs: []taskstate.RunAttempt{
 		{Attempt: 1, ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{0}}},
 		{Attempt: 2, ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{1}}},
 	}}
 	var output bytes.Buffer
 
-	if err := renderAuthoritativeFinding(&output, state, reviewAttempt, 2); err != nil {
-		t.Fatalf("renderAuthoritativeFinding() error = %v", err)
+	if err := renderTaskShowReview(&output, "alpha", task.Task{ID: "op-1"}, state, reviewShowScope{reviewAttempt: 1, findingNumber: 2}); err != nil {
+		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Run attempt 2") {
 		t.Errorf("finding output = %q, want follow-up for the second persisted finding", output.String())

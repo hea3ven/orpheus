@@ -148,6 +148,12 @@ func reviewSlot(step ReviewStep) (int, ReviewStepKind) {
 	return 0, ""
 }
 
+// ReviewStepOutcome derives the outcome of one recorded occurrence, even if a later
+// retry superseded it. Only effective occurrences contribute to ReviewOutcome.
+func ReviewStepOutcome(step ReviewStep) StepOutcome {
+	return stepOutcome(step, time.Time{})
+}
+
 func stepOutcome(step ReviewStep, cutoff time.Time) StepOutcome {
 	if !observedBy(stepTime(step), cutoff) {
 		return StepPending
