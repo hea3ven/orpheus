@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -29,7 +27,6 @@ const (
 	repoAddLockOperation    = "repo add"
 	repoConfigLockOperation = "repo config"
 
-	summaryGuidanceStyleCustom = "custom"
 	summaryGuidanceStylePrompt = "Summary guidance style (typed, capitalized, custom)"
 )
 
@@ -74,13 +71,12 @@ const (
 )
 
 func newRepoConfigGetCommand(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
+	var jsonOutput bool
+	cmd := &cobra.Command{
 		Use:   "get <repo-id-name-or-prefix> [config-name]",
-		Short: "Show repository configuration",
-		Long: "Show repository configuration.\n\n" +
-			"Supported config names are summary-guidance, summary-style, title-template, branch-template, " +
-			"include-pr-review-process, review-pipeline, and review-pipeline-alias.<alias>.",
-		Args: cobra.RangeArgs(1, 2),
+		Short: "Show stored and effective repository configuration",
+		Long:  "Show stored overrides, effective values, origins, and descriptions for all settings or one setting.\n\n" + repoConfigNamesHelp,
+		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(command *cobra.Command, args []string) error {
 			deps, err := opts.invocation(command)
 			if err != nil {
@@ -110,9 +106,18 @@ func newRepoConfigGetCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return renderRepoConfig(command, repo, configName, reviewConfig, publicationConfig, branchConfig)
+			settings, err := resolveRepoConfig(repo, configName, reviewConfig, publicationConfig, branchConfig)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return renderRepoConfigJSON(command.OutOrStdout(), repo.Name, settings)
+			}
+			return renderRepoConfigText(command.OutOrStdout(), deps.terminal, configName != "", settings)
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write repository configuration as JSON")
+	return cmd
 }
 
 func newRepoConfigSetCommand(opts *rootOptions) *cobra.Command {
@@ -120,7 +125,7 @@ func newRepoConfigSetCommand(opts *rootOptions) *cobra.Command {
 		Use:   "set <repo-id-name-or-prefix> <config-name> <config-value>",
 		Short: "Set or clear repository configuration",
 		Long: "Set one repository configuration value. Pass an empty config value to clear it.\n\n" +
-			"include-pr-review-process values must be true or false. " +
+			repoConfigNamesHelp + "\n\npr-draft and include-pr-review-process values must be true or false. " +
 			"review-pipeline and review-pipeline-alias.<alias> values must name a configured " +
 			"global reviews.pipelines entry. Setting an alias to an empty value deletes it.",
 		Args: cobra.ExactArgs(3),
@@ -158,17 +163,12 @@ func runRepoConfigSet(command *cobra.Command, opts *rootOptions, token string, c
 		if err != nil {
 			return err
 		}
-		var reviewConfig review.Config
-		if usesReviewConfig(configName) {
-			reviewConfig, err = review.LoadConfig(paths)
-			if err != nil {
-				return err
-			}
+		reviewConfig, err := loadRepoConfigReviewConfig(paths, configName)
+		if err != nil {
+			return err
 		}
-		if isReviewPipelineConfigName(configName) {
-			if err := validateRepoReviewConfigValue(reviewConfig, configName, value); err != nil {
-				return err
-			}
+		if err := validateRepoReviewConfigValue(reviewConfig, configName, value); err != nil {
+			return err
 		}
 		publicationConfig, branchConfig, err := loadRepoConfigPublicationAndBranchConfig(paths)
 		if err != nil {
@@ -179,6 +179,10 @@ func runRepoConfigSet(command *cobra.Command, opts *rootOptions, token string, c
 			return err
 		}
 		updatedRepo := setRepoConfigValue(repo, configName, value)
+		settings, err := resolveRepoConfig(updatedRepo, configName, reviewConfig, publicationConfig, branchConfig)
+		if err != nil {
+			return err
+		}
 		if err := replaceRepo(&registryCtx.Registry, updatedRepo); err != nil {
 			return err
 		}
@@ -186,7 +190,7 @@ func runRepoConfigSet(command *cobra.Command, opts *rootOptions, token string, c
 			return err
 		}
 		logger.DebugContext(command.Context(), "saved repository configuration", slog.String("repo_id", updatedRepo.ID))
-		return renderRepoConfig(command, updatedRepo, configName, reviewConfig, publicationConfig, branchConfig)
+		return renderRepoConfigText(command.OutOrStdout(), deps.terminal, true, settings)
 	})
 }
 
@@ -375,113 +379,6 @@ func replaceRepo(reg *registry.Registry, updated registry.Repo) error {
 		}
 	}
 	return fmt.Errorf("repo %q is not registered", updated.ID)
-}
-
-func renderRepoConfig(command *cobra.Command, repo registry.Repo, configName string, reviewConfig review.Config, publicationConfig publication.Config, branchConfig taskbranch.Config) error {
-	policy := repo.ResolvePublicationPolicy(publicationConfig)
-	rows := [][]string{
-		{repoConfigSummaryGuidance, displayConfigValue(repo.SummaryGuidance), effectiveSummaryGuidance(policy)},
-		{repoConfigSummaryStyle, displayConfigValue(repo.SummaryGuidanceStyle), effectiveSummaryGuidanceStyle(policy)},
-		{repoConfigTitleTemplate, displayConfigValue(repo.TitleTemplate), effectiveTitleTemplate(policy.TitleTemplate)},
-		{repoConfigBranchTemplate, displayConfigValue(repo.BranchTemplate), taskbranch.ResolveTemplate(repo.BranchTemplate, branchConfig.Template)},
-		{repoConfigIntegrationFlow, displayConfigValue(string(repo.IntegrationFlow)), string(publication.ResolveIntegrationFlow("", repo.IntegrationFlow, publicationConfig.IntegrationFlow))},
-		{repoConfigIncludePRReviewProcess, displayOptionalBool(repo.IncludePRReviewProcess), effectiveIncludePRReviewProcess(repo, reviewConfig)},
-		{repoConfigReviewPipeline, displayConfigValue(repo.ReviewPipeline), effectiveReviewPipeline(repo, reviewConfig)},
-		{repoConfigPRDraft, displayOptionalBool(repo.PRDraft), strconv.FormatBool(publication.ResolvePRDraft(repo.PRDraft, publicationConfig.PRDraft))},
-	}
-	rows = append(rows, reviewPipelineAliasRows(repo)...)
-	switch configName {
-	case repoConfigSummaryGuidance:
-		rows = rows[:1]
-	case repoConfigSummaryStyle:
-		rows = rows[1:2]
-	case repoConfigTitleTemplate:
-		rows = rows[2:3]
-	case repoConfigBranchTemplate:
-		rows = rows[3:4]
-	case repoConfigIntegrationFlow:
-		rows = rows[4:5]
-	case repoConfigIncludePRReviewProcess:
-		rows = rows[5:6]
-	case repoConfigReviewPipeline:
-		rows = rows[6:7]
-	case repoConfigPRDraft:
-		rows = rows[7:8]
-	default:
-		if alias, ok := repoConfigAliasName(configName); ok {
-			rows = [][]string{reviewPipelineAliasRow(alias, repo.ReviewPipelineAliases[alias])}
-		}
-	}
-	return renderTable(command.OutOrStdout(), []string{"CONFIG", "STORED", "EFFECTIVE"}, rows)
-}
-
-func reviewPipelineAliasRows(repo registry.Repo) [][]string {
-	aliases := make([]string, 0, len(repo.ReviewPipelineAliases))
-	for alias := range repo.ReviewPipelineAliases {
-		aliases = append(aliases, alias)
-	}
-	sort.Strings(aliases)
-
-	rows := make([][]string, 0, len(aliases))
-	for _, alias := range aliases {
-		rows = append(rows, reviewPipelineAliasRow(alias, repo.ReviewPipelineAliases[alias]))
-	}
-	return rows
-}
-
-func reviewPipelineAliasRow(alias string, target string) []string {
-	return []string{repoConfigReviewPipelineAliasPrefix + alias, displayConfigValue(target), displayConfigValue(target)}
-}
-
-func displayConfigValue(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return "(not set)"
-	}
-	return value
-}
-
-func displayOptionalBool(value *bool) string {
-	if value == nil {
-		return "(not set)"
-	}
-	return strconv.FormatBool(*value)
-}
-
-func effectiveTitleTemplate(template string) string {
-	if strings.TrimSpace(template) == "" {
-		return "completion summary"
-	}
-	return template
-}
-
-func effectiveIncludePRReviewProcess(repo registry.Repo, config review.Config) string {
-	include := config.IncludePRReviewProcess
-	if repo.IncludePRReviewProcess != nil {
-		include = *repo.IncludePRReviewProcess
-	}
-	return strconv.FormatBool(include)
-}
-
-func effectiveSummaryGuidance(policy registry.PublicationPolicy) string {
-	if policy.SummaryGuidance != "" {
-		return policy.SummaryGuidance
-	}
-	return policy.SummaryGuidanceStyle + " style"
-}
-
-func effectiveSummaryGuidanceStyle(policy registry.PublicationPolicy) string {
-	if policy.SummaryGuidance != "" {
-		return "overridden by custom guidance"
-	}
-	return policy.SummaryGuidanceStyle
-}
-
-func effectiveReviewPipeline(repo registry.Repo, config review.Config) string {
-	pipeline, err := review.ResolvePipeline(config, "", repo.ReviewPipeline)
-	if err != nil {
-		return "invalid: " + err.Error()
-	}
-	return pipeline.Name
 }
 
 func newRepoAddCommand(opts *rootOptions) *cobra.Command {
@@ -768,7 +665,7 @@ func configureRepoSummaryGuidance(ctx context.Context, wizard repoAddWizard, rep
 	if style == "" {
 		return nil
 	}
-	if style == summaryGuidanceStyleCustom {
+	if style == publication.SummaryGuidanceStyleCustom {
 		guidance, err := wizard.promptValue("Custom summary guidance", "", true)
 		if err != nil {
 			return err

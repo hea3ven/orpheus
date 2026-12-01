@@ -2,14 +2,15 @@ package delivery
 
 import (
 	"errors"
+	"strconv"
+	"strings"
+
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"strconv"
-	"strings"
 )
 
 // PullRequestContent is the generated title/body for a pull request.
@@ -30,13 +31,9 @@ func ResolvePublicationOptions(paths state.Paths, repo task.Repository) (Publica
 	if err != nil {
 		return PublicationOptions{}, err
 	}
-	includeReviewProcess := reviewConfig.IncludePRReviewProcess
-	if repo.IncludePRReviewProcess != nil {
-		includeReviewProcess = *repo.IncludePRReviewProcess
-	}
 	return PublicationOptions{
 		TitleTemplate:        repo.TitleTemplate,
-		IncludeReviewProcess: includeReviewProcess,
+		IncludeReviewProcess: reviewConfig.ResolveIncludePRReviewProcess(repo.IncludePRReviewProcess),
 	}, nil
 }
 

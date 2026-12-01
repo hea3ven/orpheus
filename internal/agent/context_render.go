@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/registry"
+	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
@@ -295,22 +295,13 @@ func appendBase64ReportFile(builder *strings.Builder, path string, payload strin
 }
 
 func appendSummaryGuidanceContract(builder *strings.Builder, summaryGuidance string, summaryGuidanceStyle string) {
-	summaryGuidance = strings.TrimSpace(summaryGuidance)
-	if summaryGuidance != "" {
-		appendPromptBlock(builder, "- Write `--commit-subject` following this repository guidance", summaryGuidance)
+	policy := publication.Policy{SummaryGuidance: summaryGuidance, SummaryGuidanceStyle: summaryGuidanceStyle}
+	style, guidance := policy.EffectiveSummaryGuidance()
+	if style == publication.SummaryGuidanceStyleCustom {
+		appendPromptBlock(builder, "- Write `--commit-subject` following this repository guidance", guidance)
 		return
 	}
-
-	if strings.TrimSpace(summaryGuidanceStyle) == registry.SummaryGuidanceStyleCapitalized {
-		builder.WriteString("- Use one capitalized plain-English summary line, 80 characters or fewer, ")
-		builder.WriteString("with no task type prefix, for example \"Replaced the config for abc\"; ")
-		builder.WriteString("do not include the task/bead ID; do not mention tests even if included.\n")
-		return
-	}
-
-	builder.WriteString("- Use one commit-style summary line, 80 characters or fewer, ")
-	builder.WriteString("formatted as \"<type(fix,feat,test,chore,conf,etc)>: <description>\"; ")
-	builder.WriteString("do not include the task/bead ID; do not mention tests even if included.\n")
+	builder.WriteString("- " + guidance + "\n")
 }
 
 func appendPublicationContext(builder *strings.Builder, content *work.PublicationContent, locked bool) {

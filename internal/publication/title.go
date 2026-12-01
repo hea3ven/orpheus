@@ -8,7 +8,8 @@ import (
 )
 
 const (
-	summaryPlaceholder     = "{{summary}}"
+	// DefaultTitleTemplate uses the publication commit subject as the PR title.
+	DefaultTitleTemplate   = "{{summary}}"
 	externalRefPlaceholder = "{{external_ref}}"
 )
 
@@ -23,14 +24,14 @@ func ValidateTitleTemplate(template string) error {
 			return errors.New("publication title template has an unexpected closing delimiter \"}}\"")
 		case open < 0:
 			return nil
-		case strings.HasPrefix(remaining[open:], summaryPlaceholder):
-			remaining = remaining[open+len(summaryPlaceholder):]
+		case strings.HasPrefix(remaining[open:], DefaultTitleTemplate):
+			remaining = remaining[open+len(DefaultTitleTemplate):]
 		case strings.HasPrefix(remaining[open:], externalRefPlaceholder):
 			remaining = remaining[open+len(externalRefPlaceholder):]
 		default:
 			return fmt.Errorf(
 				"publication title template contains an unsupported placeholder; only %s and %s are supported",
-				summaryPlaceholder,
+				DefaultTitleTemplate,
 				externalRefPlaceholder,
 			)
 		}
@@ -44,14 +45,14 @@ func RequiresExternalRef(template string) bool {
 	return strings.Contains(template, externalRefPlaceholder)
 }
 
-// RenderTitle applies a valid title template to a completion summary and task
-// external reference. An empty template preserves the summary unchanged.
+// RenderTitle applies a valid title template to a publication subject and task
+// external reference. An empty template preserves the subject unchanged.
 func RenderTitle(template string, summary string, externalRef string) (string, error) {
 	if err := ValidateTitleTemplate(template); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(template) == "" {
-		return summary, nil
+		template = DefaultTitleTemplate
 	}
 	if RequiresExternalRef(template) {
 		externalRef = normalizeExternalRef(externalRef)
@@ -60,7 +61,7 @@ func RenderTitle(template string, summary string, externalRef string) (string, e
 		}
 		template = strings.ReplaceAll(template, externalRefPlaceholder, externalRef)
 	}
-	return strings.ReplaceAll(template, summaryPlaceholder, summary), nil
+	return strings.ReplaceAll(template, DefaultTitleTemplate, summary), nil
 }
 
 func normalizeExternalRef(value string) string {
