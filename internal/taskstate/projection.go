@@ -154,6 +154,7 @@ func projectExecution(w *work.Workflow, e *work.AgentExecution, purpose AgentExe
 		}
 	}
 	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt}
+	view.SessionAmbiguityCount = e.SessionAmbiguityCount
 	switch launch := e.Launch.(type) {
 	case *work.FreshExecution:
 		view.Launch = &AgentLaunch{Mode: AgentLaunchFresh, FallbackReason: launch.FallbackReason}

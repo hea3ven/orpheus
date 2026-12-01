@@ -103,12 +103,13 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	})
 	session := taskstate.AgentSession{ID: "session-1", LogPath: "/fixture/pi/session-1.jsonl"}
 	fixture.mustRemainOffDisk(session.LogPath)
+	var sessionStartedAt time.Time
 	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, _ map[string]string) (agent.ResumeSessionSnapshot, error) {
 		must.Equal("pi", harness)
 		must.Equal(&session, recorded)
 		must.Equal(taskWorkflowRepoRoot, dir)
 		return agent.ResumeSessionSnapshot{
-			Session: session,
+			Session: session, StartedAt: sessionStartedAt,
 			// The session's current totals can differ from the earlier capture.
 			Usage: &taskstate.AgentUsage{InputTokens: 10, OutputTokens: 8, TotalTokens: 18},
 		}, nil
@@ -117,6 +118,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		captures++
 		if captures == 1 {
+			sessionStartedAt = opts.StartedAt
 			is.Equal("pi", opts.Harness)
 			is.Equal(taskWorkflowRepoRoot, opts.ExecutionDir)
 			return taskstate.RecordRunUsageOptions{

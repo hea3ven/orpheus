@@ -14,11 +14,13 @@ import (
 
 // UsageCaptureOptions describes a launched harness-backed process.
 type UsageCaptureOptions struct {
-	Harness        string
-	ExecutionDir   string
-	ExecutionDirs  []string
-	SessionName    string
-	StartedAt      time.Time
+	Harness       string
+	ExecutionDir  string
+	ExecutionDirs []string
+	SessionName   string
+	StartedAt     time.Time
+	// ObservedExitAt is zero when no direct child exit was observed.
+	ObservedExitAt time.Time
 	Env            map[string]string
 	Logger         *slog.Logger
 	Context        context.Context
@@ -29,13 +31,11 @@ type UsageCaptureOptions struct {
 	ResumeBoundary *ResumedUsageBoundary
 }
 
-// ResumedUsageBoundary is a later launch's immutable pre-launch snapshot of
-// the same session. Delayed recovery uses it as the end of an earlier resumed
-// execution after that session has subsequently been reused.
+// ResumedUsageBoundary is a later Codex launch's immutable pre-launch usage
+// snapshot. Delayed recovery uses it when the source session has been reused.
 type ResumedUsageBoundary struct {
-	Session      *taskstate.AgentSession
-	Usage        *taskstate.AgentUsage
-	CostMicroUSD *int64
+	Session *taskstate.AgentSession
+	Usage   *taskstate.AgentUsage
 }
 
 // UsageCaptureEnvironment returns environment values needed to find supported harness session logs.
@@ -100,11 +100,12 @@ func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		})
 	case piHarness:
 		result = CapturePiUsage(PiUsageCaptureOptions{
-			ExecutionDir:  opts.ExecutionDir,
-			ExecutionDirs: opts.ExecutionDirs,
-			SessionName:   opts.SessionName,
-			StartedAt:     opts.StartedAt,
-			Env:           opts.Env,
+			ExecutionDir:   opts.ExecutionDir,
+			ExecutionDirs:  opts.ExecutionDirs,
+			SessionName:    opts.SessionName,
+			StartedAt:      opts.StartedAt,
+			ObservedExitAt: opts.ObservedExitAt,
+			Env:            opts.Env,
 		})
 	default:
 		result = taskstate.RecordRunUsageOptions{

@@ -27,6 +27,8 @@ type AgentExecution struct {
 	Usage         *Usage
 	Cost          *UsageCost
 	UsageCapture  UsageCapture
+	// SessionAmbiguityCount preserves a later ambiguous match without rewriting capture facts.
+	SessionAmbiguityCount int
 }
 
 // ExecutionPurpose is derived from concrete ownership/context for reporting.

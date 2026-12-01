@@ -270,9 +270,8 @@ func formatDoctorCandidateDetails(row doctor.Row) string {
 			parts = append(parts, "name="+candidate.SessionName)
 		}
 		if !candidate.StartedAt.IsZero() {
-			parts = append(parts, "started="+candidate.StartedAt.UTC().Format(time.RFC3339))
+			parts = append(parts, "started="+candidate.StartedAt.UTC().Format(time.RFC3339), "offset="+formatDoctorCandidateOffset(candidate.StartOffsetMillis))
 		}
-		parts = append(parts, "offset="+formatDoctorCandidateOffset(candidate.StartOffsetMillis))
 		if candidate.CWD != "" {
 			parts = append(parts, "cwd="+candidate.CWD)
 		}

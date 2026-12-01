@@ -119,6 +119,8 @@ func (g *changeGuard) historicalPhase(before, after Phase) {
 		for i, step := range before.Steps {
 			g.step(step, next.Steps[i], false)
 		}
+	case *PublicationPhase:
+		g.historicalPublication(before, after.(*PublicationPhase))
 	case *ExternalReviewPhase:
 		g.externalReview(before, after.(*ExternalReviewPhase), false)
 	default:
@@ -185,6 +187,7 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	old.ObservedModel, current.ObservedModel = "", ""
 	old.Usage, current.Usage, old.Cost, current.Cost = nil, nil, nil, nil
 	old.UsageCapture, current.UsageCapture = UsageCapture{}, UsageCapture{}
+	old.SessionAmbiguityCount, current.SessionAmbiguityCount = 0, 0
 	old.ChildPID, current.ChildPID, old.SupervisorPID, current.SupervisorPID = 0, 0, 0, 0
 	g.same(old, current, "execution launch identity")
 	if before.ChildPID != 0 {
@@ -199,6 +202,9 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	}
 	g.assigned(before.Usage, after.Usage, "captured usage")
 	g.assigned(before.Cost, after.Cost, "captured cost")
+	if before.SessionAmbiguityCount != 0 {
+		g.same(before.SessionAmbiguityCount, after.SessionAmbiguityCount, "observed session ambiguity")
+	}
 	if before.UsageCapture.Status == UsageCaptured {
 		g.same(before.UsageCapture, after.UsageCapture, "captured usage diagnostics")
 	}
@@ -380,6 +386,24 @@ func (g *changeGuard) reviewContract(before, after *Workflow, old, next *ReviewP
 		}
 		g.same(prior.Slots[slot], current.Slots[slot], "started review slot definition")
 	}
+}
+
+// historicalPublication permits only telemetry supplementation on an existing resolver.
+func (g *changeGuard) historicalPublication(before, after *PublicationPhase) {
+	if before.DirectSync == nil || after.DirectSync == nil || before.DirectSync.Execution == nil || after.DirectSync.Execution == nil {
+		g.same(before, after, "historical phase")
+		return
+	}
+	old, next := *before, *after
+	oldSync, nextSync := *old.DirectSync, *next.DirectSync
+	oldSync.Execution, nextSync.Execution = nil, nil
+	old.DirectSync, next.DirectSync = &oldSync, &nextSync
+	g.same(old, next, "historical phase")
+	prior, current := before.DirectSync.Execution, after.DirectSync.Execution
+	g.same(prior.Process, current.Process, "historical resolver process")
+	g.same(prior.SupervisorPID, current.SupervisorPID, "historical resolver supervisor PID")
+	g.same(prior.ChildPID, current.ChildPID, "historical resolver child PID")
+	g.execution(*prior, *current)
 }
 
 func (g *changeGuard) directPublication(before, next *PublicationPhase) {

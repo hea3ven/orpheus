@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,16 @@ func TestPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	older := writeResumeTestSession(t, "pi", workdir, "older")
 	latest := writeResumeTestSession(t, "pi", workdir, "latest")
+	guessed := writeResumeTestSession(t, "pi", workdir, "timing-guess")
+	proximityMatch := resumeTestRun(11, "implementer", "pi", guessed)
+	proximityMatch.Execution.UsageCapture = taskstate.AgentUsageCapture{
+		Status: taskstate.UsageCaptureCaptured, Reason: "matched_closest_pi_session", CandidateCount: 2,
+	}
+	laterAmbiguity := resumeTestRun(12, "implementer", "pi", guessed)
+	laterAmbiguity.Execution.UsageCapture = taskstate.AgentUsageCapture{
+		Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session", CandidateCount: 1,
+	}
+	laterAmbiguity.Execution.SessionAmbiguityCount = 2
 	failed := resumeTestRun(7, "implementer", "pi", older)
 	failed.Status = taskstate.RunStatusFailed
 	incomplete := resumeTestRun(8, "implementer", "pi", older)
@@ -81,7 +92,7 @@ func TestPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
 		resumeTestRun(4, "other-profile", "pi", older),
 		resumeTestRun(5, "implementer", "pi", taskstate.AgentSession{ID: "missing", LogPath: filepath.Join(workdir, "missing.jsonl")}),
 		resumeTestRun(6, "implementer", "codex", older),
-		failed, incomplete, reviewer, syncConflict,
+		failed, incomplete, reviewer, syncConflict, proximityMatch, laterAmbiguity,
 	)
 
 	state.CurrentWorkflow = 1
@@ -139,15 +150,19 @@ func TestPrepareFollowUpResumeSelectsSuccessfulResumedRunAfterCaptureReadFailure
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(session.LogPath))
 	capture := agent.CaptureUsage(agent.UsageCaptureOptions{
-		Harness:      "pi",
-		ExecutionDir: workdir,
-		Launch:       secondLaunch,
+		Harness:        "pi",
+		ExecutionDir:   workdir,
+		StartedAt:      time.Date(2026, 7, 7, 10, 1, 0, 0, time.UTC),
+		ObservedExitAt: time.Date(2026, 7, 7, 10, 2, 0, 0, time.UTC),
+		Launch:         secondLaunch,
 	})
 	require.Equal(t, taskstate.UsageCaptureUnknown, capture.UsageCapture.Status)
 	assert.Contains(t, capture.UsageCapture.Reason, "read_resumed_session_failed")
 	require.Equal(t, &session, capture.Session)
 
 	require.NoError(t, os.WriteFile(session.LogPath, sessionLog, 0o644))
+	resumedAt := time.Date(2026, 7, 7, 10, 1, 0, 0, time.UTC)
+	zero := 0
 	state.Runs = append(state.Runs, taskstate.RunAttempt{
 		Attempt: 2,
 		Status:  taskstate.RunStatusSucceeded,
@@ -160,6 +175,9 @@ func TestPrepareFollowUpResumeSelectsSuccessfulResumedRunAfterCaptureReadFailure
 			Harness:      "pi",
 			Launch:       secondLaunch,
 			Session:      capture.Session,
+			SessionName:  "Follow-up session",
+			StartedAt:    resumedAt,
+			Process:      &work.ExitedProcess{Code: &zero, At: resumedAt.Add(time.Minute)},
 			UsageCapture: capture.UsageCapture,
 		},
 	})
@@ -183,6 +201,18 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 	wrongID := writeResumeTestSession(t, "pi", workdir, "recorded-id")
 	wrongID.ID = "different-id"
 	wrongDir := writeResumeTestSession(t, "pi", filepath.Join(workdir, "other-worktree"), "elsewhere")
+	late := resumeTestState(1, "implementer", "pi", writeResumeTestSession(t, "pi", workdir, "next-launch"))
+	late.Runs[0].Execution.StartedAt = time.Date(2026, 7, 7, 9, 59, 0, 0, time.UTC)
+	zero := 0
+	late.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: late.Runs[0].Execution.StartedAt.Add(30 * time.Second)}
+	wrongName := resumeTestState(1, "implementer", "pi", writeResumeTestSession(t, "pi", workdir, "wrong-name"))
+	wrongName.Runs[0].Execution.SessionName = "Expected implementation name"
+	wrongName.Runs[0].Execution.StartedAt = late.Runs[0].Execution.StartedAt
+	wrongName.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: wrongName.Runs[0].Execution.StartedAt.Add(2 * time.Minute)}
+	conflicting := writeResumeTestSession(t, "pi", workdir, "conflicting")
+	appendPiLog(t, conflicting.LogPath, `{"type":"session","version":3,"id":"different","timestamp":"2026-07-07T10:00:00Z","cwd":"`+workdir+`"}`+"\n")
+	unreadable := writeResumeTestSession(t, "pi", workdir, "unreadable")
+	appendPiLog(t, unreadable.LogPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
 	tests := []struct {
 		name    string
 		command agent.CommandSnapshot
@@ -216,6 +246,30 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 			command: resumeTestCommand("pi", false),
 			state:   resumeTestState(1, "implementer", "pi", wrongID),
 			want:    "session id mismatch",
+		},
+		{
+			name:    "conflicting session headers",
+			command: resumeTestCommand("pi", false),
+			state:   resumeTestState(1, "implementer", "pi", conflicting),
+			want:    "multiple session headers",
+		},
+		{
+			name:    "unreadable session body",
+			command: resumeTestCommand("pi", false),
+			state:   resumeTestState(1, "implementer", "pi", unreadable),
+			want:    "read session entries",
+		},
+		{
+			name:    "session starts after source exit",
+			command: resumeTestCommand("pi", false),
+			state:   late,
+			want:    "session starts outside its source execution",
+		},
+		{
+			name:    "native session name contradicts source launch",
+			command: resumeTestCommand("pi", false),
+			state:   wrongName,
+			want:    "session name does not match its source launch",
 		},
 		{
 			name:    "different worktree",
@@ -357,28 +411,26 @@ func TestCaptureUsageReportsUnknownWhenResumedBaselineIsUnavailable(t *testing.T
 func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
-	session := writeResumeTestSession(t, "pi", workdir, "pi-session")
+	startedAt := time.Now().UTC()
+	session := taskstate.AgentSession{ID: "pi-session", LogPath: filepath.Join(testutil.CanonicalTempDir(t), "pi-session.jsonl")}
+	writePiSessionLog(t, session.LogPath, piSessionLogFixture{cwd: workdir, sessionID: session.ID, startedAt: startedAt.Add(-time.Minute)})
 	state := resumeTestState(1, "implementer", "pi", session)
 	_, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
 		Command: resumeTestCommand("pi", false), State: state, ExecutionDir: workdir,
 	})
 	require.Equal(t, taskstate.AgentLaunchResumed, launch.Mode)
 
-	file, err := os.OpenFile(session.LogPath, os.O_APPEND|os.O_WRONLY, 0o644)
-	require.NoError(t, err)
-	_, err = file.WriteString(`{"type":"message","id":"follow-up","timestamp":"2026-07-07T10:02:00Z","message":{"role":"assistant","usage":{"input":11,"output":7,"cacheRead":3,"reasoning":2,"totalTokens":18,"cost":{"total":0.000321}}}}` + "\n")
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-
 	runErr := errors.New("repair failed")
 	result := agent.Execute(context.Background(), executionLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
 		require.NoError(t, opts.OnStart(4321))
+		messageAt := time.Now().UTC().Format(time.RFC3339Nano)
+		appendPiLog(t, session.LogPath, `{"type":"message","id":"follow-up","timestamp":"`+messageAt+`","message":{"role":"assistant","usage":{"input":11,"output":7,"cacheRead":3,"reasoning":2,"totalTokens":18,"cost":{"total":0.000321}}}}`+"\n")
 		opts.OnExit(agentexec.ProcessExit{PID: 4321, Code: 1, At: time.Now().UTC()})
 		return runErr
 	}), agent.ExecutionOptions{
 		Command:      agentexec.Command{Harness: "pi"},
 		Launch:       agentexec.LaunchOptions{Dir: workdir},
-		Usage:        agent.UsageCaptureOptions{Launch: launch},
+		Usage:        agent.UsageCaptureOptions{Launch: launch, StartedAt: startedAt},
 		CaptureUsage: agent.CaptureUsage,
 	})
 	require.ErrorIs(t, result.Err, runErr)

@@ -85,6 +85,7 @@ func TestExecuteAccountsForEveryStartedProcessWithoutReplacingItsOutcome(t *test
 					assert.Equal(t, "/fixture/worktree", opts.ExecutionDir)
 					assert.Equal(t, "repair session", opts.SessionName)
 					assert.Equal(t, startedAt, opts.StartedAt)
+					assert.Equal(t, observedExit.At, opts.ObservedExitAt)
 					assert.Same(t, launch, opts.Launch)
 					assert.Equal(t, map[string]string{"HOME": "/fixture/home"}, opts.Env)
 					return tt.usage
@@ -232,8 +233,11 @@ func TestExecuteRequiresAnObservedExitFromItsOwnChild(t *testing.T) {
 
 			result := agent.Execute(context.Background(), launcher, agent.ExecutionOptions{
 				Launch: agentexec.LaunchOptions{OnExit: func(agentexec.ProcessExit) { forwarded++ }},
-				CaptureUsage: func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				CaptureUsage: func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 					captures++
+					if scenario != "nonzero without error" && scenario != "signal without error" {
+						assert.True(t, opts.ObservedExitAt.IsZero(), "unverified launcher evidence is not a usage boundary")
+					}
 					return executionCapturedUsage()
 				},
 			})

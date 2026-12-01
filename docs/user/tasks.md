@@ -504,15 +504,25 @@ best-effort: it neither changes the execution outcome nor reruns the agent.
 Usage capture requires a structured Pi or Codex profile. Raw profiles remain
 unknown even when their command launches one of those tools. Orpheus correlates
 local JSONL logs by working directory, execution start, and session name where
-available. Multiple candidates require a safely disambiguated match; otherwise
-usage remains ambiguous. A match is not proof of vendor billing identity.
+available. For Pi, a fresh session must start during the execution and usage
+must be bounded by an observed child exit. The session must start within two
+minutes of launch. Timing proximity and unreadable usage do not break a tie
+between Pi sessions. Doctor rematches fresh Pi sessions independently and only
+adds facts when the result agrees with any stored session identity. Losing
+a candidate log does not resolve a prior ambiguity. Doctor with `--fix` records
+new ambiguity without attaching telemetry or replacing previous capture facts,
+and repairs do not resume Pi sessions with ambiguous attribution. For Pi Sync resolvers, doctor uses the recorded
+execution directory when available. A match is not proof of vendor billing
+identity.
 
 Codex logs are under `$CODEX_HOME/sessions` or `~/.codex/sessions`. Pi lookup uses
 `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR/sessions`, then
 `~/.pi/agent/sessions`. Concurrent sessions, missing logs, clock drift, or missing
 usage fields can prevent capture. Resumed repairs count only a safely measured,
-non-negative increment over the pre-launch session counters. Unsafe increments
-remain unknown.
+non-negative increment over the pre-launch session counters. For Pi, Orpheus
+checks those counters against the log before launch and excludes entries after
+exit, even when the log was reused before doctor ran. If the execution cannot be
+bounded or the increment cannot be verified, usage remains unknown.
 
 Known non-Pi usage for a recognized model gets an API-equivalent estimate using
 pricing effective at execution start. Orpheus stores the amount and pricing

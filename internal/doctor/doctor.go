@@ -12,6 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -20,6 +21,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/work"
 )
 
 const (
@@ -618,7 +620,10 @@ func nextResumedUsageBoundary(
 	}
 	execution := runs[index].Execution
 	launch := execution.Launch
-	if launch == nil || launch.Mode != taskstate.AgentLaunchResumed || launch.SourceSession == nil {
+	// Pi can validate the original launch window directly against native entry
+	// timestamps, rather than treating a later pre-launch total as an exit snapshot.
+	if strings.EqualFold(strings.TrimSpace(execution.Harness), "pi") ||
+		launch == nil || launch.Mode != taskstate.AgentLaunchResumed || launch.SourceSession == nil {
 		return nil, ""
 	}
 
@@ -649,9 +654,8 @@ func nextResumedUsageBoundary(
 			)
 		}
 		return &agent.ResumedUsageBoundary{
-			Session:      laterLaunch.SourceSession,
-			Usage:        laterLaunch.UsageBaseline,
-			CostMicroUSD: laterLaunch.CostBaseline,
+			Session: laterLaunch.SourceSession,
+			Usage:   laterLaunch.UsageBaseline,
 		}, ""
 	}
 	return nil, ""
@@ -755,6 +759,14 @@ func diagnoseExecution(
 		return unknownRow(ref, ref.resumeBoundaryFailure), nil
 	}
 	usageOpts := captureUsageWithDirectoryPriority(usage, ref)
+	if strings.TrimSpace(ref.execution.Harness) == "pi" {
+		if row, err := diagnoseUnresolvedPiUsage(store, ref, usageOpts, fix); row != nil || err != nil {
+			return row, err
+		}
+		if !usage.agreesWithStoredPiSession(ref.execution.Session, usageOpts.Session) {
+			return unknownRow(ref, "pi_session_recovery_conflicts_with_recorded_session"), nil
+		}
+	}
 	usageOpts = preserveStoredExecutionFacts(ref.execution, usageOpts)
 	if usageOpts.UsageCapture.Status != taskstate.UsageCaptureCaptured ||
 		usageOpts.Session == nil ||
@@ -777,6 +789,61 @@ func diagnoseExecution(
 		return nil, err
 	}
 	return &row, nil
+}
+
+// diagnoseUnresolvedPiUsage retains observed ambiguity without attaching session
+// facts. Later log retention cannot make the remaining candidate authoritative.
+func diagnoseUnresolvedPiUsage(
+	store taskstate.Store, ref executionRef, result taskstate.RecordRunUsageOptions, fix bool,
+) (*Row, error) {
+	prior := ref.execution.UsageCapture
+	if result.UsageCapture.Status == taskstate.UsageCaptureAmbiguous {
+		if fix {
+			if err := recordNewPiAmbiguity(store, ref, result.UsageCapture); err != nil {
+				return nil, err
+			}
+		}
+		return unresolvedRow(ref, result.UsageCapture, result.Candidates), nil
+	}
+	if ref.execution.HasAmbiguousFreshSession() {
+		prior.Status = taskstate.UsageCaptureAmbiguous
+		prior.Reason = "prior_pi_session_ambiguity_unresolved"
+		prior.CandidateCount = max(prior.CandidateCount, ref.execution.SessionAmbiguityCount)
+		return unresolvedRow(ref, prior, nil), nil
+	}
+	if result.UsageCapture.Status != taskstate.UsageCaptureCaptured {
+		return unresolvedRow(ref, result.UsageCapture, result.Candidates), nil
+	}
+	return nil, nil
+}
+
+func recordNewPiAmbiguity(store taskstate.Store, ref executionRef, capture taskstate.AgentUsageCapture) error {
+	execution := ref.execution
+	if execution.HasAmbiguousFreshSession() || (execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed) {
+		return nil
+	}
+	if execution.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+		// Keep the original capture diagnostics alongside the new observation.
+		return persistRecovery(store, ref, taskstate.RecordRunUsageOptions{SessionAmbiguityCount: capture.CandidateCount})
+	}
+	return persistRecovery(store, ref, taskstate.RecordRunUsageOptions{UsageCapture: capture})
+}
+
+// agreesWithStoredPiSession only checks agreement after correlation; stored
+// fresh-session matches are not independent launch evidence.
+func (usage usageReader) agreesWithStoredPiSession(stored, matched *taskstate.AgentSession) bool {
+	if matched == nil {
+		return false
+	}
+	if stored == nil || strings.TrimSpace(stored.LogPath) == "" {
+		return stored == nil || strings.TrimSpace(stored.ID) == "" || strings.TrimSpace(stored.ID) == matched.ID
+	}
+	expected := *stored
+	if strings.TrimSpace(expected.ID) == "" {
+		expected.ID = matched.ID
+	}
+	same, err := usage.sameSession(&expected, matched)
+	return err == nil && same
 }
 
 func needsUsageDiagnostic(execution taskstate.AgentExecution) bool {
@@ -914,6 +981,9 @@ func syncConflictExecutionDirGroups(
 	event taskstate.Event,
 ) [][]string {
 	primary := appendTaskExecutionDir(nil, event.Worktree)
+	if len(primary) > 0 && event.Execution != nil && strings.TrimSpace(event.Execution.Harness) == "pi" {
+		return [][]string{primary}
+	}
 	fallbacks := make([]string, 0, 2)
 	if facts, ok := taskstate.GitFactsFor(taskState); ok {
 		fallbacks = appendTaskExecutionDir(fallbacks, facts.Worktree)
@@ -985,6 +1055,10 @@ func captureUsageWithDirectoryPriority(
 	usage usageReader,
 	ref executionRef,
 ) taskstate.RecordRunUsageOptions {
+	var exitAt time.Time
+	if exit, ok := ref.execution.Process.(*work.ExitedProcess); ok && exit != nil {
+		exitAt = exit.At
+	}
 	var firstUnknown *taskstate.RecordRunUsageOptions
 	for _, dirs := range executionDirGroups(ref) {
 		if len(dirs) == 0 {
@@ -995,6 +1069,7 @@ func captureUsageWithDirectoryPriority(
 			ExecutionDirs:  dirs,
 			SessionName:    ref.execution.SessionName,
 			StartedAt:      ref.execution.StartedAt,
+			ObservedExitAt: exitAt,
 			Env:            usage.environment,
 			Launch:         ref.execution.Launch,
 			ResumeBoundary: ref.resumeBoundary,

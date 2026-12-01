@@ -28,6 +28,7 @@ func (v *validator) execution(e *AgentExecution, active bool) {
 	v.check(c.Status == "" || c.Status == UsageCaptured || c.Status == UsageUnknown || c.Status == UsageAmbiguous, "invalid usage capture status")
 	v.check((c.Status != UsageUnknown && c.Status != UsageAmbiguous) || c.Reason != "", "unknown or ambiguous usage requires a reason")
 	v.check(c.CandidateCount >= 0, "usage candidate count cannot be negative")
+	v.check(e.SessionAmbiguityCount == 0 || e.SessionAmbiguityCount > 1, "session ambiguity requires multiple candidates")
 	v.launch(e)
 }
 
