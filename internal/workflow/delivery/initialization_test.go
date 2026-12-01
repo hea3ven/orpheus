@@ -37,11 +37,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 
 	foreign := reviewOwner
 	foreign.Workflow = 1
-	selected, err := service.Next(current, delivery.Intent{Review: &foreign})
-	require.NoError(t, err)
-	op, ok := selected.Operation()
-	require.True(t, ok)
-	_, err = runner.Execute(context.Background(), current, op)
+	_, err = runner.Execute(context.Background(), current, service.Initialize(foreign))
 	require.ErrorIs(t, err, phaseexec.ErrStaleInput)
 	assert.Zero(t, boundary.observed)
 	assert.Equal(t, original, store.data)
@@ -50,19 +46,12 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	require.NoError(t, err)
 	agentStep := blocked.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[0].(*work.AgentReviewStep)
 	agentStep.Report = &work.ReviewReport{Findings: []work.Finding{{Classification: work.FindingBlocking, Title: "Unresolved issue", Description: "Requires repair", Dispositions: []work.FindingDisposition{&work.RepairRequired{At: agentStep.Execution.StartedAt}}}}}
-	selected, err = service.Next(blocked, delivery.Intent{Review: &reviewOwner})
-	require.NoError(t, err)
-	op, ok = selected.Operation()
-	require.True(t, ok)
-	_, err = runner.Execute(context.Background(), blocked, op)
+	_, err = runner.Execute(context.Background(), blocked, service.Initialize(reviewOwner))
 	require.ErrorContains(t, err, "complete passed review")
 	assert.Zero(t, boundary.observed)
 	assert.Equal(t, original, store.data)
 
-	selected, err = service.Next(current, delivery.Intent{Review: &reviewOwner})
-	require.NoError(t, err)
-	op, ok = selected.Operation()
-	require.True(t, ok)
+	op := service.Initialize(reviewOwner)
 	failedSave := errors.New("initial publication receipt unavailable")
 	store.failure = failedSave
 	returned, err := runner.Execute(context.Background(), current, op)
@@ -83,7 +72,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	assert.Equal(t, "fixture-output", p.Input.Code.Commit)
 	assert.Equal(t, "main", p.Destination.Branch)
 	assert.Equal(t, "destination", p.Destination.Commit)
-	selected, err = service.Next(committed, delivery.Intent{})
+	selected, err := service.Next(committed)
 	require.NoError(t, err)
 	request, ok := selected.Input()
 	require.True(t, ok)

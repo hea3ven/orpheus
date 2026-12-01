@@ -11,7 +11,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Service) initialize(current work.State, review work.AttemptRef) phaseexec.Operation {
+// Initialize records the first publication plan after the controller selects a passed review.
+func (s *Service) Initialize(review work.AttemptRef) phaseexec.Operation {
 	wi, pi := review.Workflow, review.Phase
 	return phaseexec.Operation{Name: "reserve publication", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
 		if review.RepositoryID != snapshot.RepositoryID || review.TaskID != snapshot.TaskID || review.Step != nil || review.BranchSync != nil {

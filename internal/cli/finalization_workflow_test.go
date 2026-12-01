@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing.T) {
+func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery(t *testing.T) {
 	for _, repoRoot := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repo_root_%t", repoRoot), func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
@@ -138,45 +138,27 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			_, _, err = f.runError("", "task", "run", id)
 			require.ErrorContains(t, err, "lost delivery recording")
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-			closeFault := &publicationSourceFault{memoryTaskBackend: f.backend, closeError: errors.New("task source unavailable")}
-			f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return closeFault, nil }
 
-			f.run("", "task", "run", id)
-			beforeSync, source := f.loadFinalTask(id)
-			assert.IsType(t, &work.FinalizationPhase{}, beforeSync.Work.ActiveWorkflow().LastPhase())
-			assert.Equal(t, taskmodel.StatusInProgress, source.Status, "task run stops at delivery")
-			_, _, err = f.runError("", "task", "sync", id)
-			require.ErrorIs(t, err, closeFault.closeError)
-			delivered, item := f.loadFinalTask(id)
-			assert.Equal(t, before.Reviews, delivered.Reviews)
-			assert.Equal(t, before.Runs, delivered.Runs)
-			assert.Equal(t, pending.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent, delivered.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
-			facts := taskstate.FinalizationFacts(delivered)
+			stdout, stderr = f.run("", "task", "run", id)
+
+			assert.Contains(t, stderr, "FINALIZATION")
+			assert.Contains(t, stdout, "Published "+id)
+			assert.Contains(t, stdout, "backend task was closed")
+			closed, item := f.loadFinalTask(id)
+			assert.Equal(t, taskmodel.StatusClosed, item.Status)
+			assert.Equal(t, before.Reviews, closed.Reviews)
+			assert.Equal(t, before.Runs, closed.Runs)
+			assert.Equal(t, pending.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent, closed.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
+			facts := taskstate.FinalizationFacts(closed)
 			assert.Equal(t, public, facts.Commit, "prepared history remains distinct from the reviewed revision")
 			assert.Equal(t, public, facts.MergeCommit)
 			assert.Equal(t, public, repo.originHeads["main"])
-			assert.NotNil(t, facts.PushedAt)
-			assert.Nil(t, facts.ClosedAt)
-			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			statusOutput, _ := f.run("", "status", "--no-truncate")
-			assert.Contains(t, statusOutput, "delivery verified; run task sync for closure")
-			inspection, _ := f.run("", "task", "show", "workflow", id)
-			assert.Contains(t, inspection, "Workflow next action: retry_finalization")
-			assert.Contains(t, inspection, "FINALIZATION")
-			closeFault.closeError = nil
-
-			stdout, stderr = f.run("", "task", "sync", id)
-
-			assert.Contains(t, stderr, "TASK")
-			assert.Contains(t, stdout, "Synced "+id)
-			assert.Contains(t, stdout, "Backend task was closed")
-			closed, item := f.loadFinalTask(id)
-			assert.Equal(t, taskmodel.StatusClosed, item.Status)
-			assert.NotNil(t, taskstate.FinalizationFacts(closed).ClosedAt)
+			require.NotNil(t, facts.PushedAt)
+			require.NotNil(t, facts.ClosedAt)
 			terminal := readWorkflowInspection(t, f.workflowFixture, id)
 			assert.Equal(t, "finalization", terminal["phase"])
 			assert.Equal(t, "completed", workflowJSONObject(t, terminal["next"])["action"])
-			assert.Equal(t, map[string]any{"reason": "destination_published", "at": taskstate.FinalizationFacts(closed).ClosedAt.UTC().Format(time.RFC3339Nano)}, terminal["closure"])
+			assert.Equal(t, map[string]any{"reason": "destination_published", "at": facts.ClosedAt.UTC().Format(time.RFC3339Nano)}, terminal["closure"])
 			assert.NotNil(t, terminal["closure_intent_at"])
 			assert.Nil(t, terminal["published"], "there was no PR delivery")
 			assert.Nil(t, terminal["pending"])
@@ -190,8 +172,11 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			assert.Nil(t, pr.request)
 			if repoRoot {
 				assert.Contains(t, repo.worktrees, dir)
+				assert.NotContains(t, stdout, "was removed")
 			} else {
 				assert.NotContains(t, repo.worktrees, dir)
+				assert.Equal(t, taskstate.EventWorktreeRemoved, closed.Events[len(closed.Events)-1].Type)
+				assert.Contains(t, stdout, "Worktree "+dir+" was removed")
 			}
 		})
 	}
@@ -285,7 +270,7 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 				f.run("p\n", "task", "run", id)
 
 				delivered, item := f.loadFinalTask(id)
-				assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.Equal(t, recorded.Reviews, delivered.Reviews, "the new exact-input decision does not rerun review")
 				assert.Equal(t, recorded.Runs, delivered.Runs)
 				assert.Equal(t, selectedCommit, direct.repo.originHeads["main"])
@@ -297,6 +282,35 @@ func TestIntegrationWorkflowPublicationDirectMergeRetriesPushAndClose(t *testing
 			})
 		}
 	}
+}
+
+func TestIntegrationWorkflowDirectDeliveryReportsCompletionWhenInspectionFails(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, checkout, direct := f.withCapturedDirectInput()
+	f.run("a\n", "task", "run", id)
+	backend := &publicationSourceFault{memoryTaskBackend: f.backend}
+	f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
+	injected := errors.New("task source unavailable after cleanup")
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+		snapshot, err := workstate.Decode(data)
+		if err != nil {
+			return err
+		}
+		if final, ok := snapshot.Workflows[0].LastPhase().(*work.FinalizationPhase); ok && len(final.Cleanup) > 0 {
+			backend.closedReadError = injected
+		}
+		return nil
+	}))
+
+	output, _, err := f.runError("p\n", "task", "run", id)
+
+	require.ErrorIs(t, err, injected)
+	assert.ErrorContains(t, err, "inspect task "+id)
+	assert.NotContains(t, err.Error(), "resume finalization")
+	assert.Contains(t, output, "Published "+id)
+	assert.Contains(t, output, "backend task was closed")
+	assert.Contains(t, output, "Worktree "+checkout.dir+" was removed")
+	assert.NotContains(t, direct.repo.worktrees, checkout.dir)
 }
 
 func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshConsent(t *testing.T) {
@@ -361,7 +375,7 @@ func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshCo
 			f.run("p\n", "task", "run", id)
 
 			delivered, item := f.loadFinalTask(id)
-			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.Equal(t, reviewed.Reviews, delivered.Reviews)
 			assert.Equal(t, synced, direct.repo.originHeads["main"])
 			assert.Equal(t, map[string]string{"filters.conf": "alpha\n", "feature.txt": "resolved default branch changes\n"}, checkout.filesAt(synced))
@@ -450,7 +464,7 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 				f.run("p\n", "task", "run", id)
 
 				closed, item := f.loadFinalTask(id)
-				assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.Equal(t, before.Reviews, closed.Reviews)
 				assert.Equal(t, before.Runs, closed.Runs)
 				assert.Equal(t, before.Work.Workflows[0].Phases[3], closed.Work.Workflows[0].Phases[3], "continuation preserves the original consent and historical scope")
@@ -544,7 +558,7 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 				f.run("", "task", "run", id)
 			}
 			final, item := f.loadFinalTask(id)
-			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.Equal(t, snapshot.Reviews, final.Reviews)
 			expectedPackages := 1
 			if failure == "public record" {

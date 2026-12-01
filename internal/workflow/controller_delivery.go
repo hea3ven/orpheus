@@ -3,13 +3,14 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
@@ -21,93 +22,165 @@ func (s DeliveryService) deliveryPhase(base ReviewContext, backend delivery.Back
 	return &delivery.Service{Paths: runner.Paths, Source: base.Source, Task: base.Task, Backend: backend, Git: s.Git, DirectGit: s.DirectGit, ConflictResolver: s.ConflictResolver, ProcessProbe: s.ProcessProbe, PRProvider: s.PRProvider, Commit: runner.Commit}
 }
 
-// advanceDeliveryPhase drives Publication, returning no result when operator input is required.
-func (s DeliveryService) advanceDeliveryPhase(ctx context.Context, base ReviewContext, expected *TaskRunRoute) (*PublicationResult, error) {
-	backend, err := s.BackendFactory(base.Source)
-	if err != nil {
-		return nil, err
-	}
-	runner := s.runner(base.RepoID(), base.TaskID())
-	current, err := loadPublication(ctx, runner, base.Task, expected)
-	if err != nil {
-		return nil, err
-	}
-	phase := s.deliveryPhase(base, backend, runner)
-	phase.Progress = func(snapshot work.State) error { return s.reportSnapshot(base.Task, snapshot, true) }
-	current, outcome, err := driveDelivery(ctx, runner, phase, current)
-	if err != nil || outcome == nil {
-		return nil, err
-	}
-	return s.finishDelivery(ctx, runner, current, outcome)
+// deliverySelection adapts the typed phase protocols without interpreting their
+// outcomes. The controller loop is the only consumer of phase transitions.
+type deliverySelection struct {
+	operation *phaseexec.Operation
+	request   delivery.Request
+	delivered delivery.Outcome
+	finalized *finalization.Outcome
 }
 
-func loadPublication(ctx context.Context, runner phaseexec.Runner, item task.Task, expected *TaskRunRoute) (work.State, error) {
-	var current work.State
-	err := state.WithGlobalMutationLockLogger(ctx, runner.Paths, "load publication", runner.Logger, func() error {
-		var err error
-		current, err = runner.Load(ctx)
-		if err != nil {
-			return err
-		}
-		view, err := taskstate.Project(current)
-		if err != nil {
-			return err
-		}
-		return CheckExpectedRoute(expected, item, view)
-	})
-	return current, err
+type deliveryDriver struct {
+	next    func(work.State) (deliverySelection, error)
+	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)
 }
 
-func driveDelivery(ctx context.Context, runner phaseexec.Runner, phase *delivery.Service, current work.State) (work.State, delivery.Outcome, error) {
-	for {
-		selected, err := phase.Next(current, delivery.Intent{})
+func (s Controller) deliveryDriver(base ReviewContext, current work.State, resumed bool) (deliveryDriver, error) {
+	switch current.ActiveWorkflow().LastPhase().(type) {
+	case *work.PublicationPhase:
+		return s.publicationDriver(base)
+	case *work.FinalizationPhase:
+		return s.finalizationDriver(base, current, resumed)
+	default:
+		return deliveryDriver{}, errors.New("expected a persisted publication or finalization phase")
+	}
+}
+
+func (s Controller) publicationDriver(base ReviewContext) (deliveryDriver, error) {
+	backend, err := s.Delivery.BackendFactory(base.Source)
+	if err != nil {
+		return deliveryDriver{}, err
+	}
+	runner := s.Delivery.runner(base.RepoID(), base.TaskID())
+	phase := s.Delivery.deliveryPhase(base, backend, runner)
+	phase.Progress = func(snapshot work.State) error { return s.Delivery.reportSnapshot(base.Task, snapshot, true) }
+	return deliveryDriver{execute: runner.Execute, next: func(snapshot work.State) (deliverySelection, error) {
+		selected, err := phase.Next(snapshot)
 		if err != nil {
-			return current, nil, err
+			return deliverySelection{}, err
 		}
 		if op, ok := selected.Operation(); ok {
-			current, err = runner.Execute(ctx, current, op)
+			return deliverySelection{operation: &op}, nil
+		}
+		if request, ok := selected.Input(); ok {
+			return deliverySelection{request: request}, nil
+		}
+		outcome, _ := selected.Outcome()
+		return deliverySelection{delivered: outcome}, nil
+	}}, nil
+}
+
+func (s Controller) finalizationDriver(base ReviewContext, current work.State, resumed bool) (deliveryDriver, error) {
+	backend, err := s.FinalizationBackendFactory(base.Source)
+	if err != nil {
+		return deliveryDriver{}, err
+	}
+	if err := s.Delivery.reportSnapshot(base.Task, current, resumed); err != nil {
+		return deliveryDriver{}, err
+	}
+	phase := finalization.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Backend: backend, Git: s.CleanupGit}
+	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	return deliveryDriver{
+		execute: func(ctx context.Context, snapshot work.State, op phaseexec.Operation) (work.State, error) {
+			return phase.Execute(ctx, snapshot, op, runner.Execute)
+		},
+		next: func(snapshot work.State) (deliverySelection, error) {
+			selected, err := phase.Next(snapshot)
 			if err != nil {
-				return current, nil, err
+				return deliverySelection{}, err
 			}
-			continue
+			if op, ok := selected.Operation(); ok {
+				return deliverySelection{operation: &op}, nil
+			}
+			if outcome, ok := selected.Outcome(); ok {
+				return deliverySelection{finalized: &outcome}, nil
+			}
+			return deliverySelection{}, errors.New("finalization returned no operation or outcome")
+		},
+	}, nil
+}
+
+// advanceDeliveryPhases drives Publication and Finalization from committed state.
+// Keep the driver across operations so phase-local observations reach Next.
+func (s Controller) advanceDeliveryPhases(ctx context.Context, base ReviewContext, current work.State, result *AdvanceResult) (err error) {
+	_, finalizing := current.ActiveWorkflow().LastPhase().(*work.FinalizationPhase)
+	defer func() {
+		if err != nil && finalizing {
+			err = fmt.Errorf("task %s: delivery verified; use `orpheus task sync %s` to resume finalization: %w", base.TaskID(), base.TaskID(), err)
 		}
-		if _, pending := selected.Input(); pending {
-			return current, nil, nil
+	}()
+
+	driver, err := s.deliveryDriver(base, current, true)
+	if err != nil {
+		return err
+	}
+	for {
+		selected, err := driver.next(current)
+		if err != nil {
+			return err
 		}
-		outcome, ok := selected.Outcome()
-		if !ok {
-			return current, nil, errors.New("publication returned no operation, input or outcome")
+		switch {
+		case selected.operation != nil:
+			current, err = driver.execute(ctx, current, *selected.operation)
+			if err != nil {
+				return err
+			}
+		case selected.request != nil:
+			return s.Delivery.reportSnapshot(base.Task, current, true)
+		case selected.finalized != nil:
+			result.Finalization = selected.finalized
+			return nil
+		case selected.delivered != nil:
+			transition, err := deliveryTransitionFor(current, selected.delivered)
+			if err != nil {
+				return err
+			}
+			result.Delivery = &transition.result
+			finalizing = !transition.stop
+			current, err = driver.execute(ctx, current, transition.entry)
+			if err != nil {
+				return fmt.Errorf("%s: %w", transition.entry.Name, err)
+			}
+			if transition.stop {
+				return s.Delivery.reportSnapshot(transition.task, current, false)
+			}
+			driver, err = s.deliveryDriver(base, current, false)
+			if err != nil {
+				return err
+			}
+		default:
+			return errors.New("phase returned no operation, input or outcome")
 		}
-		return current, outcome, nil
 	}
 }
 
-func (s DeliveryService) finishDelivery(ctx context.Context, runner phaseexec.Runner, current work.State, outcome delivery.Outcome) (*PublicationResult, error) {
-	var owner work.AttemptRef
-	var op phaseexec.Operation
-	var item task.Task
-	var prURL string
+type deliveryTransition struct {
+	entry  phaseexec.Operation
+	stop   bool
+	result PublicationResult
+	task   task.Task
+}
+
+func deliveryTransitionFor(current work.State, outcome delivery.Outcome) (deliveryTransition, error) {
 	switch delivered := outcome.(type) {
-	case delivery.PRDelivered:
-		owner, item, prURL = delivered.Publication, delivered.Task, delivered.PRURL
-		op = enterExternalReview(owner)
 	case delivery.DirectDelivered:
-		owner, item = delivered.Publication, delivered.Task
-		op = enterFinalization()
+		w := &current.Workflows[delivered.Publication.Workflow]
+		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
+		return deliveryTransition{
+			entry: finalization.Enter(), task: delivered.Task,
+			result: PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: p.Destination.Branch},
+		}, nil
+	case delivery.PRDelivered:
+		w := &current.Workflows[delivered.Publication.Workflow]
+		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
+		return deliveryTransition{
+			entry: enterExternalReview(delivered.Publication), task: delivered.Task, stop: true,
+			result: PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: w.Context().TaskBranch, PRURL: delivered.PRURL},
+		}, nil
 	default:
-		return nil, errors.New("delivery returned no semantic outcome")
+		return deliveryTransition{}, errors.New("delivery returned no semantic outcome")
 	}
-	current, err := runner.Execute(ctx, current, op)
-	if err != nil {
-		return nil, err
-	}
-	w := &current.Workflows[owner.Workflow]
-	p := w.Phases[owner.Phase].(*work.PublicationPhase)
-	branch := w.Context().TaskBranch
-	if prURL == "" {
-		branch = p.Destination.Branch
-	}
-	return &PublicationResult{TaskID: item.ID, InputCommit: p.Input.Code.Commit, Branch: branch, PRURL: prURL}, s.reportSnapshot(item, current, false)
 }
 
 func enterExternalReview(owner work.AttemptRef) phaseexec.Operation {
@@ -132,20 +205,8 @@ func (s Controller) preparePublication(ctx context.Context, current ReviewAttemp
 		return err
 	}
 	phase := s.Delivery.deliveryPhase(current.ReviewContext, backend, runner)
-	for {
-		selected, err := phase.Next(snapshot, delivery.Intent{Review: &current.Review.Address})
-		if err != nil {
-			return err
-		}
-		if op, ok := selected.Operation(); ok {
-			snapshot, err = runner.Execute(ctx, snapshot, op)
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		return nil
-	}
+	_, err = runner.Execute(ctx, snapshot, phase.Initialize(current.Review.Address))
+	return err
 }
 
 func (s Controller) respondDelivery(ctx context.Context, id InteractionID, response any) (View, error) {

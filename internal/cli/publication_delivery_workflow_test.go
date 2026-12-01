@@ -23,6 +23,7 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	f.agent.outcomes[0].completion = &completion
 	checkout := f.captureImplementationBeforeReview(taskID, repo)
 	pr := f.withPRDelivery(repo)
+	f.withWorktreeCleanup(repo)
 	branch := "orpheus/" + taskID
 	reviewedCommit := checkout.head
 
@@ -70,6 +71,7 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	state, item := f.loadFinalTask(taskID)
 	assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+	assert.Contains(t, repo.worktrees, checkout.dir, "PR delivery does not clean up the worktree")
 	require.Len(t, state.Runs, 1)
 	assert.Equal(t, reviewedCommit, state.Runs[0].Completion.Commit)
 	assert.Equal(t, before.Reviews, state.Reviews)

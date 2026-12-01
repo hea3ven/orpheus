@@ -47,8 +47,8 @@ observed effects. A review pass, `agent done`, or commit existence alone never
 authorizes delivery or closure.
 
 Rerun `orpheus task run <task-id>` to resume interrupted publication. It reuses
-completed work and stops after recording delivery and finishing publication
-bookkeeping. Use `task sync` for source closure and worktree cleanup.
+completed work. PR delivery stops for external review; direct delivery closes
+the task and attempts safe worktree cleanup in the same run.
 
 The work directory and integration flow are independent. Both worktree and
 repository-root tasks publish a reviewed task branch. Choosing `--repo-root`
@@ -92,7 +92,7 @@ conflicts. Accepted operations needing reconciliation cannot be casually retarge
 | Flow | What Orpheus does |
 | --- | --- |
 | `pull-request` | Squash authorized input in the existing task checkout, push the recorded public commit, and create/recover the operation's PR, and record verified delivery. The task stays open until merge reconciliation. |
-| `direct-merge` | Prepare public history once, locally sync the fixed destination, and obtain fresh consent for changed output. Fast-forward the destination to the exact synchronized task tip, record that result, then push only the destination and verify delivery. Source closure waits for sync. |
+| `direct-merge` | Prepare public history once, locally sync the fixed destination, and obtain fresh consent for changed output. Fast-forward the destination to the exact synchronized task tip, record that result, then push only the destination and verify delivery. Close the task and attempt safe cleanup in the same run. |
 
 Direct delivery synchronizes the destination into the public task branch locally.
 If the branches diverged, this sync creates the merge commit that joins their
@@ -301,13 +301,13 @@ orpheus task sync op-123
 orpheus task sync --all
 ```
 
-`task run` stops after verified delivery in either flow. Sync/background processing
-executes External review and Finalization, not another publication. It also finds
-verified direct deliveries without a PR URL and retries cleanup for closed tasks.
+Sync reconciles External review and retries unfinished Finalization; it does not
+repeat publication. It also finds verified direct deliveries without a PR URL
+and retries cleanup for closed tasks.
 
 External review leaves open PRs waiting and durably records terminal provider
 outcomes before any source-closure effect. Only a recorded merge or verified
-direct delivery permits Finalization, and Sync closes the task only after that
+direct delivery permits Finalization, and task closure starts only after that
 phase is saved. A closed-unmerged PR leaves the source unchanged; both the first
 Sync and later attempts direct you to [`orpheus task cancel`](tasks.md#cancel-a-task).
 Finalization records closure intent, then reconciles the authoritative task source
