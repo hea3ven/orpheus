@@ -29,6 +29,7 @@ type taskShowHistoryEvent struct {
 	Launch              *taskShowHistoryLaunch `json:"launch,omitempty"`
 	BranchSync          *taskShowHistorySync   `json:"branch_sync,omitempty"`
 	FindingNumber       int                    `json:"finding_number,omitempty"`
+	ReviewStep          int                    `json:"review_step,omitempty"`
 	FollowUpTaskID      string                 `json:"follow_up_task_id,omitempty"`
 	BudgetExhausted     bool                   `json:"budget_exhausted,omitempty"`
 	DecisionInterrupted bool                   `json:"decision_interrupted,omitempty"`
@@ -116,17 +117,7 @@ func appendReviewHistory(history []taskShowHistoryEvent, review taskstate.Review
 			Summary: fmt.Sprintf("Review attempt %d started", review.Attempt),
 		})
 	}
-	for index, finding := range review.Findings {
-		id := strings.TrimSpace(finding.CreatedTaskID)
-		if id == "" || finding.CreatedTaskAt == nil || finding.CreatedTaskAt.IsZero() {
-			continue
-		}
-		history = append(history, taskShowHistoryEvent{
-			At: finding.CreatedTaskAt.UTC(), Kind: "review_follow_up_created", WorkflowIndex: review.Address.Workflow, Attempt: review.Attempt,
-			FindingNumber: index + 1, FollowUpTaskID: id,
-			Summary: fmt.Sprintf("Review attempt %d finding %d created follow-up task %s", review.Attempt, index+1, id),
-		})
-	}
+	history = appendReviewFollowUpHistory(history, review)
 	if review.Status == taskstate.ReviewStatusRunning || review.FinishedAt == nil || review.FinishedAt.IsZero() {
 		return history
 	}
@@ -142,6 +133,25 @@ func appendReviewHistory(history []taskShowHistoryEvent, review taskstate.Review
 		Outcome: string(review.Status), Summary: summary,
 		BudgetExhausted: review.AutonomousBudgetExhausted, DecisionInterrupted: review.AutomatedBlockerDecisionInterrupted,
 	})
+}
+
+func appendReviewFollowUpHistory(history []taskShowHistoryEvent, review taskstate.ReviewAttempt) []taskShowHistoryEvent {
+	for _, entry := range reviewReadFindingEntries(review) {
+		receipt := entry.createdTask()
+		if receipt == nil || receipt.RecordedAt == nil {
+			continue
+		}
+		origin := fmt.Sprintf("finding %d", receipt.Finding)
+		if receipt.Finding == 0 {
+			origin = fmt.Sprintf("audit-only report in step %d", receipt.Step)
+		}
+		history = append(history, taskShowHistoryEvent{
+			At: *receipt.RecordedAt, Kind: "review_follow_up_created", WorkflowIndex: review.Address.Workflow, Attempt: review.Attempt,
+			FindingNumber: receipt.Finding, ReviewStep: receipt.Step, FollowUpTaskID: receipt.TaskID,
+			Summary: fmt.Sprintf("Review attempt %d %s (workflow %d) created follow-up task %s", review.Attempt, origin, review.Address.Workflow+1, receipt.TaskID),
+		})
+	}
+	return history
 }
 
 func renderTaskShowHistory(output io.Writer, history []taskShowHistoryEvent) error {

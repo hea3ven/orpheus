@@ -40,10 +40,10 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 		name: "task show review",
 		args: []string{"task", "show", "review", "--help"},
 		want: []string{
-			"inspection surface for review state",
-			"blocking/advisory/separate-task findings",
-			"autonomous budget exhaustion",
-			"interrupted automated blocker decisions",
+			"without advancing the workflow",
+			"--step 3",
+			"--workflow 1 --json",
+			"Audit-only reports are available through --step",
 		},
 	},
 	{

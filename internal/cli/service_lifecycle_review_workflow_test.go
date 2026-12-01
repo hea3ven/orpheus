@@ -80,7 +80,7 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	assertUnconsentedPublication(t, state)
 	show, _ := fixture.mustExecute("task", "show", "review", taskID, "1", "1")
 	is.Contains(show, "Authoritative finding 1/1:")
-	is.Contains(show, "Disposition: addressed manually: Verified direct repair.")
+	is.Contains(show, "Status: fixed\n  Status reason: Verified direct repair.")
 }
 
 func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSession(t *testing.T) {

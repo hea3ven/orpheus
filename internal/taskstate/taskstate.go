@@ -453,9 +453,10 @@ type Completion struct {
 
 // ReviewAttempt records one local review pipeline attempt.
 type ReviewAttempt struct {
-	Address work.AttemptRef `yaml:"-" json:"-"`
-	Attempt int             `yaml:"attempt"`
-	Status  ReviewStatus    `yaml:"status"`
+	Address work.AttemptRef    `yaml:"-" json:"-"`
+	Outcome work.ReviewOutcome `yaml:"-" json:"-"`
+	Attempt int                `yaml:"attempt"`
+	Status  ReviewStatus       `yaml:"status"`
 
 	Pipeline string `yaml:"pipeline"`
 	Step     string `yaml:"step"`
@@ -464,6 +465,9 @@ type ReviewAttempt struct {
 	FinishedAt *time.Time      `yaml:"finished_at,omitempty"`
 	Steps      []ReviewStep    `yaml:"steps,omitempty"`
 	Findings   []ReviewFinding `yaml:"findings,omitempty"`
+
+	// LastResultObservedAt can be known while the review is still in progress.
+	LastResultObservedAt *time.Time `yaml:"-" json:"-"`
 
 	AutonomousBudgetExhausted           bool `yaml:"autonomous_budget_exhausted,omitempty"`
 	AutomatedBlockerDecisionKept        bool `yaml:"automated_blocker_decision_kept,omitempty"`
@@ -481,6 +485,7 @@ const (
 
 // ReviewStep records one executed review pipeline step.
 type ReviewStep struct {
+	Slot      int             `yaml:"-" json:"-"`
 	Address   work.AttemptRef `yaml:"-" json:"-"`
 	Kind      string          `yaml:"kind"`
 	Name      string          `yaml:"name"`

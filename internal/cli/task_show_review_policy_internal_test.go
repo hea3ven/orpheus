@@ -12,10 +12,10 @@ import (
 func TestReviewInspectionGivesActionableGuidanceForEachReviewState(t *testing.T) {
 	blockedFinding := taskstate.ReviewFinding{Type: taskstate.FindingTypeBlocking, Title: "Blocker"}
 	tests := []struct {
-		name                          string
-		state                         taskstate.TaskState
-		review                        taskstate.ReviewAttempt
-		want, wantHistory, wantDetail []string
+		name             string
+		state            taskstate.TaskState
+		review           taskstate.ReviewAttempt
+		want, wantDetail []string
 	}{
 		{
 			name: "waiting for automated decision", want: []string{"paused", "resume step unit"},
@@ -49,7 +49,7 @@ func TestReviewInspectionGivesActionableGuidanceForEachReviewState(t *testing.T)
 		},
 		{
 			name: "blocked failed follow-up", want: []string{"retry", "address open blocking findings"},
-			wantHistory: []string{"follow-up run 1 failed"},
+			wantDetail: []string{"Run attempt 1: failed"},
 			state: taskstate.TaskState{Runs: []taskstate.RunAttempt{{
 				Attempt:        1,
 				Status:         taskstate.RunStatusFailed,
@@ -95,7 +95,7 @@ func TestReviewInspectionGivesActionableGuidanceForEachReviewState(t *testing.T)
 				scopes = append(scopes, reviewShowScope{reviewAttempt: 1})
 			}
 			for _, scope := range scopes {
-				scopeWant := tt.wantHistory
+				var scopeWant []string
 				if scope.reviewAttempt > 0 {
 					scopeWant = tt.wantDetail
 				}

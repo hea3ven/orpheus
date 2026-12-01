@@ -2161,6 +2161,11 @@ func currentManualStepFindings(
 	return findings
 }
 
+type indexedReviewFinding struct {
+	index   int
+	finding taskstate.ReviewFinding
+}
+
 func renderManualStepFinding(output io.Writer, style manualReviewStyle, indexed indexedReviewFinding) error {
 	finding := indexed.finding
 	step := strings.TrimSpace(finding.Step)
