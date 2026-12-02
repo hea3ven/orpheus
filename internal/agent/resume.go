@@ -175,11 +175,12 @@ func inspectCodexResumeSession(
 	session taskstate.AgentSession,
 	executionDir string,
 	env map[string]string,
+	checkpoints ...*codexCounterCheckpoint,
 ) (ResumeSessionSnapshot, error) {
 	if err := validateCodexResumeLogRoot(session.LogPath, env); err != nil {
 		return ResumeSessionSnapshot{}, err
 	}
-	parsed, err := parseCodexSession(session.LogPath)
+	parsed, err := parseCodexSession(session.LogPath, checkpoints...)
 	if err != nil {
 		return ResumeSessionSnapshot{}, fmt.Errorf("parse Codex session log: %w", err)
 	}
@@ -374,19 +375,24 @@ func captureResumedUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptio
 	if launch == nil || launch.Mode != taskstate.AgentLaunchResumed || launch.SourceSession == nil {
 		return unknownUsage("invalid_resumed_launch_provenance", 0)
 	}
-	if launch.UsageBaseline == nil {
-		result := unknownUsage("resumed_session_usage_baseline_unavailable", 1)
-		result.Session = cloneAgentSession(launch.SourceSession)
-		return result
-	}
 	switch strings.ToLower(strings.TrimSpace(opts.Harness)) {
 	case piHarness:
 		return captureResumedPiUsage(opts)
 	case codexHarness:
+		return captureResumedCodexUsage(opts)
 	default:
 		return unknownUsage("unsupported_harness:"+formatUsageCaptureHarness(opts.Harness), 0)
 	}
-	snapshot, err := inspectResumedCodexUsage(opts, launch.SourceSession)
+}
+
+func captureResumedCodexUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	launch := opts.Launch
+	if launch.UsageBaseline == nil {
+		result := taskstate.RecordRunUsageOptions{Session: cloneAgentSession(launch.SourceSession)}
+		return unknownResumedCapture(result, "resumed_session_usage_baseline_unavailable")
+	}
+	checkpoints := codexResumeCheckpoints(opts)
+	snapshot, err := inspectResumedCodexUsage(opts, checkpoints...)
 	if err != nil {
 		result := unknownUsage("read_resumed_session_failed: "+err.Error(), 0)
 		result.Session = cloneAgentSession(launch.SourceSession)
@@ -407,20 +413,57 @@ func captureResumedUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptio
 		}
 		return unknownResumedCapture(result, reason)
 	}
-	delta, ok := subtractAgentUsage(*afterUsage, *launch.UsageBaseline)
-	if !ok {
-		return unknownResumedCapture(result, "resumed_session_usage_regressed")
+	for _, checkpoint := range checkpoints {
+		if !checkpoint.verified() {
+			return unknownResumedCapture(result, "resumed_session_zero_boundary_unverified")
+		}
 	}
-	if resumeUsageIsZero(delta) {
-		return unknownResumedCapture(result, "resumed_session_has_no_incremental_usage")
+	var delta taskstate.AgentUsage
+	reason := "matched_resumed_codex_session"
+	if afterUsage.TotalTokens == launch.UsageBaseline.TotalTokens {
+		// Equal totals with verified boundaries mean zero. Newly reported
+		// components are detail, not billable increments.
+		if opts.ResumeBoundary == nil {
+			return unknownResumedCapture(result, "resumed_session_has_no_incremental_usage")
+		}
+		reason = UsageCaptureReasonVerifiedCodexZeroDelta
+	} else {
+		var ok bool
+		delta, ok = subtractAgentUsage(*afterUsage, *launch.UsageBaseline)
+		if !ok {
+			return unknownResumedCapture(result, "resumed_session_usage_regressed")
+		}
 	}
 	result.Usage = &delta
 	result.UsageCapture = taskstate.AgentUsageCapture{
 		Status:         taskstate.UsageCaptureCaptured,
-		Reason:         "matched_resumed_codex_session",
+		Reason:         reason,
 		CandidateCount: 1,
 	}
 	return result
+}
+
+// Persisted counters alone do not say whether a total was measured. Verify
+// both ends and intervening counters for a proposed zero delta. An all-zero
+// baseline needs native evidence even when the other end differs.
+func codexResumeCheckpoints(opts UsageCaptureOptions) []*codexCounterCheckpoint {
+	before := opts.Launch.UsageBaseline
+	boundary := opts.ResumeBoundary
+	equal := boundary != nil && boundary.Usage != nil && before.TotalTokens == boundary.Usage.TotalTokens
+	var checkpoints []*codexCounterCheckpoint
+	var lower *codexCounterCheckpoint
+	if equal || *before == (taskstate.AgentUsage{}) {
+		lower = &codexCounterCheckpoint{before: opts.StartedAt, want: before}
+		checkpoints = append(checkpoints, lower)
+	}
+	if boundary != nil && boundary.Usage != nil && (equal || *boundary.Usage == (taskstate.AgentUsage{})) {
+		upper := &codexCounterCheckpoint{before: boundary.StartedAt, want: boundary.Usage}
+		if equal {
+			upper.from = lower
+		}
+		checkpoints = append(checkpoints, upper)
+	}
+	return checkpoints
 }
 
 func unknownResumedCapture(
@@ -485,15 +528,19 @@ func SameCanonicalSession(left, right *taskstate.AgentSession) (bool, error) {
 
 func inspectResumedCodexUsage(
 	opts UsageCaptureOptions,
-	session *taskstate.AgentSession,
+	checkpoints ...*codexCounterCheckpoint,
 ) (ResumeSessionSnapshot, error) {
 	dirs := usageExecutionDirs(opts)
 	if len(dirs) == 0 {
 		return ResumeSessionSnapshot{}, errors.New("execution directory is missing")
 	}
+	session, err := resumeSessionFile(opts.Launch.SourceSession)
+	if err != nil {
+		return ResumeSessionSnapshot{}, err
+	}
 	var latestErr error
 	for _, dir := range dirs {
-		snapshot, err := inspectResumeSession(codexHarness, session, dir, opts.Env)
+		snapshot, err := inspectCodexResumeSession(session, dir, opts.Env, checkpoints...)
 		if err == nil {
 			return snapshot, nil
 		}
@@ -507,11 +554,6 @@ func usageExecutionDirs(opts UsageCaptureOptions) []string {
 		return opts.ExecutionDirs
 	}
 	return append([]string{opts.ExecutionDir}, opts.ExecutionDirs...)
-}
-
-func resumeUsageIsZero(usage taskstate.AgentUsage) bool {
-	return usage.InputTokens == 0 && usage.CachedInputTokens == 0 &&
-		usage.OutputTokens == 0 && usage.ReasoningOutputTokens == 0 && usage.TotalTokens == 0
 }
 
 func subtractAgentUsage(after taskstate.AgentUsage, before taskstate.AgentUsage) (taskstate.AgentUsage, bool) {

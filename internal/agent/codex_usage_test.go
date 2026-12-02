@@ -25,6 +25,11 @@ func TestCaptureCodexUsageCorrelatesSessionAndTokenCount(t *testing.T) {
 	must.NoError(os.MkdirAll(sessionDir, 0o755))
 	sessionPath := filepath.Join(sessionDir, "rollout-2026-07-07T10-00-00-session-1.jsonl")
 	writeCodexSessionLog(t, sessionPath, workdir, "session-1")
+	appendSessionLog(t, sessionPath, `{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":null}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"cached_input_tokens":0}}}}
+`)
 
 	got := agent.CaptureCodexUsage(agent.CodexUsageCaptureOptions{
 		ExecutionDir: workdir,
@@ -54,6 +59,111 @@ func TestCaptureCodexUsageCorrelatesSessionAndTokenCount(t *testing.T) {
 	is.NotEmpty(got.UsageCost.Pricing.ReasoningOutputTreatment)
 	is.NotEmpty(got.UsageCost.Pricing.Source)
 	is.NotEmpty(got.UsageCost.Pricing.SourcePublished)
+}
+
+func TestCaptureCodexUsageRequiresConsistentZeroAcrossSnapshots(t *testing.T) {
+	workdir := testutil.CanonicalTempDir(t)
+	session := writeResumeTestSessionWithoutUsage(t, "codex", workdir, "codex-zero")
+	opts := agent.CodexUsageCaptureOptions{
+		ExecutionDir: workdir, Env: resumeTestEnvironment("codex", session),
+		StartedAt: time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC),
+	}
+	appendSessionLog(t, session.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
+
+`)
+	zero := agent.CaptureCodexUsage(opts)
+	require.Equal(t, &taskstate.AgentUsage{}, zero.Usage)
+	assert.Equal(t, agent.UsageCaptureReasonMeasuredCodexZero, zero.UsageCapture.Reason)
+
+	// Isolate each report so earlier contradictory evidence cannot mask a
+	// reader that silently skips this line.
+	for _, tc := range []struct {
+		name string
+		line string
+		want *taskstate.AgentUsage
+	}{
+		{name: "last-call-only report contradicts earlier zero", line: `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":120}}}}`},
+		{name: "last call exceeds cumulative zero", line: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0},"last_token_usage":{"total_tokens":120}}}}`},
+		{name: "last call does not increase compatible cumulative total", line: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"total_tokens":120}}}}`,
+			want: &taskstate.AgentUsage{TotalTokens: 120}},
+		{name: "negative component", line: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120,"cached_input_tokens":-1}}}}`},
+		{name: "invalid component type", line: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120,"cached_input_tokens":"invalid"}}}}`},
+		{name: "numeric timestamp keeps readable total", line: `{"timestamp":1783418401,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120}}}}`,
+			want: &taskstate.AgentUsage{TotalTokens: 120}},
+		{name: "truncated record can conceal usage", line: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			malformed := writeResumeTestSessionWithoutUsage(t, "codex", workdir, "codex-malformed")
+			appendSessionLog(t, malformed.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}
+`+tc.line)
+			malformedOpts := opts
+			malformedOpts.Env = resumeTestEnvironment("codex", malformed)
+
+			got := agent.CaptureCodexUsage(malformedOpts)
+
+			assert.Equal(t, &malformed, got.Session)
+			assert.Equal(t, tc.want, got.Usage)
+			assert.Nil(t, got.UsageCost)
+			if tc.want == nil {
+				assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+			} else {
+				assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+			}
+		})
+	}
+
+	appendSessionLog(t, session.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"cached_input_tokens":45}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
+`)
+	unknown := agent.CaptureCodexUsage(opts)
+	assert.Equal(t, &session, unknown.Session)
+	assert.Nil(t, unknown.Usage)
+	assert.Nil(t, unknown.UsageCost)
+	assert.Equal(t, taskstate.UsageCaptureUnknown, unknown.UsageCapture.Status)
+
+	appendSessionLog(t, session.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50}}}}`+"\n")
+	stillPartial := agent.CaptureCodexUsage(opts)
+	assert.Nil(t, stillPartial.Usage)
+	assert.Equal(t, taskstate.UsageCaptureUnknown, stillPartial.UsageCapture.Status)
+
+	appendSessionLog(t, session.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50,"cached_input_tokens":45,"output_tokens":10,"total_tokens":60}}}}
+`)
+	complete := agent.CaptureCodexUsage(opts)
+	assert.Equal(t, &taskstate.AgentUsage{InputTokens: 50, CachedInputTokens: 45, OutputTokens: 10, TotalTokens: 60}, complete.Usage)
+	assert.Equal(t, taskstate.UsageCaptureCaptured, complete.UsageCapture.Status)
+
+	appendSessionLog(t, session.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":11,"total_tokens":11}}}}`+"\n")
+	stale := agent.CaptureCodexUsage(opts)
+	assert.Nil(t, stale.Usage, "the last-call output exceeds known cumulative output")
+	assert.Nil(t, stale.UsageCost)
+	assert.Equal(t, taskstate.UsageCaptureUnknown, stale.UsageCapture.Status)
+
+	appendSessionLog(t, session.LogPath, `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}
+`)
+	reset := agent.CaptureCodexUsage(opts)
+	assert.Equal(t, &session, reset.Session)
+	assert.Nil(t, reset.Usage, "a reset does not erase the earlier measured usage")
+	assert.Nil(t, reset.UsageCost)
+	assert.Equal(t, taskstate.UsageCaptureUnknown, reset.UsageCapture.Status)
+}
+
+func TestCaptureCodexUsageKeepsCumulativeCountWithIncompleteLastCallBreakdown(t *testing.T) {
+	workdir := testutil.CanonicalTempDir(t)
+	session := writeResumeTestSessionWithoutUsage(t, "codex", workdir, "codex-interrupted")
+	appendSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2352992,"cached_input_tokens":2190080,"output_tokens":17323,"reasoning_output_tokens":4776,"total_tokens":2370315},"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":89478}}}}
+`)
+
+	got := agent.CaptureCodexUsage(agent.CodexUsageCaptureOptions{
+		ExecutionDir: workdir, Env: resumeTestEnvironment("codex", session),
+		StartedAt: time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC),
+	})
+
+	assert.Equal(t, &session, got.Session)
+	assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+	assert.Equal(t, &taskstate.AgentUsage{
+		InputTokens: 2352992, CachedInputTokens: 2190080, OutputTokens: 17323, ReasoningOutputTokens: 4776, TotalTokens: 2370315,
+	}, got.Usage)
 }
 
 func TestCaptureUsageUsesExecutionStartForEffectiveDatedPricing(t *testing.T) {
@@ -113,7 +223,8 @@ func TestCaptureCodexUsageSelectsClearlyClosestSession(t *testing.T) {
 	sessionDir := filepath.Join(root, "sessions", "2026", "07", "07")
 	must.NoError(os.MkdirAll(sessionDir, 0o755))
 	startedAt := time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
-	writeCodexSessionLogAt(t, filepath.Join(sessionDir, "closest.jsonl"), workdir, "closest", startedAt.Add(time.Second))
+	closestPath := filepath.Join(sessionDir, "closest.jsonl")
+	writeCodexSessionLogAt(t, closestPath, workdir, "closest", startedAt.Add(time.Second))
 	writeCodexSessionLogAt(t, filepath.Join(sessionDir, "other.jsonl"), workdir, "other", startedAt.Add(111*time.Second))
 
 	got := agent.CaptureCodexUsage(agent.CodexUsageCaptureOptions{
@@ -127,6 +238,21 @@ func TestCaptureCodexUsageSelectsClearlyClosestSession(t *testing.T) {
 	is.Equal(taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 	is.Equal("matched_closest_codex_session", got.UsageCapture.Reason)
 	is.Equal(2, got.UsageCapture.CandidateCount)
+
+	log := `{"timestamp":"2026-07-07T10:00:01Z","type":"session_meta","payload":{"id":"closest","cwd":"` + workdir + `","model":"gpt-5"}}
+{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}
+`
+	must.NoError(os.WriteFile(closestPath, []byte(log), 0o600))
+	zero := agent.CaptureCodexUsage(agent.CodexUsageCaptureOptions{
+		ExecutionDir: workdir, StartedAt: startedAt, Env: map[string]string{"CODEX_HOME": root},
+	})
+
+	must.NotNil(zero.Session)
+	is.Equal("closest", zero.Session.ID)
+	is.Equal(&taskstate.AgentUsage{}, zero.Usage)
+	is.Equal(taskstate.UsageCaptureCaptured, zero.UsageCapture.Status)
+	is.Equal(agent.UsageCaptureReasonMeasuredCodexZero, zero.UsageCapture.Reason)
+	is.Equal(2, zero.UsageCapture.CandidateCount)
 }
 
 func TestCaptureCodexUsageKeepsUnsafeClosestMatchesAmbiguous(t *testing.T) {

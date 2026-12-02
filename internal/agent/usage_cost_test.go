@@ -211,7 +211,7 @@ func TestResolveExecutionUsageCostLeavesPiWithoutStoredCostUnknown(t *testing.T)
 	resolved := agent.ResolveExecutionUsageCost(taskstate.AgentExecution{
 		Harness: "pi",
 		Model:   "openai-codex/gpt-5.5",
-		Usage:   &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50},
+		Usage:   &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
 	})
 
 	if resolved.Known {
@@ -230,7 +230,7 @@ func TestResolveExecutionUsageCostFallsBackToPricingForNonPi(t *testing.T) {
 	resolved := agent.ResolveExecutionUsageCost(taskstate.AgentExecution{
 		Harness: "codex",
 		Model:   "openai-codex/gpt-5:medium",
-		Usage:   &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50},
+		Usage:   &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
 	})
 
 	if !resolved.Known {

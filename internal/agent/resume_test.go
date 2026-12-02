@@ -210,9 +210,9 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 	wrongName.Runs[0].Execution.StartedAt = late.Runs[0].Execution.StartedAt
 	wrongName.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: wrongName.Runs[0].Execution.StartedAt.Add(2 * time.Minute)}
 	conflicting := writeResumeTestSession(t, "pi", workdir, "conflicting")
-	appendPiLog(t, conflicting.LogPath, `{"type":"session","version":3,"id":"different","timestamp":"2026-07-07T10:00:00Z","cwd":"`+workdir+`"}`+"\n")
+	appendSessionLog(t, conflicting.LogPath, `{"type":"session","version":3,"id":"different","timestamp":"2026-07-07T10:00:00Z","cwd":"`+workdir+`"}`+"\n")
 	unreadable := writeResumeTestSession(t, "pi", workdir, "unreadable")
-	appendPiLog(t, unreadable.LogPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
+	appendSessionLog(t, unreadable.LogPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
 	tests := []struct {
 		name    string
 		command agent.CommandSnapshot
@@ -365,6 +365,7 @@ func TestCaptureUsageReportsUnknownWhenResumedBaselineIsUnavailable(t *testing.T
 	tests := []struct {
 		name        string
 		harness     string
+		counterFree string
 		usageRecord string
 	}{
 		{
@@ -373,8 +374,9 @@ func TestCaptureUsageReportsUnknownWhenResumedBaselineIsUnavailable(t *testing.T
 			usageRecord: `{"type":"message","id":"follow-up","timestamp":"2026-07-07T10:02:00Z","message":{"role":"assistant","usage":{"input":11,"output":7,"totalTokens":18,"cost":{"total":0.000321}}}}` + "\n",
 		},
 		{
-			name:        "Codex",
+			name:        "Codex rate-limits update without counters",
 			harness:     "codex",
+			counterFree: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}` + "\n",
 			usageRecord: `{"timestamp":"2026-07-07T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":17,"output_tokens":13,"total_tokens":30}}}}` + "\n",
 		},
 	}
@@ -383,6 +385,9 @@ func TestCaptureUsageReportsUnknownWhenResumedBaselineIsUnavailable(t *testing.T
 			workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 			require.NoError(t, os.MkdirAll(workdir, 0o755))
 			session := writeResumeTestSessionWithoutUsage(t, tt.harness, workdir, tt.harness+"-session")
+			if tt.counterFree != "" {
+				appendSessionLog(t, session.LogPath, tt.counterFree)
+			}
 			env := resumeTestEnvironment(tt.harness, session)
 			_, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
 				Command: resumeTestCommand(tt.harness, false), State: resumeTestState(1, "implementer", tt.harness, session),
@@ -424,7 +429,7 @@ func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T)
 	result := agent.Execute(context.Background(), executionLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
 		require.NoError(t, opts.OnStart(4321))
 		messageAt := time.Now().UTC().Format(time.RFC3339Nano)
-		appendPiLog(t, session.LogPath, `{"type":"message","id":"follow-up","timestamp":"`+messageAt+`","message":{"role":"assistant","usage":{"input":11,"output":7,"cacheRead":3,"reasoning":2,"totalTokens":18,"cost":{"total":0.000321}}}}`+"\n")
+		appendSessionLog(t, session.LogPath, `{"type":"message","id":"follow-up","timestamp":"`+messageAt+`","message":{"role":"assistant","usage":{"input":11,"output":7,"cacheRead":3,"reasoning":2,"totalTokens":18,"cost":{"total":0.000321}}}}`+"\n")
 		opts.OnExit(agentexec.ProcessExit{PID: 4321, Code: 1, At: time.Now().UTC()})
 		return runErr
 	}), agent.ExecutionOptions{

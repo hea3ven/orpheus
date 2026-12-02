@@ -12,6 +12,49 @@ import (
 	"github.com/hea3ven/orpheus/internal/testguard"
 )
 
+const (
+	// UsageCaptureReasonMeasuredCodexZero distinguishes an explicit native zero
+	// from older fresh captures that could mistake absent counters for zero.
+	UsageCaptureReasonMeasuredCodexZero = "matched_codex_session_measured_zero"
+
+	// UsageCaptureReasonVerifiedCodexZeroDelta identifies equal resume totals
+	// verified against the native counters at both launch boundaries.
+	UsageCaptureReasonVerifiedCodexZeroDelta = "matched_resumed_codex_session_verified_zero"
+
+	// UsageCaptureReasonMeasuredPiZero distinguishes measured tokens from old
+	// Pi captures that could mistake a cost-only record for zero tokens.
+	UsageCaptureReasonMeasuredPiZero = "matched_pi_session_measured_zero"
+)
+
+// UnverifiedZeroUsageReason identifies historical zeros that may represent
+// missing counters. Reports leave them unknown without changing stored facts.
+func UnverifiedZeroUsageReason(execution taskstate.AgentExecution) string {
+	if execution.Usage == nil || execution.Usage.TotalTokens != 0 {
+		return ""
+	}
+	capture := execution.UsageCapture
+	measuredZero := capture.Status == taskstate.UsageCaptureCaptured && *execution.Usage == (taskstate.AgentUsage{})
+	switch strings.TrimSpace(execution.Harness) {
+	case codexHarness:
+		if !measuredZero || (capture.Reason != UsageCaptureReasonMeasuredCodexZero && capture.Reason != UsageCaptureReasonVerifiedCodexZeroDelta) {
+			return "stored_codex_zero_usage_unverified"
+		}
+	case piHarness:
+		if !measuredZero || capture.Reason != UsageCaptureReasonMeasuredPiZero {
+			return "stored_pi_zero_usage_unverified"
+		}
+	}
+	return ""
+}
+
+// ReportableUsage returns measured usage, excluding unverified historical zeros.
+func ReportableUsage(execution taskstate.AgentExecution) *taskstate.AgentUsage {
+	if UnverifiedZeroUsageReason(execution) != "" {
+		return nil
+	}
+	return execution.Usage
+}
+
 // UsageCaptureOptions describes a launched harness-backed process.
 type UsageCaptureOptions struct {
 	Harness       string
@@ -34,8 +77,9 @@ type UsageCaptureOptions struct {
 // ResumedUsageBoundary is a later Codex launch's immutable pre-launch usage
 // snapshot. Delayed recovery uses it when the source session has been reused.
 type ResumedUsageBoundary struct {
-	Session *taskstate.AgentSession
-	Usage   *taskstate.AgentUsage
+	Session   *taskstate.AgentSession
+	Usage     *taskstate.AgentUsage
+	StartedAt time.Time // Cutoff for native counter evidence supporting a zero delta.
 }
 
 // UsageCaptureEnvironment returns environment values needed to find supported harness session logs.

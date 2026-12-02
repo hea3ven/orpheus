@@ -300,16 +300,16 @@ func formatDoctorAttempt(value int) string {
 	return strconv.Itoa(value)
 }
 
-func formatDoctorInt(value int) string {
-	if value == 0 {
+func formatDoctorInt(value *int) string {
+	if value == nil {
 		return "-"
 	}
-	return strconv.Itoa(value)
+	return strconv.Itoa(*value)
 }
 
-func formatDoctorCost(value int64) string {
-	if value == 0 {
+func formatDoctorCost(value *int64) string {
+	if value == nil {
 		return "-"
 	}
-	return agent.FormatUsageCostUSD(value)
+	return agent.FormatUsageCostUSD(*value)
 }
