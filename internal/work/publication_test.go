@@ -87,6 +87,12 @@ func TestPublicationRequiresConsentAndIndependentMatchingRemoteEvidence(t *testi
 		{"changed reviewed destination context", func(s *work.State, _ *work.PublicationPhase) {
 			s.Workflows[0].Phases[8].(*work.ReviewPhase).Scope.Destination.Commit = "changed-review-context"
 		}, "exact intent and owner"},
+		{"changed review pipeline source under grant", func(s *work.State, _ *work.PublicationPhase) {
+			s.Workflows[0].ReviewContracts[0].BuiltinManual = true
+		}, "exact intent and owner"},
+		{"changed assessment requirement under grant", func(s *work.State, _ *work.PublicationPhase) {
+			s.Workflows[0].ReviewContracts[0].Slots[2].RepairAssessment = true
+		}, "exact intent and owner"},
 		{"changed inherited baseline", func(s *work.State, _ *work.PublicationPhase) {
 			s.Workflows[0].Phases[0].(*work.PreparationPhase).Context.Baseline.Commit = "different-baseline"
 		}, "exact intent and owner"},

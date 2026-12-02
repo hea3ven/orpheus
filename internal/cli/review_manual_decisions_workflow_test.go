@@ -18,6 +18,9 @@ func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptWithoutPublish
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, _ := fixture.withCapturedImplementation()
 
+	fixture.run("q\n", "task", "run", taskID)
+	fixture.pipelines("default", map[string][]map[string]any{"default": {{"kind": "check", "name": "unrelated", "command": "must-not-run"}}})
+
 	stdout, stderr := fixture.run("x\na\n", "task", "run", taskID)
 
 	is.Contains(stderr, taskID+" - An open task")
@@ -38,6 +41,8 @@ func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptWithoutPublish
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
+	must.Len(latest.Steps, 1)
+	is.Equal("local-review", latest.Steps[0].Name)
 	is.Empty(latest.Findings)
 	assertUnconsentedPublication(t, state)
 	_, task := fixture.loadFinalTask(taskID)
@@ -52,7 +57,7 @@ func TestIntegrationWorkflowTaskReviewBlockingFindingBlocksWithoutFinalizing(t *
 	taskID, checkout := fixture.withCapturedImplementation()
 	headBefore := checkout.head
 
-	fixture.budget(1)
+	fixture.repairExitsWithoutCompletion()
 
 	input := strings.Join([]string{
 		"b",
@@ -132,7 +137,7 @@ func TestIntegrationWorkflowTaskReviewManualInterruptionDiscardsDraftAndPreserve
 		t.Run(ending, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
 			taskID, _ := fixture.withCapturedImplementation()
-			fixture.budget(1)
+			fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 			fixture.run("q\n", "task", "run", taskID)
 			waiting, _ := fixture.loadFinalTask(taskID)
 			current, ok := taskstate.LatestReview(waiting)

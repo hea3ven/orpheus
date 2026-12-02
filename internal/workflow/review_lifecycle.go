@@ -40,7 +40,6 @@ type ReviewLifecycleBackendFactory func(task.RepositorySource) (ReviewLifecycleB
 type ReviewLifecycleStore interface {
 	Load(repoID, taskID string) (taskstate.TaskState, error)
 	CurrentReviewAt(work.AttemptRef) (taskstate.ReviewAttempt, error)
-	RecordRepairBudgetStop(work.AttemptRef, int, int) (taskstate.ReviewAttempt, error)
 }
 
 // ReviewPipelinePresentation contains frontend-owned review presentation hooks.
@@ -69,7 +68,6 @@ type ReviewLifecycleFrontend interface {
 	ReportReviewSelection(review.RevisionSelectionNotice) error
 	ReviewResumed(ReviewAttemptContext) error
 	AutonomousFollowUp(ReviewAttemptContext, int, []int) error
-	AutonomousBudgetExhausted(ReviewAttemptContext, int, int) error
 	FollowUpRunIncomplete(ReviewAttemptContext, int) error
 	SelectSeparateTaskCandidates(ReviewAttemptContext, []review.SeparateTaskCandidate) ([]review.SeparateTaskCandidate, error)
 	SeparateTaskCreated(ReviewAttemptContext, review.SeparateTaskCandidate, task.Task) error
@@ -78,7 +76,7 @@ type ReviewLifecycleFrontend interface {
 }
 
 // ReviewLifecycleService coordinates specialized review execution and its typed
-// records. Phase progression and repair-loop policy belong to Controller.
+// records. Review owns repair admission; Controller coordinates phase transitions.
 type ReviewLifecycleService struct {
 	Progress             func(Progress) error
 	ReviewEffects        review.Effects
@@ -110,7 +108,6 @@ const (
 	ReviewLifecycleOutcomeWaitingForManual            ReviewLifecycleOutcomeKind = "waiting_for_manual"
 	ReviewLifecycleOutcomeWaitingForAutomatedDecision ReviewLifecycleOutcomeKind = "waiting_for_automated_decision"
 	ReviewLifecycleOutcomeBlocked                     ReviewLifecycleOutcomeKind = "blocked"
-	ReviewLifecycleOutcomeExhausted                   ReviewLifecycleOutcomeKind = "exhausted"
 	ReviewLifecycleOutcomeOperationalFail             ReviewLifecycleOutcomeKind = "operational_failure"
 	ReviewLifecycleOutcomePassed                      ReviewLifecycleOutcomeKind = "passed"
 	ReviewLifecycleOutcomePublicationPending          ReviewLifecycleOutcomeKind = "publication_pending"

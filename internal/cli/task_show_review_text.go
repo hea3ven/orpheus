@@ -71,7 +71,7 @@ func appendReviewAttempt(text *strings.Builder, v reviewReadAttempt) {
 		fmt.Fprintf(text, "  Last result observed: %s\n", v.LastResultObservedAt.Format(time.RFC3339))
 	}
 	if v.AutonomousBudgetExhausted {
-		fmt.Fprintln(text, "  Autonomous review: attempt budget exhausted")
+		fmt.Fprintln(text, "  Historical autonomous review: invocation budget exhausted")
 	}
 	if v.AutomatedBlockerDecisionKept {
 		fmt.Fprintln(text, "  Automated blocker decisions: kept")

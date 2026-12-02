@@ -38,7 +38,7 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 				return checkoutAdmissionFailure(intent, err)
 			}
 			if intent.Mode != AdmissionResume {
-				observed.pipeline, err = s.freshPipeline(frozen, intent.PipelineName)
+				observed.pipeline, err = s.freshPipeline(frozen, intent)
 				if err != nil {
 					return phaseexec.Result{Err: fmt.Errorf("task run %s: %w", s.Task.ID, err)}
 				}
@@ -65,16 +65,31 @@ func validateAdmissionOwner(current work.State, intent AdmissionIntent) error {
 	return validateAdmissionInput(current, intent.Owner)
 }
 
-func (s *Admission) freshPipeline(current work.State, name string) (Pipeline, error) {
+func (s *Admission) freshPipeline(current work.State, intent AdmissionIntent) (Pipeline, error) {
+	if name := strings.TrimSpace(intent.PipelineName); name != "" {
+		return ResolveTaskReviewPipeline(s.Paths, s.Repository, name)
+	}
 	view, err := taskstate.Project(current)
 	if err != nil {
 		return Pipeline{}, err
 	}
-	if latest, ok := taskstate.LatestReview(view); ok && strings.TrimSpace(name) == "" &&
-		(latest.AutomatedBlockerDecisionInterrupted || endedWithFailedCheck(current.ActiveWorkflow())) {
+	w := current.ActiveWorkflow()
+	if repair, ok := w.LastPhase().(*work.ImplementationPhase); ok && len(repair.TargetFindings) > 0 {
+		// Use the Review that supplied the repair targets, including when a
+		// new invocation recovered the implementation output.
+		owner := repair.TargetFindings[0].Phase
+		for _, prior := range view.Reviews {
+			if prior.Address.Workflow == view.CurrentWorkflow && prior.Address.Phase == owner {
+				return resolveRecordedTaskReviewPipeline(s.Paths, prior)
+			}
+		}
+		return Pipeline{}, errors.New("repair has no owning review")
+	}
+	if latest, ok := taskstate.LatestReview(view); ok &&
+		(latest.AutomatedBlockerDecisionInterrupted || endedWithFailedCheck(w)) {
 		return resolveRecordedTaskReviewPipeline(s.Paths, latest)
 	}
-	return ResolveTaskReviewPipeline(s.Paths, s.Repository, name)
+	return ResolveTaskReviewPipeline(s.Paths, s.Repository, "")
 }
 
 func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) {

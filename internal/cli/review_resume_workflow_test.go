@@ -43,7 +43,9 @@ func TestIntegrationWorkflowTaskRunRepeatedAutomatedPausePreservesDecisionTarget
 					{"kind": "check", "name": "first", "command": first}, pending,
 					{"kind": "check", "name": "last", "command": last},
 				}})
-				fixture.budget(1)
+				if action == "keep" {
+					fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
+				}
 				fixture.run("p\n", "task", "run", taskID)
 				paused := loadLatestReview(t, fixture, taskID)
 				require.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Status)
@@ -83,7 +85,8 @@ func TestIntegrationWorkflowTaskRunRepeatedAutomatedPausePreservesDecisionTarget
 					require.Len(t, latest.Findings, 1)
 					assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
 					assert.Equal(t, paused.Findings[0].Title, latest.Findings[0].Title)
-					indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUp(latest)
+					current, _ := fixture.loadFinalTask(taskID)
+					indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(current, latest)
 					assert.True(t, eligible)
 					assert.Equal(t, []int{0}, indexes)
 					assert.Equal(t, paused.Steps[1], latest.Steps[1], "keeping a finding cannot rewrite the native failure or reporting execution")
@@ -108,7 +111,11 @@ func TestIntegrationWorkflowTaskRunRepeatedAutomatedPausePreservesDecisionTarget
 					assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
 				}
 				assert.Equal(t, wantChecks, script.checkCalls)
-				assert.Len(t, fixture.agent.launches, 1+wantReviews)
+				wantLaunches := 1 + wantReviews
+				if action == "keep" {
+					wantLaunches++
+				}
+				assert.Len(t, fixture.agent.launches, wantLaunches)
 			})
 		}
 	}

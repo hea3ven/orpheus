@@ -42,14 +42,6 @@ func UsesAgentReview(pipeline Pipeline) bool {
 	return false
 }
 
-func MaxAutonomousReviewAttempts(paths state.Paths) (int, error) {
-	config, err := LoadConfig(paths)
-	if err != nil {
-		return 0, err
-	}
-	return config.MaxAutonomousReviewAttempts, nil
-}
-
 // ResolveTaskReviewPipeline resolves the effective review pipeline for a repository.
 func ResolveTaskReviewPipeline(paths state.Paths, repo task.Repository, pipelineName string) (Pipeline, error) {
 	config, err := LoadConfig(paths)
@@ -86,13 +78,19 @@ func ResolvePausedTaskReviewPipeline(paths state.Paths, repo task.Repository, pa
 	if err != nil {
 		return Pipeline{}, err
 	}
-	if requested.Name != pipeline.Name {
+	if requested.Name != pipeline.Name || requested.builtinManual != pipeline.builtinManual {
 		return Pipeline{}, fmt.Errorf("review attempt %d is waiting at step %q in pipeline %q; --pipeline %q resolves to %q and cannot replace a paused review", paused.Attempt, paused.Step, pipeline.Name, strings.TrimSpace(pipelineName), requested.Name)
 	}
 	return pipeline, nil
 }
 
 func resolveRecordedTaskReviewPipeline(paths state.Paths, attempt taskstate.ReviewAttempt) (Pipeline, error) {
+	if step, ok := repairAssessmentStep(attempt); ok {
+		return Pipeline{Name: attempt.Pipeline, Steps: []Step{step}}, nil
+	}
+	if attempt.BuiltinManual {
+		return BuiltinManualPipeline(), nil
+	}
 	name := strings.TrimSpace(attempt.Pipeline)
 	if name == "" {
 		return Pipeline{}, fmt.Errorf("review attempt %d has no recorded pipeline", attempt.Attempt)
@@ -102,9 +100,6 @@ func resolveRecordedTaskReviewPipeline(paths state.Paths, attempt taskstate.Revi
 		pipeline, lookupErr := config.namedPipeline(name, "recorded pipeline")
 		if lookupErr == nil {
 			return pipeline, nil
-		}
-		if builtin := BuiltinManualPipeline(); name == builtin.Name {
-			return builtin, nil
 		}
 		err = lookupErr
 	}

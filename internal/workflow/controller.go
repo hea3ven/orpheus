@@ -54,14 +54,12 @@ type AdvanceResult struct {
 // advanceInvocation carries invocation policy and presentation context, never an
 // authoritative position. Every iteration derives current work from storage.
 type advanceInvocation struct {
-	options        AdvanceOptions
-	base           ReviewContext
-	agentName      string
-	pipelineName   string
-	reviewAttempts int
-	reviewLimit    int
-	lastReview     ReviewAttemptContext
-	lastStatus     taskstate.ReviewStatus
+	options      AdvanceOptions
+	base         ReviewContext
+	agentName    string
+	pipelineName string
+	lastReview   ReviewAttemptContext
+	lastStatus   taskstate.ReviewStatus
 }
 
 // advanceSelection carries either the persisted state for the phase-driven slice
@@ -74,7 +72,7 @@ type advanceSelection struct {
 }
 
 // Advance continues until work needs operator input, execution cannot safely
-// proceed, the repair budget is exhausted, or delivery/closure reaches a boundary.
+// proceed, or delivery/closure reaches a boundary.
 // Reservation and result writes are protected; attached work releases the lock.
 func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceResult, error) {
 	var result AdvanceResult
@@ -195,8 +193,13 @@ func (s Controller) selectWork(ctx context.Context, base ReviewContext, choices 
 func (s Controller) advancePhase(ctx context.Context, inv *advanceInvocation, selected advanceSelection, result *AdvanceResult) (bool, error) {
 	view, route := selected.view, selected.route
 	switch route.Action {
-	case TaskRunActionStartImplementation, TaskRunActionTargetedRepair:
-		return s.advanceImplementation(ctx, inv, view, route, result)
+	case TaskRunActionTargetedRepair:
+		if _, reviewing := view.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase); reviewing {
+			return s.advanceReviewRepair(ctx, inv, selected, result)
+		}
+		fallthrough
+	case TaskRunActionStartImplementation:
+		return s.advanceImplementation(ctx, inv, view, route, nil, result)
 	case TaskRunActionFinishImplementation:
 		return s.finishImplementation(ctx, inv, route)
 	case TaskRunActionStartReview, TaskRunActionResumeReview, TaskRunActionRecoverReviewCheckout:

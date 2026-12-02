@@ -378,6 +378,7 @@ func (g *changeGuard) reviewContract(before, after *Workflow, old, next *ReviewP
 	}
 	prior, current := before.ReviewContracts[old.Contract], after.ReviewContracts[next.Contract]
 	g.same(prior.PipelineKey, current.PipelineKey, "review pipeline identity")
+	g.same(prior.BuiltinManual, current.BuiltinManual, "review pipeline source")
 	for _, step := range old.Steps {
 		slot, _ := reviewSlot(step)
 		if slot >= len(current.Slots) {

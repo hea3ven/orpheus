@@ -18,16 +18,20 @@ const (
 // A forward continuation can encounter a formerly completed name again after
 // reordering; that is another required slot, not a rewrite of its earlier result.
 type ReviewSlot struct {
-	Kind      ReviewStepKind
-	ConfigKey string
+	Kind             ReviewStepKind
+	ConfigKey        string
+	RepairAssessment bool `json:",omitempty"` // Built-in, command-free manual assessment required before another repair.
 }
 
 // ReviewContract is the immutable captured set of requirements for an occurrence.
 // Forward continuation appends a contract preserving started slots and replacing
 // only the unstarted suffix. A fresh review captures its entire current pipeline.
+// Publication consent hashes this contract as JSON. Omit unset extensions on
+// the contract and its slots to retain the digest of unchanged review policy.
 type ReviewContract struct {
-	PipelineKey string
-	Slots       []ReviewSlot
+	PipelineKey   string
+	BuiltinManual bool `json:",omitempty"` // The pipeline was selected without a configured definition.
+	Slots         []ReviewSlot
 }
 
 // ReviewReport retains findings actually supplied by a reviewer. A successful

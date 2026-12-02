@@ -37,7 +37,7 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	is.Contains(stdout, "publication awaits explicit authorization")
 	is.Contains(stderr, "Review blocked for "+taskID+" by check \"status\".")
 	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
-	is.NotContains(stderr, "Autonomous review attempt budget exhausted")
+	is.NotContains(stderr, "repair-assessment")
 	is.Equal("pass\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
 	must.NotNil(checkout)
@@ -168,45 +168,7 @@ func TestIntegrationWorkflowTaskRunAttachedManualBlockerRepairsAndApprovalPrepar
 
 }
 
-func TestIntegrationWorkflowTaskReviewManualBlockerExhaustsBudgetWithoutExtraLaunch(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
-	fixture.captureImplementationBeforeReview(taskID, repo)
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "approval"}}})
-	fixture.budget(2)
-	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "one repair\n") })
-	stdout, stderr := fixture.run(strings.Join([]string{
-		"b", "First blocker", "Fix the first issue.", "Repair it.", "f",
-		"b", "Second blocker", "Fix the second issue.", "Repair it.", "f", "",
-	}, "\n"), "task", "run", taskID)
-
-	is.Contains(stdout, "Recorded completion for "+taskID)
-	is.Equal(2, strings.Count(stderr, "Review blocked for "+taskID+"."))
-	is.Contains(stderr, "-- STEP: repair-findings (agent) --")
-	is.Contains(stderr, "Autonomous review attempt budget exhausted for "+taskID+" after 2 review attempt(s).")
-	is.NotContains(stderr, "run attempt 3")
-
-	state, _ := fixture.loadFinalTask(taskID)
-	must.Len(state.Runs, 2)
-	must.Len(state.Reviews, 2)
-	must.NotNil(state.Runs[1].ReviewFollowUp)
-	is.Equal(1, state.Runs[1].ReviewFollowUp.ReviewAttempt)
-	is.Equal([]int{0}, state.Runs[1].ReviewFollowUp.FindingIndexes)
-	is.Equal(2, state.Reviews[0].Findings[0].TargetedByRunAttempt)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusBlocked, latest.Status)
-	is.True(latest.AutonomousBudgetExhausted)
-	is.Zero(latest.Findings[0].TargetedByRunAttempt)
-}
-
-func TestIntegrationWorkflowTaskRunPreservedManualBlockerExhaustsFreshBudget(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
+func TestIntegrationWorkflowTaskRunManualChangesResetAutonomousRepairStreak(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
@@ -214,64 +176,119 @@ func TestIntegrationWorkflowTaskRunPreservedManualBlockerExhaustsFreshBudget(t *
 	fixture.captureImplementationBeforeReview(taskID, repo)
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "approval"}}})
 	fixture.budget(1)
-	fixture.run("b\nManual blocker\nRepair before approval.\nFix it.\nf\n", "task", "run", taskID)
-	stdout, stderr := fixture.run("", "task", "run", taskID)
+	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "first fix\n") })
+	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "second fix\n") })
 
-	is.Empty(stdout)
-	is.Contains(stderr, "Autonomous review attempt budget exhausted for "+taskID+" after 1 review attempt(s).")
-	is.Len(fixture.agent.launches, 1)
+	stdout, _ := fixture.run(strings.Join([]string{
+		"b", "First blocker", "Fix the first issue.", "Repair it.", "f",
+		"b", "Second blocker", "Fix the second issue.", "Repair it.", "f", "a", "",
+	}, "\n"), "task", "run", taskID)
 
-	state, _ := fixture.loadFinalTask(taskID)
-	must.Len(state.Runs, 1)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.True(latest.AutonomousBudgetExhausted)
-	is.Zero(latest.Findings[0].TargetedByRunAttempt)
+	assert.Contains(t, stdout, "Review passed for "+taskID)
+	snapshot, _ := fixture.loadFinalTask(taskID)
+	require.Len(t, snapshot.Runs, 3)
+	require.Len(t, snapshot.Reviews, 3)
+	for i, occurrence := range snapshot.Reviews[:2] {
+		phase := snapshot.Work.ActiveWorkflow().Phases[occurrence.Address.Phase].(*work.ReviewPhase)
+		require.Len(t, phase.Steps, 1, "no extra assessment after recorded requested changes")
+		assert.IsType(t, &work.RequestedChanges{}, phase.Steps[0].(*work.ManualReviewStep).Decision)
+		assert.Equal(t, i+2, occurrence.Findings[0].TargetedByRunAttempt)
+	}
+	assertUnconsentedPublication(t, snapshot)
 }
 
-func TestIntegrationWorkflowTaskRunAutonomousReviewLoopExhaustsPersistentCheckBlockers(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
-	fixture.checkFixtureFile(repo, "filters.conf", "pass\n")
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": "candidate-check"}}})
-	fixture.budget(2)
-	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "fail\n") })
-	fixture.configureImplementer("repairer", agent.Profile{Command: "unused-implementer"})
-	original, repair := aCompletion(), aRepairCompletion()
-	fixture.agent.outcomes[0].completion = &original
-	fixture.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "still failing\n") })
-	stdout, stderr := fixture.run("k\nk\n", "task", "run", "--repo-root", taskID)
+func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssessment(t *testing.T) {
+	for _, pass := range []bool{false, true} {
+		name := "second repair still blocked"
+		if pass {
+			name = "second repair passes"
+		}
+		t.Run(name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID := fixture.withOpenTask()
+			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
+			fixture.checkFixtureFile(repo, "filters.conf", "pass\n")
+			fixture.pipelines("default", map[string][]map[string]any{"default": {{"kind": "check", "name": "unit", "command": "candidate-check"}}})
+			fixture.budget(2)
+			fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "fail\n") })
+			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "first fix still failing\n") })
+			fixture.repairExitsWithoutCompletion()
 
-	is.Contains(stdout, "Recorded completion for "+taskID)
-	is.NotContains(stdout, "Review passed for "+taskID)
-	is.Equal(2, strings.Count(stderr, "Review blocked for "+taskID+" by check \"unit\"."))
-	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
-	is.Contains(stderr, "Autonomous review attempt budget exhausted for "+taskID+" after 2 review attempt(s).")
+			fixture.run("k\nk\n", "task", "run", "--repo-root", taskID)
+			interrupted, _ := fixture.loadFinalTask(taskID)
+			require.Len(t, interrupted.Runs, 3, "initial implementation plus two permitted repair launches")
+			require.Len(t, interrupted.Reviews, 2, "incomplete repair cannot enter review")
+			assert.Nil(t, interrupted.Runs[2].Completion)
+			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) {
+				result := "second fix still failing\n"
+				if pass {
+					result = "pass\n"
+				}
+				w.write("filters.conf", result)
+			})
 
-	state, _ := fixture.loadFinalTask(taskID)
-	must.Len(state.Runs, 2)
-	must.Len(state.Reviews, 2)
-	is.Equal(2, state.Reviews[0].Findings[0].TargetedByRunAttempt)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusBlocked, latest.Status)
-	is.True(latest.AutonomousBudgetExhausted)
-	must.Len(latest.Findings, 1)
-	is.Zero(latest.Findings[0].TargetedByRunAttempt)
-	is.Empty(taskstate.FinalizationFacts(state).Commit)
+			stdout, stderr := fixture.run("k\n", "task", "run", taskID)
+			snapshot, item := fixture.loadFinalTask(taskID)
+			require.Len(t, snapshot.Runs, 4, "retry finishes the second repair, not a third loop")
+			require.Len(t, snapshot.Reviews, 3)
+			latest := snapshot.Reviews[2]
+			if pass {
+				assert.Contains(t, stdout, "Review passed for "+taskID)
+				assert.Len(t, latest.Steps, 1)
+				assertUnconsentedPublication(t, snapshot)
+				return
+			}
 
-	showStdout, showStderr := fixture.run("", "task", "show", "review", taskID, "2")
-	is.Empty(showStderr)
-	is.Contains(showStdout, "Autonomous review: attempt budget exhausted")
-	is.Contains(showStdout, "Workflow next action: targeted_repair")
+			assert.Contains(t, stderr, "Manual assessment is required before another autonomous repair.")
+			assert.Contains(t, stderr, "manual step \"repair-assessment\"")
+			assert.Equal(t, taskstate.ReviewStatusWaitingForManual, latest.Status)
+			require.Len(t, latest.Findings, 1)
+			assert.Zero(t, latest.Findings[0].TargetedByRunAttempt)
+			assertTaskNotPublished(t, snapshot, item)
+			w := snapshot.Work.ActiveWorkflow()
+			phase := w.LastPhase().(*work.ReviewPhase)
+			assert.Equal(t, snapshot.Runs[3].Address.Phase, phase.Scope.Output.Phase)
+			assert.Equal(t, []work.ReviewSlot{
+				{Kind: work.ReviewCheck, ConfigKey: "unit"},
+				{Kind: work.ReviewManual, ConfigKey: "repair-assessment", RepairAssessment: true},
+			}, w.ReviewContracts[phase.Contract].Slots)
+			require.Len(t, phase.Steps, 2)
+			assert.Nil(t, phase.Steps[1].(*work.ManualReviewStep).Decision)
+			pending := inspectTaskRunWorkflow(t, fixture, taskID).Pending
+			require.NotNil(t, pending)
+			assert.Equal(t, "manual_review", pending.Kind)
+			assert.ElementsMatch(t, []string{"pause", "abort", "request_changes"}, pending.Responses)
 
-	taskStdout, taskStderr := fixture.run("", "task", "show", taskID, "--history")
-	is.Empty(taskStderr)
-	is.Contains(taskStdout, "Review attempt 2 blocked (autonomous review budget exhausted)")
+			fixture.pipelines("other", map[string][]map[string]any{"other": {{"kind": "check", "name": "unrelated", "command": "must-not-run"}}})
+			_, stderr = fixture.run("a\nq\n", "task", "run", taskID)
+			assert.Contains(t, stderr, "Resuming review attempt 3 at manual step \"repair-assessment\"")
+			paused, _ := fixture.loadFinalTask(taskID)
+			assert.Equal(t, snapshot.Work, paused.Work, "invalid approval and pausing leave the exact scope and assessment unchanged")
+			assert.Len(t, fixture.agent.launches, 4)
+
+			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "pass\n") })
+			_, _, err := fixture.runError("f\n", "task", "run", taskID)
+			require.ErrorContains(t, err, "cannot resolve recorded pipeline \"default\"")
+			retained, _ := fixture.loadFinalTask(taskID)
+			require.Len(t, fixture.agent.launches, 4, "missing pipeline must stop dispatch")
+			assert.Equal(t, snapshot.Runs, retained.Runs)
+			assert.Equal(t, "second fix still failing\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])
+			answered := retained.Work.ActiveWorkflow().Phases[latest.Address.Phase].(*work.ReviewPhase)
+			assert.Equal(t, phase.Scope, answered.Scope)
+			decision := answered.Steps[1].(*work.ManualReviewStep).Decision
+			require.IsType(t, &work.RequestedChanges{}, decision)
+			assert.Equal(t, []work.FindingRef{{Phase: latest.Address.Phase, Step: 0, Finding: 0}}, decision.(*work.RequestedChanges).Targets)
+
+			fixture.pipelines("default", map[string][]map[string]any{"default": {{"kind": "check", "name": "unit", "command": "candidate-check"}}})
+			fixture.budget(2)
+			stdout, stderr = fixture.run("", "task", "run", taskID)
+			require.Contains(t, stdout, "Review passed for "+taskID, stderr)
+			repaired, _ := fixture.loadFinalTask(taskID)
+			require.Len(t, repaired.Runs, 5)
+			assertUnconsentedPublication(t, repaired)
+		})
+	}
 }
 
 func TestIntegrationWorkflowTaskReviewResumedAutonomousFollowUpPreservesSelectedImplementer(t *testing.T) {
@@ -301,7 +318,7 @@ func TestIntegrationWorkflowTaskReviewResumedAutonomousFollowUpPreservesSelected
 	is.Contains(reviewStderr, "Resuming review attempt 1 at manual step \"approval\".")
 	is.Contains(reviewStderr, "Review blocked for "+taskID+" by check \"status\".")
 	is.Contains(reviewStderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
-	is.NotContains(reviewStderr, "Autonomous review attempt budget exhausted")
+	is.NotContains(reviewStderr, "repair-assessment")
 	is.Equal("pass\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])
 
 	state, _ := fixture.loadFinalTask(taskID)

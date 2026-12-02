@@ -10,6 +10,7 @@ func (v *validator) contract(contract ReviewContract) {
 	for _, slot := range contract.Slots {
 		v.check(slot.Kind == ReviewCheck || slot.Kind == ReviewAgent || slot.Kind == ReviewManual, "invalid required review kind")
 		v.check(strings.TrimSpace(slot.ConfigKey) != "", "review configuration key must be nonblank")
+		v.check(!slot.RepairAssessment || slot.Kind == ReviewManual, "repair assessment requires a manual review slot")
 	}
 }
 

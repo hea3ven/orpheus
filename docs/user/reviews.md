@@ -80,7 +80,7 @@ that Review Step. Submission saves those edits and the final decision together.
 retaining the unanswered assessment, previously recorded findings, and command
 observations. Recreate discarded edits on resume. The next `task run` resumes
 that same assessment without rerunning completed checks. Finishing it with required changes dispatches repair in that
-invocation when the repair budget permits; no extra invocation is needed.
+invocation unless a manual assessment is required before another repair.
 Manual commands, when configured, run after confirmation and may run again when
 the assessment is resumed. Reopening the command keeps the same assessment and
 its previously recorded findings; a failed rerun stops review rather than granting approval.
@@ -207,23 +207,29 @@ Hunk notes as review findings.
 
 ### Continue after configuration edits
 
-Continuation resolves the recorded pipeline from current global configuration,
-not from the current default or an alias. It locates the current step by name
-and kind, finishes it, and proceeds forward. Inserting a required step before
-that position does not run it for this continuation; later insertions run
-normally. Earlier results and findings remain facts even if their configuration
+For configured steps, continuation resolves the recorded pipeline from current
+global configuration, not from the current default or an alias. It locates the
+current step by name and kind, finishes it, and proceeds forward. A newly
+required step before that position does not run for this continuation; later
+insertions run normally. Earlier results and findings remain facts even if their configuration
 has changed or disappeared. Earlier reviewer profiles are not resolved again.
 
 If the recorded pipeline or current step is missing, or its kind changed,
 continuation stops before dependent effects. Restore the named entry and kind
 in `config.yaml`, then rerun `orpheus task run <task-id>`. Orpheus does not guess
-another position or repair the configuration automatically. The workflow's phase
-identities are built in; only review pipelines have configurable steps.
+another position or repair the configuration automatically.
+
+The built-in assessment required at the autonomous repair limit is an exception.
+It is saved in the review, not defined in `config.yaml`. You can answer it even
+if the recorded pipeline is missing. Restore that pipeline before dispatching
+the next repair.
 
 Operators own the consequences of editing active configuration. Configuration
 edits alone do not invalidate an accepted publication selection or rerun earlier
 review requirements. A fresh review after implementation repair differs from
-continuation: it starts at the first step of the then-current pipeline.
+continuation: it starts at step one of the recorded pipeline’s current
+configuration, including after a restart, unless you explicitly select a
+different pipeline when starting the fresh review.
 
 ## Findings and repairs
 
@@ -248,11 +254,17 @@ eligible blockers from the attempt. Once the repair records completion, a fresh
 review starts at step one, including any earlier manual gate. An incomplete
 repair does not start another review or publish.
 
-`reviews.max_autonomous_review_attempts` defaults to `4`, including the initial
-review. That allows at most three repair runs before the fourth blocked review
-stops. A new `task run` grants a fresh budget. Restarting a step does not consume
-that budget or rerun earlier passed steps. Repairs and explicit step restarts
-use the same configured reviewer selection.
+`reviews.max_autonomous_review_attempts` defaults to `4` completed consecutive
+autonomous repair-and-review loops. The initial review counts as zero. If the
+review after the last allowed repair still requests another repair, Orpheus
+adds a required manual assessment to that review, even in an automated-only
+pipeline. A passing review proceeds normally to publication consent.
+
+Restarting `task run` presents the same unanswered assessment for the same
+revision and requirements. Restarting a review step or retrying an incomplete
+repair does not add a loop. A recorded manual approval or request for changes
+resets the streak; pausing, aborting, or dispositioning automated findings does
+not. Approval neither waives open blockers nor authorizes publication.
 
 Resume paused decisions or waiting manual steps with:
 

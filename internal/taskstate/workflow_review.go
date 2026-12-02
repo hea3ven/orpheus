@@ -21,23 +21,6 @@ func currentReview(snapshot *work.State, ref work.AttemptRef) (*work.Workflow, *
 	return w, p, nil
 }
 
-// RecordRepairBudgetStop records the real invocation's consumed repair budget.
-// A later explicit task run may use a fresh budget without rewriting this stop.
-func (s Store) RecordRepairBudgetStop(ref work.AttemptRef, used, maximum int) (ReviewAttempt, error) {
-	view, err := s.updateWorkflow(ref.RepositoryID, ref.TaskID, func(snapshot *work.State) (bool, error) {
-		_, p, err := currentReview(snapshot, ref)
-		if err != nil {
-			return false, err
-		}
-		p.RepairBudgetStops = append(p.RepairBudgetStops, work.RepairBudgetStop{At: s.nowUTC(), Used: used, Maximum: maximum})
-		return true, nil
-	})
-	if err != nil {
-		return ReviewAttempt{}, err
-	}
-	return viewReviewAt(view, ref)
-}
-
 // CurrentReviewAt checks an invocation's parent address without changing facts.
 // Resuming a prompt is not another persisted running-status transition.
 func (s Store) CurrentReviewAt(ref work.AttemptRef) (ReviewAttempt, error) {

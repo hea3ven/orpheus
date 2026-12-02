@@ -108,7 +108,7 @@ func TestIntegrationWorkflowTaskRunRecoversHardStoppedAutomatedBlockerDecision(t
 	must.NoError(err)
 	_, err = stateStore.ObserveStep("alpha", taskID, reviewAttempt.Attempt, review.StepObservation{Address: reviewAttempt.Address, Kind: taskstate.ReviewStepKindCheck, Name: "unit", ExitCode: fixtureExitCode(7), Findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Step: "unit", Title: "Check \"unit\" failed", Description: "Fix the failing check."}}})
 	must.NoError(err)
-	fixture.budget(1)
+	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 
 	stdout, stderr := fixture.run("k\n", "task", "run", taskID)
 
@@ -116,10 +116,10 @@ func TestIntegrationWorkflowTaskRunRecoversHardStoppedAutomatedBlockerDecision(t
 	is.Contains(stderr, "Resuming review attempt 1 at automated blocker decision")
 	is.Contains(stderr, "Finding 1:")
 	is.NotContains(stderr, "== Agent run: implementation")
-	is.Len(fixture.agent.launches, 1)
+	is.Len(fixture.agent.launches, 2)
 
 	state, _ = fixture.loadFinalTask(taskID)
-	must.Len(state.Runs, 1)
+	must.Len(state.Runs, 2)
 	must.Len(state.Reviews, 1)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
@@ -128,7 +128,7 @@ func TestIntegrationWorkflowTaskRunRecoversHardStoppedAutomatedBlockerDecision(t
 	is.False(latest.AutomatedBlockerDecisionInterrupted)
 	must.Len(latest.Findings, 1)
 	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
-	is.Zero(latest.Findings[0].TargetedByRunAttempt)
+	is.Equal(2, latest.Findings[0].TargetedByRunAttempt)
 }
 
 func TestIntegrationWorkflowTaskReviewInterruptedAutomatedBlockerRecoveryReusesRecordedPipeline(t *testing.T) {
@@ -195,7 +195,7 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 			}
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": steps})
 			if test.keep {
-				fixture.budget(1)
+				fixture.repairExitsWithoutCompletion()
 			}
 
 			stdout, stderr := fixture.run(test.input, "task", "run", "--pipeline", "standard", taskID)
@@ -220,8 +220,8 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 				assert.Empty(t, stdout)
 				assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
 				assert.True(t, latest.AutomatedBlockerDecisionKept)
-				assert.True(t, latest.AutonomousBudgetExhausted)
-				assert.Contains(t, stderr, "Autonomous review attempt budget exhausted")
+				require.Len(t, state.Runs, 2)
+				assert.Equal(t, 2, latest.Findings[0].TargetedByRunAttempt)
 				assert.Empty(t, taskstate.FinalizationFacts(state).Commit)
 			} else {
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)

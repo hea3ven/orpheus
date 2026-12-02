@@ -466,8 +466,9 @@ type ReviewAttempt struct {
 	Attempt int                `yaml:"attempt"`
 	Status  ReviewStatus       `yaml:"status"`
 
-	Pipeline string `yaml:"pipeline"`
-	Step     string `yaml:"step"`
+	Pipeline      string `yaml:"pipeline"`
+	Step          string `yaml:"step"`
+	BuiltinManual bool   `yaml:"-" json:"-"`
 
 	StartedAt  time.Time       `yaml:"started_at"`
 	FinishedAt *time.Time      `yaml:"finished_at,omitempty"`
@@ -493,12 +494,13 @@ const (
 
 // ReviewStep records one executed review pipeline step.
 type ReviewStep struct {
-	Slot      int             `yaml:"-" json:"-"`
-	Address   work.AttemptRef `yaml:"-" json:"-"`
-	Kind      string          `yaml:"kind"`
-	Name      string          `yaml:"name"`
-	Execution *AgentExecution `yaml:"execution,omitempty"`
-	ExitCode  *int            `yaml:"exit_code,omitempty"`
+	RepairAssessment bool
+	Slot             int             `yaml:"-" json:"-"`
+	Address          work.AttemptRef `yaml:"-" json:"-"`
+	Kind             string          `yaml:"kind"`
+	Name             string          `yaml:"name"`
+	Execution        *AgentExecution `yaml:"execution,omitempty"`
+	ExitCode         *int            `yaml:"exit_code,omitempty"`
 }
 
 // ReviewFinding records one review finding.

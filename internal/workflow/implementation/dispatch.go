@@ -59,6 +59,7 @@ type DispatchStartOptions struct {
 	Task            task.Task
 	AgentName       string
 	RepoRootMode    bool
+	ReviewFollowUp  *taskstate.ReviewFollowUp // Targets admitted by Review before entering Implementation.
 }
 
 // DispatchStartResult reports the prepared task run.
@@ -269,7 +270,7 @@ func (s Dispatch) validateDispatchStartTarget(
 	hasLockedTarget bool,
 ) (dispatchStartPlan, error) {
 	repo := opts.Source.Repository
-	reviewPlan, err := s.resolveReviewFollowUpPlan(opts.TaskID, lockedTarget, hasLockedTarget)
+	reviewPlan, err := s.reviewFollowUpPlan(opts, lockedTarget, hasLockedTarget)
 	if err != nil {
 		return dispatchStartPlan{}, err
 	}
@@ -399,6 +400,13 @@ func dispatchRecordedMetadataTarget(repo task.Repository, taskItem task.Task, pa
 	return target, true, nil
 }
 
+func (s Dispatch) reviewFollowUpPlan(opts DispatchStartOptions, lockedTarget tasktarget.Target, hasLockedTarget bool) (*dispatchFollowUpPlan, error) {
+	if followUp := opts.ReviewFollowUp; followUp != nil {
+		return preserveRepairTarget(opts.TaskID, *followUp, lockedTarget, hasLockedTarget)
+	}
+	return s.resolveReviewFollowUpPlan(opts.TaskID, lockedTarget, hasLockedTarget)
+}
+
 func (s Dispatch) resolveReviewFollowUpPlan(
 	taskID string,
 	lockedTarget tasktarget.Target,
@@ -461,14 +469,19 @@ func blockedReviewFollowUpPlan(
 			taskID,
 		)
 	}
+	return preserveRepairTarget(taskID, taskstate.ReviewFollowUp{
+		ReviewAttempt: latestReview.Attempt, FindingIndexes: indexes,
+		AdvisoryFindingIndexes: taskstate.EligibleAdvisoryFindingIndexes(latestReview),
+	}, lockedTarget, hasLockedTarget)
+}
+
+func preserveRepairTarget(taskID string, followUp taskstate.ReviewFollowUp, lockedTarget tasktarget.Target, hasLockedTarget bool) (*dispatchFollowUpPlan, error) {
 	if !hasLockedTarget {
 		return nil, fmt.Errorf("task %s follow-up cannot preserve target: taskstate target is missing", taskID)
 	}
 	return &dispatchFollowUpPlan{
-		reviewAttempt:          latestReview.Attempt,
-		findingIndexes:         indexes,
-		advisoryFindingIndexes: taskstate.EligibleAdvisoryFindingIndexes(latestReview),
-		targetKind:             lockedTarget.Kind,
+		reviewAttempt: followUp.ReviewAttempt, findingIndexes: followUp.FindingIndexes,
+		advisoryFindingIndexes: followUp.AdvisoryFindingIndexes, targetKind: lockedTarget.Kind,
 	}, nil
 }
 

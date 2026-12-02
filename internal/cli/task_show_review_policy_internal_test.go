@@ -40,8 +40,9 @@ func TestReviewInspectionGivesActionableGuidanceForEachReviewState(t *testing.T)
 			},
 		},
 		{
-			name: "blocked autonomous budget exhausted", want: []string{"attempts are exhausted", "fresh budget"},
-			review: taskstate.ReviewAttempt{Status: taskstate.ReviewStatusBlocked, AutonomousBudgetExhausted: true},
+			name: "historical budget stop does not guide current repair", want: []string{"address open blocking findings"},
+			wantDetail: []string{"Historical autonomous review: invocation budget exhausted"},
+			review:     taskstate.ReviewAttempt{Status: taskstate.ReviewStatusBlocked, AutonomousBudgetExhausted: true, Findings: []taskstate.ReviewFinding{blockedFinding}},
 		},
 		{
 			name: "blocked open findings", want: []string{"address open blocking findings", "fresh review after repair"},

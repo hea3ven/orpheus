@@ -297,7 +297,7 @@ func (s *Admission) reportSelection() error {
 }
 
 func capturedContract(pipeline Pipeline) work.ReviewContract {
-	contract := work.ReviewContract{PipelineKey: pipeline.Name}
+	contract := work.ReviewContract{PipelineKey: pipeline.Name, BuiltinManual: pipeline.builtinManual}
 	for _, step := range pipeline.Steps {
 		contract.Slots = append(contract.Slots, work.ReviewSlot{Kind: work.ReviewStepKind(step.Kind), ConfigKey: step.Name})
 	}

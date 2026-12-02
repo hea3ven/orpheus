@@ -62,6 +62,9 @@ func (f taskReviewLifecycleFrontend) ReviewResumed(ctx workflow.ReviewAttemptCon
 	}
 	if ctx.Review.Status == taskstate.ReviewStatusWaitingForManual {
 		message = "Resuming review attempt %d at manual step %q.\n"
+		if steps := ctx.Review.Steps; len(steps) > 0 && steps[len(steps)-1].RepairAssessment {
+			message += "Manual assessment is required before another autonomous repair.\n"
+		}
 	}
 	if ctx.ResumesAutomatedBlockerDecision() {
 		message = "Resuming review attempt %d at automated blocker decision for step %q.\n"
@@ -81,22 +84,6 @@ func (f taskReviewLifecycleFrontend) AutonomousFollowUp(
 		ctx.TaskID(),
 		reviewAttempt,
 		workflow.FormatReviewFindingIndexes(findingIndexes),
-	)
-	return err
-}
-
-func (f taskReviewLifecycleFrontend) AutonomousBudgetExhausted(
-	ctx workflow.ReviewAttemptContext,
-	_ int,
-	attemptsUsed int,
-) error {
-	_, err := fmt.Fprintf(
-		f.command.ErrOrStderr(),
-		"Autonomous review attempt budget exhausted for %s after %d review attempt(s). "+
-			"Open blockers were preserved. Run `orpheus task run %s` to continue with a fresh budget.\n",
-		ctx.TaskID(),
-		attemptsUsed,
-		ctx.TaskID(),
 	)
 	return err
 }

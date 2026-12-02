@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -11,26 +12,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowRepairCapturesOutputOnSelectedReviewRevision(t *testing.T) {
+func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout, selected := f.withOperatorReviewCommit()
 	implementation := checkout.commits[selected].parent
 	script := f.withReviewCommands()
-	f.pipelines("standard", map[string][]map[string]any{"standard": {
-		{"kind": "check", "name": "check", "command": script.check("check", checkResult{code: 7}, checkResult{})},
-	}})
-	f.budget(2)
+	f.pipelines("quick", map[string][]map[string]any{
+		"quick":  {{"kind": "check", "name": "quick-check", "command": "quick-check"}},
+		"strict": {{"kind": "check", "name": "strict-check", "command": script.check("strict-check", checkResult{code: 7}, checkResult{})}},
+	})
+	lostCapture := errors.New("lost repair capture result")
 	repair := aRepairCompletion()
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair, editWorktree: func(dir string) error {
 		require.Equal(t, checkout.dir, dir)
 		require.Equal(t, selected, checkout.head)
 		checkout.write("repair.txt", "Repair based on the operator's commit\n")
+		afterCommit := checkout.afterCommit
+		checkout.afterCommit = func(w *memoryWorktree) error {
+			w.afterCommit = afterCommit
+			return errors.Join(afterCommit(w), lostCapture)
+		}
 		return nil
 	}})
 
-	stdout, _ := f.run("k\n", "task", "run", taskID)
+	_, _, err := f.runError("k\n", "task", "run", "--pipeline", "strict", taskID)
+	require.ErrorIs(t, err, lostCapture)
+	interrupted, _ := f.loadFinalTask(taskID)
+	require.Len(t, interrupted.Runs, 2)
+	require.Len(t, interrupted.Reviews, 1, "no re-review has been reserved")
+	assert.Equal(t, taskstate.RunStatusSucceeded, interrupted.Runs[1].Status)
+	assert.Equal(t, "finish_implementation", inspectTaskRunWorkflow(t, f, taskID).Next.Action)
+	committed := checkout.head
+
+	stdout, _ := f.run("", "task", "run", taskID)
 
 	assert.Contains(t, stdout, "Review passed for "+taskID)
+	assert.Equal(t, []string{"strict-check", "strict-check"}, script.checkCalls)
+	assert.Len(t, f.agent.launches, 2, "capture recovery does not relaunch the repair")
 	state, _ := f.loadFinalTask(taskID)
 	require.Len(t, state.Runs, 2)
 	require.Len(t, state.Reviews, 2)
@@ -39,6 +57,8 @@ func TestIntegrationWorkflowRepairCapturesOutputOnSelectedReviewRevision(t *test
 	assert.Equal(t, implementation, state.Runs[0].Completion.Commit)
 	require.NotNil(t, state.Runs[1].Completion)
 	repaired := state.Runs[1].Completion.Commit
+	assert.Equal(t, committed, repaired, "capture recovery keeps the repair commit")
+	assert.Equal(t, "strict", state.Reviews[1].Pipeline)
 	assert.Equal(t, selected, checkout.commits[repaired].parent)
 	assert.Equal(t, map[string]string{
 		"filters.conf": "alpha\n", "operator-change.txt": "Operator extension\n", "repair.txt": "Repair based on the operator's commit\n",

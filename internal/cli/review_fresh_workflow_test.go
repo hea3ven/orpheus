@@ -135,7 +135,7 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 					return
 				}
 				assert.Contains(t, stdout, "Review passed for "+taskID)
-				assert.NotContains(t, stderr, "budget exhausted")
+				assert.NotContains(t, stderr, "repair-assessment")
 				require.Len(t, final.Reviews, 2)
 				fresh := final.Reviews[1]
 				assert.Equal(t, 2, fresh.Attempt)

@@ -17,7 +17,7 @@ const (
 	// ConfigFile is the Orpheus global configuration file containing review pipelines.
 	ConfigFile = "config.yaml"
 
-	// DefaultMaxAutonomousReviewAttempts limits one command's automatic review/fix loop.
+	// DefaultMaxAutonomousReviewAttempts limits consecutive autonomous repair-and-review loops.
 	DefaultMaxAutonomousReviewAttempts = 4
 
 	// DefaultIncludePRReviewProcess preserves existing PR body publication behavior.
@@ -51,8 +51,9 @@ func (c Config) ResolveIncludePRReviewProcess(repository *bool) bool {
 
 // Pipeline is a named ordered list of review steps.
 type Pipeline struct {
-	Name  string
-	Steps []Step
+	Name          string
+	Steps         []Step
+	builtinManual bool
 }
 
 // Step is one configured review pipeline step.
@@ -128,7 +129,8 @@ func LoadConfig(paths state.Paths) (Config, error) {
 // BuiltinManualPipeline returns the safe zero-config review pipeline.
 func BuiltinManualPipeline() Pipeline {
 	return Pipeline{
-		Name: "default",
+		Name:          "default",
+		builtinManual: true,
 		Steps: []Step{{
 			Kind: KindManual,
 			Name: "local-review",

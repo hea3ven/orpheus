@@ -42,6 +42,9 @@ func captureForwardRequirements(paths state.Paths, owner work.AttemptRef) phasee
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
+		if _, forced := repairAssessmentStep(paused); forced {
+			return phaseexec.Prepared{}, nil
+		}
 		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
 			pipeline, err := resolveRecordedTaskReviewPipeline(paths, paused)
 			if err != nil {
@@ -79,7 +82,8 @@ func forwardContract(pipeline Pipeline, prior work.ReviewContract, steps []work.
 		}
 		prefix = max(prefix, slot+1)
 	}
-	contract := work.ReviewContract{PipelineKey: prior.PipelineKey, Slots: append([]work.ReviewSlot(nil), prior.Slots[:prefix]...)}
+	contract := prior
+	contract.Slots = append([]work.ReviewSlot(nil), prior.Slots[:prefix]...)
 	if len(steps) > 0 {
 		start++
 	}

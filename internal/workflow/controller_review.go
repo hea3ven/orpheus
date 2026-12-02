@@ -7,6 +7,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -17,11 +18,8 @@ func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, s
 	}
 	// A blocked result with no selected repair is a stopping boundary, not an
 	// invitation to run the same review repeatedly within this invocation.
-	if inv.lastStatus == taskstate.ReviewStatusBlocked && inv.lastReview.Review.Address.Workflow == route.Owner.Workflow && inv.lastReview.Review.Address.Phase == route.Owner.Phase {
+	if route.Action == TaskRunActionStartReview && inv.lastStatus == taskstate.ReviewStatusBlocked && inv.lastReview.Review.Address.Workflow == route.Owner.Workflow && inv.lastReview.Review.Address.Phase == route.Owner.Phase {
 		return true, nil
-	}
-	if _, err := s.invocationReviewLimit(inv); err != nil {
-		return true, err
 	}
 	current, err := s.admitReview(ctx, inv.base, review.AdmissionIntent{Owner: *route.Owner, Mode: selected.reviewMode, PipelineName: inv.pipelineName})
 	if err != nil {
@@ -29,7 +27,7 @@ func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, s
 		result.Review = &outcome
 		return true, startErr
 	}
-	inv.pipelineName = current.Pipeline.Name
+	inv.pipelineName = ""
 	if current.Resumed() && inv.agentName == "" {
 		inv.agentName, err = resumedReviewImplementerName(current)
 		if err != nil {
@@ -40,7 +38,6 @@ func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, s
 	if err != nil {
 		return true, err
 	}
-	inv.reviewAttempts++
 	inv.lastReview, inv.lastStatus = current, status
 	outcome := ReviewLifecycleOutcome{Context: current}
 	switch status {
@@ -59,6 +56,45 @@ func (s Controller) advanceReview(ctx context.Context, inv *advanceInvocation, s
 	}
 	result.Review = &outcome
 	return status != taskstate.ReviewStatusPassed && status != taskstate.ReviewStatusBlocked, nil
+}
+
+func (s Controller) advanceReviewRepair(ctx context.Context, inv *advanceInvocation, selected advanceSelection, result *AdvanceResult) (bool, error) {
+	// The transitional route identifies the Review boundary, not permission to
+	// launch. Review may first extend the contract and return a manual request.
+	decision, err := s.selectReviewRepair(ctx, *selected.view.Work, inv)
+	if err != nil {
+		return true, err
+	}
+	if repair, ok := decision.Outcome(); ok {
+		return s.advanceImplementation(ctx, inv, selected.view, selected.route, &repair, result)
+	}
+	request, pending := decision.Input()
+	if !pending {
+		return true, errors.New("repair admission returned neither a repair nor an assessment")
+	}
+	return s.advanceReview(ctx, inv, advanceSelection{
+		route:      TaskRunRoute{Action: TaskRunActionResumeReview, Owner: &request.ID.Owner},
+		reviewMode: review.AdmissionResume,
+	}, result)
+}
+
+func (s Controller) selectReviewRepair(ctx context.Context, current work.State, inv *advanceInvocation) (phaseexec.Selection[review.DecisionRequest, review.RepairNeeded], error) {
+	admission := review.RepairAdmission{Paths: s.Paths, Repository: inv.base.Source.Repository, PipelineName: inv.pipelineName}
+	runner := s.reviewRunner(current.RepositoryID, current.TaskID)
+	for {
+		selected, err := admission.Next(current)
+		if err != nil {
+			return selected, err
+		}
+		op, ok := selected.Operation()
+		if !ok {
+			return selected, nil
+		}
+		current, err = runner.Execute(ctx, current, op)
+		if err != nil {
+			return selected, err
+		}
+	}
 }
 
 func (s Controller) resolveCheckoutRecovery(ctx context.Context, base ReviewContext, view taskstate.TaskState, owner work.AttemptRef) error {
