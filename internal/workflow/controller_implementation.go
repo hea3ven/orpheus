@@ -19,30 +19,35 @@ func (s ReviewLifecycleService) outputService() implementation.Service {
 	return implementation.Service{Paths: s.Paths, Store: s.WorkStore, Git: s.OutputGit, Logger: s.Logger}
 }
 
-func (s Controller) advanceImplementation(ctx context.Context, inv *advanceInvocation, view taskstate.TaskState, route TaskRunRoute, result *AdvanceResult) (bool, error) {
-	repair := route.Action == TaskRunActionTargetedRepair
+func (s Controller) advanceImplementation(ctx context.Context, inv *advanceInvocation, view taskstate.TaskState, route TaskRunRoute, repair *review.RepairNeeded, result *AdvanceResult) (bool, error) {
 	var current ReviewAttemptContext
-	if repair {
-		var exhausted bool
-		var err error
-		current, exhausted, err = s.admitRepair(inv, view)
-		if err != nil {
+	var followUp *taskstate.ReviewFollowUp
+	if repair != nil {
+		current = ReviewAttemptContext{ReviewContext: inv.base, Review: repair.Review}
+		followUp = &repair.FollowUp
+		if err := s.Frontend.AutonomousFollowUp(current, current.Review.Attempt, followUp.FindingIndexes); err != nil {
 			return true, err
 		}
-		if exhausted {
-			outcome := ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeExhausted, Context: current}
-			result.Review = &outcome
-			return true, nil
+	} else if route.Action == TaskRunActionTargetedRepair {
+		// The previous transition already admitted this repair. Implementation
+		// retries its retained targets without consuming another Review decision.
+		latest, _ := taskstate.LatestReview(view)
+		if _, err := review.ResolvePausedTaskReviewPipeline(s.Paths, inv.base.Source.Repository, latest, inv.pipelineName); err != nil {
+			return true, err
 		}
+		current = ReviewAttemptContext{ReviewContext: inv.base, Review: latest}
 	}
-	finished, err := s.runImplementation(ctx, inv, route)
+	if route.Action == TaskRunActionTargetedRepair {
+		inv.pipelineName = ""
+	}
+	finished, err := s.runImplementation(ctx, inv, route, followUp)
 	if err != nil {
 		return true, err
 	}
 	result.Implementation = &ImplementationResult{Owner: finished.Start.Attempt.Address, Completed: finished.Completed}
 	inv.agentName = finished.Start.Attempt.Execution.Agent
 	if !finished.Completed {
-		if repair {
+		if route.Action == TaskRunActionTargetedRepair {
 			if err := s.Frontend.FollowUpRunIncomplete(current, finished.Start.Attempt.Attempt); err != nil {
 				return true, err
 			}
@@ -66,20 +71,7 @@ func (s Controller) finishImplementation(ctx context.Context, inv *advanceInvoca
 	return false, err
 }
 
-func (s Controller) repairContext(inv *advanceInvocation, view taskstate.TaskState) (ReviewAttemptContext, error) {
-	latest, ok := taskstate.LatestReview(view)
-	if !ok {
-		return ReviewAttemptContext{}, errors.New("repair requires its owning review")
-	}
-	pipeline, err := review.ResolvePausedTaskReviewPipeline(s.Paths, inv.base.Source.Repository, latest, inv.pipelineName)
-	if err != nil {
-		return ReviewAttemptContext{}, err
-	}
-	inv.pipelineName = pipeline.Name
-	return ReviewAttemptContext{ReviewContext: inv.base, Review: latest, Pipeline: pipeline}, nil
-}
-
-func (s Controller) runImplementation(ctx context.Context, inv *advanceInvocation, route TaskRunRoute) (implementation.ExecutionFinished, error) {
+func (s Controller) runImplementation(ctx context.Context, inv *advanceInvocation, route TaskRunRoute, followUp *taskstate.ReviewFollowUp) (implementation.ExecutionFinished, error) {
 	backend, err := s.BackendFactory(inv.base.Source)
 	if err != nil {
 		return implementation.ExecutionFinished{}, err
@@ -90,7 +82,7 @@ func (s Controller) runImplementation(ctx context.Context, inv *advanceInvocatio
 		return implementation.ExecutionFinished{}, err
 	}
 	phase := implementation.Dispatch{Paths: s.Paths, Parents: s.Parents, Logger: s.Logger, UsageCaptureEnv: s.UsageCaptureEnv, InspectResumeSession: s.InspectResumeSession, Run: s.AgentRunner.RunImplementation, BeforeRun: func() error { return s.notifyImplementation(inv.base) }, Results: phaseexec.AgentResults{Commit: runner.Commit}}
-	intent := implementation.DispatchIntent{Start: implementation.DispatchStartOptions{TaskID: inv.base.TaskID(), Source: inv.base.Source, Backend: backend, Task: inv.base.Task, AgentName: inv.agentName, RepoRootMode: inv.options.RepoRootMode && route.Action == TaskRunActionStartImplementation, CheckInvocation: implementationAdmission(&route)}}
+	intent := implementation.DispatchIntent{Start: implementation.DispatchStartOptions{TaskID: inv.base.TaskID(), Source: inv.base.Source, Backend: backend, Task: inv.base.Task, AgentName: inv.agentName, RepoRootMode: inv.options.RepoRootMode && route.Action == TaskRunActionStartImplementation, CheckInvocation: implementationAdmission(&route), ReviewFollowUp: followUp}}
 	for {
 		selected, err := phase.Next(current, intent)
 		if err != nil {
@@ -148,56 +140,6 @@ func implementationAdmission(expected *TaskRunRoute) func(task.Task, taskstate.T
 		}
 		return nil
 	}
-}
-
-func (s Controller) enforceAutonomousReviewBudget(
-	current ReviewAttemptContext,
-	reviewAttempt int,
-	attemptsUsed int,
-	maxAttempts int,
-) (bool, error) {
-	if attemptsUsed < maxAttempts {
-		return false, nil
-	}
-	if _, err := current.store.RecordRepairBudgetStop(current.Review.Address, attemptsUsed, maxAttempts); err != nil {
-		return false, fmt.Errorf("task run %s: mark autonomous review budget exhausted: %w", current.TaskID(), err)
-	}
-	if err := s.Frontend.AutonomousBudgetExhausted(current, reviewAttempt, attemptsUsed); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (s Controller) admitRepair(inv *advanceInvocation, view taskstate.TaskState) (ReviewAttemptContext, bool, error) {
-	current, err := s.repairContext(inv, view)
-	if err != nil {
-		return current, false, err
-	}
-	if inv.reviewAttempts == 0 {
-		inv.reviewAttempts = 1
-	}
-	maximum, err := s.invocationReviewLimit(inv)
-	if err != nil {
-		return current, false, err
-	}
-	exhausted, err := s.enforceAutonomousReviewBudget(current, current.Review.Attempt, inv.reviewAttempts, maximum)
-	if err != nil || exhausted {
-		return current, exhausted, err
-	}
-	indexes, _ := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(view, current.Review)
-	err = s.Frontend.AutonomousFollowUp(current, current.Review.Attempt, indexes)
-	return current, false, err
-}
-
-func (s Controller) invocationReviewLimit(inv *advanceInvocation) (int, error) {
-	if inv.reviewLimit == 0 {
-		maximum, err := review.MaxAutonomousReviewAttempts(s.Paths)
-		if err != nil {
-			return 0, err
-		}
-		inv.reviewLimit = maximum
-	}
-	return inv.reviewLimit, nil
 }
 
 func (s Controller) notifyImplementation(base ReviewContext) error {

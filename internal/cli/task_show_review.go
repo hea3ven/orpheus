@@ -163,8 +163,6 @@ func blockedReviewNextStep(taskID string, taskState taskstate.TaskState, review 
 		return freshReviewNextStep(taskID, "automated blocker decisions were interrupted")
 	case taskstate.HasUnkeptAutomatedBlockingFindingsInState(taskState, review):
 		return freshReviewNextStep(taskID, "automated blockers need operator decisions")
-	case review.AutonomousBudgetExhausted:
-		return freshBudgetNextStep(taskID)
 	case taskstate.ReviewHasOpenBlockersInState(taskState, review):
 		return openBlockingFindingsNextStep(taskID, taskstate.HasFailedReviewFollowUpTargets(taskState, review))
 	default:
@@ -174,10 +172,6 @@ func blockedReviewNextStep(taskID string, taskState taskstate.TaskState, review 
 
 func freshReviewNextStep(taskID, reason string) string {
 	return fmt.Sprintf("%s; run `orpheus task run %s` to start a fresh review.", reason, taskID)
-}
-
-func freshBudgetNextStep(taskID string) string {
-	return fmt.Sprintf("autonomous review attempts are exhausted; run `orpheus task run %s` to continue with a fresh budget.", taskID)
 }
 
 func openBlockingFindingsNextStep(taskID string, retry bool) string {

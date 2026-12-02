@@ -143,7 +143,7 @@ func TestIntegrationWorkflowTaskReviewImportsHunkNotesWithSelectedDisposition(t 
 				return script.runHunkCommand(opts)
 			}
 			if test.wantStatus == taskstate.ReviewStatusBlocked {
-				fixture.budget(1)
+				fixture.repairExitsWithoutCompletion()
 			}
 
 			stdout, stderr := fixture.run(test.input, "task", "run", "--pipeline", "standard", taskID)

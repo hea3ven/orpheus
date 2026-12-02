@@ -92,4 +92,4 @@ lanes:
         github.com/hea3ven/orpheus/internal/workflow/phaseexec: 86.244
         github.com/hea3ven/orpheus/internal/workflow/preparation: 47.22
         github.com/hea3ven/orpheus/internal/workflow/review: 54.621
-        github.com/hea3ven/orpheus/internal/workstate: 83.179
+        github.com/hea3ven/orpheus/internal/workstate: 87.262

@@ -177,7 +177,7 @@ func projectUsage(u *work.Usage) *AgentUsage {
 
 func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRef) ReviewAttempt {
 	contract := &w.ReviewContracts[p.Contract]
-	view := ReviewAttempt{Address: address, Attempt: phaseNumber(w, address.Phase, true), Pipeline: contract.PipelineKey, StartedAt: p.StartedAt}
+	view := ReviewAttempt{Address: address, Attempt: phaseNumber(w, address.Phase, true), Pipeline: contract.PipelineKey, BuiltinManual: contract.BuiltinManual, StartedAt: p.StartedAt}
 	if len(contract.Slots) > 0 {
 		view.Step = contract.Slots[0].ConfigKey
 	}
@@ -193,7 +193,8 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 		}
 	}
 	view.Outcome, _ = w.ReviewOutcome(work.ReviewRef{Phase: address.Phase})
-	view.Status = projectReviewStatus(view.Outcome, p)
+	repairAssessment := len(view.Steps) > 0 && view.Steps[len(view.Steps)-1].RepairAssessment
+	view.Status = projectReviewStatus(view.Outcome, p, repairAssessment)
 	view.AutonomousBudgetExhausted = len(p.RepairBudgetStops) > 0
 	projectAutomatedDecisions(&view, p)
 	view.LastResultObservedAt = reviewObservedBoundary(p)
@@ -221,11 +222,12 @@ func projectReviewStep(w *work.Workflow, contract *work.ReviewContract, step wor
 			view.ExitCode = cloneIntPointer(exit.Code)
 		}
 	}
-	view.Name = contract.Slots[view.Slot].ConfigKey
+	slot := contract.Slots[view.Slot]
+	view.Name, view.RepairAssessment = slot.ConfigKey, slot.RepairAssessment
 	return view
 }
 
-func projectReviewStatus(outcome work.ReviewOutcome, p *work.ReviewPhase) ReviewStatus {
+func projectReviewStatus(outcome work.ReviewOutcome, p *work.ReviewPhase, repairAssessment bool) ReviewStatus {
 	// Execution ownership is independent of an earlier failed slot. Never make
 	// an in-flight child disappear behind an aggregate review result.
 	if len(p.Steps) > 0 {
@@ -247,8 +249,18 @@ func projectReviewStatus(outcome work.ReviewOutcome, p *work.ReviewPhase) Review
 		return ReviewStatusFailed
 	}
 	if len(p.Steps) > 0 {
-		if step, ok := p.Steps[len(p.Steps)-1].(*work.ManualReviewStep); ok && step.Decision == nil && len(step.ReadOnlyFailures) == 0 && !projectManualCommandFailed(step.CommandResult) {
-			return ReviewStatusWaitingForManual
+		if step, ok := p.Steps[len(p.Steps)-1].(*work.ManualReviewStep); ok && len(step.ReadOnlyFailures) == 0 && !projectManualCommandFailed(step.CommandResult) {
+			switch step.Decision.(type) {
+			case nil:
+				return ReviewStatusWaitingForManual
+			case *work.RequestedChanges:
+				// A kept check failure can still dominate the aggregate outcome.
+				if repairAssessment && !projectSafetyFailure(p) {
+					return ReviewStatusBlocked
+				}
+			case *work.AbortedReview:
+				return ReviewStatusAborted
+			}
 		}
 	}
 	switch outcome {
@@ -259,20 +271,6 @@ func projectReviewStatus(outcome work.ReviewOutcome, p *work.ReviewPhase) Review
 	case work.ReviewChangesRequired:
 		return ReviewStatusBlocked
 	}
-	if len(p.Steps) == 0 {
-		return ReviewStatusRunning
-	}
-	step, manual := p.Steps[len(p.Steps)-1].(*work.ManualReviewStep)
-	if !manual {
-		return ReviewStatusRunning
-	}
-	switch step.Decision.(type) {
-	case *work.AbortedReview:
-		return ReviewStatusAborted
-	case nil:
-		return ReviewStatusWaitingForManual
-	}
-
 	return ReviewStatusRunning
 }
 
@@ -506,7 +504,7 @@ func projectAutomatedDecisions(view *ReviewAttempt, phase *work.ReviewPhase) {
 		}
 	}
 	view.AutomatedBlockerDecisionKept = found && kept
-	if !found || len(phase.Steps) == 0 || phase.AdmissionFailure != nil || phase.ExecutionFailure != nil || phase.Abort != nil || projectSafetyFailure(phase) {
+	if !found || len(phase.Steps) == 0 || view.Steps[len(view.Steps)-1].Kind == ReviewStepKindManual || phase.AdmissionFailure != nil || phase.ExecutionFailure != nil || phase.Abort != nil || projectSafetyFailure(phase) {
 		return
 	}
 	pauses := projectDecisionPauses(phase.Steps[len(phase.Steps)-1])
@@ -558,10 +556,6 @@ func projectSafetyFailure(phase *work.ReviewPhase) bool {
 				return true
 			}
 		}
-	}
-	if len(phase.Steps) > 0 {
-		_, manual := phase.Steps[len(phase.Steps)-1].(*work.ManualReviewStep)
-		return manual
 	}
 	return false
 }

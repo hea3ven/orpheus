@@ -2,8 +2,8 @@ package work
 
 import "time"
 
-// RepairBudgetStop records the policy actually consumed when automatic repair
-// stopped. It is not live configuration or a second review outcome/cursor.
+// RepairBudgetStop is a historical observation from invocation-scoped repair limits.
+// It does not participate in repair admission.
 type RepairBudgetStop struct {
 	At      time.Time
 	Used    int

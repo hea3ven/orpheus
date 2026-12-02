@@ -286,8 +286,7 @@ func selectReviewTaskRunRoute(
 			taskstate.HasUnkeptAutomatedBlockingFindingsInState(state, latestReview) {
 			return TaskRunRoute{Action: TaskRunActionStartReview, Attempt: latestReview.Attempt}, nil
 		}
-		indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(state, latestReview)
-		if eligible && len(indexes) > 0 {
+		if _, ok := review.RepairTargets(state, latestReview); ok {
 			return TaskRunRoute{Action: TaskRunActionTargetedRepair, Attempt: latestReview.Attempt}, nil
 		}
 		return TaskRunRoute{Action: TaskRunActionStartReview, Attempt: latestReview.Attempt}, nil

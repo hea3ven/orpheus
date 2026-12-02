@@ -8,6 +8,7 @@ func (f *taskWorkflowFixture) reviewers(outcomes ...semanticAgentOutcome) {
 	f.t.Helper()
 	f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", Reviewer: "reviewer"}, map[string]agent.Profile{
 		"implementer": {Command: "unused-implementer"},
+		"recorder":    {Command: "unused-implementer"},
 		"reviewer":    {Command: "review-agent", Args: []string{"{{session_name}} - {{prompt}}"}},
 	})
 	for i := range outcomes {

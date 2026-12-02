@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -17,18 +18,21 @@ func TestIntegrationWorkflowTaskRunReviewFollowUpAllowsDirtyTaskBranch(t *testin
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout := fixture.withCapturedImplementation()
-	fixture.budget(1)
-	fixture.run("b\nFix bug\nThe reviewed change still has a blocker.\nPatch the dirty candidate changes.\nf\n", "task", "run", taskID)
-	fixture.budget(2)
-	// New operator changes are valid repair input, not a read-only review target.
-	checkout.write("filters.conf", "operator changes awaiting repair\n")
-	fixture.configureImplementer("followup", agent.Profile{Command: "unused-implementer"})
+	fixture.run("q\n", "task", "run", taskID)
+	// Simulate retained edits after review submits its decision, but before the
+	// repair reads its input. Review itself still requires a clean checkout.
+	var diagnostics strings.Builder
+	stderr := &publicationConsentMutation{Writer: &diagnostics, trigger: "Autonomous review follow-up", mutate: func() {
+		checkout.write("filters.conf", "operator changes awaiting repair\n")
+	}}
+	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-implementer"})
 	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 
-	stdout, stderr := fixture.run("", "task", "run", taskID)
+	stdout := &strings.Builder{}
+	must.NoError(fixture.runWithWriters("b\nFix bug\nThe reviewed change still has a blocker.\nPatch the dirty candidate changes.\nf\n", stdout, stderr, "task", "run", taskID))
 
-	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
-	is.Empty(stdout)
+	is.Contains(diagnostics.String(), "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+	is.Empty(stdout.String())
 	is.Equal("operator changes awaiting repair\n", checkout.files["filters.conf"])
 	is.NotEqual(checkout.files, checkout.index)
 	must.Len(fixture.agent.launches, 2)

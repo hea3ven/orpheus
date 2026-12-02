@@ -114,7 +114,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewMixedAutomatedBlockerDecisions(
 	taskID, _ := fixture.withCapturedImplementation()
 	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: "blocking", Title: "Keep blocker", Description: "Still blocks.", SuggestedAction: "Fix kept."}, {Type: "blocking", Title: "Downgrade blocker", Description: "Can be advisory.", SuggestedAction: "Document it."}, {Type: "blocking", Title: "Cancel blocker", Description: "False positive.", SuggestedAction: "Ignore it."}}})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}, {"kind": "manual", "name": "approval"}}})
-	fixture.budget(1)
+	fixture.repairExitsWithoutCompletion()
 	stdout, stderr := fixture.run("k\nd\nNot required for this task.\nw\nFalse positive from reviewer.\n", "task", "run", "--pipeline", "standard", taskID)
 
 	is.Contains(stdout, "Recorded blocking review finding 1 for "+taskID+".")
@@ -145,17 +145,10 @@ func TestIntegrationWorkflowTaskReviewAgentReviewMixedAutomatedBlockerDecisions(
 	is.Contains(downgraded, "Type change reason: Not required for this task.")
 	waived, _ := fixture.run("", "task", "show", "review", taskID, "1", "3")
 	is.Contains(waived, "Status reason: False positive from reviewer.")
-	fixture.budget(2)
-	fixture.repairExitsWithoutCompletion()
-
-	_, runStderr := fixture.run("", "task", "run", taskID)
-	is.Contains(runStderr, "exited without completion")
-	state, _ = fixture.loadFinalTask(taskID)
+	is.Contains(stderr, "exited without completion")
 	must.Len(state.Runs, 2)
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal([]int{0}, state.Runs[1].ReviewFollowUp.FindingIndexes)
-	latest, ok = taskstate.LatestReview(state)
-	must.True(ok)
 	is.Equal(2, latest.Findings[0].TargetedByRunAttempt)
 	is.Zero(latest.Findings[1].TargetedByRunAttempt)
 	is.Zero(latest.Findings[2].TargetedByRunAttempt)
@@ -168,7 +161,7 @@ func TestIntegrationWorkflowTaskReviewPromotesAgentReviewAdvisoryAndTargetsFollo
 	taskID, checkout := fixture.withCapturedImplementation()
 	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: "advisory", Title: "Generated advisory", Description: "The review agent found a risky edge case.", SuggestedAction: "Handle the edge case before publishing."}, {Type: "advisory", Title: "Second generated advisory", Description: "The review agent found an issue that needs attention.", SuggestedAction: "Address it before publishing."}}})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}, {"kind": "manual", "name": "approval"}}})
-	fixture.budget(1)
+	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 	headBefore := checkout.head
 	firstInput := strings.Join([]string{
 		"p",
@@ -271,15 +264,6 @@ func TestIntegrationWorkflowTaskReviewPromotesAgentReviewAdvisoryAndTargetsFollo
 	is.Equal("Second generated advisory", finding["title"])
 	is.Equal(float64(1), finding["step"])
 
-	fixture.budget(2)
-	fixture.repairExitsWithoutCompletion()
-	_, runStderr := fixture.run("", "task", "run", taskID)
-	is.Contains(runStderr, "exited without completion")
-	state, _ = fixture.loadFinalTask(taskID)
-	latest, ok = taskstate.LatestReview(state)
-	must.True(ok)
-	must.Len(latest.Findings, 3)
-	is.Zero(latest.Findings[0].TargetedByRunAttempt)
 	is.Equal(2, latest.Findings[1].TargetedByRunAttempt)
 	is.Zero(latest.Findings[2].TargetedByRunAttempt)
 	must.Len(state.Runs, 2)

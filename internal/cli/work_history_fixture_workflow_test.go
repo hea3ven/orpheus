@@ -123,7 +123,7 @@ func beginFixtureManualReview(store workfixture.Store, repoID, taskID string) (t
 		return taskstate.ReviewAttempt{}, errors.New("fixture must supply retained output before review")
 	}
 	pipeline := review.BuiltinManualPipeline()
-	attempt, err := store.SeedReview(repoID, taskID, review.Reservation{Pipeline: pipeline.Name, Contract: work.ReviewContract{PipelineKey: pipeline.Name, Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: pipeline.Steps[0].Name}}}, Scope: work.ReviewScope{Requirements: "Synthetic reader fixture requirements", Output: output, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}})
+	attempt, err := store.SeedReview(repoID, taskID, review.Reservation{Pipeline: pipeline.Name, Contract: work.ReviewContract{PipelineKey: pipeline.Name, BuiltinManual: true, Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: pipeline.Steps[0].Name}}}, Scope: work.ReviewScope{Requirements: "Synthetic reader fixture requirements", Output: output, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}})
 	if err != nil {
 		return taskstate.ReviewAttempt{}, err
 	}

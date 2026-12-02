@@ -1,0 +1,73 @@
+# Synthetic snapshot authorized by baseline 3fe2ff6 before the review contract
+# gained its new flags. Omitted empty fields do not affect its recorded grant.
+format_version: 2
+state:
+  version: 1
+  repository_id: repo
+  task_id: task
+  workflows:
+    - publication:
+        commit_subject: 'feat: fixture intent'
+        commit_body: Synthetic completed implementation
+        pr_description: Synthetic PR description
+      review_contracts:
+        - pipeline_key: quality
+          slots: [{kind: check, config_key: check}]
+      phases:
+        - kind: preparation
+          value:
+            context:
+              directory: /fixture/work
+              task_branch: orpheus/task
+              checkpoint_ref: refs/orpheus/fixture-baseline
+              baseline: {commit: initial-commit, tree: initial-tree}
+            established_at: 2026-01-01T00:00:00Z
+        - kind: implementation
+          value:
+            execution:
+              profile: fixture-implementer
+              harness: pi
+              command: fixture-agent
+              started_at: 2026-01-01T00:00:01Z
+              process:
+                kind: exited
+                value: {at: 2026-01-01T00:00:03Z, code: 0}
+            completion:
+              commit_subject: 'feat: fixture intent'
+              commit_body: Synthetic completed implementation
+              completed_at: 2026-01-01T00:00:02Z
+            output:
+              kind: code
+              value:
+                code_identity: {commit: fixture-output, tree: fixture-tree}
+                retained_ref: refs/orpheus/fixture-output
+        - kind: review
+          value:
+            contract: 0
+            started_at: 2026-01-01T00:02:00Z
+            scope:
+              requirements: Check the change
+              output: {phase: 1}
+              destination: {remote: origin, branch: main, commit: base}
+            steps:
+              - kind: check
+                value:
+                  slot: 0
+                  result: {exit_code: 0, finished_at: 2026-01-01T00:03:00Z}
+        - kind: publication
+          value:
+            review: {phase: 2}
+            input:
+              code:
+                code_identity: {commit: fixture-output, tree: fixture-tree}
+                retained_ref: refs/orpheus/fixture-output
+              provenance: reviewed_output
+            destination: {remote: origin, branch: main, commit: base}
+            comparison: {relationship: reviewed}
+            target: {kind: pull_request_target, value: {draft: false}}
+            consent:
+              granted_at: 2026-01-01T00:04:00Z
+              evidence: Operator explicitly authorizes publication
+              intent_digest: [41, 147, 57, 197, 104, 141, 184, 42,
+                145, 16, 92, 100, 75, 246, 49, 192, 99, 5, 203, 115,
+                218, 90, 23, 149, 134, 134, 198, 17, 195, 69, 88, 222]

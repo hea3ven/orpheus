@@ -149,9 +149,6 @@ func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *te
 			fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial\n") })
 			fixture.captureImplementationBeforeReview(taskID, repo)
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "approval"}}})
-			fixture.budget(1)
-			fixture.run("b\nBlocker\nFix it.\nRepair it.\nf\n", "task", "run", taskID)
-			fixture.budget(2)
 			fixture.agent.outcomes = append(fixture.agent.outcomes, test.outcome)
 			captures := 0
 			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
@@ -160,7 +157,7 @@ func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *te
 				return aCapturedPiUsage()
 			}
 
-			_, _, err := fixture.runError("", "task", "run", taskID)
+			_, _, err := fixture.runError("b\nBlocker\nFix it.\nRepair it.\nf\n", "task", "run", taskID)
 			if test.outcome.exitWithoutCompletion {
 				require.NoError(t, err)
 			} else {
@@ -182,7 +179,33 @@ func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *te
 			assert.Equal(t, []int{0}, indexes)
 
 			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
-			stdout, _ := fixture.run("a\n", "task", "run", taskID)
+			args := []string{"task", "run", taskID}
+			if test.outcome.exitWithoutCompletion {
+				fixture.pipelines("other", map[string][]map[string]any{
+					"standard": {{"kind": "manual", "name": "approval"}},
+					"other":    {{"kind": "check", "name": "wrong", "command": "must-not-run"}},
+				})
+				for _, choice := range []struct{ name, want string }{
+					{"typo", "does not match a configured review pipeline"},
+					{"other", "cannot replace a paused review"},
+				} {
+					_, _, err := fixture.runError("", "task", "run", taskID, "--pipeline", choice.name)
+					require.ErrorContains(t, err, choice.want)
+					retained, _ := fixture.loadFinalTask(taskID)
+					require.Len(t, fixture.agent.launches, 2, "pipeline rejection must precede launch")
+					assert.Equal(t, failed.Work, retained.Work, "pipeline rejection must precede repair reservation")
+				}
+				fixture.pipelines("other", map[string][]map[string]any{"other": {{"kind": "check", "name": "wrong", "command": "must-not-run"}}})
+				_, _, err := fixture.runError("", args...)
+				require.ErrorContains(t, err, "cannot resolve recorded pipeline \"standard\"")
+				retained, _ := fixture.loadFinalTask(taskID)
+				require.Len(t, fixture.agent.launches, 2, "missing recorded pipeline must stop the retry")
+				assert.Equal(t, failed.Work, retained.Work)
+
+				fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "approval"}}})
+				args = append(args, "--pipeline", "standard")
+			}
+			stdout, _ := fixture.run("a\n", args...)
 
 			assert.Contains(t, stdout, "Review passed for "+taskID)
 			retried, _ := fixture.loadFinalTask(taskID)
@@ -202,10 +225,7 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, _ := fixture.withCapturedImplementation()
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "approval"}}})
-	fixture.budget(1)
 	fixture.configureImplementer("followup-header", agent.Profile{Command: "unused-implementer"})
-	fixture.run("b\nManual blocker\nRepair before approval.\nFix it.\nf\n", "task", "run", taskID)
-	fixture.budget(2)
 
 	captures := 0
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
@@ -213,7 +233,7 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 		return aCapturedPiUsage()
 	}
 	command := cli.NewRootCommandWithOptions(fixture.options)
-	command.SetIn(strings.NewReader(""))
+	command.SetIn(strings.NewReader("b\nManual blocker\nRepair before approval.\nFix it.\nf\n"))
 	command.SetOut(io.Discard)
 	command.SetErr(failingReviewHeaderWriter{})
 	command.SetArgs([]string{"task", "run", taskID})

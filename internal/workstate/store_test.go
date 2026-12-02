@@ -1,6 +1,7 @@
 package workstate_test
 
 import (
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -122,6 +123,27 @@ func TestStoreLoadsFormatTwoWithRetiredFieldsAndOmitsThemOnNormalSave(t *testing
 			assert.Equal(t, loaded, reloaded, "retained facts, including consent and its digest, survive the save")
 		})
 	}
+}
+
+func TestStoreLoadsBaselinePublicationConsentWithoutRewriting(t *testing.T) {
+	store, _ := newStore(t)
+	baseline, err := os.ReadFile("testdata/baseline-publication-consent.yaml")
+	require.NoError(t, err)
+	path, err := store.Path("repo", "task")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, baseline, 0o644))
+
+	loaded, err := store.Load("repo", "task")
+
+	require.NoError(t, err)
+	publication, ok := loaded.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	require.True(t, ok)
+	require.NotNil(t, publication.Consent)
+	assert.Equal(t, "299339c5688db82a91105c644bf631c06305cb73da5a17958686c611c34558de", hex.EncodeToString(publication.Consent.IntentDigest[:]))
+	unchanged, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, baseline, unchanged, "loading must not replace the operator's grant")
 }
 
 func TestStoreDropsRetiredPublicationAndFinalizationPayloads(t *testing.T) {

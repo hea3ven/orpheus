@@ -660,7 +660,7 @@ func classifyBlockedReview(state taskstate.TaskState, review taskstate.ReviewAtt
 		return newPolicyResult(
 			readinessIdle,
 			fmt.Sprintf(
-				"review blocked after autonomous attempt budget by %d finding(s); run task run to continue",
+				"review blocked by %d finding(s); a prior invocation reached its repair limit",
 				count,
 			),
 			Detail{Kind: DetailReviewBudgetSpent, Count: count},
