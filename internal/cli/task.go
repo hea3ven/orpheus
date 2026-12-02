@@ -172,7 +172,7 @@ func newTaskRunCommand(opts *rootOptions) *cobra.Command {
 			"Review pipeline selection uses --pipeline, then the repo registry review_pipeline, reviews.default_pipeline, and finally the built-in manual local-review step. --pipeline accepts configured global pipeline names and repo-local aliases. Configured pipelines may include check, manual, and agent_review steps. A pipeline override cannot replace the pipeline stored on a paused attempt. Approval records a passed review attempt and prepares publication without granting delivery consent.\n\n" +
 			"Automated blockers require an explicit keep, downgrade, or waive/cancel decision. They also offer restart and pause before targeted fixes: restart reruns only the blocked automated step, while pause resumes through task run. Kept blockers run bounded targeted fixes and restart the pipeline from step 1. Manual steps are persisted and resumed without rerunning completed review steps; q pauses the current assessment and retains its findings. If decision input disappears, the unanswered decision is retained for resumption without replaying completed steps.\n\n" +
 			"Operator decisions require interactive stdin; redirected stdout/stderr remain supported. Noninteractive input returns an actionable error and preserves pending work. Publication authorization continues delivery in this invocation.\n\n" +
-			"Fix operational review failures, then rerun task run. Exhausted autonomous blockers remain blocked until the operator explicitly continues with task run. Use `task show review` to inspect review findings and created follow-up tasks. Rerun `task run <task-id>` to retry interrupted publication. After verified delivery, task run stops; use `task sync` for external review, source closure, and cleanup retries.",
+			"Fix operational review failures, then rerun task run. Exhausted autonomous blockers remain blocked until the operator explicitly continues with task run. Use `task show review` to inspect review findings and created follow-up tasks. Rerun `task run <task-id>` to retry interrupted publication. Direct delivery closes the task and attempts safe cleanup in the same run. PR delivery stops for external review. Use `task sync` to reconcile PRs or retry unfinished finalization.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return runTaskRun(command, opts, args[0], agentName, pipelineName, repoRootMode)
@@ -894,6 +894,9 @@ func executeTaskRun(command *cobra.Command, execution taskRunExecution, opts wor
 			}
 		}
 		if advanceErr != nil {
+			if result.Delivery != nil || result.Finalization != nil {
+				return errors.Join(advanceErr, renderTaskRunAdvanceResult(command, opts.TaskID, result))
+			}
 			return advanceErr
 		}
 		if result.View.Pending == nil || (result.View.Pending.ID.Kind != workflow.InteractionPublication && result.View.Pending.ID.Kind != workflow.InteractionPublicationRecovery) {
@@ -918,8 +921,18 @@ func executeTaskRun(command *cobra.Command, execution taskRunExecution, opts wor
 }
 
 func renderTaskRunAdvanceResult(command *cobra.Command, taskID string, result workflow.AdvanceResult) error {
+	output := command.OutOrStdout()
 	if result.Delivery != nil {
-		return renderPublicationResult(command.OutOrStdout(), *result.Delivery)
+		if err := renderPublicationResult(output, *result.Delivery); err != nil {
+			return err
+		}
+	}
+	if result.Finalization != nil {
+		_, err := fmt.Fprintf(output, "Finalized %s: backend task was closed.%s\n", result.Finalization.Task.ID, formatWorktreeCleanup(result.Finalization.Cleanup))
+		return err
+	}
+	if result.Delivery != nil {
+		return nil
 	}
 	if result.Review != nil {
 		return renderTaskReviewLifecycleOutcome(command, *result.Review)
@@ -927,7 +940,7 @@ func renderTaskRunAdvanceResult(command *cobra.Command, taskID string, result wo
 	if result.Implementation != nil {
 		return nil
 	}
-	return renderTaskRunRoute(command.OutOrStdout(), taskID, result.Route)
+	return renderTaskRunRoute(output, taskID, result.Route)
 }
 
 func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunRoute) error {
@@ -2459,7 +2472,7 @@ func renderPublicationResult(output io.Writer, published workflow.PublicationRes
 		_, err := fmt.Fprintf(output, "Published %s: delivered authorized input %s, pushed %s, and observed PR %s. Backend task remains open for PR review.\n", published.TaskID, published.InputCommit, published.Branch, published.PRURL)
 		return err
 	}
-	_, err := fmt.Fprintf(output, "Published %s: delivered authorized input %s and pushed %s. Run task sync for source closure and cleanup.\n", published.TaskID, published.InputCommit, published.Branch)
+	_, err := fmt.Fprintf(output, "Published %s: delivered authorized input %s and pushed %s.\n", published.TaskID, published.InputCommit, published.Branch)
 	return err
 }
 

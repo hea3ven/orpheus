@@ -268,7 +268,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 	}
 }
 
-func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.T) {
+func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 	for _, flow := range []publication.IntegrationFlow{publication.IntegrationFlowPullRequest, publication.IntegrationFlowDirectMerge} {
 		for _, failure := range []string{"close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "phase entry", "terminal observation"} {
 			if flow == publication.IntegrationFlowDirectMerge && failure == "terminal observation" {
@@ -290,11 +290,11 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 					id, checkout, direct = f.withCapturedDirectInput()
 					repo = direct.repo
 					f.run("a\n", "task", "run", id)
-					if failure != "phase entry" {
-						f.run("p\n", "task", "run", id)
-					}
 				}
-				closes := 0
+				closes, pushes := 0, 0
+				if direct != nil {
+					direct.beforePush = func(gitmeta.DirectIntegrationRequest, gitmeta.Revision) { pushes++ }
+				}
 				backend := &publicationSourceFault{memoryTaskBackend: f.backend}
 				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
 				injected := errors.New("injected finalization failure")
@@ -347,32 +347,37 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 					}))
 				}
 
-				if direct != nil && failure == "phase entry" {
-					_, _, err := f.runError("p\n", "task", "run", id)
-					require.ErrorIs(t, err, injected)
-					delivered, item := f.loadFinalTask(id)
-					assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-					pub := delivered.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-					require.IsType(t, &work.DirectDelivery{}, pub.Delivery)
-					assert.Equal(t, pub.Integration.Result.Commit, repo.originHeads["main"])
-					direct.beforePush = func(gitmeta.DirectIntegrationRequest, gitmeta.Revision) {
-						t.Error("Sync must not push after delivery is recorded")
-					}
-				}
 				before, _ := f.loadFinalTask(id)
-				public := taskstate.FinalizationFacts(before).Commit
-
-				_, _, err := f.runError("", "task", "sync", id)
+				var err error
+				if direct == nil {
+					_, _, err = f.runError("", "task", "sync", id)
+				} else {
+					var output string
+					output, _, err = f.runError("p\n", "task", "run", id)
+					assert.Contains(t, output, "Published "+id)
+					assert.NotContains(t, output, "task was closed", "closure was not yet recorded")
+					assert.ErrorContains(t, err, "task sync "+id)
+				}
 
 				require.ErrorIs(t, err, injected)
-				if failure == "phase entry" {
-					assert.Zero(t, closes, "failed entry must not close the source")
+				if failure == "phase entry" || failure == "closure intent" {
+					assert.Zero(t, closes, "closure must not run before Finalization and its intent are durable")
 				}
 				pending, loadErr := f.taskStore.Load("alpha", id)
 				require.NoError(t, loadErr)
 				assert.Equal(t, before.Runs, pending.Runs)
 				assert.Equal(t, before.Reviews, pending.Reviews)
-				assert.Nil(t, taskstate.FinalizationFacts(pending).ClosedAt)
+				facts := taskstate.FinalizationFacts(pending)
+				assert.Nil(t, facts.ClosedAt)
+				if direct != nil {
+					require.NotNil(t, facts.PushedAt, "delivery must already be durable")
+					assert.Equal(t, facts.MergeCommit, repo.originHeads["main"])
+					if failure == "phase entry" {
+						assert.IsType(t, &work.PublicationPhase{}, pending.Work.ActiveWorkflow().LastPhase())
+					} else {
+						assert.IsType(t, &work.FinalizationPhase{}, pending.Work.ActiveWorkflow().LastPhase())
+					}
+				}
 				if flow == publication.IntegrationFlowPullRequest && failure != "terminal observation" {
 					outcome := pending.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).Outcome
 					require.NotNil(t, outcome)
@@ -397,6 +402,11 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 					require.NotNil(t, inspection.Publication.PROutcome)
 					assert.Equal(t, "merged", inspection.Publication.PROutcome.State)
 				}
+				if direct != nil && failure == "close rejected" {
+					statusOutput, _ := f.run("", "status", "--no-truncate")
+					assert.Contains(t, statusOutput, "delivery verified; run task sync for closure")
+					assert.Equal(t, "retry_finalization", inspection.Next.Action)
+				}
 				backend.closeError, backend.afterCloseError, backend.closedReadError = nil, nil, nil
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
@@ -406,7 +416,9 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.NotNil(t, taskstate.FinalizationFacts(settled).ClosedAt)
 				assert.Equal(t, taskstate.EventWorktreeRemoved, settled.Events[len(settled.Events)-1].Type)
-				assert.Equal(t, public, taskstate.FinalizationFacts(settled).Commit)
+				settledFacts := taskstate.FinalizationFacts(settled)
+				assert.Equal(t, facts.Commit, settledFacts.Commit)
+				assert.Equal(t, facts.PushedAt, settledFacts.PushedAt, "sync must not replace the delivery receipt")
 				assert.NotContains(t, repo.worktrees, checkout.dir)
 				wantCloses := 1
 				if failure == "close rejected" {
@@ -421,6 +433,8 @@ func TestIntegrationWorkflowTaskSyncRetriesFinalizationAfterDelivery(t *testing.
 				assert.Equal(t, wantCloses, closes)
 				if pr != nil {
 					assert.Equal(t, reads, pr.statusReads)
+				} else {
+					assert.Equal(t, 1, pushes, "sync must not push again after delivery")
 				}
 			})
 		}

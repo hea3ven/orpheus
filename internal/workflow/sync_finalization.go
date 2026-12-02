@@ -6,27 +6,10 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// enterFinalization checks the candidate against the same durable prerequisite
-// that closure uses. Entry saves no closure intent and runs no source effects.
-func enterFinalization() phaseexec.Operation {
-	return phaseexec.Operation{Name: "enter finalization", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-		w := snapshot.ActiveWorkflow()
-		if w == nil {
-			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
-		}
-		w.Phases = append(w.Phases, &work.FinalizationPhase{})
-		if _, err := w.FinalizationContext(len(w.Phases) - 1); err != nil {
-			return phaseexec.Prepared{}, err
-		}
-		return phaseexec.Prepared{Changed: true}, nil
-	}}
-}
-
 func (s SyncService) enterAndFinalizeTask(ctx context.Context, target syncTarget, snapshot work.State) (SyncResult, error) {
-	current, err := s.syncRunner(target).ExecuteHeld(ctx, snapshot, enterFinalization())
+	current, err := s.syncRunner(target).ExecuteHeld(ctx, snapshot, finalization.Enter())
 	if err != nil {
 		return SyncResult{}, err
 	}

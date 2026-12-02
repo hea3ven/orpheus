@@ -376,8 +376,8 @@ prepare [publication](publication.md) after approval. A separate publication
 decision supplies consent; approval alone does not authorize delivery. The last
 recorded phase selects continuation: a PR URL does not prevent an already selected
 implementation or repair. Use sync to reconcile external PR state. Verified direct
-delivery skips external review. Both flows stop task run after verified delivery;
-sync/background processing owns source closure and cleanup retries without
+delivery skips external review: the same `task run` closes the task and attempts
+safe cleanup. Use `task sync` to retry unfinished closure or cleanup without
 repeating delivery.
 
 If a repo-root agent exits without recording completion, rerun

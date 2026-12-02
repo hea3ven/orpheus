@@ -16,6 +16,7 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -292,5 +293,12 @@ func newTaskWorkflowController(
 		},
 	}
 	service.AgentRunner = taskImplementationRunner{command: command, deps: deps, logger: logger}
-	return workflow.Controller{ReviewLifecycleService: service, Delivery: newTaskDeliveryService(command, deps, logger, service.Progress)}
+	return workflow.Controller{
+		ReviewLifecycleService: service,
+		Delivery:               newTaskDeliveryService(command, deps, logger, service.Progress),
+		FinalizationBackendFactory: func(source taskmodel.RepositorySource) (finalization.Backend, error) {
+			return invocationTaskBackend[finalization.Backend](deps, source)
+		},
+		CleanupGit: deps.cleanupGit,
+	}
 }

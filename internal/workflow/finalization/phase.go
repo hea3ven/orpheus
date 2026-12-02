@@ -42,6 +42,22 @@ type Outcome struct {
 	Cleanup *WorktreeCleanupResult
 }
 
+// Enter checks the candidate against the same durable prerequisite
+// that closure uses. Entry saves no closure intent and runs no source effects.
+func Enter() phaseexec.Operation {
+	return phaseexec.Operation{Name: "enter finalization", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+		w := snapshot.ActiveWorkflow()
+		if w == nil {
+			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+		}
+		w.Phases = append(w.Phases, &work.FinalizationPhase{})
+		if _, err := w.FinalizationContext(len(w.Phases) - 1); err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		return phaseexec.Prepared{Changed: true}, nil
+	}}
+}
+
 // Pending is used by batch admission as well as the selected phase. A recorded
 // source closure does not make a retained dedicated worktree stop being retryable.
 func Pending(snapshot work.State, repoPath string) bool {
@@ -86,9 +102,24 @@ func (s *Service) Next(current work.State) (phaseexec.Selection[struct{}, Outcom
 	return phaseexec.Run[struct{}, Outcome](s.cleanupOperation()), nil
 }
 
-// Run drives the phase with a caller-supplied execution capability. Sync supplies
-// ExecuteHeld to retain its existing coordinated mutation scope. Cleanup receipt
-// failures remain warnings after closure; closure failures stop the invocation.
+// Execute shares finalization's operation error policy without choosing its next
+// step. A cleanup receipt failure is reported in the outcome returned by Next.
+func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
+	committed, err := execute(ctx, current, op)
+	if err == nil {
+		return committed, nil
+	}
+	if _, final, phaseErr := selected(&current); phaseErr == nil && final.Closure == nil {
+		return committed, fmt.Errorf("finalize task %s source closure: %w", s.Task.ID, err)
+	}
+	if s.cleanup == nil {
+		return committed, err
+	}
+	s.cleanup.Reason = joinCleanupReason(s.cleanup.Reason, "could not record local cleanup history: "+err.Error())
+	return committed, nil
+}
+
+// Run drives Finalization for sync, which supplies its held-lock executor.
 func (s *Service) Run(ctx context.Context, current work.State, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, Outcome, error) {
 	for {
 		selection, err := s.Next(current)
@@ -99,23 +130,10 @@ func (s *Service) Run(ctx context.Context, current work.State, execute func(cont
 			return current, outcome, nil
 		}
 		op, _ := selection.Operation()
-		_, final, err := selected(&current)
+		current, err = s.Execute(ctx, current, op, execute)
 		if err != nil {
 			return current, Outcome{}, err
 		}
-		closing := final.Closure == nil
-		current, err = execute(ctx, current, op)
-		if err == nil {
-			continue
-		}
-		if closing {
-			return current, Outcome{}, fmt.Errorf("finalize task %s source closure: %w", s.Task.ID, err)
-		}
-		if s.cleanup == nil {
-			return current, Outcome{}, err
-		}
-		s.cleanup.Reason = joinCleanupReason(s.cleanup.Reason, "could not record local cleanup history: "+err.Error())
-		return current, s.outcome(current), nil
 	}
 }
 

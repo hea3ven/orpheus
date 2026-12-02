@@ -51,10 +51,6 @@ type Service struct {
 	resolverObserved bool
 }
 
-type Intent struct {
-	Review *work.AttemptRef
-}
-
 type Request interface{ deliveryRequest() }
 type ConsentRequest struct {
 	ID          phaseexec.InputID
@@ -89,17 +85,11 @@ const (
 	RecoveryInput = "publication_recovery"
 )
 
-// Next selects initialization, one local operation, a typed decision, or delivery.
-func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, Outcome], error) {
+// Next selects an operation, a typed decision, or recorded delivery.
+func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome], error) {
 	w := lastWorkflow(&current)
 	if w == nil {
 		return phaseexec.Selection[Request, Outcome]{}, ErrConsentRequired
-	}
-	if _, reviewing := w.LastPhase().(*work.ReviewPhase); reviewing {
-		if intent.Review == nil {
-			return phaseexec.Selection[Request, Outcome]{}, errors.New("active local work prevents publication")
-		}
-		return phaseexec.Run[Request, Outcome](s.initialize(current, *intent.Review)), nil
 	}
 	selected, err := selectPublication(&current, s.Task)
 	if err != nil {

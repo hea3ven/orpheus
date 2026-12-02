@@ -80,6 +80,20 @@ type PreparedTaskRun struct {
 // PrepareTaskRun reconciles active implementation or review execution under
 // mutation protection, reloads state, and selects the next route.
 func PrepareTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (PreparedTaskRun, error) {
+	prepared, err := reconcileTaskRun(ctx, opts)
+	if err != nil {
+		return PreparedTaskRun{}, err
+	}
+	route, err := SelectTaskRunRoute(opts.Task, prepared.State)
+	if err != nil {
+		return PreparedTaskRun{}, err
+	}
+	applyExecutionRecovery(&route, prepared.State, opts.Probe)
+	prepared.Route = route
+	return prepared, nil
+}
+
+func reconcileTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (PreparedTaskRun, error) {
 	load := func() (taskstate.TaskState, error) {
 		current, err := opts.Runner.Load(ctx)
 		if err != nil {
@@ -113,12 +127,7 @@ func PrepareTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (PreparedTa
 			return PreparedTaskRun{}, fmt.Errorf("reload reconciled review state: %w", err)
 		}
 	}
-	route, err := SelectTaskRunRoute(opts.Task, taskState)
-	if err != nil {
-		return PreparedTaskRun{}, err
-	}
-	applyExecutionRecovery(&route, taskState, opts.Probe)
-	return PreparedTaskRun{State: taskState, Inspection: inspection, ReviewInspection: reviewInspection, Route: route}, nil
+	return PreparedTaskRun{State: taskState, Inspection: inspection, ReviewInspection: reviewInspection}, nil
 }
 
 // SelectTaskRunRoute derives legal work from the last typed occurrence. Source

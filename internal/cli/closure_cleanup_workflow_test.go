@@ -34,25 +34,33 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 				taskID, checkout, direct = f.withCapturedDirectInput()
 				repo = direct.repo
 				f.run("a\n", "task", "run", taskID)
-				f.run("p\n", "task", "run", taskID)
 			}
 			f.withWorktreeCleanup(repo)
 			dir := checkout.dir
-			checkout.write("local.txt", "operator-owned changes\n")
 			before, item := f.loadFinalTask(taskID)
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Contains(t, repo.worktrees, dir)
 			closes := 0
-			backend := &publicationSourceFault{memoryTaskBackend: f.backend, beforeClose: func() { closes++ }}
+			backend := &publicationSourceFault{memoryTaskBackend: f.backend, beforeClose: func() {
+				closes++
+				// Introduce local changes after delivery but before cleanup.
+				checkout.write("local.txt", "operator-owned changes\n")
+			}}
 			f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
 
-			stdout, stderr := f.run("", "task", "sync", "--all")
+			var stdout, stderr string
+			if pr != nil {
+				stdout, stderr = f.run("", "task", "sync", "--all")
+			} else {
+				stdout, stderr = f.run("p\n", "task", "run", taskID)
+			}
 			assert.Contains(t, stderr, "TASK")
 			assert.Contains(t, stdout, "task was closed")
 
 			assert.Contains(t, stdout, "Worktree "+dir+" was retained")
 			assert.Contains(t, stdout, "worktree contains modified or untracked files")
 			assert.Contains(t, repo.worktrees, dir)
+			assert.Equal(t, "operator-owned changes\n", checkout.files["local.txt"])
 			saved, item := f.loadFinalTask(taskID)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			require.NotEmpty(t, saved.Events)
@@ -87,7 +95,9 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			assert.Equal(t, taskstate.EventWorktreeRemoved, cleaned.Events[len(cleaned.Events)-1].Type)
 			assert.Equal(t, before.Runs, cleaned.Runs)
 			assert.Equal(t, before.Reviews, cleaned.Reviews)
-			assert.Equal(t, taskstate.FinalizationFacts(before).Commit, taskstate.FinalizationFacts(cleaned).Commit)
+			facts := taskstate.FinalizationFacts(saved)
+			require.NotNil(t, facts.PushedAt)
+			assert.Equal(t, facts, taskstate.FinalizationFacts(cleaned), "cleanup retries preserve delivery and closure facts")
 			if pr != nil {
 				assert.Equal(t, pullrequest.StateMerged, pr.state)
 			}

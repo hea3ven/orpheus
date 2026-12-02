@@ -245,6 +245,7 @@ func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOut
 	assert.False(t, canceled.Publication.Consented)
 	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
 
+	f.withWorktreeCleanup(pr.repo)
 	var diagnostics bytes.Buffer
 	err := f.runWithWriters("\n", unavailableOutput{}, &diagnostics, "task", "run", taskID)
 	require.ErrorContains(t, err, "output unavailable")
@@ -252,8 +253,9 @@ func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOut
 	assert.Nil(t, accepted.Pending)
 	assert.True(t, accepted.Publication.Consented)
 	final, item := f.loadFinalTask(taskID)
-	assert.Equal(t, taskmodel.StatusInProgress, item.Status, "authorization delivers but source closure waits for sync")
-	assert.Nil(t, taskstate.FinalizationFacts(final).ClosedAt)
+	assert.Equal(t, taskmodel.StatusClosed, item.Status, "failed result output cannot undo closure")
+	assert.NotNil(t, taskstate.FinalizationFacts(final).ClosedAt)
+	assert.NotContains(t, pr.repo.worktrees, checkout.dir, "result output cannot block cleanup")
 	assert.NotNil(t, taskstate.FinalizationFacts(final).PushedAt, "failed result output cannot erase verified delivery")
 	assert.Equal(t, checkout.head, pr.repo.originHeads["main"])
 	assert.Equal(t, checkout.head, taskstate.FinalizationFacts(final).MergeCommit)
@@ -352,6 +354,7 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 					id, checkout, pr := f.withCapturedPRInput(options...)
 					direct := &memoryDirectGit{repo: pr.repo}
 					f.options.Dependencies.DirectPublicationGit = direct
+					f.withWorktreeCleanup(pr.repo)
 					f.run("a\n", "task", "run", id)
 					before, _ := f.loadFinalTask(id)
 					require.Len(t, before.Reviews, 1)
@@ -428,7 +431,7 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 						assert.Equal(t, actualTree, plan.Operation.Public.Tree)
 						assert.Equal(t, actualTree, memoryTreeID(checkout.filesAt(pr.repo.originHeads[before.GitFacts.Branch])))
 					} else {
-						assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+						assert.Equal(t, taskmodel.StatusClosed, item.Status)
 						assert.Equal(t, public, pr.repo.originHeads["main"])
 						require.IsType(t, &work.DirectDelivery{}, plan.Delivery)
 						assert.Equal(t, actualTree, plan.Integration.Result.Tree)
