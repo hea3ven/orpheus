@@ -168,10 +168,11 @@ func UsageCostFromStored(stored taskstate.AgentUsageCost) (UsageCost, bool) {
 }
 
 func storedUsageCostIsKnownZero(stored taskstate.AgentUsageCost) bool {
-	return stored.Pricing != nil &&
-		strings.TrimSpace(stored.Kind) != "" &&
-		strings.TrimSpace(stored.Currency) != "" &&
-		storedUsagePricingIsPresent(*stored.Pricing)
+	kind, currency := strings.TrimSpace(stored.Kind), strings.TrimSpace(stored.Currency)
+	if kind == UsageCostKindPiReportedEstimated {
+		return currency == usageCostCurrencyUSD && strings.TrimSpace(stored.Source) == piReportedCostSource
+	}
+	return stored.Pricing != nil && kind != "" && currency != "" && storedUsagePricingIsPresent(*stored.Pricing)
 }
 
 func storedUsagePricingIsPresent(pricing taskstate.AgentUsagePricing) bool {
@@ -251,9 +252,6 @@ func storedUsageCost(cost UsageCost) *taskstate.AgentUsageCost {
 
 // ResolveExecutionUsageCost applies the cost policy for one recorded execution.
 func ResolveExecutionUsageCost(execution taskstate.AgentExecution) ResolvedUsageCost {
-	if execution.Usage == nil {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownNoUsage}
-	}
 	if execution.UsageCost != nil {
 		cost, ok := UsageCostFromStored(*execution.UsageCost)
 		if !ok {
@@ -261,13 +259,17 @@ func ResolveExecutionUsageCost(execution taskstate.AgentExecution) ResolvedUsage
 		}
 		return ResolvedUsageCost{Cost: cost, Known: true}
 	}
+	usage := ReportableUsage(execution)
+	if usage == nil {
+		return ResolvedUsageCost{UnknownReason: UsageCostUnknownNoUsage}
+	}
 	if strings.TrimSpace(execution.Harness) == piHarness {
 		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPiReportedCostMissing}
 	}
-	if !HasBillableUsage(*execution.Usage) {
+	if !HasBillableUsage(*usage) {
 		return ResolvedUsageCost{UnknownReason: UsageCostUnknownBillableUsageMissing}
 	}
-	cost, ok := EstimateUsageCostAt(execution.Model, *execution.Usage, execution.StartedAt)
+	cost, ok := EstimateUsageCostAt(execution.Model, *usage, execution.StartedAt)
 	if !ok {
 		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPricingMetadataMissing}
 	}

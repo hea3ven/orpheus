@@ -212,7 +212,7 @@ func TestCapturePiUsageDoesNotBreakTiesByTimingOrAvailableUsage(t *testing.T) {
 	writePiSessionLog(t, closestPath, piSessionLogFixture{
 		cwd: workdir, sessionID: "closest", startedAt: startedAt.Add(time.Second),
 	})
-	appendPiLog(t, closestPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
+	appendSessionLog(t, closestPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
 	unreadable := agent.CapturePiUsage(opts)
 	assert.Nil(t, unreadable.Session)
 	assert.Nil(t, unreadable.Usage)

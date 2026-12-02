@@ -148,10 +148,11 @@ func (c DurationCohort) Unknown() int { return c.Samples - c.Known }
 
 // IntCohort stores per-task integer distribution and known-data coverage.
 type IntCohort struct {
-	Samples int
-	Known   int
-	Median  int
-	Total   int
+	Samples  int
+	Known    int
+	Median   int
+	Total    int
+	HasTotal bool // At least one measured value contributed to Total.
 
 	values []int
 }
@@ -165,6 +166,7 @@ type CostCohort struct {
 	Known          int
 	MedianMicroUSD int64
 	TotalMicroUSD  int64
+	HasTotal       bool // At least one measured value contributed to TotalMicroUSD.
 
 	values []int64
 }
@@ -715,10 +717,7 @@ func (p *AggregatePeriod) addImplementationTask(state taskstate.TaskState) {
 		p.ImplementationAgentTime.addUnknown()
 	}
 	records := implementationRecords(state)
-	usage, knownUsage := taskUsage(records)
-	p.Tokens.add(usage.TotalTokens, knownUsage)
-	cost, knownCost := taskCost(records)
-	p.Cost.add(cost, knownCost)
+	addConsumptionSample(&p.Tokens, &p.Cost, records)
 	p.ImplementationFails += implementationFailureCount(state)
 }
 
@@ -748,10 +747,7 @@ func (p *AggregatePeriod) addReviewTask(state taskstate.TaskState) {
 func (p *AggregatePeriod) addConsumptionRecords(records []executionRecord) {
 	p.Tasks++
 	p.Executions += len(records)
-	usage, knownUsage := taskUsage(records)
-	p.Tokens.add(usage.TotalTokens, knownUsage)
-	cost, knownCost := taskCost(records)
-	p.Cost.add(cost, knownCost)
+	addConsumptionSample(&p.Tokens, &p.Cost, records)
 }
 
 func (c *AggregateModelCohort) addModelOutcomeTask(taskItem taskmodel.Task, state taskstate.TaskState) {
@@ -784,10 +780,14 @@ func (c *AggregateModelCohort) addModelOutcomeTask(taskItem taskmodel.Task, stat
 }
 
 func (c *AggregateModelCohort) addUsageRecords(records []executionRecord) {
-	usage, knownUsage := taskUsage(records)
-	c.Tokens.add(usage.TotalTokens, knownUsage)
-	cost, knownCost := taskCost(records)
-	c.Cost.add(cost, knownCost)
+	addConsumptionSample(&c.Tokens, &c.Cost, records)
+}
+
+func addConsumptionSample(tokens *IntCohort, costs *CostCohort, records []executionRecord) {
+	usage, measuredUsage := taskUsage(records)
+	tokens.add(usage.TotalTokens, measuredUsage, len(records))
+	cost, measuredCost := taskCost(records)
+	costs.add(cost, measuredCost, len(records))
 }
 
 func resolvedAt(taskItem taskmodel.Task, state taskstate.TaskState) (time.Time, bool) {
@@ -1026,25 +1026,25 @@ func (t *AggregateTotals) addTask(records []executionRecord) {
 		return
 	}
 
-	usage, knownUsage := taskUsage(records)
-	cost, knownCost := taskCost(records)
+	usage, measuredUsage := taskUsage(records)
+	cost, measuredCost := taskCost(records)
 	for _, record := range records {
 		t.Executions++
 		if duration, ok := record.execution.ObservedDuration(); ok {
 			t.Duration += duration
 		}
-		if record.execution.Usage != nil {
-			t.Usage.InputTokens += record.execution.Usage.InputTokens
-			t.Usage.CachedInputTokens += record.execution.Usage.CachedInputTokens
-			t.Usage.OutputTokens += record.execution.Usage.OutputTokens
-			t.Usage.ReasoningOutputTokens += record.execution.Usage.ReasoningOutputTokens
-			t.Usage.TotalTokens += record.execution.Usage.TotalTokens
+		if usage := agent.ReportableUsage(record.execution); usage != nil {
+			t.Usage.InputTokens += usage.InputTokens
+			t.Usage.CachedInputTokens += usage.CachedInputTokens
+			t.Usage.OutputTokens += usage.OutputTokens
+			t.Usage.ReasoningOutputTokens += usage.ReasoningOutputTokens
+			t.Usage.TotalTokens += usage.TotalTokens
 		}
 		if executionCost, ok := executionCost(record.execution); ok {
 			t.CostMicroUSD += executionCost.AmountMicroUSD
 		}
 	}
-	if knownUsage {
+	if measuredUsage == len(records) {
 		t.KnownUsageTasks++
 		t.usageForAverage.InputTokens += usage.InputTokens
 		t.usageForAverage.CachedInputTokens += usage.CachedInputTokens
@@ -1054,7 +1054,7 @@ func (t *AggregateTotals) addTask(records []executionRecord) {
 	} else {
 		t.UnknownUsage++
 	}
-	if knownCost {
+	if measuredCost == len(records) {
 		t.KnownCostTasks++
 		t.costMicroUSDForAverage += cost
 	} else {
@@ -1106,42 +1106,36 @@ func reviewActivityDuration(state taskstate.TaskState) (time.Duration, bool) {
 	return total, true
 }
 
-func taskUsage(records []executionRecord) (taskstate.AgentUsage, bool) {
-	if len(records) == 0 {
-		return taskstate.AgentUsage{}, false
-	}
-	known := true
+func taskUsage(records []executionRecord) (taskstate.AgentUsage, int) {
 	var usage taskstate.AgentUsage
+	measuredCount := 0
 	for _, record := range records {
-		execution := record.execution
-		if execution.Usage == nil {
-			known = false
+		measured := agent.ReportableUsage(record.execution)
+		if measured == nil {
 			continue
 		}
-		usage.InputTokens += execution.Usage.InputTokens
-		usage.CachedInputTokens += execution.Usage.CachedInputTokens
-		usage.OutputTokens += execution.Usage.OutputTokens
-		usage.ReasoningOutputTokens += execution.Usage.ReasoningOutputTokens
-		usage.TotalTokens += execution.Usage.TotalTokens
+		measuredCount++
+		usage.InputTokens += measured.InputTokens
+		usage.CachedInputTokens += measured.CachedInputTokens
+		usage.OutputTokens += measured.OutputTokens
+		usage.ReasoningOutputTokens += measured.ReasoningOutputTokens
+		usage.TotalTokens += measured.TotalTokens
 	}
-	return usage, known
+	return usage, measuredCount
 }
 
-func taskCost(records []executionRecord) (int64, bool) {
-	if len(records) == 0 {
-		return 0, false
-	}
-	known := true
+func taskCost(records []executionRecord) (int64, int) {
 	var total int64
+	measuredCount := 0
 	for _, record := range records {
 		cost, ok := executionCost(record.execution)
 		if !ok {
-			known = false
 			continue
 		}
+		measuredCount++
 		total += cost.AmountMicroUSD
 	}
-	return total, known
+	return total, measuredCount
 }
 
 func implementationFailureCount(state taskstate.TaskState) int {
@@ -1248,19 +1242,21 @@ func (c *DurationCohort) finish() {
 	c.P75 = percentileDuration(c.values, 75)
 }
 
-func (c *IntCohort) add(value int, known bool) {
-	if known {
+func (c *IntCohort) add(value int, measured int, executions int) {
+	if measured > 0 && measured == executions {
 		c.addKnown(value)
 		return
 	}
 	c.addUnknown()
 	c.Total += value
+	c.HasTotal = c.HasTotal || measured > 0
 }
 
 func (c *IntCohort) addKnown(value int) {
 	c.Samples++
 	c.Known++
 	c.Total += value
+	c.HasTotal = true
 	c.values = append(c.values, value)
 }
 
@@ -1276,10 +1272,11 @@ func (c *IntCohort) finish() {
 	c.Median = medianInt(c.values)
 }
 
-func (c *CostCohort) add(value int64, known bool) {
+func (c *CostCohort) add(value int64, measured int, executions int) {
 	c.Samples++
 	c.TotalMicroUSD += value
-	if !known {
+	c.HasTotal = c.HasTotal || measured > 0
+	if measured == 0 || measured != executions {
 		return
 	}
 	c.Known++

@@ -23,6 +23,9 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	store, _ := newStore(t)
 	original := retainedHistory(t)
 	original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args = append(original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args, " - You are an agent dispatched by Orpheus.\n\nRun `orpheus agent context` now.\n")
+	reviewer := &original.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Execution
+	reviewer.Usage = &work.Usage{}
+	reviewer.Cost = &work.UsageCost{Kind: "pi_reported_estimated", Currency: "USD", Source: "Pi usage.cost.total"}
 	encoded, err := workstate.Encode(original)
 	require.NoError(t, err)
 	decoded, err := workstate.Decode(encoded)

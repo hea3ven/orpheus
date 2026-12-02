@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -150,8 +150,10 @@ type piSessionCandidate struct {
 }
 
 type piUsageTotals struct {
-	usage *taskstate.AgentUsage
-	cost  *taskstate.AgentUsageCost
+	usage           *taskstate.AgentUsage
+	usageIncomplete bool
+	costUSD         *big.Rat
+	costIncomplete  bool
 }
 
 func matchingPiSessions(root string, opts PiUsageCaptureOptions, window piUsageWindow) ([]piSessionCandidate, error) {
@@ -263,6 +265,7 @@ type piLogRecord struct {
 	Provider      string          `json:"provider"`
 	ModelID       string          `json:"modelId"`
 	Message       piMessageRecord `json:"message"`
+	Usage         json.RawMessage `json:"usage"`
 }
 
 type piMessageRecord struct {
@@ -271,17 +274,35 @@ type piMessageRecord struct {
 }
 
 type piUsageRecord struct {
-	Input       json.Number       `json:"input"`
-	Output      json.Number       `json:"output"`
-	CacheRead   json.Number       `json:"cacheRead"`
-	CacheWrite  json.Number       `json:"cacheWrite"`
-	Reasoning   json.Number       `json:"reasoning"`
-	TotalTokens json.Number       `json:"totalTokens"`
-	Cost        piUsageCostRecord `json:"cost"`
+	Input        json.RawMessage `json:"input"`
+	Output       json.RawMessage `json:"output"`
+	CacheRead    json.RawMessage `json:"cacheRead"`
+	CacheWrite   json.RawMessage `json:"cacheWrite"`
+	CacheWrite1h json.RawMessage `json:"cacheWrite1h"`
+	Reasoning    json.RawMessage `json:"reasoning"`
+	TotalTokens  json.RawMessage `json:"totalTokens"`
+	Cost         json.RawMessage `json:"cost"`
+	present      bool
+	requireTotal bool
 }
 
-type piUsageCostRecord struct {
-	Total json.Number `json:"total"`
+func (usage *piUsageRecord) UnmarshalJSON(data []byte) error {
+	type fields piUsageRecord
+	if err := json.Unmarshal(data, (*fields)(usage)); err != nil {
+		return err
+	}
+	usage.present = true
+	return nil
+}
+
+func (usage piUsageRecord) dollars() (*big.Rat, bool) {
+	var cost struct {
+		Total json.Number `json:"total"`
+	}
+	if len(usage.Cost) == 0 || json.Unmarshal(usage.Cost, &cost) != nil {
+		return nil, false
+	}
+	return new(big.Rat).SetString(cost.Total.String())
 }
 
 func parsePiSession(path string, window piUsageWindow) (piSessionCandidate, error) {
@@ -349,8 +370,39 @@ func (session *piSessionCandidate) applyRecord(record piLogRecord, window piUsag
 		if record.Message.Role == "user" || record.Message.Role == "assistant" {
 			session.messageSeen = true
 		}
-		session.addAssistantUsage(record.Message, recordedAt, window)
+		if record.Message.Usage.present {
+			switch record.Message.Role {
+			case "assistant":
+				session.addUsage(record.Message.Usage, recordedAt, window)
+			case "toolResult":
+				usage := record.Message.Usage
+				usage.requireTotal = true
+				session.addUsage(usage, recordedAt, window)
+			}
+		}
+	case "usage", "compaction", "branch_summary":
+		session.addEntryUsage(record, recordedAt, window)
 	}
+}
+
+func (session *piSessionCandidate) addEntryUsage(record piLogRecord, recordedAt time.Time, window piUsageWindow) {
+	var usage piUsageRecord
+	if len(record.Usage) == 0 {
+		// Summary entries do not always report usage. A dedicated usage
+		// entry without its payload cannot contribute a complete measurement.
+		if record.Type != "usage" {
+			return
+		}
+	} else if err := json.Unmarshal(record.Usage, &usage); err != nil {
+		if session.recordErr == nil {
+			session.recordErr = fmt.Errorf("decode Pi %s usage: %w", record.Type, err)
+		}
+		return
+	}
+	// Top-level operations such as cache warming may count cache reads in
+	// the total. The assistant message fallback does not apply to them.
+	usage.requireTotal = true
+	session.addUsage(usage, recordedAt, window)
 }
 
 func applyPiSessionMeta(session *piSessionCandidate, record piLogRecord, fallback time.Time) {
@@ -374,19 +426,16 @@ func applyPiModelChange(session *piSessionCandidate, record piLogRecord) {
 	}
 }
 
-func (session *piSessionCandidate) addAssistantUsage(message piMessageRecord, recordedAt time.Time, window piUsageWindow) {
-	if message.Role != "assistant" || piUsageRecordIsZero(message.Usage) {
-		return
-	}
+func (session *piSessionCandidate) addUsage(usage piUsageRecord, recordedAt time.Time, window piUsageWindow) {
 	if !window.exit.IsZero() && recordedAt.IsZero() {
 		session.unsafeUsage = true
 		return
 	}
 	if recordedAt.Before(window.start) {
-		session.beforeStart.add(message.Usage)
+		session.beforeStart.add(usage)
 		return
 	}
-	session.totals.add(message.Usage)
+	session.totals.add(usage)
 }
 
 // captureResumedPiUsage requires both a verified pre-launch prefix and an
@@ -395,6 +444,9 @@ func (session *piSessionCandidate) addAssistantUsage(message piMessageRecord, re
 func captureResumedPiUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 	launch := opts.Launch
 	result := taskstate.RecordRunUsageOptions{Session: cloneAgentSession(launch.SourceSession)}
+	if launch.UsageBaseline == nil && launch.CostBaseline == nil {
+		return unknownResumedCapture(result, "resumed_session_usage_baseline_unavailable")
+	}
 	window := piUsageWindow{start: opts.StartedAt, exit: opts.ObservedExitAt}
 	if !window.valid() {
 		return unknownResumedCapture(result, "pi_execution_window_unavailable")
@@ -407,20 +459,27 @@ func captureResumedPiUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOpt
 	if err != nil {
 		return unknownResumedCapture(result, "read_resumed_session_failed: "+err.Error())
 	}
-	if parsed.unsafeUsage || !parsed.startedAt.Before(window.start) ||
-		parsed.beforeStart.usage == nil || *parsed.beforeStart.usage != *launch.UsageBaseline {
+	if parsed.unsafeUsage || !parsed.startedAt.Before(window.start) {
 		return unknownResumedCapture(result, "resumed_pi_session_usage_window_unsafe")
 	}
-	if parsed.totals.usage == nil || resumeUsageIsZero(*parsed.totals.usage) {
-		return unknownResumedCapture(result, "resumed_session_has_no_incremental_usage")
-	}
 	result.Model = parsed.model
-	result.Usage = parsed.totals.usage
+	if launch.UsageBaseline != nil {
+		if parsed.beforeStart.usage == nil || *parsed.beforeStart.usage != *launch.UsageBaseline {
+			return unknownResumedCapture(result, "resumed_pi_session_usage_window_unsafe")
+		}
+		result.Usage = parsed.totals.usage
+	}
 	if baseline := parsed.beforeStart.costMicroUSD(); baseline != nil && launch.CostBaseline != nil && *baseline == *launch.CostBaseline {
-		result.UsageCost = parsed.totals.cost
+		result.UsageCost = parsed.totals.usageCost()
+	}
+	if launch.UsageBaseline == nil {
+		return unknownResumedCapture(result, "resumed_session_usage_baseline_unavailable")
+	}
+	if result.Usage == nil {
+		return unknownResumedCapture(result, parsed.totals.unknownTokenReason("resumed_session_has_no_incremental_usage"))
 	}
 	result.UsageCapture = taskstate.AgentUsageCapture{
-		Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_pi_session", CandidateCount: 1,
+		Status: taskstate.UsageCaptureCaptured, Reason: piUsageCaptureReason(*result.Usage, "matched_resumed_pi_session"), CandidateCount: 1,
 	}
 	return result
 }
@@ -446,110 +505,117 @@ func readPiResumeSession(session taskstate.AgentSession, window piUsageWindow, d
 }
 
 func (totals piUsageTotals) costMicroUSD() *int64 {
-	if totals.cost == nil {
+	if totals.costUSD == nil {
 		return nil
 	}
-	cost := totals.cost.AmountMicroUSD
+	// Sum native dollars exactly before rounding to the stored precision.
+	microUSD := new(big.Rat).Mul(totals.costUSD, big.NewRat(microUSDPerUSD, 1))
+	amount, err := strconv.ParseInt(microUSD.FloatString(0), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &amount
+}
+
+func (totals piUsageTotals) usageCost() *taskstate.AgentUsageCost {
+	amount := totals.costMicroUSD()
+	if amount == nil {
+		return nil
+	}
+	cost := PiReportedUsageCost(*amount)
 	return &cost
 }
 
-func (totals *piUsageTotals) add(usageRecord piUsageRecord) {
-	usage := taskstate.AgentUsage{}
-	if totals.usage != nil {
-		usage = *totals.usage
-	}
-	inputTokens := piJSONInt(usageRecord.Input)
-	outputTokens := piJSONInt(usageRecord.Output)
-	totalTokens := piJSONInt(usageRecord.TotalTokens)
-	if totalTokens == 0 {
-		totalTokens = inputTokens + outputTokens
-	}
-	usage.InputTokens += inputTokens
-	usage.CachedInputTokens += piJSONInt(usageRecord.CacheRead) + piJSONInt(usageRecord.CacheWrite)
-	usage.OutputTokens += outputTokens
-	usage.ReasoningOutputTokens += piJSONInt(usageRecord.Reasoning)
-	usage.TotalTokens += totalTokens
-	totals.usage = &usage
-
-	costMicroUSD := piCostMicroUSD(usageRecord.Cost.Total)
-	if costMicroUSD <= 0 {
+func (totals *piUsageTotals) add(record piUsageRecord) {
+	totals.addTokens(record)
+	if totals.costIncomplete {
 		return
 	}
-	cost := PiReportedUsageCost(costMicroUSD)
-	if totals.cost != nil {
-		cost.AmountMicroUSD += totals.cost.AmountMicroUSD
+	amount, ok := record.dollars()
+	if !ok || amount.Sign() < 0 {
+		// A partial sum cannot establish the execution's reported cost.
+		totals.costUSD = nil
+		totals.costIncomplete = true
+		return
 	}
-	totals.cost = &cost
+	if totals.costUSD == nil {
+		totals.costUSD = amount
+	} else {
+		totals.costUSD.Add(totals.costUSD, amount)
+	}
 }
 
-func piUsageRecordIsZero(usage piUsageRecord) bool {
-	return usage.Input == "" &&
-		usage.Output == "" &&
-		usage.CacheRead == "" &&
-		usage.CacheWrite == "" &&
-		usage.Reasoning == "" &&
-		usage.TotalTokens == "" &&
-		usage.Cost.Total == ""
+func (totals *piUsageTotals) addTokens(record piUsageRecord) {
+	if totals.usageIncomplete {
+		return
+	}
+	usage, ok := record.tokens()
+	if !ok {
+		totals.usage = nil
+		totals.usageIncomplete = true
+		return
+	}
+	if totals.usage == nil {
+		totals.usage = &usage
+		return
+	}
+	totals.usage.InputTokens += usage.InputTokens
+	totals.usage.CachedInputTokens += usage.CachedInputTokens
+	totals.usage.OutputTokens += usage.OutputTokens
+	totals.usage.ReasoningOutputTokens += usage.ReasoningOutputTokens
+	totals.usage.TotalTokens += usage.TotalTokens
 }
 
-func piJSONInt(value json.Number) int {
-	text := strings.TrimSpace(value.String())
-	if text == "" {
-		return 0
-	}
-	integer, err := strconv.Atoi(text)
-	if err == nil && integer > 0 {
-		return integer
-	}
-	return 0
-}
-
-func piCostMicroUSD(value json.Number) int64 {
-	text := strings.TrimSpace(value.String())
-	if text == "" {
-		return 0
-	}
-	return decimalUSDMicroUSD(text)
-}
-
-func decimalUSDMicroUSD(text string) int64 {
-	text = strings.TrimSpace(text)
-	if text == "" || strings.HasPrefix(text, "-") {
-		return 0
-	}
-	whole, fraction, _ := strings.Cut(text, ".")
-	wholeValue, err := strconv.ParseInt(whole, 10, 64)
-	if err != nil {
-		amount, parseErr := strconv.ParseFloat(text, 64)
-		if parseErr != nil || amount <= 0 {
-			return 0
+func (record piUsageRecord) tokens() (taskstate.AgentUsage, bool) {
+	var usage taskstate.AgentUsage
+	var oneHourWrites int
+	var hasInput, hasOutput, hasTotal bool
+	for _, counter := range []struct {
+		value   json.RawMessage
+		target  *int
+		present *bool
+	}{
+		{record.Input, &usage.InputTokens, &hasInput},
+		{record.Output, &usage.OutputTokens, &hasOutput},
+		{record.CacheRead, &usage.CachedInputTokens, nil},
+		{record.CacheWrite, &usage.CachedInputTokens, nil},
+		{record.CacheWrite1h, &oneHourWrites, nil},
+		{record.Reasoning, &usage.ReasoningOutputTokens, nil},
+		{record.TotalTokens, &usage.TotalTokens, &hasTotal},
+	} {
+		if len(counter.value) == 0 {
+			continue
 		}
-		return int64(math.Round(amount * float64(microUSDPerUSD)))
-	}
-	fraction = strings.TrimRight(fraction, " \t\r\n")
-	if len(fraction) > 6 {
-		round := fraction[6] >= '5'
-		fraction = fraction[:6]
-		for len(fraction) < 6 {
-			fraction += "0"
+		var number json.Number
+		if json.Unmarshal(counter.value, &number) != nil {
+			return taskstate.AgentUsage{}, false
 		}
-		fractionValue, err := strconv.ParseInt(fraction, 10, 64)
-		if err != nil {
-			return 0
+		if number == "" { // JSON null does not report a measurement.
+			continue
 		}
-		if round {
-			fractionValue++
+		count, err := strconv.Atoi(number.String())
+		if err != nil || count < 0 {
+			return taskstate.AgentUsage{}, false
 		}
-		return wholeValue*microUSDPerUSD + fractionValue
+		*counter.target += count
+		if counter.present != nil {
+			*counter.present = true
+		}
 	}
-	for len(fraction) < 6 {
-		fraction += "0"
+	// One-hour writes are a subset, not an additional cache-write count.
+	zeroConsistent := usage == (taskstate.AgentUsage{}) && oneHourWrites == 0
+	if record.requireTotal {
+		return usage, hasTotal && (usage.TotalTokens != 0 || zeroConsistent)
 	}
-	fractionValue, err := strconv.ParseInt(fraction, 10, 64)
-	if err != nil {
-		return 0
+	if usage.TotalTokens == 0 {
+		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	}
-	return wholeValue*microUSDPerUSD + fractionValue
+	if usage.TotalTokens != 0 {
+		return usage, true
+	}
+	// Positive cache or reasoning counts contradict a zero total even when
+	// the total was reported explicitly or input and output were both zero.
+	return usage, zeroConsistent && (hasTotal || (hasInput && hasOutput))
 }
 
 func piTimestampFromFilename(path string) time.Time {
@@ -569,8 +635,22 @@ func piTimestampFromFilename(path string) time.Time {
 	return parsed.UTC()
 }
 
+func (totals piUsageTotals) unknownTokenReason(noUsage string) string {
+	if totals.usageIncomplete {
+		return "pi_session_token_usage_incomplete"
+	}
+	return noUsage
+}
+
+func piUsageCaptureReason(usage taskstate.AgentUsage, matched string) string {
+	if usage == (taskstate.AgentUsage{}) {
+		return UsageCaptureReasonMeasuredPiZero
+	}
+	return matched
+}
+
 func usageFromPiSession(session piSessionCandidate) taskstate.RecordRunUsageOptions {
-	if session.recordErr != nil || session.unsafeUsage || session.beforeStart.usage != nil {
+	if session.recordErr != nil || session.unsafeUsage || session.beforeStart.usage != nil || session.beforeStart.usageIncomplete {
 		return unknownUsage("pi_session_usage_window_unsafe", 1)
 	}
 	result := taskstate.RecordRunUsageOptions{
@@ -578,21 +658,21 @@ func usageFromPiSession(session piSessionCandidate) taskstate.RecordRunUsageOpti
 			ID:      session.id,
 			LogPath: session.path,
 		},
-		Model: session.model,
+		Model:     session.model,
+		Usage:     session.totals.usage,
+		UsageCost: session.totals.usageCost(),
 	}
-	if session.totals.usage == nil {
+	if result.Usage == nil {
 		result.UsageCapture = taskstate.AgentUsageCapture{
 			Status:         taskstate.UsageCaptureUnknown,
-			Reason:         "matching_pi_session_has_no_assistant_usage",
+			Reason:         session.totals.unknownTokenReason("matching_pi_session_has_no_assistant_usage"),
 			CandidateCount: 1,
 		}
 		return result
 	}
-	result.Usage = session.totals.usage
-	result.UsageCost = session.totals.cost
 	result.UsageCapture = taskstate.AgentUsageCapture{
 		Status:         taskstate.UsageCaptureCaptured,
-		Reason:         "matched_pi_session",
+		Reason:         piUsageCaptureReason(*result.Usage, "matched_pi_session"),
 		CandidateCount: 1,
 	}
 	return result

@@ -352,24 +352,49 @@ func TestIntegrationWorkflowTaskStatsKeepsTokenUsageWhenCostPricingIsUnknown(t *
 }
 
 func TestIntegrationWorkflowTaskStatsUsesPiReportedEstimatedCost(t *testing.T) {
-	fixture := newCommandWorkflow(t)
 	t.Parallel()
-	is := assert.New(t)
-	must := require.New(t)
+	for _, tc := range []struct {
+		name        string
+		usage       *taskstate.AgentUsage
+		status      taskstate.UsageCaptureStatus
+		reason      string
+		wantUsage   string
+		wantSummary string
+	}{
+		{
+			name: "with tokens", usage: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 130},
+			status: taskstate.UsageCaptureCaptured, reason: "matched_pi_session",
+			wantUsage:   "total=130 input=100 cached_input=20 output=30 reasoning_output=5",
+			wantSummary: `(?m)^implementation\s+1\s+2m0s\s+130\s+100\s+20\s+30\s+5\s+\$0\.001240\s+0\s+0$`,
+		},
+		{
+			name: "cost only", status: taskstate.UsageCaptureUnknown, reason: "matching_pi_session_has_no_assistant_usage",
+			wantUsage:   "unknown: matching_pi_session_has_no_assistant_usage",
+			wantSummary: `(?m)^implementation\s+1\s+2m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.001240\s+1\s+0$`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t)
+			is := assert.New(t)
+			must := require.New(t)
 
-	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
-	stateStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(workflowTime("2026-07-07T10:00:00Z"), workflowTime("2026-07-07T10:01:00Z"), workflowTime("2026-07-07T10:02:00Z")))
-	run, err := stateStore.SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repo, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "pi-profile", Profile: "pi-profile", Harness: "pi", Model: "openai-codex/gpt-5.5", Command: "pi", Args: []string{"--model", "openai-codex/gpt-5.5"}, Branch: "main", Worktree: repo})
-	must.NoError(err)
-	_, err = seedFixtureUsage(stateStore, "alpha", "op-1", run.Attempt, taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: "pi-session", LogPath: "/fixture/pi.jsonl"}, Usage: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 130}, UsageCost: &taskstate.AgentUsageCost{Kind: agent.UsageCostKindPiReportedEstimated, Currency: "USD", AmountMicroUSD: 1240, Source: "Pi usage.cost.total", Notes: "Pi-reported estimate only; not exact billed cost or invoice reconciliation."}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session"}})
-	must.NoError(err)
-	_, err = stateStore.ObserveProcess(run.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:02:00Z")}, 0)
-	must.NoError(err)
-	stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
-	is.Empty(stderr)
-	for _, want := range []string{"Estimated cost uses harness-reported estimates", "pi-profile", "pi", "openai-codex/gpt-5.5", "pi-session", "total=130 input=100 cached_input=20 output=30 reasoning_output=5", "Pi-reported estimated cost=$0.001240", "kind=pi_reported_estimated", "source=Pi usage.cost.total"} {
-		is.Contains(stdout, want)
+			repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+			withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
+			stateStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(workflowTime("2026-07-07T10:00:00Z"), workflowTime("2026-07-07T10:01:00Z"), workflowTime("2026-07-07T10:02:00Z")))
+			run, err := stateStore.SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repo, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "pi-profile", Profile: "pi-profile", Harness: "pi", Model: "openai-codex/gpt-5.5", Command: "pi", Args: []string{"--model", "openai-codex/gpt-5.5"}, Branch: "main", Worktree: repo})
+			must.NoError(err)
+			_, err = seedFixtureUsage(stateStore, "alpha", "op-1", run.Attempt, taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: "pi-session", LogPath: "/fixture/pi.jsonl"}, Usage: tc.usage, UsageCost: &taskstate.AgentUsageCost{Kind: agent.UsageCostKindPiReportedEstimated, Currency: "USD", AmountMicroUSD: 1240, Source: "Pi usage.cost.total", Notes: "Pi-reported estimate only; not exact billed cost or invoice reconciliation."}, UsageCapture: taskstate.AgentUsageCapture{Status: tc.status, Reason: tc.reason}})
+			must.NoError(err)
+			_, err = stateStore.ObserveProcess(run.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:02:00Z")}, 0)
+			must.NoError(err)
+			stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
+			is.Empty(stderr)
+			for _, want := range []string{"Estimated cost uses harness-reported estimates", "pi-profile", "pi", "openai-codex/gpt-5.5", "pi-session", "Pi-reported estimated cost=$0.001240", "kind=pi_reported_estimated", "source=Pi usage.cost.total"} {
+				is.Contains(stdout, want)
+			}
+			is.Contains(stdout, tc.wantUsage)
+			is.Regexp(tc.wantSummary, stdout)
+		})
 	}
 }
 

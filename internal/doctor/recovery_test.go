@@ -77,7 +77,7 @@ func TestRunReportsAndRepairsRecoverableReviewer(t *testing.T) {
 	execution := taskstate.AgentExecution{
 		Purpose: taskstate.AgentExecutionPurposeReview, Status: taskstate.RunStatusRunning,
 		Agent: "reviewer", Harness: "codex", Model: "gpt-5", StartedAt: review.StartedAt, SupervisorPID: 10,
-		Session: &taskstate.AgentSession{ID: "session"}, Usage: &taskstate.AgentUsage{InputTokens: 100},
+		Session: &taskstate.AgentSession{ID: "session"}, Usage: &taskstate.AgentUsage{InputTokens: 100, TotalTokens: 100},
 		UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured},
 	}
 	if _, err := store.ObserveStep("alpha", "op-review", review.Attempt, reviewphase.StepObservation{Address: review.Address, Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review", Execution: &execution}); err != nil {

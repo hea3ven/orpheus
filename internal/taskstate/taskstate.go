@@ -1296,19 +1296,11 @@ func normalizeAgentExecution(execution AgentExecution) AgentExecution {
 	}
 	if execution.Usage != nil {
 		usage := normalizeAgentUsage(*execution.Usage)
-		if agentUsageIsZero(usage) {
-			execution.Usage = nil
-		} else {
-			execution.Usage = &usage
-		}
+		execution.Usage = &usage
 	}
 	if execution.UsageCost != nil {
 		cost := normalizeAgentUsageCost(*execution.UsageCost)
-		if agentUsageCostIsZero(cost) {
-			execution.UsageCost = nil
-		} else {
-			execution.UsageCost = &cost
-		}
+		execution.UsageCost = &cost
 	}
 	if execution.Launch != nil {
 		launch := normalizeAgentLaunch(*execution.Launch)
@@ -1390,14 +1382,6 @@ func normalizeAgentUsage(usage AgentUsage) AgentUsage {
 	return usage
 }
 
-func agentUsageIsZero(usage AgentUsage) bool {
-	return usage.InputTokens == 0 &&
-		usage.CachedInputTokens == 0 &&
-		usage.OutputTokens == 0 &&
-		usage.ReasoningOutputTokens == 0 &&
-		usage.TotalTokens == 0
-}
-
 func normalizeAgentUsageCost(cost AgentUsageCost) AgentUsageCost {
 	cost.Kind = strings.TrimSpace(cost.Kind)
 	cost.Currency = strings.TrimSpace(cost.Currency)
@@ -1437,17 +1421,6 @@ func normalizeAgentUsagePricing(pricing AgentUsagePricing) AgentUsagePricing {
 
 func agentUsagePricingIsZero(pricing AgentUsagePricing) bool {
 	return pricing == (AgentUsagePricing{})
-}
-
-func agentUsageCostIsZero(cost AgentUsageCost) bool {
-	return cost.AmountMicroUSD == 0 && !agentUsageCostIsKnownZero(cost)
-}
-
-func agentUsageCostIsKnownZero(cost AgentUsageCost) bool {
-	return cost.Pricing != nil &&
-		cost.Kind != "" &&
-		cost.Currency != "" &&
-		!agentUsagePricingIsZero(*cost.Pricing)
 }
 
 func normalizeAgentUsageCapture(capture AgentUsageCapture, capturedAt time.Time) AgentUsageCapture {

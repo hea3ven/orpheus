@@ -474,8 +474,10 @@ Aggregate views exclude epics. `--group` accepts `day`, `week`, or `month`;
 | `review` | First review activity; duration, repair cycles, findings, and distinct review outcomes. |
 | `consumption` | Execution launch; usage and cost attributed to when each execution ran. |
 
-Durations report median, p75, sample size, and known-data coverage. Token, cost,
-and repair-cycle comparisons include medians and coverage. Model comparisons use
+Durations report median, p75, sample size, and known-data coverage. Token and
+cost subtotals include measured executions, even when the subtotal is zero and
+other executions are missing data. Medians and coverage still use only fully
+measured tasks. Repair-cycle comparisons also include medians and coverage. Model comparisons use
 `--view implementation-model`, `reviewer-model`, or `model-pair`, grouped by
 model, harness, and thinking selection. Mixed, unknown, and manual-only cohorts
 remain explicit. These are correlations, not proof that a model caused an outcome.
@@ -490,9 +492,11 @@ remain explicit. These are correlations, not proof that a model caused an outcom
 - Codex `cached_input` is a subset of `input`; do not add it again. Pi combines
   separate cache-read/write counts into `cached_input`, outside its `input` count.
 - Reasoning output can overlap output. Prefer harness-reported `total`; do not
-  derive cross-harness totals by adding normalized fields blindly. If a Pi message
-  omits or reports zero total tokens, the fallback adds input and output only,
-  excluding cached input.
+  derive cross-harness totals by adding normalized fields blindly. For Pi
+  assistant messages, the fallback adds input and output only, excluding cached
+  input. A zero total contradicted by positive cache (including one-hour writes)
+  or reasoning counts leaves tokens unknown. Other usage entries need a reported
+  total.
 
 ### Capture reliability and cost
 
@@ -521,25 +525,48 @@ Codex logs are under `$CODEX_HOME/sessions` or `~/.codex/sessions`. Pi lookup us
 usage fields can prevent capture. Resumed repairs count only a safely measured,
 non-negative increment over the pre-launch session counters. For Pi, Orpheus
 checks those counters against the log before launch and excludes entries after
-exit, even when the log was reused before doctor ran. If the execution cannot be
-bounded or the increment cannot be verified, usage remains unknown.
+exit, even when the log was reused before doctor ran. Pi can verify the cost
+prefix when the token baseline is missing; the token delta stays unknown.
+Equal Codex resume boundaries count as zero recorded tokens only when the
+native log supports both totals before their respective launches. A counter
+that contradicts unchanged usage between the launches leaves the delta unknown,
+as does contradictory evidence without a timestamp. At equal totals, newly
+reported components are detail, not usage increments. Reported components
+must describe a consistent breakdown: known input and output must sum to the
+total, with cached input and reasoning fitting within their respective counts.
+A last-call count can contradict the cumulative total or its reported
+components, but it is never added to usage or used as a resume boundary.
+An unusable last-call breakdown does not erase a valid positive cumulative
+measurement, but cannot support a verified zero delta.
+Verification uses the reported total, including zero, and derives it
+from input and output only if the total is absent. Neither a partial counter
+nor an unchanged live snapshot alone establishes a zero delta. Malformed
+counter reports and unreadable log entries cannot establish zero. A positive partial count invalidates
+a zero snapshot, and a fresh session that already reported positive usage
+cannot establish zero by resetting its counters.
 
-Known non-Pi usage for a recognized model gets an API-equivalent estimate using
-pricing effective at execution start. Orpheus stores the amount and pricing
-snapshot; later catalog changes do not reprice it. Missing dates, unsupported
-prices, and dates before the earliest known rate leave estimates unknown. Usage
-spanning a price change is not split across rates.
+For recognized Codex models with billable token counts, Orpheus stores an
+API-equivalent estimate and the pricing effective at execution start. Later
+catalog changes do not reprice it. Missing dates, unsupported prices, and dates
+before the earliest known rate leave estimates unknown. Usage spanning a price
+change is not split across rates.
 
-Pi cost uses its reported `usage.cost.total`, labeled `pi_reported_estimated`.
+Pi totals include usage reported by assistant messages, tool results, dedicated
+usage entries (such as cache warming), and summaries within the execution
+window. Pi cost sums those `usage.cost.total` values before rounding to micro-dollars.
+An explicit zero is still a Pi estimate
+(`pi_reported_estimated`). A cost report alone does not establish a token count.
 Missing Pi cost stays unknown rather than falling back to API pricing. Neither
-estimate is an invoice or subscription reconciliation. Estimates exclude pricing
+estimate reconciles invoices or subscription charges. Estimates exclude pricing
 variations such as long-context premiums, Batch/Flex/Fast rates, regions, and
 cache-write pricing.
 
 For missing data, inspect the row's reason, structured profile, session-log path,
 and log retention. Avoid assigning sessions by hand or replacing unknowns with
-zero. Run `orpheus doctor` to inspect recoverable telemetry; `--fix` writes only
-safe matches.
+zero. Run `orpheus doctor` to inspect recoverable telemetry. `--fix` can recover
+a verified Pi cost without filling in missing tokens. Doctor and task stats
+treat historical Codex and Pi zeros without recorded proof as unknown and leave the
+stored records unchanged.
 
 ## Recovery and cleanup
 

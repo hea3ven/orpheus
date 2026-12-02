@@ -3592,14 +3592,14 @@ func formatTaskStatsCoverage(known int, samples int) string {
 }
 
 func formatTaskStatsTotalTokens(cohort taskstats.IntCohort) string {
-	if cohort.Known == 0 && cohort.Total == 0 {
+	if !cohort.HasTotal {
 		return "-"
 	}
 	return formatTaskStatsTokenCount(cohort.Total)
 }
 
 func formatTaskStatsTotalCost(cohort taskstats.CostCohort) string {
-	if cohort.Known == 0 && cohort.TotalMicroUSD == 0 {
+	if !cohort.HasTotal {
 		return "-"
 	}
 	return agent.FormatUsageCostUSD(cohort.TotalMicroUSD)
@@ -3778,22 +3778,21 @@ func (t *taskStatsTotals) add(execution taskstate.AgentExecution) {
 	if duration, ok := execution.ObservedDuration(); ok {
 		t.duration += duration
 	}
-	if execution.Usage != nil {
-		t.usage.InputTokens += execution.Usage.InputTokens
-		t.usage.CachedInputTokens += execution.Usage.CachedInputTokens
-		t.usage.OutputTokens += execution.Usage.OutputTokens
-		t.usage.ReasoningOutputTokens += execution.Usage.ReasoningOutputTokens
-		t.usage.TotalTokens += execution.Usage.TotalTokens
-		resolved := agent.ResolveExecutionUsageCost(execution)
-		if resolved.Known {
-			t.costMicroUSD += resolved.Cost.AmountMicroUSD
-		} else {
-			t.unknownCost++
-		}
-		return
+	if usage := agent.ReportableUsage(execution); usage != nil {
+		t.usage.InputTokens += usage.InputTokens
+		t.usage.CachedInputTokens += usage.CachedInputTokens
+		t.usage.OutputTokens += usage.OutputTokens
+		t.usage.ReasoningOutputTokens += usage.ReasoningOutputTokens
+		t.usage.TotalTokens += usage.TotalTokens
+	} else {
+		t.unknownUsage++
 	}
-	t.unknownUsage++
-	t.unknownCost++
+	resolved := agent.ResolveExecutionUsageCost(execution)
+	if resolved.Known {
+		t.costMicroUSD += resolved.Cost.AmountMicroUSD
+	} else {
+		t.unknownCost++
+	}
 }
 
 func (t *taskStatsTotals) addTotals(other taskStatsTotals) {
@@ -3895,6 +3894,9 @@ func formatTaskStatsSession(session *taskstate.AgentSession) string {
 }
 
 func formatTaskStatsUsage(execution taskstate.AgentExecution) string {
+	if reason := agent.UnverifiedZeroUsageReason(execution); reason != "" {
+		return "unknown: " + reason
+	}
 	if execution.Usage != nil {
 		return fmt.Sprintf(
 			"total=%d input=%d cached_input=%d output=%d reasoning_output=%d",
@@ -3921,7 +3923,7 @@ func formatTaskStatsUsage(execution taskstate.AgentExecution) string {
 }
 
 func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
-	if execution.Usage == nil {
+	if execution.Usage == nil && execution.UsageCost == nil {
 		return "-"
 	}
 	resolved := agent.ResolveExecutionUsageCost(execution)

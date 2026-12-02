@@ -1,10 +1,10 @@
 package taskstats_test
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
+	"github.com/hea3ven/orpheus/internal/agent"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/taskstats"
@@ -210,9 +210,11 @@ func TestAggregateConsumptionSeparatesKnownUsageCostAndUnknownSamples(t *testing
 			"alpha/op-all-unknown": {
 				Runs: []taskstate.RunAttempt{{
 					Execution: taskstate.AgentExecution{
-						Model:      "gpt-5",
-						StartedAt:  startedAt.Add(24 * time.Hour),
-						FinishedAt: &allUnknownFinishedAt,
+						Harness: "codex", Model: "gpt-5",
+						StartedAt:    startedAt.Add(24 * time.Hour),
+						FinishedAt:   &allUnknownFinishedAt,
+						Usage:        &taskstate.AgentUsage{},
+						UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_closest_codex_session"},
 					},
 				}},
 			},
@@ -469,34 +471,61 @@ func TestAggregateImplementationViewUsesAgentDoneDurationAndKeepsKnownUsage(t *t
 
 func TestAggregateViewsKeepPartialKnownTotalsWithoutClaimingCompleteSamples(t *testing.T) {
 	for _, view := range []taskstats.View{taskstats.ViewImplementation, taskstats.ViewConsumption} {
-		for _, finished := range []bool{false, true} {
-			t.Run(string(view)+"/second execution finished="+fmt.Sprint(finished), func(t *testing.T) {
-				snapshot, loader := partialKnownConsumptionFixture()
-				if finished {
+		t.Run(string(view), func(t *testing.T) {
+			for _, tc := range []struct {
+				name       string
+				measured   bool
+				finished   bool
+				wantTokens int
+				wantCost   int64
+			}{
+				{name: "nonzero subtotal with unfinished execution", measured: true, wantTokens: 150, wantCost: 625},
+				{name: "nonzero subtotal with finished execution", measured: true, finished: true, wantTokens: 150, wantCost: 625},
+				{name: "zero subtotal", measured: true, finished: true},
+				{name: "nothing measured", finished: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					snapshot, loader := partialKnownConsumptionFixture()
 					state := loader.states["alpha/op-partial"]
-					end := state.Runs[1].Execution.StartedAt.Add(30 * time.Minute)
-					state.Runs[1].Execution.FinishedAt = &end
+					first := &state.Runs[0].Execution
+					switch tc.name {
+					case "zero subtotal":
+						first.Harness = "pi"
+						first.Usage = &taskstate.AgentUsage{}
+						first.UsageCapture = taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: agent.UsageCaptureReasonMeasuredPiZero}
+						cost := agent.PiReportedUsageCost(0)
+						first.UsageCost = &cost
+					case "nothing measured":
+						first.Usage = nil
+					}
+					if tc.finished {
+						end := state.Runs[1].Execution.StartedAt.Add(30 * time.Minute)
+						state.Runs[1].Execution.FinishedAt = &end
+					}
 					loader.states["alpha/op-partial"] = state
-				}
-				got, failures := taskstats.AggregateReportFromSnapshotWithOptions(snapshot, loader, taskstats.AggregateReportOptions{Group: taskstats.GroupDay, View: view})
 
-				require.Empty(t, failures)
-				require.Len(t, got.Periods, 1)
-				period := got.Periods[0]
-				assert.Equal(t, 150, period.Tokens.Total)
-				assert.Zero(t, period.Tokens.Known)
-				assert.Equal(t, 1, period.Tokens.Samples)
-				assert.Zero(t, period.Tokens.Median)
-				assert.Equal(t, int64(625), period.Cost.TotalMicroUSD)
-				assert.Zero(t, period.Cost.Known)
-				assert.Equal(t, 1, period.Cost.Samples)
-				assert.Zero(t, period.Cost.MedianMicroUSD)
-				if view == taskstats.ViewConsumption {
-					assert.Equal(t, 1, period.Tasks)
-					assert.Equal(t, 2, period.Executions)
-				}
-			})
-		}
+					got, failures := taskstats.AggregateReportFromSnapshotWithOptions(snapshot, loader, taskstats.AggregateReportOptions{Group: taskstats.GroupDay, View: view})
+
+					require.Empty(t, failures)
+					require.Len(t, got.Periods, 1)
+					period := got.Periods[0]
+					assert.Equal(t, tc.wantTokens, period.Tokens.Total)
+					assert.Equal(t, tc.measured, period.Tokens.HasTotal)
+					assert.Zero(t, period.Tokens.Known)
+					assert.Equal(t, 1, period.Tokens.Samples)
+					assert.Zero(t, period.Tokens.Median)
+					assert.Equal(t, tc.wantCost, period.Cost.TotalMicroUSD)
+					assert.Equal(t, tc.measured, period.Cost.HasTotal)
+					assert.Zero(t, period.Cost.Known)
+					assert.Equal(t, 1, period.Cost.Samples)
+					assert.Zero(t, period.Cost.MedianMicroUSD)
+					if view == taskstats.ViewConsumption {
+						assert.Equal(t, 1, period.Tasks)
+						assert.Equal(t, 2, period.Executions)
+					}
+				})
+			}
+		})
 	}
 }
 
