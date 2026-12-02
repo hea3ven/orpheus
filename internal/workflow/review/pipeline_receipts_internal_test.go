@@ -24,7 +24,8 @@ func TestPipelineCommandReceiptsPrecedeEffectsAndControlContinuation(t *testing.
 	for _, failAt := range []int{0, 1, 2} {
 		name := map[int]string{0: "committed results continue", 1: "reservation failure", 2: "result failure"}[failAt]
 		t.Run(name, func(t *testing.T) {
-			paths, initial, pipeline, attempt := commandReceiptFixture(t)
+			pipeline := Pipeline{Name: "quality", Steps: []Step{{Kind: KindCheck, Name: "first"}, {Kind: KindCheck, Name: "later"}}}
+			paths, initial, attempt := pipelineReceiptFixture(t, pipeline)
 			injected := errors.New("command receipt unavailable")
 			store := &commandReceiptStore{Store: workstate.NewStore(paths), failAt: failAt, failure: injected}
 			calls := 0
@@ -54,7 +55,7 @@ func TestPipelineCommandReceiptsPrecedeEffectsAndControlContinuation(t *testing.
 				},
 			}
 
-			phase := newPipelineExecution(opts)
+			phase := NewPipelineExecution(opts)
 			current := initial
 			var outcome PipelineOutcome
 			var err error
@@ -110,6 +111,37 @@ func TestPipelineCommandReceiptsPrecedeEffectsAndControlContinuation(t *testing.
 	}
 }
 
+func TestManualInterruptionReportsUnavailableFinalVerification(t *testing.T) {
+	manual := Step{Kind: KindManual, Name: "inspect"}
+	pipeline := Pipeline{Name: "quality", Steps: []Step{manual}}
+	paths, _, attempt := pipelineReceiptFixture(t, pipeline)
+	runner := phaseexec.Runner{Paths: paths, Store: workstate.NewStore(paths), RepositoryID: "repo", TaskID: "task"}
+	current, err := runner.Commit(t.Context(), manualEntryChange(attempt.Address, manual.Name))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	phase := NewPipelineExecution(PipelineRunOptions{Context: ctx, Runner: runner, Attempt: attempt})
+	phase.active = &pipelineStep{step: manual, check: func() error {
+		t.Fatal("checkout must not be inspected without the mutation lock")
+		return nil
+	}}
+
+	var outcome PipelineOutcome
+	var finishErr error
+	require.NoError(t, state.WithGlobalMutationLock(paths, "independent mutation", func() error {
+		outcome, finishErr = phase.FinishError(current, context.Canceled)
+		return nil
+	}))
+
+	require.ErrorIs(t, finishErr, context.Canceled)
+	var lockErr *state.LockAcquisitionError
+	require.ErrorAs(t, finishErr, &lockErr)
+	assert.Empty(t, outcome.Status, "a failed safety check is not a normal manual pause")
+	saved, err := runner.Load(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, current, saved, "failed verification cannot answer or alter the pending assessment")
+}
+
 type commandReceiptStore struct {
 	phaseexec.Store
 	failAt  int
@@ -130,14 +162,14 @@ func (s *commandReceiptStore) Save(current work.State, version work.StateVersion
 	return s.Store.Save(current, version)
 }
 
-func commandReceiptFixture(t *testing.T) (state.Paths, work.State, Pipeline, taskstate.ReviewAttempt) {
+func pipelineReceiptFixture(t *testing.T, pipeline Pipeline) (state.Paths, work.State, taskstate.ReviewAttempt) {
 	t.Helper()
 	root := testutil.CanonicalTempDir(t)
 	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
 	require.NoError(t, err)
 	initial := testutil.ReviewableWork("repo", "task", "/fixture/work", "task-branch")
 	w := initial.ActiveWorkflow()
-	w.ReviewContracts = []work.ReviewContract{{PipelineKey: "quality", Slots: []work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "first"}, {Kind: work.ReviewCheck, ConfigKey: "later"}}}}
+	w.ReviewContracts = []work.ReviewContract{capturedContract(pipeline)}
 	w.Phases = append(w.Phases, &work.ReviewPhase{Contract: 0, StartedAt: time.Now().UTC(), Scope: work.ReviewScope{Requirements: "Task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "destination"}}})
 	initial.Version, err = workstate.NewStore(paths).Save(initial, 0)
 	require.NoError(t, err)
@@ -145,5 +177,5 @@ func commandReceiptFixture(t *testing.T) (state.Paths, work.State, Pipeline, tas
 	require.NoError(t, err)
 	attempt, ok := taskstate.LatestReview(view)
 	require.True(t, ok)
-	return paths, initial, Pipeline{Name: "quality", Steps: []Step{{Kind: KindCheck, Name: "first"}, {Kind: KindCheck, Name: "later"}}}, attempt
+	return paths, initial, attempt
 }

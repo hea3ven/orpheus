@@ -62,7 +62,6 @@ type invocationDependencies struct {
 	outputGit            implementation.OutputGit
 	agentGit             agent.GitStateReader
 	reviewCandidateGit   review.ReviewCandidateGit
-	reviewPipeline       func(review.PipelineRunOptions) (review.PipelineOutcome, error)
 	processProbe         phaseexec.ProcessProbe
 	agentCWD             string
 	taskCWD              string
@@ -120,7 +119,6 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		dispatchGit:          preparation.LocalGit{},
 		agentGit:             agent.LocalGitState{},
 		reviewCandidateGit:   review.LocalReviewCandidateGit{},
-		reviewPipeline:       review.RunPipeline,
 		processProbe:         agentexec.ProbePID,
 		readAgentInputFile:   agentInputReader(overrides),
 		captureUsage:         agent.CaptureUsage,

@@ -74,7 +74,6 @@ type Dependencies struct {
 	OutputGit            implementation.OutputGit
 	AgentGit             agent.GitStateReader
 	ReviewCandidateGit   review.ReviewCandidateGit
-	ReviewPipeline       func(review.PipelineRunOptions) (review.PipelineOutcome, error)
 	ProcessProbe         phaseexec.ProcessProbe
 	// CaptureUsage reads session usage for implementation, review, sync conflict resolution, and doctor recovery.
 	CaptureUsage func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
@@ -140,9 +139,6 @@ func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	}
 	if d.ReviewCandidateGit != nil {
 		invocation.reviewCandidateGit = d.ReviewCandidateGit
-	}
-	if d.ReviewPipeline != nil {
-		invocation.reviewPipeline = d.ReviewPipeline
 	}
 	if d.ProcessProbe != nil {
 		invocation.processProbe = d.ProcessProbe

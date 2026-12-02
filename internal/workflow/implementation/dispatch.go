@@ -51,15 +51,13 @@ type Dispatch struct {
 
 // DispatchStartOptions describes the task run to start.
 type DispatchStartOptions struct {
-	// CheckInvocation retains workflow's route/command authorization at admission.
-	CheckInvocation func(task.Task, taskstate.TaskState) error
-	TaskID          string
-	Source          task.RepositorySource
-	Backend         DispatchBackend
-	Task            task.Task
-	AgentName       string
-	RepoRootMode    bool
-	ReviewFollowUp  *taskstate.ReviewFollowUp // Targets admitted by Review before entering Implementation.
+	TaskID         string
+	Source         task.RepositorySource
+	Backend        DispatchBackend
+	Task           task.Task
+	AgentName      string
+	RepoRootMode   bool
+	ReviewFollowUp *taskstate.ReviewFollowUp // Targets admitted by Review before entering Implementation.
 }
 
 // DispatchStartResult reports the prepared task run.
@@ -238,12 +236,6 @@ func (s Dispatch) resolveDispatchStartTargetLock(
 		return tasktarget.Target{}, false, s.activeDispatchRunError(repo.ID, opts.TaskID, active)
 	}
 	state := s.history
-	if opts.CheckInvocation != nil {
-		if err := opts.CheckInvocation(taskItem, state); err != nil {
-			return tasktarget.Target{}, false, err
-		}
-	}
-
 	if _, hasRun := taskstate.LatestRun(state); hasRun && strings.TrimSpace(state.BaselineCommit) == "" {
 		return tasktarget.Target{}, false, fmt.Errorf("task %s has prior run history but no recorded task baseline; preserve the checkout and explicitly repair the baseline before retrying", opts.TaskID)
 	}
@@ -400,79 +392,13 @@ func dispatchRecordedMetadataTarget(repo task.Repository, taskItem task.Task, pa
 	return target, true, nil
 }
 
+// A repair launch uses targets selected by Review or retained by the interrupted
+// Implementation. Dispatch must not admit new work from historical findings.
 func (s Dispatch) reviewFollowUpPlan(opts DispatchStartOptions, lockedTarget tasktarget.Target, hasLockedTarget bool) (*dispatchFollowUpPlan, error) {
-	if followUp := opts.ReviewFollowUp; followUp != nil {
-		return preserveRepairTarget(opts.TaskID, *followUp, lockedTarget, hasLockedTarget)
-	}
-	return s.resolveReviewFollowUpPlan(opts.TaskID, lockedTarget, hasLockedTarget)
-}
-
-func (s Dispatch) resolveReviewFollowUpPlan(
-	taskID string,
-	lockedTarget tasktarget.Target,
-	hasLockedTarget bool,
-) (*dispatchFollowUpPlan, error) {
-	state := s.history
-	latestReview, ok := taskstate.LatestReview(state)
-	if !ok {
+	if opts.ReviewFollowUp == nil {
 		return nil, nil
 	}
-	if state.Work != nil && state.Work.ActiveWorkflow() != nil {
-		if effort, ok := state.Work.ActiveWorkflow().LastPhase().(*work.ImplementationPhase); ok && len(effort.TargetFindings) == 0 {
-			return nil, nil
-		}
-	}
-
-	switch latestReview.Status {
-	case taskstate.ReviewStatusBlocked:
-		return blockedReviewFollowUpPlan(taskID, state, latestReview, lockedTarget, hasLockedTarget)
-	case taskstate.ReviewStatusAborted:
-		return nil, fmt.Errorf("latest review attempt %d for task %s was aborted; rerun `orpheus task run %s`", latestReview.Attempt, taskID, taskID)
-	case taskstate.ReviewStatusFailed:
-		return nil, fmt.Errorf("latest review attempt %d for task %s failed operationally; rerun `orpheus task run %s`", latestReview.Attempt, taskID, taskID)
-	case taskstate.ReviewStatusPassed:
-		return nil, fmt.Errorf("latest review attempt %d for task %s passed; run `orpheus task run %s`", latestReview.Attempt, taskID, taskID)
-	case taskstate.ReviewStatusRunning:
-		return nil, fmt.Errorf("latest review attempt %d for task %s is still running; wait for it to finish or rerun `orpheus task run %s` after repairing state", latestReview.Attempt, taskID, taskID)
-	case taskstate.ReviewStatusWaitingForManual:
-		return nil, fmt.Errorf(
-			"latest review attempt %d for task %s is waiting for manual step %q; run `orpheus task run %s` to resume it",
-			latestReview.Attempt,
-			taskID,
-			latestReview.Step,
-			taskID,
-		)
-	default:
-		return nil, fmt.Errorf("latest review attempt %d for task %s has unsupported status %q", latestReview.Attempt, taskID, latestReview.Status)
-	}
-}
-
-func blockedReviewFollowUpPlan(
-	taskID string,
-	state taskstate.TaskState,
-	latestReview taskstate.ReviewAttempt,
-	lockedTarget tasktarget.Target,
-	hasLockedTarget bool,
-) (*dispatchFollowUpPlan, error) {
-	if latestReview.AutomatedBlockerDecisionInterrupted {
-		return nil, interruptedAutomatedBlockerDecisionError(latestReview, taskID)
-	}
-	indexes, followUpEligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(state, latestReview)
-	if !followUpEligible {
-		return nil, unkeptAutomatedBlockerDecisionError(latestReview, taskID)
-	}
-	if len(indexes) == 0 {
-		return nil, fmt.Errorf(
-			"latest review attempt %d for task %s has no untargeted blocking findings; rerun `orpheus task run %s` after repairing state",
-			latestReview.Attempt,
-			taskID,
-			taskID,
-		)
-	}
-	return preserveRepairTarget(taskID, taskstate.ReviewFollowUp{
-		ReviewAttempt: latestReview.Attempt, FindingIndexes: indexes,
-		AdvisoryFindingIndexes: taskstate.EligibleAdvisoryFindingIndexes(latestReview),
-	}, lockedTarget, hasLockedTarget)
+	return preserveRepairTarget(opts.TaskID, *opts.ReviewFollowUp, lockedTarget, hasLockedTarget)
 }
 
 func preserveRepairTarget(taskID string, followUp taskstate.ReviewFollowUp, lockedTarget tasktarget.Target, hasLockedTarget bool) (*dispatchFollowUpPlan, error) {
@@ -483,24 +409,6 @@ func preserveRepairTarget(taskID string, followUp taskstate.ReviewFollowUp, lock
 		reviewAttempt: followUp.ReviewAttempt, findingIndexes: followUp.FindingIndexes,
 		advisoryFindingIndexes: followUp.AdvisoryFindingIndexes, targetKind: lockedTarget.Kind,
 	}, nil
-}
-
-func interruptedAutomatedBlockerDecisionError(latestReview taskstate.ReviewAttempt, taskID string) error {
-	return fmt.Errorf(
-		"latest review attempt %d for task %s has interrupted automated blocker decisions; run `orpheus task run %s` to recover the persisted findings and record explicit dispositions",
-		latestReview.Attempt,
-		taskID,
-		taskID,
-	)
-}
-
-func unkeptAutomatedBlockerDecisionError(latestReview taskstate.ReviewAttempt, taskID string) error {
-	return fmt.Errorf(
-		"latest review attempt %d for task %s has automated blockers without an explicit keep decision; run `orpheus task run %s` to recover the persisted findings and record explicit dispositions",
-		latestReview.Attempt,
-		taskID,
-		taskID,
-	)
 }
 
 func taskstateReviewFollowUp(followUp *dispatchFollowUpPlan) *taskstate.ReviewFollowUp {

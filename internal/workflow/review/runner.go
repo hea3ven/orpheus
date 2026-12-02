@@ -172,6 +172,14 @@ func RunPipeline(opts PipelineRunOptions) (outcome PipelineOutcome, err error) {
 		return PipelineOutcome{}, err
 	}
 	opts.current = &current
+	finish := StartPipelineDiagnostics(opts)
+	defer func() { finish(outcome, err) }()
+	return executePipeline(opts)
+}
+
+// StartPipelineDiagnostics reports one pipeline execution, including a pause,
+// regardless of which caller drives its operations.
+func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, error) {
 	span := logging.Start(opts.Context, opts.Logger, "review pipeline",
 		slog.String("component", "review"),
 		slog.String("operation", "pipeline"),
@@ -182,39 +190,36 @@ func RunPipeline(opts PipelineRunOptions) (outcome PipelineOutcome, err error) {
 		slog.String("branch", opts.Branch),
 		slog.String("cwd", opts.Workdir),
 	)
-	defer func() {
+	return func(outcome PipelineOutcome, err error) {
 		attrs := []slog.Attr{}
 		if outcome.Status != "" {
 			attrs = append(attrs, slog.String("review_status", string(outcome.Status)))
 		}
 		span.Finish(opts.Context, reviewPipelineDiagnosticStatus(opts.Context, outcome, err), attrs...)
-	}()
-
-	return executePipeline(opts)
+	}
 }
 
 func executePipeline(opts PipelineRunOptions) (PipelineOutcome, error) {
-	phase := newPipelineExecution(opts)
+	phase := NewPipelineExecution(opts)
 	opts = phase.opts
 	current := *opts.current
 	for {
 		selected, err := phase.Next(current)
 		if err != nil {
-			return phase.finishError(current, err)
+			return phase.FinishError(current, err)
 		}
 		op, executing := selected.Operation()
 		if request, ok := selected.Input(); ok {
-			id, answer := pipelineInteraction(opts, request)
-			op, err = phase.Respond(current, id, answer)
+			op, err = phase.Attach(current, request)
 			if err != nil {
-				return phase.finishError(current, err)
+				return phase.FinishError(current, err)
 			}
 			executing = true
 		}
 		if executing {
 			current, err = opts.Runner.Execute(opts.Context, current, op)
 			if err != nil {
-				return phase.finishError(current, err)
+				return phase.FinishError(current, err)
 			}
 			continue
 		}
@@ -248,13 +253,13 @@ func pipelineInteraction(opts PipelineRunOptions, request PipelineRequest) (phas
 	}
 }
 
-// A failed operation still checks the checkout after the whole step, including
-// a failed response or presentation. Safety receipts and explicit restoration
-// keep their independent boundaries and never authorize continued execution.
-func (s *PipelineExecution) finishError(current work.State, cause error) (PipelineOutcome, error) {
+// VerifyAfterError selects the final read-only check after a failed step,
+// including a failed response or presentation. A previously attempted safety
+// receipt is never retried in this invocation.
+func (s *PipelineExecution) VerifyAfterError(current work.State) (phaseexec.Operation, bool) {
 	a := s.active
 	if a == nil {
-		return s.interruptedManualOutcome(current, cause)
+		return phaseexec.Operation{}, false
 	}
 	if a.checkCommand != nil {
 		a.checkCommand.output.finish(OutputExpanded)
@@ -262,33 +267,42 @@ func (s *PipelineExecution) finishError(current work.State, cause error) (Pipeli
 	if a.reviewer != nil {
 		a.reviewer.output.finish(OutputExpanded)
 	}
-	if a.check == nil {
-		return s.interruptedManualOutcome(current, cause)
+	if a.check == nil || a.safetyVersion != nil {
+		return phaseexec.Operation{}, false
 	}
 	s.opts.current = &current
-	if a.safetyVersion != nil {
-		// A final safety update has already been attempted. A lost receipt stops
-		// here; neither persistence nor restoration is retried generically.
-		if current.Version == *a.safetyVersion {
-			return PipelineOutcome{}, cause
-		}
-		return PipelineOutcome{}, errors.Join(cause, s.checkoutRecovery())
-	}
-	saved, err := s.opts.Runner.Execute(context.WithoutCancel(s.opts.Context), current, s.verifyOperation(nil, true))
-	if err == nil {
-		return s.interruptedManualOutcome(current, cause)
-	}
-	if saved.Version == current.Version {
-		return PipelineOutcome{}, errors.Join(cause, err)
-	}
-	return PipelineOutcome{}, errors.Join(cause, err, s.checkoutRecovery())
+	return s.verifyOperation(nil, true), true
 }
 
-func (s *PipelineExecution) checkoutRecovery() error {
-	return ResolveCheckoutRecovery(CheckoutRecoveryOptions{Context: s.opts.Context, Owner: s.opts.Attempt.Address, Runner: s.opts.Runner, Prompt: s.opts.PromptCheckoutRecovery, Restore: s.opts.Effects.RestoreCandidate, Output: s.opts.Stderr})
+// CheckoutRecoveryAfterError allows a rollback prompt only after the final
+// safety check's receipt has been committed.
+func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (CheckoutRecoveryOptions, bool) {
+	if s.active == nil || s.active.safetyVersion == nil || current.Version == *s.active.safetyVersion {
+		return CheckoutRecoveryOptions{}, false
+	}
+	return CheckoutRecoveryOptions{Context: s.opts.Context, Owner: s.opts.Attempt.Address, Runner: s.opts.Runner, Prompt: s.opts.PromptCheckoutRecovery, Restore: s.opts.Effects.RestoreCandidate, Output: s.opts.Stderr}, true
 }
-func (s *PipelineExecution) interruptedManualOutcome(current work.State, cause error) (PipelineOutcome, error) {
-	if s.active != nil && s.active.step.Kind == KindManual && !errors.Is(cause, ErrInteractionRequired) && (s.opts.Context.Err() != nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrManualInputUnavailable)) {
+
+// FinishError drives error recovery for standalone pipeline callers.
+func (s *PipelineExecution) FinishError(current work.State, cause error) (PipelineOutcome, error) {
+	var verificationErr error
+	if op, ok := s.VerifyAfterError(current); ok {
+		current, verificationErr = s.opts.Runner.Execute(context.WithoutCancel(s.opts.Context), current, op)
+	}
+	if recovery, ok := s.CheckoutRecoveryAfterError(current); ok {
+		return PipelineOutcome{}, errors.Join(cause, verificationErr, ResolveCheckoutRecovery(recovery))
+	}
+	if verificationErr != nil {
+		return PipelineOutcome{}, errors.Join(cause, verificationErr)
+	}
+	return s.ErrorOutcome(current, cause)
+}
+
+// ErrorOutcome maps a manual interruption to an unanswered assessment, without
+// executing a check, writing a receipt or starting another attempt. A failed
+// safety check is not a pause, even if its receipt could not be saved.
+func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (PipelineOutcome, error) {
+	if s.active != nil && s.active.safetyVersion == nil && s.active.step.Kind == KindManual && !errors.Is(cause, ErrInteractionRequired) && (s.opts.Context.Err() != nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrManualInputUnavailable)) {
 		s.opts.current = &current
 		latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
 		if err != nil {

@@ -47,7 +47,6 @@ func newMemoryWorktree(dir, branch, initial string, commits map[string]memoryCom
 
 func (f *taskWorkflowFixture) wireWorktreeReview(git worktreeFixtureGit) {
 	d := &f.options.Dependencies
-	d.ReviewPipeline = review.RunPipeline
 	d.ReviewStatus = git.repo.shortStatus
 	d.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (review.CandidateCheck, error) {
 		return review.CaptureCommittedCandidateWithGit(ctx, dir, candidate.Identity, candidate.Revision, git)

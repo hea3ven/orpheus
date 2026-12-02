@@ -383,7 +383,7 @@ func TestIntegrationWorkflowTaskRunHeldMutationLockPreventsSetup(t *testing.T) {
 	stdout, stderr, err := fixture.execute("task", "run", taskID)
 
 	assert.ErrorIs(t, err, os.ErrExist)
-	assert.ErrorContains(t, err, "failed to acquire lock for select workflow work:")
+	assert.ErrorContains(t, err, "failed to acquire lock")
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
 	assertPreparationRefused(t, fixture, repo, taskID, before, item)

@@ -37,49 +37,51 @@ func ResolveCheckoutRecovery(opts CheckoutRecoveryOptions) error {
 	if !required {
 		return nil
 	}
-	v := request.Violation
-	advice := fmt.Errorf("review checkout violation: %s; restoration target %s at %s in %q; review remains failed", v.Reason, v.Candidate.Identity.Ref, v.Candidate.Identity.Commit, v.Workdir)
-	if opts.Output != nil {
-		if _, err := fmt.Fprintf(opts.Output, "%v\nRoll back discards staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring preserves changes for inspection.\n", advice); err != nil {
-			return errors.Join(advice, err)
+	answer, err := request.Prompt(opts.Context, opts.Output, opts.Prompt)
+	if err != nil || !answer.Restore {
+		return errors.Join(request.Advice(), err)
+	}
+	op, err := phase.Respond(current, request.ID, answer)
+	if err != nil {
+		return errors.Join(request.Advice(), err)
+	}
+	_, err = opts.Runner.Execute(opts.Context, current, op)
+	return errors.Join(request.Advice(), err, phase.ReportRestoration(opts.Output))
+}
+
+// Advice explains why even a successful rollback leaves the review failed.
+func (r CheckoutRecoveryRequest) Advice() error {
+	v := r.Violation
+	return fmt.Errorf("review checkout violation: %s; restoration target %s at %s in %q; review remains failed", v.Reason, v.Candidate.Identity.Ref, v.Candidate.Identity.Commit, v.Workdir)
+}
+
+// Prompt discloses the rollback and obtains an explicit answer without running
+// effects or recording consent. Callers must still execute the response operation.
+func (r CheckoutRecoveryRequest) Prompt(ctx context.Context, output io.Writer, prompt func(CheckoutViolation) (bool, error)) (CheckoutRecoveryAnswer, error) {
+	if output != nil {
+		if _, err := fmt.Fprintf(output, "%v\nRoll back discards staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring preserves changes for inspection.\n", r.Advice()); err != nil {
+			return CheckoutRecoveryAnswer{}, err
 		}
 	}
-	if opts.Context.Err() != nil {
-		return errors.Join(advice, opts.Context.Err())
+	if err := ctx.Err(); err != nil {
+		return CheckoutRecoveryAnswer{}, err
 	}
-	if opts.Prompt == nil {
-		return errors.Join(advice, ErrInteractionRequired)
+	if prompt == nil {
+		return CheckoutRecoveryAnswer{}, ErrInteractionRequired
 	}
-	confirmed, err := opts.Prompt(v)
+	confirmed, err := prompt(r.Violation)
 	if err != nil {
-		return errors.Join(advice, err)
+		return CheckoutRecoveryAnswer{}, err
 	}
-	if !confirmed {
-		return advice
+	return CheckoutRecoveryAnswer{Restore: confirmed}, ctx.Err()
+}
+
+// ReportRestoration reports the actual effect even if its receipt could not
+// be saved. It does not authorize progression.
+func (s *CheckoutRecovery) ReportRestoration(output io.Writer) error {
+	if !s.restored || output == nil {
+		return nil
 	}
-	if opts.Context.Err() != nil {
-		return errors.Join(advice, opts.Context.Err())
-	}
-	// This is the existing response boundary after operator interaction, not a
-	// reload between an operation's final save and its next selection.
-	current, err = opts.Runner.Load(opts.Context)
-	if err != nil {
-		return errors.Join(advice, err)
-	}
-	op, err := phase.Respond(current, request.ID, CheckoutRecoveryAnswer{Restore: confirmed})
-	if err != nil {
-		return errors.Join(advice, err)
-	}
-	current, executeErr := opts.Runner.Execute(opts.Context, current, op)
-	var outputErr error
-	if phase.restored && opts.Output != nil {
-		// Report the actual checkout result even if its receipt failed, as in
-		// the existing conversation. This does not authorize progression.
-		_, outputErr = fmt.Fprintln(opts.Output, "Checkout restored. The review step remains failed; no approval or publication was authorized.")
-	}
-	if executeErr != nil {
-		return errors.Join(advice, executeErr, outputErr)
-	}
-	_, err = phase.Next(current, opts.Owner)
-	return errors.Join(advice, err, outputErr)
+	_, err := fmt.Fprintln(output, "Checkout restored. The review step remains failed; no approval or publication was authorized.")
+	return err
 }

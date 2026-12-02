@@ -12,51 +12,53 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// ContinueHeld selects the effective mode for an existing Review. The caller
-// holds the mutation lock and validates invocation options against that mode
-// before Review captures forward requirements. Replacement leaves the old
-// contract alone and defers checkout admission to the fresh Review.
-func ContinueHeld(ctx context.Context, runner phaseexec.Runner, current work.State, owner work.AttemptRef, git ReviewCandidateGit, validate func(AdmissionMode) error) (work.State, AdmissionMode, error) {
-	replace, err := pausedCheckCommitChanged(ctx, current, owner, git)
-	if err != nil {
-		return current, AdmissionResume, err
-	}
-	mode := AdmissionResume
-	if replace {
-		mode = AdmissionReplacePausedCheck
-	}
-	if err := validate(mode); err != nil || replace {
-		return current, mode, err
-	}
-	updated, err := runner.ExecuteHeld(ctx, current, captureForwardRequirements(runner.Paths, owner))
-	return updated, mode, err
-}
-
-func captureForwardRequirements(paths state.Paths, owner work.AttemptRef) phaseexec.Operation {
+// Continue selects the effective admission mode under the mutation lock.
+// A replacement leaves the paused review's contract unchanged. Validate the
+// operator's options before capturing any forward requirements.
+func Continue(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, validate func(AdmissionMode) error, selected func(AdmissionMode)) phaseexec.Operation {
 	return phaseexec.Operation{Name: "capture forward review requirements", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		w, phase, err := currentReview(current, owner)
-		if err != nil {
-			return phaseexec.Prepared{}, err
-		}
-		paused, err := reviewAt(*current, owner)
-		if err != nil {
-			return phaseexec.Prepared{}, err
-		}
-		if _, forced := repairAssessmentStep(paused); forced {
-			return phaseexec.Prepared{}, nil
-		}
-		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
-			pipeline, err := resolveRecordedTaskReviewPipeline(paths, paused)
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
+			replace, err := pausedCheckCommitChanged(ctx, *current, owner, git)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			contract, err := forwardContract(pipeline, w.ReviewContracts[phase.Contract], phase.Steps, paused)
-			if err != nil {
+			mode := AdmissionResume
+			if replace {
+				mode = AdmissionReplacePausedCheck
+			}
+			if err := validate(mode); err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			return phaseexec.Result{Update: continueChange(owner, contract, current.Version)}
+			selected(mode)
+			if replace {
+				return phaseexec.Result{}
+			}
+			return captureForwardRequirements(paths, current, owner)
 		}}, nil
 	}}
+}
+
+func captureForwardRequirements(paths state.Paths, current *work.State, owner work.AttemptRef) phaseexec.Result {
+	w, phase, err := currentReview(current, owner)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	paused, err := reviewAt(*current, owner)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	if _, forced := repairAssessmentStep(paused); forced {
+		return phaseexec.Result{}
+	}
+	pipeline, err := resolveRecordedTaskReviewPipeline(paths, paused)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	contract, err := forwardContract(pipeline, w.ReviewContracts[phase.Contract], phase.Steps, paused)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	return phaseexec.Result{Update: continueChange(owner, contract, current.Version)}
 }
 
 func forwardContract(pipeline Pipeline, prior work.ReviewContract, steps []work.ReviewStep, paused taskstate.ReviewAttempt) (work.ReviewContract, error) {

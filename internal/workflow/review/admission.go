@@ -50,6 +50,11 @@ type AdmissionIntent struct {
 
 type AdmissionOutcome interface{ admissionOutcome() }
 
+// ReviewReservation carries the entry operation for a freshly selected subject.
+type ReviewReservation struct{ Operation phaseexec.Operation }
+
+func (ReviewReservation) admissionOutcome() {}
+
 // AdmissionBlocked returns the preserved finding stop boundary to workflow.
 type AdmissionBlocked struct {
 	Target      tasktarget.Target
@@ -107,7 +112,7 @@ func (s *Admission) Next(current work.State, intent AdmissionIntent) (phaseexec.
 		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.configure(intent)), nil
 	}
 	if fresh {
-		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.initialize(intent)), nil
+		return phaseexec.Return[PriorFindingsRequest, AdmissionOutcome](ReviewReservation{Operation: s.initialize(intent)}), nil
 	}
 	owner := intent.Owner
 	if intent.Mode != AdmissionResume {

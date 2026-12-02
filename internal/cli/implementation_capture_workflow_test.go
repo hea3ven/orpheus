@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/stretchr/testify/assert"
@@ -71,9 +72,11 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 		name            string
 		repoRoot        bool
 		loseObservation bool
+		loseReceipt     bool
 	}{
 		{name: "worktree with only the input checkpoint", loseObservation: true},
 		{name: "repo-root with retained output", repoRoot: true},
+		{name: "retained output with failed workflow receipt", loseReceipt: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const file = "filters.conf"
@@ -82,15 +85,10 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			fixture := newCommandWorkflow(t).withTaskRunner()
 			taskID := fixture.withOpenTask()
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{file: "all\n"})
+			fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
 			fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write(file, implemented) })
-			lostResult := errors.New("lost Git commit result")
 			lostObservation := errors.New("could not observe checkout after commit")
-			repo.afterNextCommit = func(checkout *memoryWorktree) error {
-				if tc.loseObservation {
-					checkout.nextIdentityError = lostObservation
-				}
-				return lostResult
-			}
+			lostResult := interruptImplementationCapture(t, fixture, repo, tc.loseReceipt, tc.loseObservation, lostObservation)
 			_, dir := fixture.expectedTarget(taskID)
 			args := []string{"task", "run", taskID}
 			if tc.repoRoot {
@@ -103,6 +101,8 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			_, _, err := fixture.execute(args...)
 
 			require.ErrorIs(t, err, lostResult)
+			assert.ErrorContains(t, err, "retry this effort without changing its input")
+			require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, nil))
 			if tc.loseObservation {
 				require.ErrorIs(t, err, lostObservation)
 			}
@@ -158,8 +158,43 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			wantRun.Completion = &wantCompletion
 			assert.Equal(t, wantRun, final.Runs[0], "recovery only adds the captured commit to the successful run")
 			assertTaskNotPublished(t, final, item)
+
+			stdout, _ := fixture.run("a\n", "task", "run", taskID)
+
+			assert.Contains(t, stdout, "Review passed for "+taskID)
+			publication := inspectTaskRunWorkflow(t, fixture, taskID)
+			require.NotNil(t, publication.Pending)
+			assert.Equal(t, "publication_consent", publication.Pending.Kind)
+			require.NotNil(t, publication.Publication)
+			assert.Equal(t, originalCommit, publication.Publication.Input.Code.Commit)
+			approved, _ := fixture.loadFinalTask(taskID)
+			assertUnconsentedPublication(t, approved)
+			assert.Equal(t, final.Runs, approved.Runs)
+			require.Len(t, approved.Reviews, 1, "approval resumes the same assessment")
+			assert.Equal(t, final.Reviews[0].Address, approved.Reviews[0].Address)
+			assert.Len(t, fixture.agent.launches, 1)
+			assert.Len(t, checkout.commits, 2)
 		})
 	}
+}
+
+func interruptImplementationCapture(t *testing.T, fixture *taskWorkflowFixture, repo *memoryWorktreeRepo, loseReceipt, loseObservation bool, lostObservation error) error {
+	t.Helper()
+	if loseReceipt {
+		lostReceipt := errors.New("workflow output receipt unavailable")
+		repo.afterNextCommit = func(*memoryWorktree) error {
+			return state.SetMemoryDataWriteError(fixture.paths, func(string, []byte) error { return lostReceipt })
+		}
+		return lostReceipt
+	}
+	lostResult := errors.New("lost Git commit result")
+	repo.afterNextCommit = func(checkout *memoryWorktree) error {
+		if loseObservation {
+			checkout.nextIdentityError = lostObservation
+		}
+		return lostResult
+	}
+	return lostResult
 }
 
 func assertReviewUsesRetainedOutput(t *testing.T, fixture *taskWorkflowFixture, taskID string, checkout *memoryWorktree, reviewCommit string) {

@@ -270,6 +270,7 @@ func TestIntegrationWorkflowTaskReviewPromotesAgentReviewAdvisoryAndTargetsFollo
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(latest.Attempt, state.Runs[1].ReviewFollowUp.ReviewAttempt)
 	is.Equal([]int{1}, state.Runs[1].ReviewFollowUp.FindingIndexes)
+	is.Equal([]int{0, 2}, state.Runs[1].ReviewFollowUp.AdvisoryFindingIndexes, "repair receives unresolved advisories separately from required targets")
 	inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
 	is.Equal([]any{map[string]any{
 		"workflow": float64(1), "attempt": float64(1), "step": float64(1), "finding": float64(2), "report_number": nil,

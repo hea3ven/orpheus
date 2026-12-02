@@ -35,27 +35,50 @@ func (s *ExecutionRecovery) Next(current work.State) (phaseexec.Selection[struct
 	if s.observed != nil {
 		return phaseexec.Return[struct{}](*s.observed), nil
 	}
-	projected, err := taskstate.Project(current)
+	run, active, err := activeRecoveryRun(current, s.ExpectedAttempt)
 	if err != nil {
 		return phaseexec.Selection[struct{}, phaseexec.AttachedExecutionInspection]{}, err
 	}
-	run, ok := taskstate.ActiveRun(projected)
-	if !ok || s.ExpectedAttempt > 0 && run.Attempt != s.ExpectedAttempt {
+	if !active {
 		return phaseexec.Return[struct{}](phaseexec.AttachedExecutionInspection{Condition: phaseexec.AttachedExecutionNotRunning}), nil
 	}
-	return phaseexec.Run[struct{}, phaseexec.AttachedExecutionInspection](phaseexec.Operation{Name: reconcileImplementationRunLockOperation, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		if err := current.CheckActiveAttempt(run.Address); err != nil {
-			return phaseexec.Prepared{}, err
-		}
-		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
-			inspection := InspectRun(run, s.Probe)
-			s.observed = &inspection
-			if inspection.Condition != phaseexec.AttachedExecutionRecoverable {
-				return phaseexec.Result{}
+	return phaseexec.Run[struct{}, phaseexec.AttachedExecutionInspection](s.reconcileOperation(run.Attempt)), nil
+}
+
+func (s *ExecutionRecovery) reconcileOperation(attempt int) phaseexec.Operation {
+	return phaseexec.Operation{
+		Name: reconcileImplementationRunLockOperation, ReloadBeforePrepare: true,
+		Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+			run, active, err := activeRecoveryRun(*current, attempt)
+			if err != nil {
+				return phaseexec.Prepared{}, err
 			}
-			return phaseexec.Result{Update: InterruptionChange(run.Address, inspection.Reason, s.Trigger)}
-		}}, nil
-	}}), nil
+			if !active {
+				s.observed = &phaseexec.AttachedExecutionInspection{Condition: phaseexec.AttachedExecutionNotRunning}
+				return phaseexec.Prepared{}, nil
+			}
+			if err := current.CheckActiveAttempt(run.Address); err != nil {
+				return phaseexec.Prepared{}, err
+			}
+			return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
+				inspection := InspectRun(run, s.Probe)
+				s.observed = &inspection
+				if inspection.Condition != phaseexec.AttachedExecutionRecoverable {
+					return phaseexec.Result{}
+				}
+				return phaseexec.Result{Update: InterruptionChange(run.Address, inspection.Reason, s.Trigger)}
+			}}, nil
+		},
+	}
+}
+
+func activeRecoveryRun(current work.State, attempt int) (taskstate.RunAttempt, bool, error) {
+	projected, err := taskstate.Project(current)
+	if err != nil {
+		return taskstate.RunAttempt{}, false, err
+	}
+	run, ok := taskstate.ActiveRun(projected)
+	return run, ok && (attempt <= 0 || run.Attempt == attempt), nil
 }
 
 // InterruptionChange preserves process identity while retaining a safely
@@ -91,6 +114,8 @@ func ReconcileRun(ctx context.Context, runner phaseexec.Runner, expectedAttempt 
 				return err
 			}
 			if op, ok := selected.Operation(); ok {
+				// The initial load already happened inside this lock.
+				op.ReloadBeforePrepare = false
 				current, err = runner.ExecuteHeld(ctx, current, op)
 				if err != nil {
 					if phase.observed != nil {
