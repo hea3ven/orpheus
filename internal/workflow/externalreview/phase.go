@@ -61,6 +61,22 @@ func (Merged) externalReviewOutcome()         {}
 func (ClosedUnmerged) externalReviewOutcome() {}
 func (Reconciled) externalReviewOutcome()     {}
 
+// AdmitDelivery selects the entry that binds External Review to an observed PR.
+// Task run stops after this is committed; sync owns provider reconciliation.
+func AdmitDelivery(current work.State, publication work.AttemptRef) (phaseexec.Operation, bool) {
+	if _, entered := current.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase); entered {
+		return phaseexec.Operation{}, false
+	}
+	return phaseexec.Operation{Name: "enter external review", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+		w := snapshot.ActiveWorkflow()
+		if w == nil || publication.Workflow != len(snapshot.Workflows)-1 || publication.Phase != len(w.Phases)-1 {
+			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+		}
+		w.Phases = append(w.Phases, &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: publication.Phase}})
+		return phaseexec.Prepared{Changed: true}, nil
+	}}, true
+}
+
 // Next never enters Finalization or selects a new publication or task review.
 func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, Outcome], error) {
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {

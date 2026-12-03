@@ -28,7 +28,9 @@ type Service struct {
 	Task       task.Task
 	Backend    Backend
 	Git        ClosedTaskWorktreeGit
+	Progress   func(work.State) error
 
+	reported bool
 	finished bool
 	observed task.Task
 	cleanup  *WorktreeCleanupResult
@@ -42,18 +44,27 @@ type Outcome struct {
 	Cleanup *WorktreeCleanupResult
 }
 
-// Enter checks the candidate against the same durable prerequisite
-// that closure uses. Entry saves no closure intent and runs no source effects.
-func Enter() phaseexec.Operation {
-	return phaseexec.Operation{Name: "enter finalization", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+// recordClosureIntent records the first durable fact of Finalization. It
+// deliberately has no source effect; only a later operation can close the task.
+func recordClosureIntent() phaseexec.Operation {
+	return phaseexec.Operation{Name: "record task closure intent", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
 		w := snapshot.ActiveWorkflow()
 		if w == nil {
 			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
 		}
-		w.Phases = append(w.Phases, &work.FinalizationPhase{})
+		final, ok := w.LastPhase().(*work.FinalizationPhase)
+		if !ok {
+			final = &work.FinalizationPhase{}
+			w.Phases = append(w.Phases, final)
+		}
 		if _, err := w.FinalizationContext(len(w.Phases) - 1); err != nil {
 			return phaseexec.Prepared{}, err
 		}
+		if final.ClosureIntentAt != nil {
+			return phaseexec.Prepared{}, nil
+		}
+		at := time.Now().UTC()
+		final.ClosureIntentAt = &at
 		return phaseexec.Prepared{Changed: true}, nil
 	}}
 }
@@ -68,6 +79,9 @@ func Pending(snapshot work.State, repoPath string) bool {
 	if publication, ok := w.LastPhase().(*work.PublicationPhase); ok {
 		_, delivered := publication.Delivery.(*work.DirectDelivery)
 		return delivered
+	}
+	if external, ok := w.LastPhase().(*work.ExternalReviewPhase); ok {
+		return external.Outcome != nil && external.Outcome.State == work.PRMerged
 	}
 	final, ok := w.LastPhase().(*work.FinalizationPhase)
 	if !ok {
@@ -87,14 +101,20 @@ func Pending(snapshot work.State, repoPath string) bool {
 	return true
 }
 
-// Next derives closure or cleanup from the controller-selected phase.
+// Next selects intent, source closure, or cleanup from the committed state.
 func (s *Service) Next(current work.State) (phaseexec.Selection[struct{}, Outcome], error) {
-	_, final, err := selected(&current)
-	if err != nil {
-		return phaseexec.Selection[struct{}, Outcome]{}, err
+	_, final, _ := selected(&current)
+	if final == nil || final.ClosureIntentAt == nil {
+		return phaseexec.Run[struct{}, Outcome](recordClosureIntent()), nil
 	}
 	if s.finished {
 		return phaseexec.Return[struct{}](s.outcome(current)), nil
+	}
+	if !s.reported && s.Progress != nil {
+		if err := s.Progress(current); err != nil {
+			return phaseexec.Selection[struct{}, Outcome]{}, err
+		}
+		s.reported = true
 	}
 	if final.Closure == nil {
 		return phaseexec.Run[struct{}, Outcome](s.closeOperation()), nil
@@ -109,7 +129,7 @@ func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.
 	if err == nil {
 		return committed, nil
 	}
-	if _, final, phaseErr := selected(&current); phaseErr == nil && final.Closure == nil {
+	if _, final, _ := selected(&current); final == nil || final.Closure == nil {
 		return committed, fmt.Errorf("finalize task %s source closure: %w", s.Task.ID, err)
 	}
 	if s.cleanup == nil {
@@ -167,12 +187,10 @@ func (s *Service) closeOperation() phaseexec.Operation {
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		changed := final.ClosureIntentAt == nil
-		if changed {
-			at := time.Now().UTC()
-			final.ClosureIntentAt = &at
+		if final.ClosureIntentAt == nil {
+			return phaseexec.Prepared{}, errors.New("source closure requires recorded intent")
 		}
-		return phaseexec.Prepared{Changed: changed, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			// Reconcile authoritative status after an ambiguous Close response or
 			// failed receipt. Never blindly repeat the source mutation.
 			current, err := s.Backend.Get(ctx, s.Task.ID)

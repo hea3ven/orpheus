@@ -85,12 +85,9 @@ func driveReviewAdmission(t *testing.T, runner phaseexec.Runner, phase *review.A
 		if !executing {
 			outcome, ok := selection.Outcome()
 			require.True(t, ok)
-			if ready, ok := outcome.(review.AdmittedReview); ok {
-				return current, ready, nil
-			}
-			entry, ok := outcome.(review.ReviewReservation)
+			ready, ok := outcome.(review.AdmittedReview)
 			require.True(t, ok)
-			op = entry.Operation
+			return current, ready, nil
 		}
 		current, err = runner.Execute(t.Context(), current, op)
 		if err != nil {

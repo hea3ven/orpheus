@@ -3,13 +3,12 @@ package workflow
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
@@ -44,10 +43,10 @@ func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	return publicationDriver(phase), nil
+	return publicationDriver(phase, nil), nil
 }
 
-func publicationDriver(phase *delivery.Service) phaseDriver {
+func publicationDriver(phase *delivery.Service, pending func()) phaseDriver {
 	return phaseDriver{next: func(_ context.Context, snapshot work.State) (phaseSelection, error) {
 		selected, err := phase.Next(snapshot)
 		if err != nil {
@@ -57,6 +56,9 @@ func publicationDriver(phase *delivery.Service) phaseDriver {
 			return runPhase(op), nil
 		}
 		if request, ok := selected.Input(); ok {
+			if pending != nil {
+				pending()
+			}
 			return phaseexec.Await[delivery.Request, phaseOutcome](request), nil
 		}
 		outcome, _ := selected.Outcome()
@@ -64,15 +66,13 @@ func publicationDriver(phase *delivery.Service) phaseDriver {
 	}}
 }
 
-func (s Controller) finalizationDriver(base ReviewContext, current work.State, resumed bool) (phaseDriver, error) {
+func (s Controller) finalizationDriver(base ReviewContext, resumed bool) (phaseDriver, error) {
 	backend, err := s.FinalizationBackendFactory(base.Source)
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	if err := s.Delivery.reportSnapshot(base.Task, current, resumed); err != nil {
-		return phaseDriver{}, err
-	}
-	phase := finalization.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Backend: backend, Git: s.CleanupGit}
+	phase := finalization.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Backend: backend, Git: s.CleanupGit,
+		Progress: func(snapshot work.State) error { return s.Delivery.reportSnapshot(base.Task, snapshot, resumed) }}
 	runner := s.reviewRunner(base.RepoID(), base.TaskID())
 	return phaseDriver{
 		execute: func(ctx context.Context, snapshot work.State, op phaseexec.Operation) (work.State, error) {
@@ -92,72 +92,41 @@ func (s Controller) finalizationDriver(base ReviewContext, current work.State, r
 	}, nil
 }
 
-func (s Controller) completeDelivery(ctx context.Context, current *work.State, inv *advanceInvocation, outcome delivery.Outcome, execute phaseExecute) (phaseDriver, error) {
-	transition, err := deliveryTransitionFor(*current, outcome)
-	if err != nil {
-		return phaseDriver{}, err
-	}
-	inv.result.Delivery = &transition.result
-	*current, err = execute(ctx, *current, transition.entry)
-	if err != nil {
-		return phaseDriver{}, fmt.Errorf("%s: %w", transition.entry.Name, err)
-	}
-	if transition.stop {
-		return phaseDriver{}, s.Delivery.reportSnapshot(transition.task, *current, false)
-	}
-	return s.driverFor(*current, inv, false, phaseEntry{})
-}
-
-type deliveryTransition struct {
-	entry  phaseexec.Operation
-	stop   bool
-	result PublicationResult
-	task   task.Task
-}
-
-func deliveryTransitionFor(current work.State, outcome delivery.Outcome) (deliveryTransition, error) {
+func (s Controller) completeDelivery(current work.State, inv *advanceInvocation, outcome delivery.Outcome) (phaseDriver, error) {
 	switch delivered := outcome.(type) {
 	case delivery.DirectDelivered:
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
-		return deliveryTransition{
-			entry: finalization.Enter(), task: delivered.Task,
-			result: PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: p.Destination.Branch},
-		}, nil
+		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: p.Destination.Branch}
+		return s.finalizationDriver(inv.base, false)
 	case delivery.PRDelivered:
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
-		return deliveryTransition{
-			entry: enterExternalReview(delivered.Publication), task: delivered.Task, stop: true,
-			result: PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: w.Context().TaskBranch, PRURL: delivered.PRURL},
-		}, nil
+		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: w.Context().TaskBranch, PRURL: delivered.PRURL}
+		return s.externalReviewEntry(delivered), nil
 	default:
-		return deliveryTransition{}, errors.New("delivery returned no semantic outcome")
+		return phaseDriver{}, errors.New("delivery returned no semantic outcome")
 	}
 }
 
-func enterExternalReview(owner work.AttemptRef) phaseexec.Operation {
-	return phaseexec.Operation{Name: "enter external review", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-		w := snapshot.ActiveWorkflow()
-		if w == nil || owner.Workflow != len(snapshot.Workflows)-1 || owner.Phase != len(w.Phases)-1 {
-			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDriver {
+	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
+		if op, pending := externalreview.AdmitDelivery(current, delivered.Publication); pending {
+			return runPhase(op), nil
 		}
-		w.Phases = append(w.Phases, &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: owner.Phase}})
-		return phaseexec.Prepared{Changed: true}, nil
+		return endPhase(phaseStopped{}), s.Delivery.reportSnapshot(delivered.Task, current, false)
 	}}
 }
 
-func (s Controller) enterPublication(ctx context.Context, current *work.State, inv *advanceInvocation, passed ReviewAttemptContext, execute phaseExecute) (phaseDriver, error) {
+func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemptContext) (phaseDriver, error) {
 	phase, err := s.newPublicationPhase(inv.base, false)
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	*current, err = execute(ctx, *current, phase.Initialize(passed.Review.Address))
-	if err != nil {
-		return phaseDriver{}, err
-	}
-	inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePublicationPending, Context: passed}
-	return s.driverFor(*current, inv, false, phaseEntry{publication: phase})
+	phase.StartAfter(passed.Review.Address)
+	return publicationDriver(phase, func() {
+		inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePublicationPending, Context: passed}
+	}), nil
 }
 
 func (s Controller) respondDelivery(ctx context.Context, id InteractionID, response any) (View, error) {

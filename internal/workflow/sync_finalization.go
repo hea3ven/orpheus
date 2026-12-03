@@ -8,23 +8,13 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 )
 
-func (s SyncService) enterAndFinalizeTask(ctx context.Context, target syncTarget, snapshot work.State) (SyncResult, error) {
-	current, err := s.syncRunner(target).ExecuteHeld(ctx, snapshot, finalization.Enter())
-	if err != nil {
-		return SyncResult{}, err
-	}
-	return s.finalizeTask(ctx, target, current)
-}
-
 func (s SyncService) finalizeTask(ctx context.Context, target syncTarget, snapshot work.State) (SyncResult, error) {
 	if !finalization.Pending(snapshot, target.source.Repository.Path) {
 		return s.skip(target, taskstate.RunAttempt{}, "task is closed"), nil
 	}
 	result := s.skip(target, taskstate.RunAttempt{}, "")
-	if err := s.notify(target, ""); err != nil {
-		return result, err
-	}
-	phase := finalization.Service{Paths: s.Paths, Repository: target.source.Repository, Task: target.task, Backend: target.backend, Git: s.CleanupGit}
+	phase := finalization.Service{Paths: s.Paths, Repository: target.source.Repository, Task: target.task, Backend: target.backend, Git: s.CleanupGit,
+		Progress: func(work.State) error { return s.notify(target, "") }}
 	_, outcome, err := phase.Run(ctx, snapshot, s.syncRunner(target).ExecuteHeld)
 	if err != nil {
 		return SyncResult{}, err

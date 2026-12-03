@@ -9,6 +9,8 @@ type freshReviewFrontend struct {
 	presented ReviewAttemptContext
 }
 
+func (*freshReviewFrontend) ReviewResumed(ReviewAttemptContext) error { return nil }
+
 func (f *freshReviewFrontend) PipelinePresentation(ctx ReviewAttemptContext) (ReviewPipelinePresentation, error) {
 	f.presented = ctx
 	return ReviewPipelinePresentation{

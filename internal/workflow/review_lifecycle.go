@@ -191,16 +191,6 @@ func (s ReviewLifecycleService) resolveReviewTask(ctx context.Context, taskID st
 	}, nil
 }
 
-func reviewStartupStopsForInspection(inspection phaseexec.AttachedExecutionInspection) bool {
-	switch inspection.Condition {
-	case phaseexec.AttachedExecutionRecoverable, phaseexec.AttachedExecutionAlreadyRecovered,
-		phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
-		return true
-	default:
-		return false
-	}
-}
-
 func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx ReviewAttemptContext) (review.PipelineRunOptions, error) {
 	presentation, err := s.Frontend.PipelinePresentation(ctx)
 	if err != nil {
@@ -341,8 +331,4 @@ func FormatReviewFindingIndexes(indexes []int) string {
 		labels = append(labels, strconv.Itoa(index+1))
 	}
 	return strings.Join(labels, ", ")
-}
-
-func preservesReviewDecision(err error) bool {
-	return errors.Is(err, review.ErrInteractionRequired) || errors.Is(err, review.ErrInvalidExecution) || errors.Is(err, ErrProgressUnavailable) || errors.Is(err, review.ErrPresentationUnavailable)
 }

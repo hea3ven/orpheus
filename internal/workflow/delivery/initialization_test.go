@@ -37,7 +37,8 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 
 	foreign := reviewOwner
 	foreign.Workflow = 1
-	_, err = runner.Execute(context.Background(), current, service.Initialize(foreign))
+	service.StartAfter(foreign)
+	_, err = runner.Execute(context.Background(), current, publicationReservation(t, service, current))
 	require.ErrorIs(t, err, phaseexec.ErrStaleInput)
 	assert.Zero(t, boundary.observed)
 	assert.Equal(t, original, store.data)
@@ -46,21 +47,21 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	require.NoError(t, err)
 	agentStep := blocked.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[0].(*work.AgentReviewStep)
 	agentStep.Report = &work.ReviewReport{Findings: []work.Finding{{Classification: work.FindingBlocking, Title: "Unresolved issue", Description: "Requires repair", Dispositions: []work.FindingDisposition{&work.RepairRequired{At: agentStep.Execution.StartedAt}}}}}
-	_, err = runner.Execute(context.Background(), blocked, service.Initialize(reviewOwner))
+	service.StartAfter(reviewOwner)
+	_, err = runner.Execute(context.Background(), blocked, publicationReservation(t, service, blocked))
 	require.ErrorContains(t, err, "complete passed review")
 	assert.Zero(t, boundary.observed)
 	assert.Equal(t, original, store.data)
 
-	op := service.Initialize(reviewOwner)
 	failedSave := errors.New("initial publication receipt unavailable")
 	store.failure = failedSave
-	returned, err := runner.Execute(context.Background(), current, op)
+	returned, err := runner.Execute(context.Background(), current, publicationReservation(t, service, current))
 	require.ErrorIs(t, err, failedSave)
 	assert.Equal(t, current, returned, "uncommitted phase cannot become the next selection")
 	assert.Equal(t, original, store.data)
 
 	store.failure = nil
-	committed, err := runner.Execute(context.Background(), current, op)
+	committed, err := runner.Execute(context.Background(), returned, publicationReservation(t, service, returned))
 	require.NoError(t, err)
 	require.Equal(t, work.StateVersion(9), committed.Version)
 	assert.Equal(t, current.Workflows[0].Phases, committed.Workflows[0].Phases[:3], "initialization leaves review and implementation history unchanged")
@@ -80,6 +81,15 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	assert.Equal(t, work.StateVersion(9), consent.ID.Version)
 	assert.Equal(t, 3, consent.ID.Owner.Phase)
 	assert.Zero(t, store.reads, "the runner's saved state is used directly for the next selection")
+}
+
+func publicationReservation(t *testing.T, phase *delivery.Service, current work.State) phaseexec.Operation {
+	t.Helper()
+	selected, err := phase.Next(current)
+	require.NoError(t, err)
+	op, ok := selected.Operation()
+	require.True(t, ok)
+	return op
 }
 
 type initializationGit struct {

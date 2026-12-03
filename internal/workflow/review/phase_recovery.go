@@ -1,0 +1,119 @@
+package review
+
+import (
+	"context"
+	"errors"
+
+	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+)
+
+func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
+	selected, err := s.recovery.Next(current)
+	if err != nil {
+		return PhaseSelection{}, false, err
+	}
+	if op, ok := selected.Operation(); ok {
+		return run(op), true, nil
+	}
+	s.recovery = nil
+	inspection, _ := selected.Outcome()
+	switch inspection.Condition {
+	case phaseexec.AttachedExecutionRecoverable, phaseexec.AttachedExecutionAlreadyRecovered,
+		phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
+		view, err := taskstate.Project(current)
+		if err != nil {
+			return PhaseSelection{}, false, err
+		}
+		latest, _ := taskstate.LatestReview(view)
+		s.opts.Recovered(latest, inspection)
+		return finish(Stopped{}), true, nil
+	default:
+		return PhaseSelection{}, false, nil
+	}
+}
+
+type phaseFailure struct {
+	cause           error
+	verifying       bool
+	verificationErr error
+}
+
+func (s *Phase) startPipelineRecovery(ctx context.Context, current work.State, cause error) (PhaseSelection, error) {
+	s.failure = &phaseFailure{cause: cause}
+	return s.nextPipelineRecovery(ctx, current)
+}
+
+func (s *Phase) nextPipelineRecovery(ctx context.Context, current work.State) (PhaseSelection, error) {
+	failure := s.failure
+	if !failure.verifying {
+		if op, ok := s.pipeline.VerifyAfterError(current); ok {
+			failure.verifying = true
+			return run(op), nil
+		}
+	}
+	if recovery, ok := s.pipeline.CheckoutRecoveryAfterError(current); ok {
+		return s.startCheckoutRecovery(ctx, current, recovery)
+	}
+	if failure.verificationErr != nil {
+		return PhaseSelection{}, s.recordFailure(ctx, errors.Join(failure.cause, failure.verificationErr))
+	}
+	outcome, err := s.pipeline.ErrorOutcome(current, failure.cause)
+	if err != nil {
+		return PhaseSelection{}, s.recordFailure(ctx, err)
+	}
+	s.failure = nil
+	return s.pipelineFinished(ctx, current, outcome)
+}
+
+type phaseCheckoutRecovery struct {
+	CheckoutRecoveryOptions
+	phase   CheckoutRecovery
+	request *CheckoutRecoveryRequest
+}
+
+func (s *Phase) resumeCheckoutRecovery(ctx context.Context, current work.State, latest taskstate.ReviewAttempt) (PhaseSelection, error) {
+	opts, err := s.opts.CheckoutOptions(current, latest)
+	if err != nil {
+		return PhaseSelection{}, err
+	}
+	return s.startCheckoutRecovery(ctx, current, opts)
+}
+
+func (s *Phase) startCheckoutRecovery(ctx context.Context, current work.State, opts CheckoutRecoveryOptions) (PhaseSelection, error) {
+	s.checkout = &phaseCheckoutRecovery{CheckoutRecoveryOptions: opts, phase: CheckoutRecovery{Restore: opts.Restore}}
+	return s.nextCheckoutRecovery(ctx, current)
+}
+
+func (s *Phase) nextCheckoutRecovery(ctx context.Context, current work.State) (PhaseSelection, error) {
+	recovery := s.checkout
+	selected, err := recovery.phase.Next(current, recovery.Owner)
+	if err != nil {
+		return PhaseSelection{}, s.checkoutError(ctx, err)
+	}
+	if request, ok := selected.Input(); ok {
+		recovery.request = &request
+		answer, err := request.Prompt(ctx, recovery.Output, recovery.Prompt)
+		if err != nil || !answer.Restore {
+			return PhaseSelection{}, s.checkoutError(ctx, err)
+		}
+		op, err := recovery.phase.Respond(current, request.ID, answer)
+		if err != nil {
+			return PhaseSelection{}, s.checkoutError(ctx, err)
+		}
+		return run(op), nil
+	}
+	return finish(Stopped{}), s.checkoutError(ctx, nil)
+}
+
+func (s *Phase) checkoutError(ctx context.Context, err error) error {
+	recovery := s.checkout
+	if recovery.request != nil {
+		err = errors.Join(recovery.request.Advice(), err, recovery.phase.ReportRestoration(recovery.Output))
+	}
+	if s.failure != nil {
+		err = s.recordFailure(ctx, errors.Join(s.failure.cause, s.failure.verificationErr, err))
+	}
+	return err
+}

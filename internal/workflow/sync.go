@@ -400,7 +400,7 @@ func (s SyncService) syncLocked(
 			return s.finalizeTask(ctx, target, snapshot)
 		case *work.PublicationPhase:
 			if _, direct := phase.Delivery.(*work.DirectDelivery); direct {
-				return s.enterAndFinalizeTask(ctx, target, snapshot)
+				return s.finalizeTask(ctx, target, snapshot)
 			}
 		case *work.ExternalReviewPhase:
 			return s.advanceExternalReview(ctx, target, opts.BranchUpdatePolicy, snapshot)

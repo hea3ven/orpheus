@@ -22,7 +22,7 @@ import (
 
 func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *testing.T) {
 	failure := errors.New("receipt unavailable")
-	for _, boundary := range []string{"intent save", "lost close response", "closure receipt", "cleanup receipt"} {
+	for _, boundary := range []string{"intent save", "stop after intent", "lost close response", "closure receipt", "cleanup receipt"} {
 		t.Run(boundary, func(t *testing.T) {
 			root := testutil.CanonicalTempDir(t)
 			paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
@@ -38,7 +38,6 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			w := &current.Workflows[0]
 			at := time.Date(2026, 1, 1, 0, 0, 10, 0, time.UTC)
 			w.LastPhase().(*work.ExternalReviewPhase).Outcome = &work.PROutcome{State: work.PRMerged, ObservedAt: at}
-			w.Phases = append(w.Phases, &work.FinalizationPhase{})
 			store := workstate.NewStore(paths)
 			current.Version, err = store.Save(current, 0)
 			require.NoError(t, err)
@@ -51,6 +50,29 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			runner := phaseexec.Runner{Store: faults, Paths: paths, RepositoryID: "alpha", TaskID: "op-1"}
 			phase := finalization.Service{Paths: paths, Repository: repo, Task: item, Backend: backend, Git: git}
 
+			if boundary == "stop after intent" {
+				// Stop after the first operation and resume with a fresh phase.
+				selected, err := phase.Next(current)
+				require.NoError(t, err)
+				op, ok := selected.Operation()
+				require.True(t, ok)
+				committed, err := runner.Execute(t.Context(), current, op)
+				require.NoError(t, err)
+				final := committed.Workflows[0].LastPhase().(*work.FinalizationPhase)
+				require.NotNil(t, final.ClosureIntentAt)
+				assert.Nil(t, final.Closure)
+				assert.Zero(t, backend.closes)
+				current, err = runner.Load(t.Context())
+				require.NoError(t, err)
+				assert.Equal(t, committed, current)
+				resumed := finalization.Service{Paths: paths, Repository: repo, Task: item, Backend: backend, Git: git}
+				settled, outcome, err := resumed.Run(t.Context(), current, runner.Execute)
+				require.NoError(t, err)
+				assert.Equal(t, final.ClosureIntentAt, settled.Workflows[0].LastPhase().(*work.FinalizationPhase).ClosureIntentAt)
+				assert.Equal(t, 1, backend.closes)
+				assert.Equal(t, task.StatusClosed, outcome.Task.Status)
+				return
+			}
 			saved, outcome, runErr := phase.Run(context.Background(), current, runner.Execute)
 			if boundary == "cleanup receipt" {
 				require.NoError(t, runErr)
@@ -67,19 +89,16 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			persisted, err := store.Load("alpha", "op-1")
 			require.NoError(t, err)
 			assert.Equal(t, persisted, saved, "the next selection must see only committed state")
-			final := persisted.Workflows[0].LastPhase().(*work.FinalizationPhase)
-			assert.Empty(t, final.Cleanup)
+			last := persisted.Workflows[0].LastPhase()
 			if boundary == "intent save" {
-				assert.Nil(t, final.ClosureIntentAt)
+				assert.IsType(t, &work.ExternalReviewPhase{}, last, "a failed intent save must not leave a placeholder phase")
 				assert.Zero(t, backend.closes)
 			} else {
+				final := last.(*work.FinalizationPhase)
 				require.NotNil(t, final.ClosureIntentAt)
 				assert.Equal(t, 1, backend.closes)
-			}
-			if boundary != "cleanup receipt" {
-				assert.Nil(t, final.Closure)
-			} else {
-				require.NotNil(t, final.Closure)
+				assert.Empty(t, final.Cleanup)
+				assert.Equal(t, boundary == "cleanup receipt", final.Closure != nil)
 			}
 			faults.boundary, backend.closeErr = "", nil
 			phase = finalization.Service{Paths: paths, Repository: repo, Task: backend.item, Backend: backend, Git: git}
@@ -88,7 +107,7 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			assert.Equal(t, 1, backend.closes, "reconcile an already closed source instead of repeating Close")
 			assert.Equal(t, task.StatusClosed, outcome.Task.Status)
 			assert.Equal(t, "https://example.test/pr/1", outcome.PRURL)
-			final = saved.Workflows[0].LastPhase().(*work.FinalizationPhase)
+			final := saved.Workflows[0].LastPhase().(*work.FinalizationPhase)
 			require.NotNil(t, final.Closure)
 			require.Len(t, final.Cleanup, 1)
 			assert.IsType(t, &work.WorktreeRemoved{}, final.Cleanup[0])

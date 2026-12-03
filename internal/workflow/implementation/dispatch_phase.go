@@ -31,8 +31,9 @@ type ImplementationRun struct {
 // CheckoutRequired is the admitted target that Preparation will establish or
 // reconcile before an implementation execution is reserved.
 type CheckoutRequired struct {
-	Task   task.Task
-	Intent preparation.Intent
+	Task    task.Task
+	Intent  preparation.Intent
+	Backend task.DispatchBackend
 }
 
 type ExecutionFinished struct {
@@ -51,14 +52,17 @@ func (s *Dispatch) Prepare(current work.State, opts DispatchStartOptions) (phase
 		return phaseexec.Run[struct{}, CheckoutRequired](s.admissionOperation(opts)), nil
 	}
 	p := s.plan
-	return phaseexec.Return[struct{}](CheckoutRequired{Task: p.taskItem, Intent: preparation.Intent{
+	return phaseexec.Return[struct{}](CheckoutRequired{Task: p.taskItem, Backend: opts.Backend, Intent: preparation.Intent{
 		Expected: p.expected, TargetKind: p.targetKind, AllowDirty: p.followUp != nil || p.continuing,
 		OwnedContext: dispatchMetadataMatches(p.taskItem.OrpheusMetadata(), p.expected),
 	}}), nil
 }
 
-// Next selects the attached work of an already reserved implementation.
+// Next reserves the effort before selecting its attached execution.
 func (s *Dispatch) Next(current work.State, setup gitmeta.TaskWorktreeSetupResult) (phaseexec.Selection[struct{}, ExecutionFinished], error) {
+	if s.owner == nil {
+		return phaseexec.Run[struct{}, ExecutionFinished](s.reserve(setup)), nil
+	}
 	if !s.executed {
 		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(setup)), nil
 	}
@@ -93,8 +97,7 @@ func (s *Dispatch) admissionOperation(opts DispatchStartOptions) phaseexec.Opera
 	}}
 }
 
-// Reserve records the effort before any attached process may launch.
-func (s *Dispatch) Reserve(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Operation {
+func (s *Dispatch) reserve(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Operation {
 	return phaseexec.Operation{Name: "reserve implementation execution", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		e := s.prepared.Execution()
 		changed, err := ReserveChange(Reservation{Agent: e.Agent, Profile: e.Profile, Selection: e.AgentSelection(), Interactive: e.Interactive, Command: e.Command, Args: e.Args, SessionName: e.SessionName, WorkDirectory: setup.WorktreePath, BaselineCommit: setup.StartingCommit, Branch: setup.Branch, Worktree: setup.WorktreePath, ReviewFollowUp: taskstateReviewFollowUp(s.plan.followUp), Launch: e.Launch, SupervisorPID: os.Getpid()}, time.Now().UTC())(current)
