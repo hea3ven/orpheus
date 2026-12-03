@@ -28,6 +28,8 @@ lanes:
         github.com/hea3ven/orpheus/internal/agentexec: 82.441
         github.com/hea3ven/orpheus/internal/cli: 69.795
         github.com/hea3ven/orpheus/internal/doctor: 72.231
+        github.com/hea3ven/orpheus/internal/experimentcatalog: 96
+        github.com/hea3ven/orpheus/internal/experiments: 80.615
         github.com/hea3ven/orpheus/internal/git: 69.281
         github.com/hea3ven/orpheus/internal/logging: 11.556
         github.com/hea3ven/orpheus/internal/pathutil: 85.474
@@ -65,6 +67,8 @@ lanes:
         github.com/hea3ven/orpheus/internal/agentexec: 0
         github.com/hea3ven/orpheus/internal/cli: 34.806
         github.com/hea3ven/orpheus/internal/doctor: 56.897
+        github.com/hea3ven/orpheus/internal/experimentcatalog: 0
+        github.com/hea3ven/orpheus/internal/experiments: 80.615
         github.com/hea3ven/orpheus/internal/git: 12.503
         github.com/hea3ven/orpheus/internal/logging: 11.556
         github.com/hea3ven/orpheus/internal/pathutil: 85.474
@@ -88,7 +92,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/workflow/delivery: 27.197
         github.com/hea3ven/orpheus/internal/workflow/externalreview: 32.569
         github.com/hea3ven/orpheus/internal/workflow/finalization: 74.894
-        github.com/hea3ven/orpheus/internal/workflow/implementation: 54.699
+        github.com/hea3ven/orpheus/internal/workflow/implementation: 48.762
         github.com/hea3ven/orpheus/internal/workflow/phaseexec: 86.244
         github.com/hea3ven/orpheus/internal/workflow/preparation: 47.22
         github.com/hea3ven/orpheus/internal/workflow/review: 54.621

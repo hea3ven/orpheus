@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"maps"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/task"
@@ -27,6 +28,7 @@ const (
 // View is a read-only projection of facts and legal continuation. It is not a
 // second persistence aggregate. Callers may retain it across terminal rendering.
 type View struct {
+	Experiments              map[string]string
 	TaskID                   string
 	Title                    string
 	Workflow                 int
@@ -187,6 +189,7 @@ func InspectTaskWithProcessProbe(item task.Task, snapshot taskstate.TaskState, p
 }
 
 func fillWorkflowContext(v *View, w *work.Workflow, count int) {
+	v.Experiments = maps.Clone(w.Experiments)
 	if w.Publication != nil {
 		content := *w.Publication
 		v.PublicationContent = &content

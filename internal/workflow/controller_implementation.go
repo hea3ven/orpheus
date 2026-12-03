@@ -61,9 +61,17 @@ func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskst
 	return implementationDriver(implementation.NewEntry(s.implementationOptions(inv), dispatch, opts)), nil
 }
 
-func (s Controller) preparationDriver(inv *advanceInvocation, requested checkoutRequested) phaseDriver {
+func (s Controller) preparationDriver(current work.State, inv *advanceInvocation, requested checkoutRequested) (phaseDriver, error) {
+	var selections map[string]string
+	if len(current.Workflows) == 0 {
+		var err error
+		selections, err = s.captureExperiments()
+		if err != nil {
+			return phaseDriver{}, err
+		}
+	}
 	base := inv.base
-	phase := preparation.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: requested.Task, Git: s.DispatchGit, Backend: requested.Backend}
+	phase := preparation.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: requested.Task, Git: s.DispatchGit, Backend: requested.Backend, Experiments: selections}
 	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
 		selected, err := phase.Next(current, requested.Intent)
 		if err != nil {
@@ -74,7 +82,7 @@ func (s Controller) preparationDriver(inv *advanceInvocation, requested checkout
 		}
 		outcome, _ := selected.Outcome()
 		return endPhase(implementationReady{ContextEstablished: outcome, phase: requested.phase}), nil
-	}}
+	}}, nil
 }
 
 func (s Controller) implementationOptions(inv *advanceInvocation) implementation.PhaseOptions {

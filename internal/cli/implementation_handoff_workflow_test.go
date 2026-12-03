@@ -17,7 +17,13 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 	for _, mode := range []string{"repo-root", "worktree"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
-			taskID := f.withOpenTask()
+			f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+			const design = "Split parsing from the review effect."
+			taskID := f.createOpenTask("An open task", "--design", design)
+			progressive := mode == "worktree"
+			if progressive {
+				f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
+			}
 			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			const localBody = "Created a candidate for local review.\n\nKeep commit details distinct.\n"
 			const publicationBody = "Cumulative public change rationale.\n"
@@ -41,6 +47,10 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 				require.NoError(t, err)
 				checkout.write("review.txt", "local review output\n")
 				before, item := f.loadFinalTask(taskID)
+				if progressive {
+					assertProgressiveFirstHandoff(t, options, taskID, design)
+					assert.Equal(t, map[string]string{"agent_context": "progressive"}, before.Work.Workflows[0].Experiments, "already durable while the agent runs")
+				}
 
 				stdout, stderr, err := executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
 
@@ -67,7 +77,18 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 				context, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "context")
 				require.NoError(t, err)
 				inspection, _ := f.mustExecute("task", "show", "workflow", taskID)
-				for _, rendered := range []string{context, inspection} {
+				renderedOutputs := []string{inspection}
+				if progressive {
+					assert.Contains(t, context, "- **Handoff for this attempt:** recorded")
+					assert.Contains(t, context, "- **Publication content:** initialized and editable")
+					assert.Contains(t, context, "orpheus task show workflow "+taskID+" --json")
+					assert.NotContains(t, context, wantSubject)
+					assert.NotContains(t, context, strings.TrimSpace(wantBody))
+					assert.NotContains(t, context, "## PR body")
+				} else {
+					renderedOutputs = append(renderedOutputs, context)
+				}
+				for _, rendered := range renderedOutputs {
 					assert.Contains(t, rendered, wantSubject)
 					for _, field := range []string{wantBody, body} {
 						for _, line := range strings.Split(field, "\n") {
@@ -85,6 +106,51 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 			f.mustExecute(run...)
 		})
 	}
+}
+
+func assertProgressiveFirstHandoff(t *testing.T, options cli.CommandOptions, taskID, design string) {
+	t.Helper()
+	options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid-child-value"
+	output, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "context")
+	require.NoError(t, err)
+	for _, text := range []string{
+		"# Orpheus agent context", "- **Task:** `" + taskID + "` | An open task",
+		"- **Purpose:** implementation", "- **Workflow:** 1", "- **Implementation attempt:** 1",
+		"- **Interaction:** interactive", "may ask the human operator",
+		"- **Handoff for this attempt:** not recorded", "- **Publication content:** not initialized",
+		"## Read before work", "orpheus task show " + taskID + " --json",
+		"description, design, and acceptance criteria", "## Execution contract", "Leave changes uncommitted",
+		"do not run `orpheus task run`", "## Finish this attempt", "The first handoff also requires",
+		"orpheus repo config get alpha summary-guidance --json", "orpheus agent done --help",
+		"reporting files in a private temporary directory outside the checkout",
+	} {
+		assert.Contains(t, output, text)
+	}
+	for _, text := range []string{options.AgentWorkingDirectory, "orpheus/" + taskID, design,
+		"Make the requested change.", "The change is ready for review.", "Safe reporting text:", "base64 --decode"} {
+		assert.NotContains(t, output, text)
+	}
+	task, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "task", "show", taskID, "--json")
+	require.NoError(t, err)
+	assert.Contains(t, task, design)
+	guidance, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "repo", "config", "get", "alpha", "summary-guidance", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, guidance, "80 characters or fewer")
+	help, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "done", "--help")
+	require.NoError(t, err)
+	for _, text := range []string{
+		"first handoff requires a cumulative PR description", "or its file flag, not both",
+		"reviewer-facing technical explanation", "read-only at the first explicit operator proceed",
+		"Never place generated prose inside a double-quoted shell argument", "base64 --decode",
+		"Verify every reporting command succeeded",
+	} {
+		assert.Contains(t, help, text)
+	}
+	_, laterExample, ok := strings.Cut(help, "Later handoff without publication updates:")
+	require.True(t, ok)
+	assert.Contains(t, laterExample, "report_dir=$(mktemp -d /tmp/orpheus-completion.") // orpheus:allow-absolute-tmp-path -- Asserts a help example outside the checkout; does not access the path.
+	assert.Contains(t, laterExample, `--commit-body-file "$report_dir/commit-body.md"`)
+	assert.Contains(t, laterExample, `--technical-explanation-file "$report_dir/technical-explanation.md"`)
 }
 
 func TestIntegrationWorkflowAgentDoneRepeatedMainCompletionIsNoopWithGuidance(t *testing.T) {

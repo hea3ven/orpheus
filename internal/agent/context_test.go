@@ -855,30 +855,60 @@ func TestActiveContextResolverSeparatesRequiredAndAdvisoryFollowUpFindings(t *te
 	directory := fixture.expectedWorktree(t, "op-1")
 	require.NoError(t, testMkdirAll(directory))
 	history := contextFixtureHistory(directory)
+	archived := contextFixtureHistory(directory).Workflows[0]
 	w := &history.Workflows[0]
+	w.Experiments = map[string]string{"agent_context": "progressive"}
 	at := w.Phases[1].(*workmodel.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
-	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewManual, ConfigKey: "inspect"}}}}
-	w.Phases = append(w.Phases, &workmodel.ReviewPhase{Contract: 0, Scope: contextReviewScope(), StartedAt: at, Steps: []workmodel.ReviewStep{&workmodel.ManualReviewStep{Slot: 0, Findings: []workmodel.Finding{
+	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{
+		{Kind: workmodel.ReviewAgent, ConfigKey: "reviewer"}, {Kind: workmodel.ReviewManual, ConfigKey: "inspect"},
+	}}}
+	audit := workmodel.Finding{Classification: workmodel.FindingBlocking, Title: "Repeated audit title", Description: "Keep the assigned audit description inline.", SuggestedAction: "Retain the exception."}
+	interrupted := &workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: at, Process: &workmodel.ExitedProcess{At: at.Add(time.Second), Code: contextExit(1)}}, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{
+		audit, {Classification: workmodel.FindingBlocking, Title: audit.Title, Description: "Do not include the unassigned audit details."},
+		{Classification: workmodel.FindingAdvisory, Title: "Unique audit report", Description: "This audit detail is available through the step read."},
+	}}}
+	passed := &workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: at.Add(2 * time.Second), Process: &workmodel.ExitedProcess{At: at.Add(3 * time.Second), Code: contextExit(0)}}}
+	manual := &workmodel.ManualReviewStep{Slot: 1, Findings: []workmodel.Finding{
 		{Classification: workmodel.FindingBlocking, Title: "Required repair", Description: "Fix the regression.", SuggestedAction: "Add the guard."},
-		{Classification: workmodel.FindingAdvisory, Title: "Optional cleanup", Description: "Simplify the path.", SuggestedAction: "Extract a helper."},
-		{Classification: workmodel.FindingBlocking, Title: "Downgraded opportunity", Description: "Still worth considering.", Dispositions: []workmodel.FindingDisposition{&workmodel.DowngradedFinding{Waiver: workmodel.Waiver{At: at.Add(time.Second), Reason: "Not required for this task."}}}},
-	}, Decision: &workmodel.RequestedChanges{At: at.Add(2 * time.Second)}}}})
+		{Classification: workmodel.FindingBlocking, Title: "Optional cleanup", Description: "Simplify the path.", SuggestedAction: "Extract a helper.",
+			Dispositions: []workmodel.FindingDisposition{&workmodel.DowngradedFinding{Waiver: workmodel.Waiver{At: at.Add(4 * time.Second), Reason: "Cleanup is useful but not required."}}},
+		},
+		{Classification: workmodel.FindingBlocking, Title: "Unassigned open blocker", Description: "Not part of this effort."},
+	}, Decision: &workmodel.RequestedChanges{At: at.Add(5 * time.Second)}}
+	review := &workmodel.ReviewPhase{Scope: contextReviewScope(), StartedAt: at, Steps: []workmodel.ReviewStep{interrupted, passed, manual}}
+	later := &workmodel.ReviewPhase{Scope: contextReviewScope(), StartedAt: at.Add(time.Minute)}
+	repair := &workmodel.ImplementationPhase{
+		TargetFindings:   []workmodel.FindingRef{{Phase: 2, Step: 2, Finding: 0}, {Phase: 2, Step: 0, Finding: 0}},
+		AdvisoryFindings: []workmodel.FindingRef{{Phase: 2, Step: 2, Finding: 1}, {Phase: 2, Step: 0, Finding: 2}},
+		Execution:        workmodel.AgentExecution{StartedAt: at.Add(2 * time.Minute), Process: &workmodel.RunningProcess{}},
+	}
+	w.Phases = append(w.Phases, review, later, repair)
+	history.Workflows = append([]workmodel.Workflow{archived}, *w)
 	saveContextHistory(t, fixture, history)
-	_, err := fixture.store.SeedImplementation("alpha", "op-1", implementation.Reservation{ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{0}, AdvisoryFindingIndexes: []int{1, 2}}})
-	require.NoError(t, err)
-	item := fixture.worktreeTask("op-1", directory)
-	item.Metadata[taskmodel.MetadataPRURL] = "https://example.test/pr/existing"
-	resolver := fixture.resolver(item, worktreeEnv("op-1", directory), directory)
+	resolver := fixture.resolver(fixture.worktreeTask("op-1", directory), worktreeEnv("op-1", directory), directory)
 
 	resolved, err := resolver.Resolve(context.Background())
-
 	require.NoError(t, err)
-	require.NotNil(t, resolved.FollowUp)
-	assert.Equal(t, []agent.ContextReviewFinding{{Index: 0, Title: "Required repair", Description: "Fix the regression.", SuggestedAction: "Add the guard."}}, resolved.FollowUp.RequiredFindings)
-	assert.Equal(t, []agent.ContextReviewFinding{{Index: 1, Title: "Optional cleanup", Description: "Simplify the path.", SuggestedAction: "Extract a helper."}, {Index: 2, Title: "Downgraded opportunity", Description: "Still worth considering."}}, resolved.FollowUp.AdvisoryFindings)
 	rendered := agent.RenderActiveContext(resolved)
-	for _, text := range []string{"Required blocking findings:", "Advisory opportunities:", "Optional cleanup", "Consider advisory opportunities only when they remain applicable, task-scoped, and safe."} {
-		assert.Contains(t, rendered, text)
+	for _, want := range []string{
+		"- **Workflow:** 2", "- **Implementation attempt:** 2", "## Repair assignment",
+		"**Required, workflow 2, review attempt 1, finding 1:** Required repair",
+		"orpheus task show review op-1 1 1 --workflow 2 --json",
+		"**Optional, workflow 2, review attempt 1, finding 2:** Optional cleanup\n\n" +
+			"  ~~~sh\n  orpheus task show review op-1 1 2 --workflow 2 --json",
+		"**Optional, workflow 2, review attempt 1, step 1 audit report:** Unique audit report\n\n" +
+			"  ~~~sh\n  orpheus task show review op-1 1 --step 1 --workflow 2 --json",
+		"Keep the assigned audit description inline.", "Retain the exception.",
+	} {
+		assert.Contains(t, rendered, want)
+	}
+	for _, absent := range []string{"Fix the regression.", "Extract a helper.", "Unassigned open blocker", "Do not include the unassigned audit details.", "This audit detail is available through the step read."} {
+		assert.NotContains(t, rendered, absent)
+	}
+	resolved.Progressive = false
+	control := agent.RenderActiveContext(resolved)
+	for _, want := range []string{"Required blocking findings:", "Advisory opportunities:", "Fix the regression.", "Extract a helper."} {
+		assert.Contains(t, control, want)
 	}
 }
 

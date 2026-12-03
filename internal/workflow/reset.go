@@ -59,6 +59,10 @@ func (s Controller) Reset(ctx context.Context, taskID string, confirm func(Reset
 }
 
 func (s Controller) scheduleReset(ctx context.Context, base ReviewContext) (bool, error) {
+	selections, err := s.captureExperiments()
+	if err != nil {
+		return false, err
+	}
 	// Reuse T12 reconciliation, rather than inventing reset process ownership.
 	prepared, err := PrepareTaskRun(ctx, PrepareTaskRunOptions{Runner: s.reviewRunner(base.RepoID(), base.TaskID()), Task: base.Task, Probe: s.ProcessProbe, Trigger: "task_reset"})
 	if err != nil {
@@ -73,12 +77,14 @@ func (s Controller) scheduleReset(ctx context.Context, base ReviewContext) (bool
 	if err := s.checkResetResolver(prepared.State); err != nil {
 		return false, err
 	}
-	store, ok := s.RunStore.(interface{ ScheduleReset(string, string) error })
+	store, ok := s.RunStore.(interface {
+		ScheduleReset(string, string, map[string]string) error
+	})
 	if !ok {
 		return false, errors.New("state adapter does not support workflow reset")
 	}
 	err = state.WithGlobalMutationLockLogger(ctx, s.Paths, "schedule workflow reset", s.Logger, func() error {
-		return store.ScheduleReset(base.RepoID(), base.TaskID())
+		return store.ScheduleReset(base.RepoID(), base.TaskID(), selections)
 	})
 	return err == nil, err
 }

@@ -176,6 +176,7 @@ no native task-source status, repository ID, or persistence version field.
 | `phase_number`, `phase_attempt` | Integers or null. Phase occurrence within this workflow, and attempt among phases of the same kind. |
 | `step` | Object or null: `name` and `kind` are strings; `attempt` is the integer attempt of that step. `number` is the recorded review step occurrence (integer), or null for a phase-owned operation. |
 | `branch_sync` | Integer or null; latest branch sync occurrence in the current external review phase. |
+| `experiments` | Object mapping recorded experiment names to selected variant strings, such as `{"agent_context":"progressive"}`. An empty object means no recorded selections; it is not an implicit enrollment. |
 | `work` | Object or null: recorded `directory`, task `branch`, and `checkpoint_ref` strings, and `baseline` code identity. A recorded directory need not still exist. |
 | `execution` | Object or null: `profile` and `purpose` strings for the projected agent effort. This is execution context, not proof of liveness or success. |
 | `revision`, `start_revision` | Revision objects or null. `revision` is retained output for the current phase (the **reviewed** revision during publication); `start_revision` identifies a selected implementation input. |

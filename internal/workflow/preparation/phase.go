@@ -21,13 +21,14 @@ import (
 // Service is scoped to one dispatch. Setup observations are transient; a fresh
 // invocation reconciles Git and task-source metadata rather than resuming a cursor.
 type Service struct {
-	Paths      state.Paths
-	Repository task.Repository
-	Task       task.Task
-	Git        Git
-	Backend    task.DispatchBackend
-	setup      *gitmeta.TaskWorktreeSetupResult
-	activated  bool
+	Paths       state.Paths
+	Repository  task.Repository
+	Task        task.Task
+	Git         Git
+	Backend     task.DispatchBackend
+	Experiments map[string]string
+	setup       *gitmeta.TaskWorktreeSetupResult
+	activated   bool
 }
 
 // Intent carries the admitted checkout choice, not a queued execution plan.
@@ -62,7 +63,7 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		return phaseexec.Return[Request](ContextEstablished{Setup: *s.setup}), nil
 	}
 	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "retain prepared work context", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-		changed, err := establish(snapshot, &observed, time.Now().UTC())
+		changed, err := establish(snapshot, &observed, time.Now().UTC(), s.Experiments)
 		return phaseexec.Prepared{Changed: changed}, err
 	}}), nil
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -286,5 +287,8 @@ func newTaskWorkflowController(
 			return invocationTaskBackend[finalization.Backend](deps, source)
 		},
 		CleanupGit: deps.cleanupGit,
+		CaptureExperiments: func() (map[string]string, error) {
+			return experimentcatalog.Capture(deps.environmentValue)
+		},
 	}
 }

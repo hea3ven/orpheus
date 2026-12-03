@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -18,6 +19,7 @@ type workflowRead struct {
 	Title                    string                   `json:"title"`
 	Workflow                 *int                     `json:"workflow"`
 	WorkflowCount            int                      `json:"workflow_count"`
+	Experiments              map[string]string        `json:"experiments"`
 	Phase                    string                   `json:"phase"`
 	PhaseNumber              *int                     `json:"phase_number"`
 	PhaseAttempt             *int                     `json:"phase_attempt"`
@@ -168,7 +170,7 @@ func newWorkflowRead(repositoryName string, view workflow.View, reviews []taskst
 		Revision:   readWorkflowRevision(view.Revision), StartRevision: readWorkflowRevision(view.Start),
 		ResetPending: view.ResetPending, ClosureIntentAt: reviewReadTime(view.ClosureIntentAt),
 		Publication: readWorkflowPublication(view.Workflow, view.Publication), PublicationContentLocked: view.PublicationContentLocked,
-		Next: readWorkflowNext(view.Next), Findings: []workflowReadFindingRef{},
+		Next: readWorkflowNext(view.Next), Findings: []workflowReadFindingRef{}, Experiments: map[string]string{},
 	}
 	if view.PhaseNumber > 0 {
 		read.PhaseAttempt = positiveNumber(view.PhaseAttempt)
@@ -176,6 +178,7 @@ func newWorkflowRead(repositoryName string, view workflow.View, reviews []taskst
 			read.Step = &workflowReadStep{Name: step.Name, Kind: step.Kind, Attempt: step.Attempt, Number: positiveNumber(step.Number)}
 		}
 	}
+	maps.Copy(read.Experiments, view.Experiments)
 	read.fillFacts(view)
 	if err := read.fillDecisions(view, reviews); err != nil {
 		return workflowRead{}, err

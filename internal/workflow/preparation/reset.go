@@ -65,7 +65,7 @@ func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, Co
 					return false, err
 				}
 				// Consume authorization before backend activation or agent work.
-				return establish(snapshot, &target, time.Now().UTC())
+				return establish(snapshot, &target, time.Now().UTC(), nil)
 			}}
 		}}, nil
 	}}), nil

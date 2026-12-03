@@ -35,6 +35,11 @@ func TestIntegrationWorkflowAgentContextRendersValidatedWorktreeContext(t *testi
 				backend, repoPath, worktreePath, cwd = setupOwnershipAgentImplementation(t, fixture, true)
 			}
 
+			fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
+			store := workfixture.NewStore(fixture.paths)
+			before, err := store.Load("alpha", taskID)
+			require.NoError(t, err)
+
 			stdout, stderr := fixture.mustExecute("agent", "context")
 
 			is.Empty(stderr)
@@ -93,6 +98,9 @@ func TestIntegrationWorkflowAgentContextRendersValidatedWorktreeContext(t *testi
 			is.Equal([]string{taskID}, backend.getCalls)
 			is.Zero(backend.listCalls)
 			is.Zero(backend.mutationCount())
+			after, err := store.Load("alpha", taskID)
+			require.NoError(t, err)
+			is.Equal(before.Work, after.Work, "context does not enroll unassigned workflows")
 		})
 	}
 }

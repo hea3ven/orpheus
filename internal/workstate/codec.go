@@ -176,6 +176,10 @@ func encodeValue(value reflect.Value) (*yaml.Node, error) {
 		if value.Type() != reflect.TypeFor[time.Time]() {
 			return encodeStruct(value)
 		}
+	case reflect.Map:
+		if value.IsNil() {
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
+		}
 	case reflect.Slice:
 		if value.IsNil() {
 			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
@@ -254,7 +258,7 @@ func decodeValue(node *yaml.Node, into reflect.Value) error {
 		return fmt.Errorf("workflow aliases are not supported")
 	}
 	if node.Tag == "!!null" {
-		if into.Kind() != reflect.Interface && into.Kind() != reflect.Pointer && into.Kind() != reflect.Slice {
+		if into.Kind() != reflect.Interface && into.Kind() != reflect.Pointer && into.Kind() != reflect.Slice && into.Kind() != reflect.Map {
 			return fmt.Errorf("null cannot represent %s", into.Type())
 		}
 		into.SetZero()
