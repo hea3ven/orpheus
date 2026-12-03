@@ -61,6 +61,7 @@ func (g *changeGuard) prefix(before, after any, label string) {
 }
 
 func (g *changeGuard) workflow(before, after *Workflow, active bool) {
+	g.same(before.Experiments, after.Experiments, "workflow experiment selections")
 	if after.ResetRequestedAt != nil || !active || after.Context() == nil {
 		g.same(before.ResetRequestedAt, after.ResetRequestedAt, "pending reset authorization")
 	}

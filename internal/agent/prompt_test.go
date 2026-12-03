@@ -118,12 +118,10 @@ func TestRenderActiveContextsSafelyTransportCompletionText(t *testing.T) {
 	contexts := map[string]agent.ActiveContext{
 		"implementation": sampleWorktreeActiveContext(),
 		"follow-up": {
-			Task:   agent.ContextTask{ID: "op-1"},
-			Run:    agent.ContextRun{Attempt: 2},
-			Target: agent.ContextTarget{Kind: agent.ExecutionTargetMain},
-			FollowUp: &agent.ContextFollowUp{
-				ReviewAttempt: 1,
-			},
+			Task:     agent.ContextTask{ID: "op-1"},
+			Run:      agent.ContextRun{Attempt: 2},
+			Target:   agent.ContextTarget{Kind: agent.ExecutionTargetMain},
+			FollowUp: &agent.ContextFollowUp{},
 		},
 	}
 
@@ -294,10 +292,10 @@ func TestRenderActiveContextIncludesReviewFollowUpContract(t *testing.T) {
 			CurrentDirectory: "/repo/alpha",
 		},
 		FollowUp: &agent.ContextFollowUp{
-			ReviewAttempt: 1,
 			RequiredFindings: []agent.ContextReviewFinding{
 				{
 					Index:           0,
+					ReviewAttempt:   1,
 					Title:           "Fix panic",
 					Description:     "The command panics on empty input.",
 					SuggestedAction: "Add input validation.",
@@ -328,6 +326,25 @@ func TestRenderActiveContextIncludesReviewFollowUpContract(t *testing.T) {
 	} {
 		assert.Contains(t, output, want)
 	}
+}
+
+func TestRenderProgressiveContextKeepsLockedPublicationReadOnly(t *testing.T) {
+	ctx := sampleWorktreeActiveContext()
+	ctx.Progressive = true
+	ctx.PublicationLocked = true
+	ctx.Publication = &work.PublicationContent{CommitSubject: "feat: retained subject", CommitBody: "Retained publication body.", PRDescription: "Retained pull request body."}
+	ctx.Repository.Name = "O'Brien $(do-not-expand)"
+
+	output := agent.RenderActiveContextWithOptions(ctx, agent.ActiveContextRenderOptions{InteractionMode: agent.AgentInteractionModeNonInteractive})
+
+	assert.Contains(t, output, "initialized and locked (read-only)")
+	assert.Contains(t, output, "Do not supply publication fields; they are locked.")
+	assert.Contains(t, output, "orpheus task show workflow op-1 --json")
+	assert.Contains(t, output, `orpheus repo config get 'O'\''Brien $(do-not-expand)' summary-guidance --json`)
+	assert.Contains(t, output, "do not ask the human operator")
+	assert.NotContains(t, output, "Retained publication body.")
+	assert.NotContains(t, output, "Retained pull request body.")
+	assert.NotContains(t, output, "The first handoff also requires")
 }
 
 func TestRenderActiveContextSummaryGuidancePrecedence(t *testing.T) {

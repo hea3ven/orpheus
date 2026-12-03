@@ -22,6 +22,8 @@ import (
 func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) {
 	store, _ := newStore(t)
 	original := retainedHistory(t)
+	original.Workflows[0].Experiments = map[string]string{"agent_context": "progressive"}
+	original.Workflows[1].Experiments = map[string]string{"agent_context": "control"}
 	original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args = append(original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args, " - You are an agent dispatched by Orpheus.\n\nRun `orpheus agent context` now.\n")
 	reviewer := &original.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Execution
 	reviewer.Usage = &work.Usage{}
@@ -54,11 +56,15 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	assert.Equal(t, "S1", w.Phases[6].(*work.ExternalReviewPhase).BranchSyncs[0].LocalCommit.Head)
 	assert.Nil(t, loaded.ActiveWorkflow().FeatureCompletion(), "an empty current workflow must not inherit earlier intent")
 
+	loaded.Workflows[0].Experiments["agent_context"] = "control"
 	loaded.Workflows[0].Publication.CommitBody = "Mutated independently loaded content"
 	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens = 99999
 	loaded.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions[0].(*work.RepairRequired).At = when(99)
 	again, err := store.Load("repo", "task")
 	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"agent_context": "progressive"}, again.Workflows[0].Experiments)
+	assert.Equal(t, map[string]string{"agent_context": "control"}, again.Workflows[1].Experiments)
+	assert.Nil(t, again.Workflows[2].Experiments)
 	assert.Equal(t, "Fixture commit body", again.Workflows[0].Publication.CommitBody)
 	assert.Equal(t, int64(150), again.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens)
 	assert.Zero(t, again.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions[0].(*work.RepairRequired).At)
@@ -338,6 +344,7 @@ func TestStoreRejectedSavesPreserveIndependentlyReloadedHistory(t *testing.T) {
 		{"rewritten usage", func(s *work.State) {
 			s.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens++
 		}, 1, false},
+		{"retroactively enrolled workflow", func(s *work.State) { s.Workflows[2].Experiments = map[string]string{"agent_context": "control"} }, 1, false},
 		{"compacted history", func(s *work.State) { s.Workflows = s.Workflows[:1] }, 1, false},
 	}
 	for _, tc := range cases {

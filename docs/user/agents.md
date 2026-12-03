@@ -5,6 +5,38 @@ Configure profiles in `$XDG_CONFIG_HOME/orpheus/config.yaml`, normally
 task it should perform. Orpheus supplies a bootstrap instruction to read
 `orpheus agent context` for the current task and execution constraints.
 
+## Implementation and repair context
+
+`orpheus agent context` normally prints the full implementation or repair
+context. To opt in to compact Markdown for a new workflow:
+
+```sh
+ORPHEUS_EXPERIMENT_AGENT_CONTEXT=progressive orpheus task run op-123
+```
+
+`control` is the full presentation and the default when the variable is unset
+or empty. Orpheus validates and records the choice when it first creates the
+workflow. Repairs, retries, recovery, and fresh or resumed agent sessions use
+that saved choice, not their current environment. A confirmed `task reset`
+records its invocation’s choice on the new workflow, even if Preparation runs
+later. Older workflows with no selection keep full context without enrollment.
+Use `orpheus task show workflow op-123` (or `--json`) to inspect the recorded
+selection. Review and sync conflict-resolution contexts are unchanged.
+
+Progressive context keeps the current assignment and handoff state. It directs
+agents to `task show <id> --json` for the task description, design, and
+acceptance criteria, and to exact review reads for assigned repairs. Before
+reporting, read `repo config get <repo> summary-guidance --json` and
+`agent done --help`. Read `task show workflow <id> --json` for cumulative
+publication text only when needed. These reads are guidance, not workflow gates.
+
+On a synthetic search-filter task, the initial context output went from 6,337
+bytes (825 whitespace-separated words) in control to 1,803 bytes (258 words)
+in progressive. A repair with one blocker, one advisory, and initialized
+publication content went from 8,018 bytes (1,074 words) to 2,583 bytes (375
+words). These figures measure only `agent context` output, not the cost of
+subsequent reads or total session tokens.
+
 ## Structured profiles
 
 Structured profiles let Orpheus construct the command and capture supported

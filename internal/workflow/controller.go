@@ -22,6 +22,7 @@ type Controller struct {
 	Delivery                   DeliveryService
 	FinalizationBackendFactory func(task.RepositorySource) (finalization.Backend, error)
 	CleanupGit                 finalization.ClosedTaskWorktreeGit
+	CaptureExperiments         func() (map[string]string, error)
 }
 
 // AdvanceOptions contains operator choices, not a preselected workflow action.
@@ -179,6 +180,13 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 	}
 }
 
+func (s Controller) captureExperiments() (map[string]string, error) {
+	if s.CaptureExperiments == nil {
+		return nil, nil
+	}
+	return s.CaptureExperiments()
+}
+
 func (s Controller) stoppedDriver(inv *advanceInvocation) phaseDriver {
 	return phaseDriver{next: func(context.Context, work.State) (phaseSelection, error) {
 		return s.stopWithProgress(inv)
@@ -195,7 +203,7 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	case phaseStopped:
 		return phaseDriver{}, nil
 	case checkoutRequested:
-		return s.preparationDriver(inv, outcome), nil
+		return s.preparationDriver(current, inv, outcome)
 	case implementationRetry:
 		return s.retryImplementation(inv, outcome.RetryRequested)
 	case repairRequested:

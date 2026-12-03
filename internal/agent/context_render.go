@@ -37,6 +37,9 @@ func RenderActiveContext(ctx ActiveContext) string {
 
 // RenderActiveContextWithOptions renders backend-neutral instructions for the active agent.
 func RenderActiveContextWithOptions(ctx ActiveContext, opts ActiveContextRenderOptions) string {
+	if ctx.Progressive {
+		return renderProgressiveContext(ctx, opts)
+	}
 	var builder strings.Builder
 
 	appendContextHeader(&builder, ctx)
@@ -67,14 +70,15 @@ func RenderConflictResolutionContext(ctx ConflictResolutionContext) string {
 func appendAgentInteractionGuidance(builder *strings.Builder, opts ActiveContextRenderOptions) {
 	switch opts.InteractionMode {
 	case AgentInteractionModeInteractive:
+		builder.WriteString("\nInteraction guidance:\n")
 		appendInteractiveAgentGuidance(builder)
 	case AgentInteractionModeNonInteractive:
+		builder.WriteString("\nInteraction guidance:\n")
 		appendNonInteractiveAgentGuidance(builder)
 	}
 }
 
 func appendInteractiveAgentGuidance(builder *strings.Builder) {
-	builder.WriteString("\nInteraction guidance:\n")
 	builder.WriteString("- This is an attached interactive implementation session; ")
 	builder.WriteString("you may ask the human operator for clarification or decisions.\n")
 	builder.WriteString("- Minimize interruptions: ask only for critical ambiguity ")
@@ -83,7 +87,6 @@ func appendInteractiveAgentGuidance(builder *strings.Builder) {
 }
 
 func appendNonInteractiveAgentGuidance(builder *strings.Builder) {
-	builder.WriteString("\nInteraction guidance:\n")
 	builder.WriteString("- This is a non-interactive implementation session; ")
 	builder.WriteString("do not ask the human operator for clarification or decisions.\n")
 	builder.WriteString("- Decide independently when a reasonable, low-risk path exists.\n")
@@ -99,7 +102,11 @@ func appendFollowUpContext(builder *strings.Builder, followUp *ContextFollowUp) 
 	}
 
 	builder.WriteString("\nReview follow-up:\n")
-	appendPromptLine(builder, "- Review attempt", fmt.Sprintf("%d", followUp.ReviewAttempt))
+	if len(followUp.RequiredFindings) > 0 {
+		appendPromptLine(builder, "- Review attempt", fmt.Sprintf("%d", followUp.RequiredFindings[0].ReviewAttempt))
+	} else if len(followUp.AdvisoryFindings) > 0 {
+		appendPromptLine(builder, "- Review attempt", fmt.Sprintf("%d", followUp.AdvisoryFindings[0].ReviewAttempt))
+	}
 	builder.WriteString("- This is a continuation of completed work.\n")
 	builder.WriteString("- Do not reimplement the original task.\n")
 	builder.WriteString("- Fix every required blocking finding before completing this run.\n")
@@ -250,15 +257,24 @@ func appendAgentDoneContract(builder *strings.Builder, summaryGuidance string, s
 	builder.WriteString("- Do not create Git commits yourself. Leave completed changes uncommitted; Orpheus owns commit creation at the appropriate workflow stage.\n")
 	builder.WriteString("- When implementation and checks are complete, write the body fields to files and finish with `orpheus agent done --commit-subject '<subject>' --commit-body-file <path> --technical-explanation-file <path>`; on the first handoff also supply `--pr-description-file <path>`.\n")
 	appendSummaryGuidanceContract(builder, summaryGuidance, summaryGuidanceStyle)
+	appendAgentDoneFields(builder)
+	appendCompletionTextTransportGuidance(builder)
+	appendAgentDoneAttemptRules(builder, " (see Run attempt above)")
+}
+
+func appendAgentDoneFields(builder *strings.Builder) {
 	builder.WriteString("- Use `--commit-body` or `--commit-body-file` for the mandatory local commit body describing this effort.\n")
 	builder.WriteString("- Maintain one cumulative PR description, not a separate description for each repair. Supply it initially; omit publication fields on repairs unless updating them. Prefer `--pr-description-file` for Markdown; `--pr-description` is only for a safely quoted inline value.\n")
 	builder.WriteString("- The first handoff seeds workflow publication subject/body from the local message unless overridden. Use `--publication-commit-subject`, `--publication-commit-body` or `--publication-commit-body-file`, and `--pr-description` or `--pr-description-file` to replace only supplied publication fields before operator proceed. Both local and publication commit bodies are mandatory.\n")
 	builder.WriteString("- Publication fields become read-only at the first explicit operator proceed, not review approval; retries do not unlock them. Later local handoffs may still describe local work without publication updates.\n")
 	builder.WriteString("- The public squash message uses only publication subject/body. The PR title derives from the publication subject via title policy; the PR uses the cumulative description and optional generated review-process section. Technical explanations are reviewer-facing, not public commit content.\n")
 	builder.WriteString("- Use exactly one technical explanation source. Prefer `--technical-explanation-file` for Markdown; `--technical-explanation` is only for a safely quoted inline value. Explain implementation rationale and notable code changes without replacing the PR description.\n")
-	appendCompletionTextTransportGuidance(builder)
-	builder.WriteString("- `orpheus agent done` is a one-time completion handoff for this Orpheus run attempt ")
-	builder.WriteString("(see Run attempt above), not once per reusable harness session: call it exactly once after ")
+}
+
+func appendAgentDoneAttemptRules(builder *strings.Builder, attemptReference string) {
+	builder.WriteString("- `orpheus agent done` is a one-time completion handoff for this Orpheus run attempt")
+	builder.WriteString(attemptReference)
+	builder.WriteString(", not once per reusable harness session: call it exactly once after ")
 	builder.WriteString("finishing the current attempt's work, whether this harness session is fresh or resumed.\n")
 	builder.WriteString("- A successful `orpheus agent done` visible in resumed session history belongs to an earlier ")
 	builder.WriteString("Orpheus run attempt and does not satisfy the current attempt.\n")
@@ -269,6 +285,7 @@ func appendAgentDoneContract(builder *strings.Builder, summaryGuidance string, s
 
 func appendCompletionTextTransportGuidance(builder *strings.Builder) {
 	builder.WriteString("\nSafe reporting text:\n")
+	builder.WriteString("- Keep reporting files in a private temporary directory outside the task checkout so they are not captured as task changes.\n")
 	builder.WriteString("- Never place generated prose inside a double-quoted shell argument. JSON string escaping is not Bash quoting; apply shell quoting when running a shell command.\n")
 	builder.WriteString("- In Bash, double quotes still expand backticks and `$()` command substitutions (and `$variable` expansions), so generated Markdown can execute commands or be changed before Orpheus receives it.\n")
 	builder.WriteString("- Prefer the existing file flags for multiline or Markdown content. Do not place arbitrary raw text in a fixed-delimiter heredoc: a line equal to its delimiter ends it. Instead, base64-encode generated file contents and decode each payload from a single-quoted shell literal; standard base64 data contains no apostrophes.\n")

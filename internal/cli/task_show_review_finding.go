@@ -57,15 +57,11 @@ type reviewReadFindingEntry struct {
 
 func reviewReadFindingEntries(attempt taskstate.ReviewAttempt) []reviewReadFindingEntry {
 	entries := make([]reviewReadFindingEntry, 0, len(attempt.Findings))
-	number := 0
-	for _, finding := range attempt.Findings {
-		entry := reviewReadFindingEntry{finding: finding, auditReason: taskstate.ReviewFindingAuditReason(attempt, finding)}
+	for i, identity := range taskstate.ReviewFindingIdentities(attempt) {
+		finding := attempt.Findings[i]
+		entry := reviewReadFindingEntry{finding: finding, id: identity.Number, auditReason: identity.AuditReason}
 		if finding.Address != nil {
 			entry.step = finding.Address.Step + 1
-		}
-		if entry.auditReason == "" {
-			number++
-			entry.id = number
 		}
 		entries = append(entries, entry)
 	}

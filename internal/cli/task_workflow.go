@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
@@ -46,6 +48,9 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 		if err := headers.Render(workflow.Progress{View: view}); err != nil {
 			return err
 		}
+		if err := renderWorkflowExperiments(command.OutOrStdout(), view.Experiments); err != nil {
+			return err
+		}
 		if view.PublicationContent != nil {
 			if _, err := fmt.Fprintln(command.OutOrStdout(), renderPublicationContent(view.PublicationContent)); err != nil {
 				return err
@@ -55,6 +60,19 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 	}}
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write semantic workflow facts and interaction identity as JSON")
 	return cmd
+}
+
+func renderWorkflowExperiments(output io.Writer, selections map[string]string) error {
+	if len(selections) == 0 {
+		_, err := fmt.Fprintln(output, "Experiments: (none recorded)")
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(selections)) {
+		if _, err := fmt.Fprintf(output, "Experiment: %s=%s\n", name, selections[name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func workflowControllerForCommand(command *cobra.Command, opts *rootOptions) (workflow.Controller, error) {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/registry"
@@ -72,6 +73,7 @@ type ActiveContextResolver struct {
 
 // ActiveContext is the backend-neutral execution contract rendered for agents.
 type ActiveContext struct {
+	Progressive       bool
 	Publication       *work.PublicationContent
 	PublicationLocked bool
 	Repository        ContextRepository
@@ -125,14 +127,17 @@ type ContextRun struct {
 // ContextFollowUp describes required blockers and best-effort advisory work
 // shown to a blocker-triggered continuation run.
 type ContextFollowUp struct {
-	ReviewAttempt    int
 	RequiredFindings []ContextReviewFinding
 	AdvisoryFindings []ContextReviewFinding
 }
 
 // ContextReviewFinding describes one review finding targeted by this run.
 type ContextReviewFinding struct {
-	Index           int
+	Index           int // Position in the full review projection, for control output.
+	ReviewAttempt   int
+	Number          int  // Public finding number; zero for audit-only evidence.
+	Step            int  // Public reporting step number.
+	ExactStepRead   bool // The title uniquely identifies an audit report within its step.
 	Title           string
 	Description     string
 	SuggestedAction string
@@ -182,7 +187,8 @@ func (r ActiveContextResolver) Resolve(ctx context.Context) (ActiveContext, erro
 		return ActiveContext{}, err
 	}
 
-	followUp, err := r.resolveFollowUpContext(repo.ID, env.TaskID, run)
+	owner := &snapshot.Work.Workflows[run.Address.Workflow]
+	followUp, err := resolveFollowUpContext(snapshot, owner, run.Address)
 	if err != nil {
 		return ActiveContext{}, err
 	}
@@ -197,7 +203,8 @@ func (r ActiveContextResolver) Resolve(ctx context.Context) (ActiveContext, erro
 	}
 	activeContext.Target.BaselineCommit = snapshot.BaselineCommit
 	activeContext.FollowUp = followUp
-	activeContext.Publication, activeContext.PublicationLocked = workflowPublicationContext(snapshot.Work.ActiveWorkflow())
+	activeContext.Publication, activeContext.PublicationLocked = workflowPublicationContext(owner)
+	activeContext.Progressive = owner.Experiments[experimentcatalog.AgentContext] == experimentcatalog.Progressive
 	return activeContext, nil
 }
 
@@ -422,67 +429,6 @@ func (r ActiveContextResolver) resolveRunningRun(
 		)
 	}
 	return run, target, state, nil
-}
-
-func (r ActiveContextResolver) resolveFollowUpContext(
-	repoID string,
-	taskID string,
-	run taskstate.RunAttempt,
-) (*ContextFollowUp, error) {
-	if run.ReviewFollowUp == nil {
-		return nil, nil
-	}
-
-	state, err := r.RunStore.Load(repoID, taskID)
-	if err != nil {
-		return nil, fmt.Errorf("load review follow-up context for task %s/%s: %w", repoID, taskID, err)
-	}
-	latestReview, ok := taskstate.LatestReview(state)
-	if !ok || latestReview.Attempt != run.ReviewFollowUp.ReviewAttempt {
-		return nil, fmt.Errorf("latest review attempt for task %s/%s no longer matches follow-up run attempt %d", repoID, taskID, run.Attempt)
-	}
-
-	required, err := contextReviewFindings(latestReview, run.ReviewFollowUp.FindingIndexes, func(finding taskstate.ReviewFinding) bool {
-		return finding.TargetedByRunAttempt == run.Attempt
-	})
-	if err != nil {
-		return nil, fmt.Errorf("resolve required review follow-up findings for task %s/%s: %w", repoID, taskID, err)
-	}
-	advisories, err := contextReviewFindings(latestReview, run.ReviewFollowUp.AdvisoryFindingIndexes, func(finding taskstate.ReviewFinding) bool {
-		return finding.Type == taskstate.FindingTypeAdvisory
-	})
-	if err != nil {
-		return nil, fmt.Errorf("resolve advisory review follow-up findings for task %s/%s: %w", repoID, taskID, err)
-	}
-	return &ContextFollowUp{
-		ReviewAttempt:    latestReview.Attempt,
-		RequiredFindings: required,
-		AdvisoryFindings: advisories,
-	}, nil
-}
-
-func contextReviewFindings(
-	review taskstate.ReviewAttempt,
-	indexes []int,
-	eligible func(taskstate.ReviewFinding) bool,
-) ([]ContextReviewFinding, error) {
-	findings := make([]ContextReviewFinding, 0, len(indexes))
-	for _, index := range indexes {
-		if index < 0 || index >= len(review.Findings) {
-			return nil, fmt.Errorf("finding index %d is out of range", index)
-		}
-		finding := review.Findings[index]
-		if !eligible(finding) {
-			return nil, fmt.Errorf("finding index %d is not eligible for this follow-up scope", index)
-		}
-		findings = append(findings, ContextReviewFinding{
-			Index:           index,
-			Title:           finding.Title,
-			Description:     finding.Description,
-			SuggestedAction: finding.SuggestedAction,
-		})
-	}
-	return findings, nil
 }
 
 func (r ActiveContextResolver) resolveContextTarget(

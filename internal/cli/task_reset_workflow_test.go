@@ -40,6 +40,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			checkout.write("reviewed.txt", "staged before reset\n")
 			checkout.stageWorkingFiles()
 
+			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 			for _, answer := range []string{"n\n", "", "y"} {
 				stdout, _, err := f.executeWithInput(answer, "task", "reset", taskID)
 				require.NoError(t, err)
@@ -51,6 +52,11 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			_, _, err := f.executeWithInput("y\n", "task", "reset", taskID)
 			require.ErrorContains(t, err, "interactive terminal")
 			f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+			_, _, err = f.executeWithInput("y\n", "task", "reset", taskID)
+			require.ErrorContains(t, err, `invalid ORPHEUS_EXPERIMENT_AGENT_CONTEXT="invalid"`)
+			unchanged, _ := f.loadFinalTask(taskID)
+			assert.Equal(t, before.Work, unchanged.Work)
+			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 			stdout, warning, err := f.executeWithInput("y\n", "task", "reset", taskID)
 			require.NoError(t, err)
 			assert.Contains(t, stdout, "Restart scheduled")
@@ -60,6 +66,9 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			scheduled, _ := f.loadFinalTask(taskID)
 			require.Len(t, scheduled.Work.Workflows, 2)
 			assert.Equal(t, old, scheduled.Work.Workflows[0])
+			assert.Equal(t, map[string]string{"agent_context": "control"}, scheduled.Work.Workflows[0].Experiments)
+			assert.Equal(t, map[string]string{"agent_context": "progressive"}, scheduled.Work.Workflows[1].Experiments)
+			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "control"
 			fresh := scheduled.Work.ActiveWorkflow()
 			require.NotNil(t, fresh.ResetRequestedAt)
 			assert.Empty(t, fresh.Phases)
@@ -75,9 +84,11 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			inspect, _, err := f.execute("task", "show", "workflow", taskID)
 			require.NoError(t, err)
 			assert.Contains(t, inspect, "Restart pending")
+			assert.Contains(t, inspect, "Experiment: agent_context=progressive")
 			assert.Regexp(t, `WORKFLOW\s+2`, inspect)
 			workflowJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
 			assert.Equal(t, true, workflowJSON["reset_pending"])
+			assert.Equal(t, map[string]any{"agent_context": "progressive"}, workflowJSON["experiments"])
 			assert.Equal(t, float64(2), workflowJSON["workflow"])
 			assert.Equal(t, float64(2), workflowJSON["workflow_count"])
 			assert.Equal(t, "preparation", workflowJSON["phase"])
@@ -92,6 +103,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			require.ErrorIs(t, err, fetchFailure)
 			failed, _ := f.loadFinalTask(taskID)
 			assert.NotNil(t, failed.Work.ActiveWorkflow().ResetRequestedAt)
+			assert.Equal(t, map[string]string{"agent_context": "progressive"}, failed.Work.ActiveWorkflow().Experiments)
 			assert.Empty(t, failed.Work.ActiveWorkflow().Phases)
 			assert.Equal(t, head, checkout.head)
 			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
@@ -121,6 +133,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			repo.advanceOriginMain("even newer default branch")
 			git.applyError = nil
 			f.withAgentExitingWithoutCompletion(1)
+			f.agent.outcomes[0].captureContext = true
 			_, stderr, err := f.execute("task", "run", taskID)
 			require.NoError(t, err, stderr)
 			established, _ := f.loadFinalTask(taskID)
@@ -134,6 +147,9 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Empty(t, established.Work.ActiveWorkflow().ReviewContracts)
 			assert.Empty(t, established.Work.Workflows[1].Phases[1].(*work.ImplementationPhase).TargetFindings)
 			assert.Equal(t, dir, f.agent.launches[1].dir)
+			require.Len(t, f.agent.contexts, 2)
+			assert.Contains(t, f.agent.contexts[1], "- **Workflow:** 2")
+			assert.Contains(t, f.agent.contexts[1], "- **Implementation attempt:** 1")
 
 			// A normal continuation preserves later edits and does not select a new tip.
 			checkout.write("continue.txt", "operator edit after reset\n")

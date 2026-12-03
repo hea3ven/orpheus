@@ -21,9 +21,11 @@ type State struct {
 type Workflow struct {
 	// ResetRequestedAt is pending destructive authorization, consumed by Preparation.
 	ResetRequestedAt *time.Time
-	Publication      *PublicationContent
-	ReviewContracts  []ReviewContract
-	Phases           []Phase
+	// Experiments contains the named selections captured at workflow creation.
+	Experiments     map[string]string
+	Publication     *PublicationContent
+	ReviewContracts []ReviewContract
+	Phases          []Phase
 }
 
 // WorkContext separates the task's location and retained baseline from delivery.

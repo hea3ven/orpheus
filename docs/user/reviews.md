@@ -355,7 +355,13 @@ counts only the new execution's safely measured increment.
 
 ## Safe reporting text
 
-Generated prose is data, not shell source. Use file flags for Markdown, including
+For the complete reporting protocol, flag rules, and first and later handoff
+examples, run `orpheus agent done --help`. Resolve the effective commit-summary
+instructions with `orpheus repo config get <repo> summary-guidance --json`.
+
+Keep completion-report files in a private temporary directory outside the task
+checkout so Orpheus does not capture them as task changes. Generated prose is
+data, not shell source. Use file flags for Markdown, including
 `--commit-body-file`, `--publication-commit-body-file`, `--pr-description-file`, `--technical-explanation-file`, and the review
 reporting flags `--description-file`, `--task-description-file`, and
 `--task-acceptance-criteria-file`.

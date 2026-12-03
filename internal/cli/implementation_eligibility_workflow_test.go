@@ -121,6 +121,30 @@ func TestIntegrationWorkflowTaskRunRejectsProjectedProblemsUntilResolved(t *test
 	}
 }
 
+func TestIntegrationWorkflowTaskRunRejectsInvalidExperimentBeforeSetup(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	before, item := f.loadFinalTask(id)
+	f.withAgentExitingWithoutCompletion(1)
+	f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "unknown"
+
+	_, _, err := f.execute("task", "run", id)
+	require.ErrorContains(t, err, `invalid ORPHEUS_EXPERIMENT_AGENT_CONTEXT="unknown"`)
+	assertPreparationRefused(t, f, repo, id, before, item)
+	inspection := readWorkflowInspection(t, f.workflowFixture, id)
+	assert.Equal(t, map[string]any{}, inspection["experiments"])
+
+	f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "control"
+	f.agent.outcomes[0].captureContext = true
+	f.mustExecute("task", "run", id)
+	inspection = readWorkflowInspection(t, f.workflowFixture, id)
+	assert.Equal(t, map[string]any{"agent_context": "control"}, inspection["experiments"])
+	require.Len(t, f.agent.contexts, 1)
+	assert.Contains(t, f.agent.contexts[0], "Make the requested change.")
+	assert.Contains(t, f.agent.contexts[0], "Safe reporting text:")
+}
+
 func TestIntegrationWorkflowTaskRunRejectsUnavailableRelationshipContextBeforeSetup(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]

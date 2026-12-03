@@ -35,6 +35,7 @@ func newAgentContextCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "context",
 		Short: "Render the active agent execution context",
+		Long:  "Render the active agent execution context. For implementation and repair, the owning workflow's recorded agent_context choice selects full context or compact Markdown with focused reads.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runAgentContext(command, opts)
@@ -57,7 +58,7 @@ func newAgentDoneCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "done",
 		Short: "Record local effort completion and optional cumulative publication updates",
-		Long:  "Record this effort's local commit subject/body and reviewer-facing technical explanation.\n\nThe first handoff requires a cumulative PR description and seeds workflow publication commit text\nfrom the local message unless explicitly overridden. Later handoffs replace only supplied publication\nfields. Publication content is read-only after the first operator proceed; review approval alone does\nnot lock it. Each body/description accepts one inline or file source. This records neither an exit\nnor approval: Orpheus captures local work only after the agent exits successfully.",
+		Long:  agent.AgentDoneHelp(),
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runAgentDone(command, opts, agentDoneOptions{

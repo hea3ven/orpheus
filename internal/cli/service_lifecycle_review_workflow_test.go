@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -98,6 +99,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		},
 	})
 	fixture.budget(4)
+	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "pi-impl"}, map[string]agent.Profile{
 		"pi-impl": {Harness: "pi", Model: "gpt-5"},
 	})
@@ -133,22 +135,37 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	repair := aRepairCompletion()
 	fixture.agent.outcomes = append(fixture.agent.outcomes,
 		semanticAgentOutcome{completion: &implementation, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial implementation\n") })},
-		semanticAgentOutcome{completion: &repair, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })},
+		semanticAgentOutcome{completion: &repair, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") }),
+			runCommands: func(options cli.CommandOptions) error {
+				finding, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "task", "show", "review", taskID, "1", "1", "--workflow", "1", "--json")
+				must.NoError(err)
+				is.Contains(finding, "exited with status 7.")
+				is.NotContains(fixture.agent.contexts[1], "exited with status 7.")
+				return nil
+			}},
 	)
 
 	runStdout, runStderr := fixture.run("", "task", "run", "--repo-root", "--agent", "pi-impl", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID+"")
 	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
+	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)
 
 	is.Contains(reviewStdout, "Review passed for "+taskID+"")
 	is.Contains(reviewStderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
 	must.Len(fixture.agent.launches, 2)
 	must.Len(fixture.agent.contexts, 2)
-	is.Contains(fixture.agent.contexts[0], "- Run attempt: 1")
-	is.Contains(fixture.agent.contexts[1], "- Run attempt: 2")
-	is.Contains(fixture.agent.contexts[1], "Required blocking findings:")
-	is.Contains(fixture.agent.contexts[1], "call `orpheus agent done` exactly once for the current attempt")
+	is.Contains(fixture.agent.contexts[0], "- **Implementation attempt:** 1")
+	resumed := fixture.agent.contexts[1]
+	is.Contains(resumed, "- **Implementation attempt:** 2")
+	is.Contains(resumed, "- **Handoff for this attempt:** not recorded")
+	is.Contains(resumed, "- **Publication content:** initialized and editable")
+	is.Contains(resumed, "## Repair assignment")
+	is.Contains(resumed, "orpheus task show review "+taskID+" 1 1 --workflow 1 --json")
+	is.Contains(resumed, "An earlier effort's handoff does not satisfy this attempt")
+	is.Contains(resumed, "Omit publication fields unless deliberately updating")
+	is.NotContains(resumed, "The first handoff also requires")
+	is.NotContains(resumed, implementation.PRDescription)
 	args := fixture.agent.launches[1].command.Args
 	sessionArg := -1
 	for i := 0; i+1 < len(args); i++ {

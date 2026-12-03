@@ -57,6 +57,7 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	is.Contains(fixture.agent.contexts[0], "- Title: "+title+"\n")
 	fixture.assertAgentContextTarget(branch, worktree)
 	finalState, finalTask := fixture.loadFinalTask(taskID)
+	is.Equal(map[string]string{"agent_context": "control"}, finalState.Work.Workflows[0].Experiments)
 	assertPersistedTaskTarget(t, finalState, finalTask, branch, worktree)
 
 	require.Len(t, finalState.Runs, 1)
