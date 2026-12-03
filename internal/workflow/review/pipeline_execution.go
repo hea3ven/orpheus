@@ -87,8 +87,15 @@ func (ManualCommandAnswer) pipelineAnswer()       {}
 func (ManualAssessmentAnswer) pipelineAnswer()    {}
 func (AutomatedAssessmentAnswer) pipelineAnswer() {}
 
-func newPipelineExecution(opts PipelineRunOptions) *PipelineExecution {
+// NewPipelineExecution prepares the per-attempt selector without running a step.
+func NewPipelineExecution(opts PipelineRunOptions) *PipelineExecution {
 	return &PipelineExecution{opts: normalizePipelineRunOptions(opts)}
+}
+
+// Attach asks the frontend for the typed answer outside the mutation lock.
+func (s *PipelineExecution) Attach(current work.State, request PipelineRequest) (phaseexec.Operation, error) {
+	id, answer := pipelineInteraction(s.opts, request)
+	return s.Respond(current, id, answer)
 }
 
 func pipelineOperation(op phaseexec.Operation) phaseexec.Selection[PipelineRequest, PipelineOutcome] {

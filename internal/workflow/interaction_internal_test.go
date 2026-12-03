@@ -176,7 +176,7 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 	require.NoError(t, err)
 	boundary := &candidateReadinessGit{}
 	backend := interactionBackend{item: task.Task{ID: "op-review", Title: "Task intent", Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-review", task.MetadataWorktree: "/fixture/task"}, IssueType: task.IssueTypeTask, Status: task.StatusInProgress}}
-	controller := Controller{Delivery: DeliveryService{BackendFactory: func(task.RepositorySource) (delivery.Backend, error) { return backend, nil }, Paths: paths, Store: store, Git: interactionPublicationGit{boundary: boundary}}, ReviewLifecycleService: ReviewLifecycleService{Paths: paths, RunStore: taskstate.NewStore(paths), WorkStore: store, PipelineRunner: review.RunPipeline, CandidateGit: boundary, Sources: []task.RepositorySource{{Repository: task.Repository{ID: "alpha", TaskIDPrefix: "op"}}}, BackendFactory: func(task.RepositorySource) (ReviewLifecycleBackend, error) { return backend, nil }}}
+	controller := Controller{Delivery: DeliveryService{BackendFactory: func(task.RepositorySource) (delivery.Backend, error) { return backend, nil }, Paths: paths, Store: store, Git: interactionPublicationGit{boundary: boundary}}, ReviewLifecycleService: ReviewLifecycleService{Paths: paths, RunStore: taskstate.NewStore(paths), WorkStore: store, CandidateGit: boundary, Sources: []task.RepositorySource{{Repository: task.Repository{ID: "alpha", TaskIDPrefix: "op"}}}, BackendFactory: func(task.RepositorySource) (ReviewLifecycleBackend, error) { return backend, nil }}}
 	return controller, store, boundary
 }
 
@@ -211,7 +211,18 @@ func TestReviewProgressFailurePreservesAssessmentsAndSettlesUnstartedExecutions(
 			}
 			current := ReviewAttemptContext{ReviewContext: ReviewContext{Source: task.RepositorySource{Repository: task.Repository{ID: "alpha"}}, Task: task.Task{ID: "op-review", Status: task.StatusInProgress}, store: controller.RunStore, Workdir: "/fixture/task"}, Review: attempt, Pipeline: pipeline, execution: execution, AgentConfig: agent.Config{Defaults: agent.AgentDefaults{Implementer: "reviewer", Reviewer: "reviewer"}, Agents: map[string]agent.Profile{"reviewer": {Command: "not-an-agent"}}}}
 
-			_, err = controller.executeReviewAttempt(context.Background(), current)
+			inv := advanceInvocation{base: current.ReviewContext}
+			driver := reviewPhaseDriver{service: controller, inv: &inv}
+			selected, err := driver.startPipeline(t.Context(), before, current)
+			committed := before
+			for err == nil {
+				op, ok := selected.Operation()
+				require.True(t, ok, "progress fails during a review operation")
+				committed, err = driver.execute(t.Context(), committed, op)
+				if err == nil {
+					selected, err = driver.next(t.Context(), committed)
+				}
+			}
 
 			require.ErrorIs(t, err, failure)
 			assert.False(t, launcher.called)

@@ -271,7 +271,6 @@ func newTaskWorkflowController(
 		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
 			return deps.taskBackendFactory(source)
 		}},
-		PipelineRunner: deps.reviewPipeline,
 		Frontend: &taskReviewLifecycleFrontend{
 			terminal: deps.terminal,
 			command:  command,

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -30,11 +29,10 @@ func TestReviewContinuationReceiptFailurePreservesTheStartedContractAndAssessmen
 	ctx := context.Background()
 	current := initial
 	continueReview := func() error {
-		return state.WithGlobalMutationLockLogger(ctx, paths, "continue review", nil, func() error {
-			var err error
-			current, _, err = review.ContinueHeld(ctx, runner, current, owner, nil, func(review.AdmissionMode) error { return nil })
-			return err
-		})
+		op := review.Continue(paths, owner, nil, func(review.AdmissionMode) error { return nil }, func(review.AdmissionMode) {})
+		var err error
+		current, err = runner.Execute(ctx, current, op)
+		return err
 	}
 
 	require.ErrorIs(t, continueReview(), injected)

@@ -6,18 +6,16 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-// Controller owns built-in progression. Each phase handler performs only its
-// selected work; progression follows committed state.
-// No cursor or executable route is accepted from the caller or persisted.
+// Controller drives the persisted phase and applies its typed transitions.
+// Each driver owns its sequence of operations; inspection does not select work.
 type Controller struct {
 	ReviewLifecycleService
 	Delivery                   DeliveryService
@@ -51,75 +49,206 @@ type AdvanceResult struct {
 	View           View
 }
 
-// advanceInvocation carries invocation policy and presentation context, never an
-// authoritative position. Every iteration derives current work from storage.
+// advanceInvocation retains operator choices across phases, not a workflow cursor.
 type advanceInvocation struct {
 	options      AdvanceOptions
 	base         ReviewContext
 	agentName    string
 	pipelineName string
-	lastReview   ReviewAttemptContext
-	lastStatus   taskstate.ReviewStatus
+	result       AdvanceResult
 }
 
-// advanceSelection carries either the persisted state for the phase-driven slice
-// or the route and effective admission mode for the remaining phases.
-type advanceSelection struct {
-	view       taskstate.TaskState
-	delivery   *work.State // Non-nil when Publication or Finalization owns progression.
-	route      TaskRunRoute
-	reviewMode review.AdmissionMode
+type phaseSelection = phaseexec.Selection[delivery.Request, phaseOutcome]
+
+type phaseDriver struct {
+	next    func(context.Context, work.State) (phaseSelection, error)
+	execute phaseExecute
 }
 
-// Advance continues until work needs operator input, execution cannot safely
-// proceed, or delivery/closure reaches a boundary.
-// Reservation and result writes are protected; attached work releases the lock.
+type phaseExecute func(context.Context, work.State, phaseexec.Operation) (work.State, error)
+
+// phaseEntry carries transient collaborators prepared before a phase is saved.
+// They can only be used by the driver selected after its entry operation.
+type phaseEntry struct {
+	implementation *implementationLaunch
+	review         *reviewAdmission
+	publication    *delivery.Service
+}
+
+type phaseOutcome interface{ phaseOutcome() }
+
+type phaseStopped struct{}
+
+func (phaseStopped) phaseOutcome() {}
+
+func runPhase(op phaseexec.Operation) phaseSelection {
+	return phaseexec.Run[delivery.Request, phaseOutcome](op)
+}
+
+func endPhase(outcome phaseOutcome) phaseSelection {
+	return phaseexec.Return[delivery.Request](outcome)
+}
+
+// Advance drives one committed operation at a time until a phase requests
+// input, cannot continue safely, or reaches a delivery/closure boundary.
 func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceResult, error) {
-	var result AdvanceResult
 	base, err := s.resolveReviewTask(ctx, opts.TaskID)
 	if err != nil {
-		return result, err
+		return AdvanceResult{}, err
 	}
-	prepared, err := s.prepareAdvance(ctx, base)
+	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	current, err := runner.Load(ctx)
 	if err != nil {
-		return result, err
+		return AdvanceResult{}, err
 	}
-	result.Inspection = prepared.Inspection
-	if reviewStartupStopsForInspection(prepared.ReviewInspection) {
-		latest, _ := taskstate.LatestReview(prepared.State)
-		outcome := reviewLifecycleOutcome(ReviewAttemptContext{ReviewContext: base, Review: latest}, prepared.ReviewInspection)
-		result.Review = &outcome
-		return s.inspectAdvanceResult(ctx, opts.TaskID, result, nil)
+	if err := checkRunSource(base.Task, current); err != nil {
+		return AdvanceResult{}, err
 	}
-	invocation := advanceInvocation{options: opts, base: base, agentName: strings.TrimSpace(opts.AgentName), pipelineName: strings.TrimSpace(opts.PipelineName)}
-	first := true
-	for {
-		if !first {
-			invBase, err := s.resolveReviewTask(ctx, opts.TaskID)
-			if err != nil {
-				return result, err
+	inv := advanceInvocation{options: opts, base: base, agentName: strings.TrimSpace(opts.AgentName), pipelineName: strings.TrimSpace(opts.PipelineName)}
+	err = s.advance(ctx, runner, current, &inv)
+	return s.inspectAdvanceResult(ctx, opts.TaskID, inv.result, err)
+}
+
+func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, current work.State, inv *advanceInvocation) (err error) {
+	var finalizing bool
+	defer func() {
+		if err != nil && finalizing {
+			err = fmt.Errorf("task %s: delivery verified; use `orpheus task sync %s` to resume finalization: %w", inv.base.TaskID(), inv.base.TaskID(), err)
+		}
+	}()
+
+	_, finalizing = current.ActiveWorkflow().LastPhase().(*work.FinalizationPhase)
+	driver, err := s.driverFor(current, inv, true, phaseEntry{})
+	for err == nil {
+		selected, selectErr := driver.next(ctx, current)
+		if selectErr != nil {
+			return selectErr
+		}
+		if op, ok := selected.Operation(); ok {
+			execute := driver.execute
+			if execute == nil {
+				execute = runner.Execute
 			}
-			invocation.base = invBase
+			current, err = execute(ctx, current, op)
+			continue
 		}
-		var choices *AdvanceOptions
-		if first {
-			choices = &opts
+		if _, ok := selected.Input(); ok {
+			return s.Delivery.reportSnapshot(inv.base.Task, current, inv.result.Review == nil)
 		}
-		selected, err := s.selectWork(ctx, invocation.base, choices)
-		if err != nil {
-			return result, err
+		outcome, ok := selected.Outcome()
+		if !ok {
+			return errors.New("phase returned no operation, input or outcome")
 		}
-		if selected.delivery != nil {
-			err := s.advanceDeliveryPhases(ctx, invocation.base, *selected.delivery, &result)
-			return s.inspectAdvanceResult(ctx, opts.TaskID, result, err)
+		if delivered, ok := outcome.(publicationDelivered); ok {
+			_, finalizing = delivered.Outcome.(delivery.DirectDelivered)
 		}
-		result.Route = selected.route
-		first = false
-		stop, err := s.advancePhase(ctx, &invocation, selected, &result)
-		if err != nil || stop {
-			return s.inspectAdvanceResult(ctx, opts.TaskID, result, err)
+		driver, err = s.transition(ctx, &current, inv, outcome, runner.Execute)
+		if driver.next == nil {
+			return err
 		}
 	}
+	return err
+}
+
+// driverFor uses only the active persisted phase. Admission for the next
+// occurrence stays with the current driver until its reservation is saved.
+func (s Controller) driverFor(current work.State, inv *advanceInvocation, initial bool, entry phaseEntry) (phaseDriver, error) {
+	if len(current.Workflows) == 0 && importedPR(inv.base.Task) != "" {
+		return s.stoppedDriver(inv), validateFixedWorkOptions(inv.base.TaskID(), inv.options, false)
+	}
+	switch phase := current.ActiveWorkflow().LastPhase().(type) {
+	case nil, *work.PreparationPhase:
+		return s.preparationDriver(inv), nil
+	case *work.ImplementationPhase:
+		return s.implementationDriver(inv, initial, entry.implementation), nil
+	case *work.ReviewPhase:
+		return s.reviewDriver(inv, initial, entry.review), nil
+	case *work.PublicationPhase:
+		if entry.publication != nil {
+			return publicationDriver(entry.publication), nil
+		}
+		if initial {
+			if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
+				return phaseDriver{}, err
+			}
+		}
+		return s.publicationDriver(inv.base)
+	case *work.FinalizationPhase:
+		if initial {
+			if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
+				return phaseDriver{}, err
+			}
+		}
+		return s.finalizationDriver(inv.base, current, initial)
+	case *work.ExternalReviewPhase:
+		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
+			return phaseDriver{}, err
+		}
+		if phase.Outcome != nil && phase.Outcome.State == work.PRClosedUnmerged {
+			return phaseDriver{}, errors.New(prClosedUnmergedAdvice)
+		}
+		return s.stoppedDriver(inv), nil
+	default:
+		return phaseDriver{}, errors.New("unsupported workflow phase")
+	}
+}
+
+func (s Controller) stoppedDriver(inv *advanceInvocation) phaseDriver {
+	return phaseDriver{next: func(context.Context, work.State) (phaseSelection, error) {
+		return s.stopWithProgress(inv)
+	}}
+}
+
+func (s Controller) stopWithProgress(inv *advanceInvocation) (phaseSelection, error) {
+	return endPhase(phaseStopped{}), s.notify(inv.base.RepoID(), inv.base.Task, true, nil)
+}
+
+func (s Controller) transition(ctx context.Context, current *work.State, inv *advanceInvocation, outcome phaseOutcome, execute phaseExecute) (phaseDriver, error) {
+	switch outcome := outcome.(type) {
+	case phaseStopped:
+		return phaseDriver{}, nil
+	case implementationReady:
+		var err error
+		*current, err = execute(ctx, *current, outcome.reserve)
+		if err != nil {
+			return phaseDriver{}, err
+		}
+		return s.driverFor(*current, inv, false, phaseEntry{implementation: &outcome.launch})
+	case reviewReserved:
+		var err error
+		*current, err = execute(ctx, *current, outcome.entry)
+		if err != nil {
+			return phaseDriver{}, fmt.Errorf("task run %s: admit review attempt: %w", inv.base.TaskID(), err)
+		}
+		return s.driverFor(*current, inv, false, phaseEntry{review: outcome.admission})
+	case publicationReady:
+		return s.enterPublication(ctx, current, inv, outcome.review, execute)
+	case publicationDelivered:
+		return s.completeDelivery(ctx, current, inv, outcome.Outcome, execute)
+	case workflowFinalized:
+		inv.result.Finalization = &outcome.Outcome
+		return phaseDriver{}, nil
+	default:
+		return phaseDriver{}, fmt.Errorf("unsupported workflow outcome %T", outcome)
+	}
+}
+
+func activePhaseOwner(current work.State) work.AttemptRef {
+	return work.AttemptRef{RepositoryID: current.RepositoryID, TaskID: current.TaskID, Workflow: len(current.Workflows) - 1, Phase: len(current.ActiveWorkflow().Phases) - 1}
+}
+
+func checkRunSource(item task.Task, current work.State) error {
+	if item.Status != task.StatusOpen {
+		return nil
+	}
+	view, err := taskstate.Project(current)
+	if err != nil {
+		return err
+	}
+	if advice := sourceWorkAdvice(item, view); advice != "" {
+		return errors.New(advice)
+	}
+	return nil
 }
 
 func (s Controller) inspectAdvanceResult(ctx context.Context, taskID string, result AdvanceResult, advanceErr error) (AdvanceResult, error) {
@@ -137,91 +266,6 @@ func (s Controller) inspectAdvanceResult(ctx context.Context, taskID string, res
 	return result, inspectErr
 }
 
-func (s Controller) selectWork(ctx context.Context, base ReviewContext, choices *AdvanceOptions) (advanceSelection, error) {
-	var selected advanceSelection
-	err := state.WithGlobalMutationLockLogger(ctx, s.Paths, "select workflow work", s.Logger, func() error {
-		view, err := s.RunStore.Load(base.RepoID(), base.TaskID())
-		if err != nil {
-			return err
-		}
-		switch view.Work.ActiveWorkflow().LastPhase().(type) {
-		case *work.PublicationPhase, *work.FinalizationPhase:
-			if advice := sourceWorkAdvice(base.Task, view); advice != "" {
-				return errors.New(advice)
-			}
-			selected.delivery = view.Work
-			if choices != nil {
-				return validateFixedWorkOptions(base.TaskID(), *choices, false)
-			}
-			return nil
-		}
-		route, err := SelectTaskRunRoute(base.Task, view)
-		if err != nil {
-			return err
-		}
-		selected = advanceSelection{view: view, route: route}
-		validate := func(action TaskRunAction) error {
-			if choices == nil {
-				return nil
-			}
-			return validateAdvanceOptions(base.TaskID(), action, *choices)
-		}
-		if route.Action != TaskRunActionResumeReview && route.Action != TaskRunActionPreparePublication {
-			return validate(route.Action)
-		}
-		runner := s.reviewRunner(base.RepoID(), base.TaskID())
-		current, mode, err := review.ContinueHeld(ctx, runner, *view.Work, *route.Owner, s.CandidateGit, func(mode review.AdmissionMode) error {
-			if mode == review.AdmissionReplacePausedCheck {
-				return validate(TaskRunActionStartReview)
-			}
-			return validate(route.Action)
-		})
-		if err != nil {
-			return err
-		}
-		selected.reviewMode = mode
-		selected.view, err = taskstate.Project(current)
-		if err != nil {
-			return err
-		}
-		selected.route, err = SelectTaskRunRoute(base.Task, selected.view)
-		return err
-	})
-	return selected, err
-}
-
-func (s Controller) advancePhase(ctx context.Context, inv *advanceInvocation, selected advanceSelection, result *AdvanceResult) (bool, error) {
-	view, route := selected.view, selected.route
-	switch route.Action {
-	case TaskRunActionTargetedRepair:
-		if _, reviewing := view.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase); reviewing {
-			return s.advanceReviewRepair(ctx, inv, selected, result)
-		}
-		fallthrough
-	case TaskRunActionStartImplementation:
-		return s.advanceImplementation(ctx, inv, view, route, nil, result)
-	case TaskRunActionFinishImplementation:
-		return s.finishImplementation(ctx, inv, route)
-	case TaskRunActionStartReview, TaskRunActionResumeReview, TaskRunActionRecoverReviewCheckout:
-		return s.advanceReview(ctx, inv, selected, result)
-	case TaskRunActionPreparePublication:
-		return s.advancePublication(ctx, inv, route, result)
-	case TaskRunActionNeedsAttention:
-		return true, errors.New(route.Advice)
-	case TaskRunActionImplementationActive, TaskRunActionReviewActive, TaskRunActionOpenPR, TaskRunActionRetryFinalization, TaskRunActionCompleted:
-		return true, s.notify(inv.base.RepoID(), inv.base.Task, true, nil)
-	default:
-		return true, fmt.Errorf("unsupported workflow action %q", route.Action)
-	}
-}
-
-func validateAdvanceOptions(taskID string, action TaskRunAction, opts AdvanceOptions) error {
-	if action == TaskRunActionStartImplementation || action == TaskRunActionTargetedRepair {
-		return nil
-	}
-	return validateFixedWorkOptions(taskID, opts, action == TaskRunActionStartReview || action == TaskRunActionFinishImplementation)
-}
-
 func validateFixedWorkOptions(taskID string, opts AdvanceOptions, reviewControls bool) error {
 	if opts.RepoRootMode {
 		return fmt.Errorf("task run %s: --repo-root only applies when launching implementation work", taskID)
@@ -236,17 +280,4 @@ func validateFixedWorkOptions(taskID string, opts AdvanceOptions, reviewControls
 		return fmt.Errorf("task run %s: --pipeline cannot affect the selected workflow path", taskID)
 	}
 	return nil
-}
-
-func (s Controller) prepareAdvance(ctx context.Context, base ReviewContext) (PreparedTaskRun, error) {
-	if base.Task.Status == task.StatusOpen {
-		snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
-		if err != nil {
-			return PreparedTaskRun{}, err
-		}
-		if advice := sourceWorkAdvice(base.Task, snapshot); advice != "" {
-			return PreparedTaskRun{}, errors.New(advice)
-		}
-	}
-	return reconcileTaskRun(ctx, PrepareTaskRunOptions{Runner: s.reviewRunner(base.RepoID(), base.TaskID()), Task: base.Task, Probe: s.ProcessProbe, Trigger: "task_run"})
 }

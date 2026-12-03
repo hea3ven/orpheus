@@ -15,7 +15,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -39,7 +38,6 @@ type ReviewLifecycleBackendFactory func(task.RepositorySource) (ReviewLifecycleB
 // ReviewLifecycleStore persists and reads lifecycle state used by review orchestration.
 type ReviewLifecycleStore interface {
 	Load(repoID, taskID string) (taskstate.TaskState, error)
-	CurrentReviewAt(work.AttemptRef) (taskstate.ReviewAttempt, error)
 }
 
 // ReviewPipelinePresentation contains frontend-owned review presentation hooks.
@@ -95,7 +93,6 @@ type ReviewLifecycleService struct {
 	UsageCaptureEnv      map[string]string
 	InspectResumeSession agent.ResumeSessionInspector
 	Frontend             ReviewLifecycleFrontend
-	PipelineRunner       func(review.PipelineRunOptions) (review.PipelineOutcome, error)
 	Logger               *slog.Logger
 	ProcessProbe         phaseexec.ProcessProbe
 	Parents              task.Getter
@@ -122,7 +119,6 @@ type ReviewLifecycleOutcome struct {
 	Kind               ReviewLifecycleOutcomeKind
 	Context            ReviewAttemptContext
 	RecoveryInspection phaseexec.AttachedExecutionInspection
-	Err                error
 }
 
 // ReviewContext contains inputs that can be reused across review attempts.
@@ -143,7 +139,6 @@ type ReviewAttemptContext struct {
 	Pipeline    review.Pipeline
 	AgentConfig agent.Config
 	execution   review.ExecutionRequest
-	current     *work.State
 }
 
 // Resumed reports whether this execution continues a paused review.
@@ -159,17 +154,6 @@ func (c ReviewContext) RepoID() string { return c.Source.Repository.ID }
 
 // TaskID returns the resolved backend task id.
 func (c ReviewContext) TaskID() string { return c.Task.ID }
-
-func reviewLifecycleStartError(start ReviewAttemptContext, err error) (ReviewLifecycleOutcome, error) {
-	if outcome, handled := freshReviewBlockerGuardOutcome(start, err); handled {
-		return outcome, nil
-	}
-	return reviewLifecycleOperationalFailure(start, err), err
-}
-
-func reviewLifecycleOperationalFailure(ctx ReviewAttemptContext, err error) ReviewLifecycleOutcome {
-	return ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeOperationalFail, Context: ctx, Err: err}
-}
 
 func reviewLifecycleOutcome(ctx ReviewAttemptContext, inspection phaseexec.AttachedExecutionInspection) ReviewLifecycleOutcome {
 	switch inspection.Condition {
@@ -217,18 +201,6 @@ func reviewStartupStopsForInspection(inspection phaseexec.AttachedExecutionInspe
 	}
 }
 
-func freshReviewBlockerGuardOutcome(ctx ReviewAttemptContext, err error) (ReviewLifecycleOutcome, bool) {
-	var guardErr freshReviewBlockerGuardError
-	if !errors.As(err, &guardErr) {
-		return ReviewLifecycleOutcome{}, false
-	}
-	kind := ReviewLifecycleOutcomeBlocked
-	if guardErr.interrupted {
-		kind = ReviewLifecycleOutcomeAborted
-	}
-	return ReviewLifecycleOutcome{Kind: kind, Context: ctx}, true
-}
-
 func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx ReviewAttemptContext) (review.PipelineRunOptions, error) {
 	presentation, err := s.Frontend.PipelinePresentation(ctx)
 	if err != nil {
@@ -247,7 +219,6 @@ func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx R
 		Task:                    ctx.Task,
 		CandidateGit:            s.CandidateGit,
 		ReadStatus:              s.ReviewStatus,
-		Initial:                 ctx.current,
 		Context:                 runCtx,
 		Runner:                  runner,
 		Logger:                  s.Logger,
@@ -290,43 +261,6 @@ func (s ReviewLifecycleService) reviewRunner(repoID, taskID string) phaseexec.Ru
 	return phaseexec.Runner{Paths: s.Paths, Store: s.WorkStore, RepositoryID: repoID, TaskID: taskID, Logger: s.Logger}
 }
 
-func (s ReviewLifecycleService) executeReviewAttempt(runCtx context.Context, ctx ReviewAttemptContext) (taskstate.ReviewStatus, error) {
-	opts, err := s.pipelineRunOptions(runCtx, ctx)
-	if err != nil {
-		if !preservesReviewDecision(err) {
-			_, _ = s.reviewRunner(ctx.RepoID(), ctx.TaskID()).Commit(context.WithoutCancel(runCtx), review.FailureChange(ctx.Review.Address, err))
-		}
-		return "", err
-	}
-	span := logging.Start(runCtx, s.Logger, "review attempt execution",
-		slog.String("component", "workflow"),
-		slog.String("operation", "review_attempt"),
-		slog.String("repo_id", ctx.RepoID()),
-		slog.String("task_id", ctx.TaskID()),
-		slog.Int("attempt", ctx.Review.Attempt),
-		slog.String("pipeline", ctx.Pipeline.Name),
-	)
-	outcome, err := s.PipelineRunner(opts)
-	if err != nil {
-		span.FinishError(runCtx, err)
-		if !preservesReviewDecision(err) {
-			if _, recordErr := s.reviewRunner(ctx.RepoID(), ctx.TaskID()).Commit(context.WithoutCancel(runCtx), review.FailureChange(ctx.Review.Address, err)); recordErr != nil {
-				err = errors.Join(err, fmt.Errorf("task run %s: record failed review: %w", ctx.TaskID(), recordErr))
-			}
-		}
-		return "", err
-	}
-	span.Finish(runCtx, logging.StatusSuccess, slog.String("review_status", string(outcome.Status)))
-	if outcome.Status == taskstate.ReviewStatusWaitingForManual || outcome.Status == taskstate.ReviewStatusWaitingForAutomatedDecision {
-		return outcome.Status, nil
-	}
-	if _, err := validatedReviewOutcome(ctx.store, ctx.Review.Address, outcome.Status); err != nil {
-		_, _ = s.reviewRunner(ctx.RepoID(), ctx.TaskID()).Commit(context.WithoutCancel(runCtx), review.FailureChange(ctx.Review.Address, err))
-		return "", fmt.Errorf("task run %s: record %s review: %w", ctx.TaskID(), outcome.Status, err)
-	}
-	return outcome.Status, nil
-}
-
 func fetchReviewTask(
 	ctx context.Context,
 	backend ReviewLifecycleBackend,
@@ -362,17 +296,6 @@ func fetchReviewTask(
 		)
 	}
 	return taskItem, nil
-}
-
-type freshReviewBlockerGuardError struct {
-	interrupted bool
-}
-
-func (e freshReviewBlockerGuardError) Error() string {
-	if e.interrupted {
-		return "fresh review blocker disposition interrupted"
-	}
-	return "fresh review blocked by preserved findings"
 }
 
 func resumedReviewImplementerName(ctx ReviewAttemptContext) (string, error) {
@@ -418,19 +341,6 @@ func FormatReviewFindingIndexes(indexes []int) string {
 		labels = append(labels, strconv.Itoa(index+1))
 	}
 	return strings.Join(labels, ", ")
-}
-
-func validatedReviewOutcome(store interface {
-	CurrentReviewAt(work.AttemptRef) (taskstate.ReviewAttempt, error)
-}, ref work.AttemptRef, status taskstate.ReviewStatus) (taskstate.ReviewAttempt, error) {
-	current, err := store.CurrentReviewAt(ref)
-	if err != nil {
-		return taskstate.ReviewAttempt{}, err
-	}
-	if status == taskstate.ReviewStatusPassed && current.Status != taskstate.ReviewStatusPassed {
-		return taskstate.ReviewAttempt{}, errors.New("passing pipeline outcome cannot replace missing or failed recorded requirements")
-	}
-	return current, nil
 }
 
 func preservesReviewDecision(err error) bool {

@@ -55,7 +55,7 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 	var prepared Prepared
 	var observed Result
 	err := lock(ctx, op.Name, func() error {
-		candidate, err := copyState(committed)
+		candidate, err := r.operationSnapshot(ctx, &committed, op.ReloadBeforePrepare)
 		if err != nil {
 			return err
 		}
@@ -107,6 +107,17 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 		return r.record(&committed, observed)
 	})
 	return committed, errors.Join(observed.Err, recordErr)
+}
+
+func (r Runner) operationSnapshot(ctx context.Context, committed *work.State, reload bool) (work.State, error) {
+	if reload {
+		latest, err := r.Load(ctx)
+		if err != nil {
+			return work.State{}, err
+		}
+		*committed = latest
+	}
+	return copyState(*committed)
 }
 
 func (r Runner) Commit(ctx context.Context, change Change) (work.State, error) {

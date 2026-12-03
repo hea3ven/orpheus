@@ -112,6 +112,16 @@ func capturedOutput(ref work.AttemptRef, revision gitmeta.Revision) phaseexec.Ch
 	}
 }
 
+// ExecuteCapture preserves retry guidance even when Git succeeded but saving
+// the output failed. It never retries the operation itself.
+func ExecuteCapture(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
+	saved, err := execute(ctx, current, op)
+	if err != nil {
+		err = fmt.Errorf("retained Git output could not be saved; retry this effort without changing its input: %w", err)
+	}
+	return saved, err
+}
+
 // Capture drives the phase boundary for callers that only need retained output.
 // Existing output is still verified on retry; no checkout admission is imposed.
 func (s Service) Capture(ctx context.Context, ref work.AttemptRef) (work.CodeOutput, error) {
@@ -126,9 +136,9 @@ func (s Service) Capture(ctx context.Context, ref work.AttemptRef) (work.CodeOut
 			return work.CodeOutput{}, err
 		}
 		if op, ok := selected.Operation(); ok {
-			current, err = runner.Execute(ctx, current, op)
+			current, err = ExecuteCapture(ctx, current, op, runner.Execute)
 			if err != nil {
-				return work.CodeOutput{}, fmt.Errorf("retained Git output could not be saved; retry this effort without changing its input: %w", err)
+				return work.CodeOutput{}, err
 			}
 			continue
 		}

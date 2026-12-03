@@ -56,17 +56,28 @@ func (s *ExecutionRecovery) Next(current work.State) (phaseexec.Selection[struct
 	if s.observed != nil {
 		return phaseexec.Return[struct{}](*s.observed), nil
 	}
-	projected, err := taskstate.Project(current)
+	execution, missing, err := s.inspectableExecution(current, s.ExpectedAttempt)
 	if err != nil {
 		return phaseexec.Selection[struct{}, phaseexec.AttachedExecutionInspection]{}, err
 	}
-	execution, ok := ActiveExecution(projected)
-	if !ok || s.ExpectedAttempt > 0 && execution.Attempt != s.ExpectedAttempt {
-		return phaseexec.Return[struct{}](inspectionAfterMissingReview(projected, s.ExpectedAttempt)), nil
+	if missing != nil {
+		return phaseexec.Return[struct{}](*missing), nil
 	}
-	return phaseexec.Run[struct{}, phaseexec.AttachedExecutionInspection](phaseexec.Operation{
-		Name: reconcileReviewLockOperation,
+	return phaseexec.Run[struct{}, phaseexec.AttachedExecutionInspection](s.reconcileOperation(execution.Attempt)), nil
+}
+
+func (s *ExecutionRecovery) reconcileOperation(attempt int) phaseexec.Operation {
+	return phaseexec.Operation{
+		Name: reconcileReviewLockOperation, ReloadBeforePrepare: true,
 		Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+			execution, missing, err := s.inspectableExecution(*current, attempt)
+			if err != nil {
+				return phaseexec.Prepared{}, err
+			}
+			if missing != nil {
+				s.observed = missing
+				return phaseexec.Prepared{}, nil
+			}
 			if err := current.CheckActiveAttempt(execution.Execution.Address); err != nil {
 				return phaseexec.Prepared{}, err
 			}
@@ -79,7 +90,20 @@ func (s *ExecutionRecovery) Next(current work.State) (phaseexec.Selection[struct
 				return phaseexec.Result{Update: InterruptionChange(execution.Execution.Address, inspection.Reason, s.Trigger)}
 			}}, nil
 		},
-	}), nil
+	}
+}
+
+func (s *ExecutionRecovery) inspectableExecution(current work.State, attempt int) (Execution, *phaseexec.AttachedExecutionInspection, error) {
+	projected, err := taskstate.Project(current)
+	if err != nil {
+		return Execution{}, nil, err
+	}
+	execution, ok := ActiveExecution(projected)
+	if !ok || attempt > 0 && execution.Attempt != attempt {
+		missing := inspectionAfterMissingReview(projected, attempt)
+		return Execution{}, &missing, nil
+	}
+	return execution, nil, nil
 }
 
 // InterruptionChange retains a safely reconciled reviewer process observation.
@@ -125,6 +149,8 @@ func ReconcileExecution(ctx context.Context, runner phaseexec.Runner, expectedAt
 				return err
 			}
 			if op, ok := selected.Operation(); ok {
+				// The initial load already happened inside this lock.
+				op.ReloadBeforePrepare = false
 				current, err = runner.ExecuteHeld(ctx, current, op)
 				if err != nil {
 					if phase.observed != nil {

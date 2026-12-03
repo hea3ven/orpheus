@@ -21,7 +21,7 @@ timing:
 lanes:
   integration:
     coverage:
-      floor_percent: 71.798
+      floor_percent: 73.814
       packages:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
         github.com/hea3ven/orpheus/internal/agent: 62.297

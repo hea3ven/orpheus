@@ -5,10 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -16,7 +14,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -124,63 +121,6 @@ func TestDispatchPrepareFollowUpResumeUsesActiveCodexHome(t *testing.T) {
 	}
 }
 
-func TestDispatchStartSelectsOnlyEligibleReviewRepairs(t *testing.T) {
-	for _, tc := range []struct {
-		name                         string
-		kind                         string
-		finding                      taskstate.FindingType
-		interrupted, kept, exhausted bool
-		targeted                     taskstate.RunStatus
-		wantError                    string
-	}{
-		{name: "manual blocker retains task branch", kind: taskstate.ReviewStepKindManual, finding: taskstate.FindingTypeBlocking},
-		{name: "interrupted decision", kind: taskstate.ReviewStepKindCheck, finding: taskstate.FindingTypeBlocking, interrupted: true, wantError: "interrupted automated blocker decisions"},
-		{name: "unkept automated blocker", kind: taskstate.ReviewStepKindCheck, finding: taskstate.FindingTypeBlocking, wantError: "automated blockers without an explicit keep decision"},
-		{name: "advisory only", kind: taskstate.ReviewStepKindManual, finding: taskstate.FindingTypeAdvisory, wantError: "no untargeted blocking findings"},
-		{name: "kept exhausted blocker", kind: taskstate.ReviewStepKindAgentReview, finding: taskstate.FindingTypeBlocking, kept: true, exhausted: true},
-		{name: "active repair already owns finding", kind: taskstate.ReviewStepKindManual, finding: taskstate.FindingTypeBlocking, targeted: taskstate.RunStatusRunning, wantError: "latest run attempt 2 is still running"},
-		{name: "completed repair already owns finding", kind: taskstate.ReviewStepKindManual, finding: taskstate.FindingTypeBlocking, targeted: taskstate.RunStatusSucceeded, wantError: "rerun `orpheus task run op-1`"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := task.Repository{ID: "alpha", Name: "Alpha", Path: "/fixture/repo", DefaultBranch: "main", TaskIDPrefix: "op"}
-			item := task.Task{ID: "op-1", Status: task.StatusInProgress, Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-1", task.MetadataWorktree: repo.Path}}
-			finding := taskstate.ReviewFinding{Type: tc.finding, Step: "inspect", Title: "Finding", Description: "Fix it"}
-			var runs []taskstate.RunAttempt
-			if tc.targeted != "" {
-				finding.TargetedByRunAttempt = 2
-				run := taskstate.RunAttempt{Attempt: 2, Status: tc.targeted,
-					ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{0}}}
-				if tc.targeted == taskstate.RunStatusSucceeded {
-					run.Completion = &taskstate.Completion{CommitSubject: "Repaired"}
-				}
-				runs = []taskstate.RunAttempt{run}
-			}
-			blocked := taskstate.ReviewAttempt{
-				Attempt: 1, Status: taskstate.ReviewStatusBlocked, Pipeline: "default", Step: "inspect",
-				AutomatedBlockerDecisionInterrupted: tc.interrupted, AutomatedBlockerDecisionKept: tc.kept, AutonomousBudgetExhausted: tc.exhausted,
-				Steps: []taskstate.ReviewStep{{Kind: tc.kind, Name: "inspect"}}, Findings: []taskstate.ReviewFinding{finding},
-			}
-			store := &repairEligibilityStore{fakeDispatchRunStore: fakeDispatchRunStore{state: taskstate.TaskState{
-				Version: 2, RepoID: repo.ID, TaskID: item.ID, GitFacts: taskstate.GitFacts{Branch: "orpheus/op-1", Worktree: repo.Path},
-				BaselineCommit: "initial-commit",
-				Runs:           runs, Reviews: []taskstate.ReviewAttempt{blocked},
-			}}}
-			backend := &repairEligibilityBackend{fakeDispatchBackend: fakeDispatchBackend{taskItem: item}}
-			service := Dispatch{Paths: newDispatchTestPaths(t), history: store.state}
-			plan, err := service.validateStart(context.Background(), DispatchStartOptions{TaskID: item.ID, Source: task.RepositorySource{Repository: repo}, Backend: backend})
-			if tc.wantError != "" {
-				require.ErrorContains(t, err, tc.wantError)
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, "orpheus/op-1", plan.expected.Branch)
-				require.NotNil(t, plan.followUp)
-				assert.Equal(t, []int{0}, plan.followUp.findingIndexes)
-			}
-			assert.Zero(t, backend.writes, "eligibility must not mutate the task")
-		})
-	}
-}
-
 type repairEligibilityStore struct{ fakeDispatchRunStore }
 
 type repairEligibilityBackend struct {
@@ -191,159 +131,6 @@ type repairEligibilityBackend struct {
 func (b *repairEligibilityBackend) MarkInProgress(context.Context, string, string, string) error {
 	b.writes++
 	return errors.New("unexpected task mutation")
-}
-
-func TestDispatchValidateStartAllowsRepairFromExplicitlyKeptFailedCheck(t *testing.T) {
-	paths := newDispatchTestPaths(t)
-	repoPath := filepath.Join(testutil.CanonicalTempDir(t), "repo")
-	repo := task.Repository{
-		ID: "alpha", Name: "Alpha", Path: repoPath, DefaultBranch: "main", TaskIDPrefix: "op",
-	}
-	taskItem := task.Task{
-		ID:     "op-1",
-		Status: task.StatusInProgress,
-		Metadata: task.Metadata{
-			task.MetadataBranch: "orpheus/op-1", task.MetadataWorktree: repoPath,
-		},
-	}
-	history := testutil.ReviewableWork("alpha", "op-1", repoPath, "orpheus/op-1")
-	w := &history.Workflows[0]
-	at := w.Phases[1].(*work.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
-	failed := 7
-	w.ReviewContracts = []work.ReviewContract{{PipelineKey: "check", Slots: []work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "local-review"}}}}
-	w.Phases = append(w.Phases, &work.ReviewPhase{Contract: 0, Scope: work.ReviewScope{Requirements: "Task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "destination"}}, StartedAt: at, Steps: []work.ReviewStep{&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: &failed, FinishedAt: at}, Findings: []work.Finding{{Classification: work.FindingBlocking, Title: "Failed review blocker", Description: "Fix it.", Dispositions: []work.FindingDisposition{&work.RepairRequired{At: at}}}}}}})
-	projected, err := taskstate.Project(history)
-	require.NoError(t, err)
-	store := fakeDispatchRunStore{state: projected}
-	service := Dispatch{Paths: paths, history: store.state}
-	plan, err := service.validateStart(context.Background(), DispatchStartOptions{
-		TaskID: taskItem.ID, Source: task.RepositorySource{Repository: repo}, Backend: fakeDispatchBackend{taskItem: taskItem},
-	})
-	if err != nil {
-		t.Fatalf("validate start: %v", err)
-	}
-	if plan.followUp == nil || plan.followUp.reviewAttempt != 1 || len(plan.followUp.findingIndexes) != 1 || plan.followUp.findingIndexes[0] != 0 {
-		t.Fatalf("follow-up plan = %#v, want normalized failed review finding 0", plan.followUp)
-	}
-}
-
-func TestDispatchValidateStartScopesEligibleAdvisoriesWithBlockers(t *testing.T) {
-	reviewAttempt := taskstate.ReviewAttempt{
-		Attempt:  1,
-		Status:   taskstate.ReviewStatusBlocked,
-		Pipeline: "default",
-		Step:     "inspect",
-		Steps: []taskstate.ReviewStep{
-			{Kind: taskstate.ReviewStepKindManual, Name: "inspect"},
-			{Kind: taskstate.ReviewStepKindAgentReview, Name: "interrupted", Execution: &taskstate.AgentExecution{Purpose: taskstate.AgentExecutionPurposeReview, Status: taskstate.RunStatusInterrupted, InterruptionReason: "supervisor disappeared"}},
-		},
-		Findings: []taskstate.ReviewFinding{
-			{Type: taskstate.FindingTypeBlocking, Step: "inspect", Title: "Must fix", Description: "Required repair."},
-			{Type: taskstate.FindingTypeAdvisory, Step: "inspect", Title: "Ordinary advisory", Description: "Could improve."},
-			{Type: taskstate.FindingTypeAdvisory, Step: "inspect", Title: "Downgraded advisory", Description: "Safe to defer.", DowngradeReason: "Not required."},
-			{Type: taskstate.FindingTypeAdvisory, Step: "inspect", Title: "Waived advisory", Description: "Excluded.", Waiver: "Accepted."},
-			{Type: taskstate.FindingTypeAdvisory, Step: "inspect", Title: "Manual advisory", Description: "Excluded.", AddressedManually: "Done."},
-			{Type: taskstate.FindingTypeSeparateTask, Step: "inspect", Title: "Separate work", Description: "Excluded."},
-			{Type: taskstate.FindingTypeAdvisory, Step: "interrupted", Title: "Audit-only advisory", Description: "Excluded."},
-		},
-	}
-
-	plan, err := validateDispatchStartForReview(t, reviewAttempt)
-	if err != nil {
-		t.Fatalf("validate start: %v", err)
-	}
-	if plan.followUp == nil || !slices.Equal(plan.followUp.findingIndexes, []int{0}) || !slices.Equal(plan.followUp.advisoryFindingIndexes, []int{1, 2}) {
-		t.Fatalf("follow-up plan = %#v, want required [0] and advisory [1 2]", plan.followUp)
-	}
-}
-
-func TestDispatchValidateStartRetriesFailedFollowUpTargets(t *testing.T) {
-	reviewAttempt := taskstate.ReviewAttempt{
-		Attempt:  1,
-		Status:   taskstate.ReviewStatusBlocked,
-		Pipeline: "default",
-		Step:     "inspect",
-		Steps:    []taskstate.ReviewStep{{Kind: taskstate.ReviewStepKindManual, Name: "inspect"}},
-		Findings: []taskstate.ReviewFinding{
-			{
-				Type:                 taskstate.FindingTypeBlocking,
-				Step:                 "inspect",
-				Title:                "Bug",
-				Description:          "Fix it.",
-				TargetedByRunAttempt: 2,
-			},
-			{Type: taskstate.FindingTypeAdvisory, Step: "inspect", Title: "Keep considering", Description: "Best effort."},
-		},
-	}
-
-	plan, err := validateDispatchStartForReviewWithRuns(t, reviewAttempt, []taskstate.RunAttempt{{
-		Attempt:        2,
-		Status:         taskstate.RunStatusFailed,
-		ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{0}, AdvisoryFindingIndexes: []int{1}},
-	}})
-	if err != nil {
-		t.Fatalf("validate retry start: %v", err)
-	}
-	if plan.followUp == nil || len(plan.followUp.findingIndexes) != 1 || plan.followUp.findingIndexes[0] != 0 || !slices.Equal(plan.followUp.advisoryFindingIndexes, []int{1}) {
-		t.Fatalf("follow-up plan = %#v, want failed target and preserved advisory scope", plan.followUp)
-	}
-}
-
-func validateDispatchStartForReview(
-	t *testing.T,
-	reviewAttempt taskstate.ReviewAttempt,
-) (dispatchStartPlan, error) {
-	t.Helper()
-	return validateDispatchStartForReviewWithRuns(t, reviewAttempt, nil)
-}
-
-func validateDispatchStartForReviewWithRuns(
-	t *testing.T,
-	reviewAttempt taskstate.ReviewAttempt,
-	runs []taskstate.RunAttempt,
-) (dispatchStartPlan, error) {
-	t.Helper()
-
-	paths := newDispatchTestPaths(t)
-	repoPath := filepath.Join(testutil.CanonicalTempDir(t), "repo")
-	repo := task.Repository{
-		ID:            "alpha",
-		Name:          "Alpha",
-		Path:          repoPath,
-		DefaultBranch: "main",
-		TaskIDPrefix:  "op",
-	}
-	taskItem := task.Task{
-		ID:     "op-1",
-		Status: task.StatusInProgress,
-		Metadata: task.Metadata{
-			task.MetadataBranch:   "orpheus/op-1",
-			task.MetadataWorktree: repoPath,
-		},
-	}
-	store := fakeDispatchRunStore{
-		state: taskstate.TaskState{
-			Version:        2,
-			RepoID:         repo.ID,
-			TaskID:         taskItem.ID,
-			BaselineCommit: "initial-commit",
-			GitFacts: taskstate.GitFacts{
-				Branch:   "orpheus/op-1",
-				Worktree: repoPath,
-			},
-			Runs:    runs,
-			Reviews: []taskstate.ReviewAttempt{reviewAttempt},
-		},
-	}
-	service := Dispatch{Paths: paths, history: store.state}
-
-	return service.validateStart(context.Background(), DispatchStartOptions{
-		TaskID: taskItem.ID,
-		Source: task.RepositorySource{
-			Repository: repo,
-		},
-		Backend: fakeDispatchBackend{taskItem: taskItem},
-	})
 }
 
 func TestDispatchValidateStartRejectsMissingTemplateValueBeforeSetup(t *testing.T) {

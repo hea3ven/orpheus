@@ -126,8 +126,8 @@ func (s Controller) Inspect(ctx context.Context, taskID string) (View, error) {
 	return InspectTaskWithProcessProbe(base.Task, snapshot, s.ProcessProbe)
 }
 
-// InspectTask projects the same next action used by advancement. All exported
-// context is copied, so rendering cannot mutate the supplied storage snapshot.
+// InspectTask projects workflow context and advice without selecting execution.
+// Exported context is copied so rendering cannot mutate the storage snapshot.
 // Without process observations, running executions remain explicitly unverifiable;
 // Controller.Inspect supplies the configured process probe.
 func InspectTask(item task.Task, snapshot taskstate.TaskState) (View, error) {

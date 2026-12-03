@@ -58,7 +58,7 @@ func pendingInteraction(v View, snapshot taskstate.TaskState) (*Interaction, err
 	if v.Owner == nil || v.Next.Action == TaskRunActionNeedsAttention || v.Next.Action == TaskRunActionCompleted || snapshot.Work == nil || snapshot.Work.ActiveWorkflow() == nil {
 		return nil, nil
 	}
-	interaction := &Interaction{ID: InteractionID{Owner: *v.Owner, Version: v.Next.Version}}
+	interaction := &Interaction{}
 	switch snapshot.Work.ActiveWorkflow().LastPhase().(type) {
 	case *work.PublicationPhase:
 		switch request := delivery.Pending(*snapshot.Work).(type) {

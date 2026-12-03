@@ -12,8 +12,11 @@ import (
 type Change func(*work.State) (bool, error)
 
 type Operation struct {
-	Name    string
-	Prepare func(*work.State) (Prepared, error)
+	Name string
+	// ReloadBeforePrepare adopts independently recorded facts at an existing
+	// recovery or response boundary, under the operation's mutation lock.
+	ReloadBeforePrepare bool
+	Prepare             func(*work.State) (Prepared, error)
 }
 
 type LockScope uint8

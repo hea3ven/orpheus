@@ -65,7 +65,7 @@ func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 	if err != nil {
 		return phaseexec.Operation{}, err
 	}
-	return phaseexec.Operation{Name: "resolve review checkout recovery", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+	return phaseexec.Operation{Name: "resolve review checkout recovery", ReloadBeforePrepare: true, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		if _, err := s.pending(*current, id); err != nil {
 			return phaseexec.Prepared{}, err
 		}

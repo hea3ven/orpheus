@@ -28,58 +28,47 @@ type ImplementationRun struct {
 	Start  DispatchStartResult
 }
 
-type DispatchIntent struct {
-	Start DispatchStartOptions
-	Setup *gitmeta.TaskWorktreeSetupResult
-}
-
-type DispatchRequest struct{}
-type DispatchOutcome interface{ implementationOutcome() }
-
-// ContextRequired hands checkout establishment back to workflow. It carries an
-// admitted target, not permission to reserve or execute an implementation.
-type ContextRequired struct {
+// CheckoutRequired is the admitted target that Preparation will establish or
+// reconcile before an implementation execution is reserved.
+type CheckoutRequired struct {
 	Task   task.Task
 	Intent preparation.Intent
 }
-
-func (ContextRequired) implementationOutcome() {}
 
 type ExecutionFinished struct {
 	Start     DispatchStartResult
 	Completed bool
 }
 
-func (ExecutionFinished) implementationOutcome() {}
-
-// Next derives one operation from committed facts and invocation-local frozen
-// configuration. A restart re-admits the task; it never replays a queued launch.
-func (s *Dispatch) Next(current work.State, intent DispatchIntent) (phaseexec.Selection[DispatchRequest, DispatchOutcome], error) {
-	view, err := taskstate.Project(current)
-	if err != nil {
-		return phaseexec.Selection[DispatchRequest, DispatchOutcome]{}, err
-	}
-	s.history = view
+// Prepare selects dispatch admission without reserving or executing an effort.
+func (s *Dispatch) Prepare(current work.State, opts DispatchStartOptions) (phaseexec.Selection[struct{}, CheckoutRequired], error) {
 	if s.plan == nil {
-		return phaseexec.Run[DispatchRequest, DispatchOutcome](s.admissionOperation(intent.Start)), nil
+		view, err := taskstate.Project(current)
+		if err != nil {
+			return phaseexec.Selection[struct{}, CheckoutRequired]{}, err
+		}
+		s.history = view
+		return phaseexec.Run[struct{}, CheckoutRequired](s.admissionOperation(opts)), nil
 	}
-	if intent.Setup == nil {
-		p := s.plan
-		return phaseexec.Return[DispatchRequest, DispatchOutcome](ContextRequired{Task: p.taskItem, Intent: preparation.Intent{Expected: p.expected, TargetKind: p.targetKind, AllowDirty: p.followUp != nil || p.continuing, OwnedContext: dispatchMetadataMatches(p.taskItem.OrpheusMetadata(), p.expected)}}), nil
-	}
-	if s.owner == nil {
-		return phaseexec.Run[DispatchRequest, DispatchOutcome](s.reserveOperation(*intent.Setup)), nil
-	}
+	p := s.plan
+	return phaseexec.Return[struct{}](CheckoutRequired{Task: p.taskItem, Intent: preparation.Intent{
+		Expected: p.expected, TargetKind: p.targetKind, AllowDirty: p.followUp != nil || p.continuing,
+		OwnedContext: dispatchMetadataMatches(p.taskItem.OrpheusMetadata(), p.expected),
+	}}), nil
+}
+
+// Next selects the attached work of an already reserved implementation.
+func (s *Dispatch) Next(current work.State, setup gitmeta.TaskWorktreeSetupResult) (phaseexec.Selection[struct{}, ExecutionFinished], error) {
 	if !s.executed {
-		return phaseexec.Run[DispatchRequest, DispatchOutcome](s.executionOperation(*intent.Setup)), nil
+		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(setup)), nil
 	}
-	start, err := s.startResult(current, *intent.Setup)
+	start, err := s.startResult(current, setup)
 	if err != nil {
-		return phaseexec.Selection[DispatchRequest, DispatchOutcome]{}, err
+		return phaseexec.Selection[struct{}, ExecutionFinished]{}, err
 	}
 	exit, observed := start.Attempt.Execution.Process.(*work.ExitedProcess)
 	completed := observed && exit.Code != nil && *exit.Code == 0 && start.Attempt.Completion != nil
-	return phaseexec.Return[DispatchRequest, DispatchOutcome](ExecutionFinished{Start: start, Completed: completed}), nil
+	return phaseexec.Return[struct{}](ExecutionFinished{Start: start, Completed: completed}), nil
 }
 
 func (s *Dispatch) admissionOperation(opts DispatchStartOptions) phaseexec.Operation {
@@ -104,7 +93,8 @@ func (s *Dispatch) admissionOperation(opts DispatchStartOptions) phaseexec.Opera
 	}}
 }
 
-func (s *Dispatch) reserveOperation(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Operation {
+// Reserve records the effort before any attached process may launch.
+func (s *Dispatch) Reserve(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Operation {
 	return phaseexec.Operation{Name: "reserve implementation execution", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		e := s.prepared.Execution()
 		changed, err := ReserveChange(Reservation{Agent: e.Agent, Profile: e.Profile, Selection: e.AgentSelection(), Interactive: e.Interactive, Command: e.Command, Args: e.Args, SessionName: e.SessionName, WorkDirectory: setup.WorktreePath, BaselineCommit: setup.StartingCommit, Branch: setup.Branch, Worktree: setup.WorktreePath, ReviewFollowUp: taskstateReviewFollowUp(s.plan.followUp), Launch: e.Launch, SupervisorPID: os.Getpid()}, time.Now().UTC())(current)

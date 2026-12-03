@@ -8,7 +8,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workstate"
 
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/task"
@@ -37,15 +36,10 @@ func TestReviewStartupStopsAfterConcurrentReviewRecovery(t *testing.T) {
 	recovered, err := store.Load("alpha", "op-review")
 	require.NoError(t, err)
 	observed := &concurrentRecoveryLifecycleStore{Store: workstate.NewStore(paths), stale: *stale.Work}
-	pipelineCalled := false
 	service := ReviewLifecycleService{
 		Paths: paths, RunStore: store, WorkStore: observed, Frontend: &freshReviewFrontend{},
 		Sources:        []task.RepositorySource{{Repository: task.Repository{ID: "alpha", TaskIDPrefix: "op"}}},
 		BackendFactory: func(task.RepositorySource) (ReviewLifecycleBackend, error) { return recoveryLifecycleBackend{}, nil },
-		PipelineRunner: func(review.PipelineRunOptions) (review.PipelineOutcome, error) {
-			pipelineCalled = true
-			return review.PipelineOutcome{}, errors.New("unexpected replacement review")
-		},
 	}
 
 	outcome, err := (Controller{ReviewLifecycleService: service}).Advance(context.Background(), AdvanceOptions{TaskID: "op-review"})
@@ -54,7 +48,6 @@ func TestReviewStartupStopsAfterConcurrentReviewRecovery(t *testing.T) {
 	assert.Equal(t, ReviewLifecycleOutcomeExecutionRecovered, outcome.Review.Kind)
 	assert.Equal(t, phaseexec.AttachedExecutionAlreadyRecovered, outcome.Review.RecoveryInspection.Condition)
 	assert.Equal(t, "review_interrupted_by_concurrent_recovery", outcome.Review.RecoveryInspection.Reason)
-	assert.False(t, pipelineCalled)
 	final, err := store.Load("alpha", "op-review")
 	require.NoError(t, err)
 	assert.Equal(t, recovered, final, "startup must preserve the recovered review and start no new execution")

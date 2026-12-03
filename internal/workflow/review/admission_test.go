@@ -39,24 +39,7 @@ func TestReviewAdmissionRetainsItsSubjectOnceAndReturnsCommittedState(t *testing
 				store.failure = injected
 			}
 			phase, intent := newReviewAdmission(t, paths, git)
-			current := initial
-			var ready review.AdmittedReview
-			for {
-				selection, selectErr := phase.Next(current, intent)
-				require.NoError(t, selectErr)
-				if op, ok := selection.Operation(); ok {
-					current, err = runner.Execute(context.Background(), current, op)
-					if err != nil {
-						break
-					}
-					continue
-				}
-				outcome, ok := selection.Outcome()
-				require.True(t, ok)
-				ready, ok = outcome.(review.AdmittedReview)
-				require.True(t, ok)
-				break
-			}
+			current, ready, err := driveReviewAdmission(t, runner, &phase, intent, initial)
 			after, loadErr := raw.Load("repo", "task")
 			require.NoError(t, loadErr)
 			assert.Equal(t, 1, git.calls, "an error does not retry destination inspection")
@@ -90,6 +73,29 @@ func TestReviewAdmissionRetainsItsSubjectOnceAndReturnsCommittedState(t *testing
 			assert.True(t, ok, "the committed reservation is not reserved again")
 			assert.Equal(t, taskstate.ReviewStatusRunning, ready.Review.Status)
 		})
+	}
+}
+
+func driveReviewAdmission(t *testing.T, runner phaseexec.Runner, phase *review.Admission, intent review.AdmissionIntent, current work.State) (work.State, review.AdmittedReview, error) {
+	t.Helper()
+	for {
+		selection, err := phase.Next(current, intent)
+		require.NoError(t, err)
+		op, executing := selection.Operation()
+		if !executing {
+			outcome, ok := selection.Outcome()
+			require.True(t, ok)
+			if ready, ok := outcome.(review.AdmittedReview); ok {
+				return current, ready, nil
+			}
+			entry, ok := outcome.(review.ReviewReservation)
+			require.True(t, ok)
+			op = entry.Operation
+		}
+		current, err = runner.Execute(t.Context(), current, op)
+		if err != nil {
+			return current, review.AdmittedReview{}, err
+		}
 	}
 }
 

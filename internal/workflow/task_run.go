@@ -14,9 +14,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
-// TaskRunAction identifies the next workflow transition selected from persisted
-// task state. The CLI owns presentation; the controller owns flag validation and
-// the state transition selection.
+// TaskRunAction describes the work an operator can expect from task run.
+// This projection never authorizes or selects execution.
 type TaskRunAction string
 
 const (
@@ -45,7 +44,7 @@ const (
 	TaskRunAttentionPRClosedUnmerged TaskRunAttentionReason = "pr_closed_unmerged"
 )
 
-// TaskRunRoute is the next action selected for task run.
+// TaskRunRoute is read-only advice derived from current task state.
 type TaskRunRoute struct {
 	Action          TaskRunAction
 	Attempt         int
@@ -54,9 +53,7 @@ type TaskRunRoute struct {
 	Advice          string
 	Recovery        *phaseexec.AttachedExecutionInspection
 	AttentionReason TaskRunAttentionReason `json:"-"`
-	// Owner and Version are an invocation's expected state, not a persisted cursor.
-	Owner   *work.AttemptRef
-	Version work.StateVersion
+	Owner           *work.AttemptRef
 }
 
 // PrepareTaskRunOptions supplies the workflow-owned state and process facts
@@ -137,15 +134,10 @@ func SelectTaskRunRoute(item task.Task, view taskstate.TaskState) (TaskRunRoute,
 		return TaskRunRoute{}, fmt.Errorf("task %s is %s", item.ID, item.Status)
 	}
 	if view.Work == nil || len(view.Work.Workflows) == 0 {
-		var version work.StateVersion
-		if view.Work != nil {
-			version = view.Work.Version
+		if url := importedPR(item); url != "" {
+			return TaskRunRoute{Action: TaskRunActionOpenPR, PRURL: url}, nil
 		}
-		metadata := item.OrpheusMetadata()
-		if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" {
-			return TaskRunRoute{Action: TaskRunActionOpenPR, PRURL: strings.TrimSpace(metadata.PRURL), Version: version}, nil
-		}
-		return TaskRunRoute{Action: TaskRunActionStartImplementation, Version: version}, nil
+		return TaskRunRoute{Action: TaskRunActionStartImplementation}, nil
 	}
 	snapshot := view.Work
 	canonical, err := taskstate.Project(*snapshot)
@@ -154,7 +146,6 @@ func SelectTaskRunRoute(item task.Task, view taskstate.TaskState) (TaskRunRoute,
 	}
 	w := &snapshot.Workflows[len(snapshot.Workflows)-1]
 	route, err := phaseRoute(item, canonical, w)
-	route.Version = snapshot.Version
 	if len(w.Phases) > 0 {
 		owner := work.AttemptRef{RepositoryID: snapshot.RepositoryID, TaskID: snapshot.TaskID, Workflow: len(snapshot.Workflows) - 1, Phase: len(w.Phases) - 1}
 		if p, ok := w.LastPhase().(*work.ReviewPhase); ok && len(p.Steps) > 0 {
@@ -202,7 +193,7 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 		if !ok {
 			return TaskRunRoute{}, errors.New("review projection is missing its phase owner")
 		}
-		return selectReviewTaskRunRoute(view, latest, item.ID)
+		return reviewRunAdvice(view, latest), nil
 	case *work.PublicationPhase:
 		if p.Consent == nil || (p.NeedsPublicationRecovery()) {
 			return TaskRunRoute{Action: TaskRunActionAwaitDecision}, nil
@@ -220,93 +211,37 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 	}
 }
 
-// CheckExpectedRoute refuses a stale invocation before reserving work. It is
-// called under mutation protection; attached child callbacks use their own exact
-// attempt addresses and do not need to retain this pre-reservation version.
-func CheckExpectedRoute(expected *TaskRunRoute, item task.Task, view taskstate.TaskState) error {
-	if expected == nil {
-		return nil
-	}
-	actual, err := SelectTaskRunRoute(item, view)
-	if err != nil {
-		return err
-	}
-	sameOwner := sameRouteOwner(expected.Owner, actual.Owner)
-	if !sameOwner || expected.Version != actual.Version || expected.Action != actual.Action {
-		return errors.New("workflow advancement is stale; inspect current work before retrying")
-	}
-	return nil
-}
-
-func selectReviewTaskRunRoute(
-	state taskstate.TaskState,
-	latestReview taskstate.ReviewAttempt,
-	taskID string,
-) (TaskRunRoute, error) {
-	if state.Work != nil {
-		if phase, ok := state.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase); ok && phase.CheckoutRecovery != nil && phase.CheckoutRecovery.RestoredAt == nil {
-			return TaskRunRoute{Action: TaskRunActionRecoverReviewCheckout, Attempt: latestReview.Attempt, Advice: "Review checkout changed; run task run to choose rollback or quit without restoring. No further review or publication is authorized."}, nil
-		}
-	}
-	switch latestReview.Status {
-	case taskstate.ReviewStatusRunning:
-		// A hard stop while prompting for an automated blocker leaves the
-		// persisted review running even though no review execution remains.
-		// Route through the review lifecycle so its existing disposition guard
-		// preserves the finding and requires an explicit operator decision.
-		if taskstate.HasUnkeptAutomatedBlockingFindingsInState(state, latestReview) {
-			return TaskRunRoute{Action: TaskRunActionStartReview, Attempt: latestReview.Attempt}, nil
-		}
-		if len(latestReview.Steps) == 0 {
-			return TaskRunRoute{Action: TaskRunActionResumeReview, Attempt: latestReview.Attempt, Step: latestReview.Step}, nil
-		}
-		last := latestReview.Steps[len(latestReview.Steps)-1]
-		active := last.Execution != nil && last.Execution.Status == taskstate.RunStatusRunning || last.Kind == "check" && last.ExitCode == nil
-		if !active {
-			return TaskRunRoute{Action: TaskRunActionResumeReview, Attempt: latestReview.Attempt, Step: latestReview.Step}, nil
-		}
-		return TaskRunRoute{Action: TaskRunActionReviewActive, Attempt: latestReview.Attempt}, nil
-	case taskstate.ReviewStatusWaitingForManual:
-		return TaskRunRoute{
-			Action:  TaskRunActionResumeReview,
-			Attempt: latestReview.Attempt,
-			Step:    latestReview.Step,
-		}, nil
-	case taskstate.ReviewStatusWaitingForAutomatedDecision:
-		route := TaskRunRoute{Action: TaskRunActionResumeReview, Attempt: latestReview.Attempt, Step: latestReview.Step}
-		if len(latestReview.Steps) > 0 {
-			step := latestReview.Steps[len(latestReview.Steps)-1]
+func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) TaskRunRoute {
+	route := TaskRunRoute{Attempt: latest.Attempt}
+	switch review.ProgressFor(state, latest, false) {
+	case review.ReviewRecoverCheckout:
+		route.Action = TaskRunActionRecoverReviewCheckout
+		route.Advice = "Review checkout changed; run task run to choose rollback or quit without restoring. No further review or publication is authorized."
+	case review.ReviewActive:
+		route.Action = TaskRunActionReviewActive
+	case review.ReviewContinue:
+		route.Action, route.Step = TaskRunActionResumeReview, latest.Step
+		if latest.Status == taskstate.ReviewStatusWaitingForAutomatedDecision && len(latest.Steps) > 0 {
+			step := latest.Steps[len(latest.Steps)-1]
 			if step.Kind == taskstate.ReviewStepKindCheck && step.ExitCode != nil && *step.ExitCode != 0 {
 				route.Advice = "The pending decision applies only on the reviewed commit. If the task branch has a different commit, task run selects a fresh review and asks for dispositions of prior blockers instead."
 			}
 		}
-		return route, nil
-	case taskstate.ReviewStatusBlocked:
-		if latestReview.AutomatedBlockerDecisionInterrupted ||
-			taskstate.HasUnkeptAutomatedBlockingFindingsInState(state, latestReview) {
-			return TaskRunRoute{Action: TaskRunActionStartReview, Attempt: latestReview.Attempt}, nil
-		}
-		if _, ok := review.RepairTargets(state, latestReview); ok {
-			return TaskRunRoute{Action: TaskRunActionTargetedRepair, Attempt: latestReview.Attempt}, nil
-		}
-		return TaskRunRoute{Action: TaskRunActionStartReview, Attempt: latestReview.Attempt}, nil
-	case taskstate.ReviewStatusAborted, taskstate.ReviewStatusFailed:
-		return TaskRunRoute{Action: TaskRunActionStartReview, Attempt: latestReview.Attempt}, nil
-	case taskstate.ReviewStatusPassed:
-		return TaskRunRoute{Action: TaskRunActionPreparePublication, Attempt: latestReview.Attempt}, nil
+	case review.ReviewRequestRepair:
+		route.Action = TaskRunActionTargetedRepair
+	case review.ReviewFollowUpProposals:
+		route.Action = TaskRunActionPreparePublication
 	default:
-		return TaskRunRoute{}, fmt.Errorf(
-			"latest review attempt %d for task %s has unsupported status %q",
-			latestReview.Attempt,
-			taskID,
-			latestReview.Status,
-		)
+		route.Action = TaskRunActionStartReview
 	}
+	return route
 }
 
-func sameRouteOwner(expected, actual *work.AttemptRef) bool {
-	return expected == nil && actual == nil || expected != nil && actual != nil && expected.Equal(*actual)
+func importedPR(item task.Task) string {
+	return strings.TrimSpace(item.OrpheusMetadata().PRURL)
 }
+
+const prClosedUnmergedAdvice = "PR is closed without merge; use `orpheus task cancel` to retire this task"
 
 func sourceWorkAdvice(item task.Task, view taskstate.TaskState) string {
 	if item.Status != task.StatusOpen {
@@ -325,7 +260,7 @@ func sourceWorkAdvice(item task.Task, view taskstate.TaskState) string {
 
 func externalReviewRoute(w *work.Workflow, p *work.ExternalReviewPhase) TaskRunRoute {
 	if p.Outcome != nil && p.Outcome.State == work.PRClosedUnmerged {
-		return TaskRunRoute{Action: TaskRunActionNeedsAttention, AttentionReason: TaskRunAttentionPRClosedUnmerged, Advice: "PR is closed without merge; use `orpheus task cancel` to retire this task"}
+		return TaskRunRoute{Action: TaskRunActionNeedsAttention, AttentionReason: TaskRunAttentionPRClosedUnmerged, Advice: prClosedUnmergedAdvice}
 	}
 	if p.Outcome != nil && p.Outcome.State == work.PRMerged {
 		return TaskRunRoute{Action: TaskRunActionRetryFinalization}
