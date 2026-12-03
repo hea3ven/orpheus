@@ -45,7 +45,7 @@ func (s SyncService) advanceExternalReview(ctx context.Context, target syncTarge
 			if err := s.notify(target, pullrequest.StateMerged); err != nil {
 				return SyncResult{}, err
 			}
-			return s.enterAndFinalizeTask(ctx, target, current)
+			return s.finalizeTask(ctx, target, current)
 		case externalreview.ClosedUnmerged:
 			if err := s.notify(target, pullrequest.StateClosed); err != nil {
 				return SyncResult{}, err

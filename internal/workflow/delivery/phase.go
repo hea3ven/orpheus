@@ -39,6 +39,7 @@ type Service struct {
 	Commit           func(context.Context, phaseexec.Change) (work.State, error)
 	Progress         func(work.State) error
 	reported         bool
+	entry            *work.AttemptRef
 
 	refreshed        bool
 	syncInput        *work.CodeIdentity
@@ -85,9 +86,15 @@ const (
 	RecoveryInput = "publication_recovery"
 )
 
+// StartAfter selects admission from a passed Review, without recording a phase.
+func (s *Service) StartAfter(review work.AttemptRef) { s.entry = &review }
+
 // Next selects an operation, a typed decision, or recorded delivery.
 func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome], error) {
 	w := lastWorkflow(&current)
+	if s.entry != nil && !s.entered(current, w) {
+		return phaseexec.Run[Request, Outcome](s.reserve(*s.entry)), nil
+	}
 	if w == nil {
 		return phaseexec.Selection[Request, Outcome]{}, ErrConsentRequired
 	}
@@ -126,6 +133,17 @@ func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome
 		}
 	}
 	return s.delivered(current, selected)
+}
+
+// The initial plan is already refreshed once its reservation is committed.
+func (s *Service) entered(current work.State, w *work.Workflow) bool {
+	p, ok := w.LastPhase().(*work.PublicationPhase)
+	if !ok || p.Review.Phase != s.entry.Phase || len(w.Phases)-1 != s.entry.Phase+1 ||
+		len(current.Workflows)-1 != s.entry.Workflow || current.TaskID != s.entry.TaskID || current.RepositoryID != s.entry.RepositoryID {
+		return false
+	}
+	s.refreshed, s.entry = true, nil
+	return true
 }
 
 func (s *Service) delivered(current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {

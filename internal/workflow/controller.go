@@ -11,6 +11,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
@@ -67,14 +68,6 @@ type phaseDriver struct {
 
 type phaseExecute func(context.Context, work.State, phaseexec.Operation) (work.State, error)
 
-// phaseEntry carries transient collaborators prepared before a phase is saved.
-// They can only be used by the driver selected after its entry operation.
-type phaseEntry struct {
-	implementation *implementationLaunch
-	review         *reviewAdmission
-	publication    *delivery.Service
-}
-
 type phaseOutcome interface{ phaseOutcome() }
 
 type phaseStopped struct{}
@@ -118,7 +111,7 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 	}()
 
 	_, finalizing = current.ActiveWorkflow().LastPhase().(*work.FinalizationPhase)
-	driver, err := s.driverFor(current, inv, true, phaseEntry{})
+	driver, err := s.driverFor(current, inv)
 	for err == nil {
 		selected, selectErr := driver.next(ctx, current)
 		if selectErr != nil {
@@ -142,7 +135,7 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 		if delivered, ok := outcome.(publicationDelivered); ok {
 			_, finalizing = delivered.Outcome.(delivery.DirectDelivered)
 		}
-		driver, err = s.transition(ctx, &current, inv, outcome, runner.Execute)
+		driver, err = s.transition(ctx, current, inv, outcome)
 		if driver.next == nil {
 			return err
 		}
@@ -150,36 +143,29 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 	return err
 }
 
-// driverFor uses only the active persisted phase. Admission for the next
-// occurrence stays with the current driver until its reservation is saved.
-func (s Controller) driverFor(current work.State, inv *advanceInvocation, initial bool, entry phaseEntry) (phaseDriver, error) {
+// driverFor selects ongoing work by persisted phase. Successor admission is
+// explicit transition work; it does not change the persisted phase on its own.
+func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phaseDriver, error) {
 	if len(current.Workflows) == 0 && importedPR(inv.base.Task) != "" {
 		return s.stoppedDriver(inv), validateFixedWorkOptions(inv.base.TaskID(), inv.options, false)
 	}
 	switch phase := current.ActiveWorkflow().LastPhase().(type) {
 	case nil, *work.PreparationPhase:
-		return s.preparationDriver(inv), nil
+		return s.implementationEntry(inv, nil)
 	case *work.ImplementationPhase:
-		return s.implementationDriver(inv, initial, entry.implementation), nil
+		return implementationDriver(implementation.NewPhase(s.implementationOptions(inv))), nil
 	case *work.ReviewPhase:
-		return s.reviewDriver(inv, initial, entry.review), nil
+		return reviewDriver(inv.base, s.reviewPhase(inv, nil)), nil
 	case *work.PublicationPhase:
-		if entry.publication != nil {
-			return publicationDriver(entry.publication), nil
-		}
-		if initial {
-			if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
-				return phaseDriver{}, err
-			}
+		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
+			return phaseDriver{}, err
 		}
 		return s.publicationDriver(inv.base)
 	case *work.FinalizationPhase:
-		if initial {
-			if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
-				return phaseDriver{}, err
-			}
+		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
+			return phaseDriver{}, err
 		}
-		return s.finalizationDriver(inv.base, current, initial)
+		return s.finalizationDriver(inv.base, true)
 	case *work.ExternalReviewPhase:
 		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
 			return phaseDriver{}, err
@@ -203,38 +189,42 @@ func (s Controller) stopWithProgress(inv *advanceInvocation) (phaseSelection, er
 	return endPhase(phaseStopped{}), s.notify(inv.base.RepoID(), inv.base.Task, true, nil)
 }
 
-func (s Controller) transition(ctx context.Context, current *work.State, inv *advanceInvocation, outcome phaseOutcome, execute phaseExecute) (phaseDriver, error) {
+// transition selects the next driver; only the main loop executes operations.
+func (s Controller) transition(ctx context.Context, current work.State, inv *advanceInvocation, outcome phaseOutcome) (phaseDriver, error) {
 	switch outcome := outcome.(type) {
 	case phaseStopped:
 		return phaseDriver{}, nil
-	case implementationReady:
-		var err error
-		*current, err = execute(ctx, *current, outcome.reserve)
+	case checkoutRequested:
+		return s.preparationDriver(inv, outcome), nil
+	case implementationRetry:
+		return s.retryImplementation(inv, outcome.RetryRequested)
+	case repairRequested:
+		prior := ReviewAttemptContext{ReviewContext: inv.base, Review: outcome.Review}
+		if err := s.Frontend.AutonomousFollowUp(prior, prior.Review.Attempt, outcome.FollowUp.FindingIndexes); err != nil {
+			return phaseDriver{}, err
+		}
+		return s.implementationEntry(inv, &outcome.FollowUp)
+	case implementationCaptured:
+		// Preparation may have activated the source since the invocation began.
+		base, err := s.resolveReviewTask(ctx, inv.base.TaskID())
 		if err != nil {
 			return phaseDriver{}, err
 		}
-		return s.driverFor(*current, inv, false, phaseEntry{implementation: &outcome.launch})
-	case reviewReserved:
-		var err error
-		*current, err = execute(ctx, *current, outcome.entry)
-		if err != nil {
-			return phaseDriver{}, fmt.Errorf("task run %s: admit review attempt: %w", inv.base.TaskID(), err)
-		}
-		return s.driverFor(*current, inv, false, phaseEntry{review: outcome.admission})
+		inv.base = base
+		return reviewDriver(base, s.reviewPhase(inv, &outcome.owner)), nil
+	case implementationReady:
+		outcome.phase.UseCheckout(outcome.Setup)
+		return implementationDriver(outcome.phase), nil
 	case publicationReady:
-		return s.enterPublication(ctx, current, inv, outcome.review, execute)
+		return s.enterPublication(inv, outcome.review)
 	case publicationDelivered:
-		return s.completeDelivery(ctx, current, inv, outcome.Outcome, execute)
+		return s.completeDelivery(current, inv, outcome.Outcome)
 	case workflowFinalized:
 		inv.result.Finalization = &outcome.Outcome
 		return phaseDriver{}, nil
 	default:
 		return phaseDriver{}, fmt.Errorf("unsupported workflow outcome %T", outcome)
 	}
-}
-
-func activePhaseOwner(current work.State) work.AttemptRef {
-	return work.AttemptRef{RepositoryID: current.RepositoryID, TaskID: current.TaskID, Workflow: len(current.Workflows) - 1, Phase: len(current.ActiveWorkflow().Phases) - 1}
 }
 
 func checkRunSource(item task.Task, current work.State) error {

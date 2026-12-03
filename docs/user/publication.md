@@ -307,11 +307,12 @@ and retries cleanup for closed tasks.
 
 External review leaves open PRs waiting and durably records terminal provider
 outcomes before any source-closure effect. Only a recorded merge or verified
-direct delivery permits Finalization, and task closure starts only after that
-phase is saved. A closed-unmerged PR leaves the source unchanged; both the first
-Sync and later attempts direct you to [`orpheus task cancel`](tasks.md#cancel-a-task).
-Finalization records closure intent, then reconciles the authoritative task source
-before retrying closure. Lost responses or failed local recording do not repeat
+direct delivery permits Finalization. Its first write records closure intent before
+any attempt to close the task. A closed-unmerged PR leaves the source unchanged;
+both the first sync and later attempts direct you to
+[`orpheus task cancel`](tasks.md#cancel-a-task).
+Finalization checks the authoritative task source before closing it or recording
+an already-observed closure. Lost responses or failed local recording do not repeat
 completed delivery. Retained worktree cleanup is separately retryable with sync.
 Task-source lifecycle, delivery, PR outcomes, and closure remain distinct facts.
 The operator coordinates remote merges with ongoing local work; PR observations

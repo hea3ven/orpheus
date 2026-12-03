@@ -36,7 +36,10 @@ type Service struct {
 
 type Intent struct{ Owner work.AttemptRef }
 type Request struct{}
-type OutputCaptured struct{ Output work.CodeOutput }
+type OutputCaptured struct {
+	Owner  work.AttemptRef
+	Output work.CodeOutput
+}
 
 // Next selects capture or verification from committed facts. Handoff and an
 // observed successful process remain independent prerequisites for either.
@@ -52,7 +55,7 @@ func (s Service) Next(current work.State, intent Intent) (phaseexec.Selection[Re
 		if err != nil {
 			return phaseexec.Selection[Request, OutputCaptured]{}, err
 		}
-		return phaseexec.Return[Request](OutputCaptured{Output: *output}), nil
+		return phaseexec.Return[Request](OutputCaptured{Owner: ref, Output: *output}), nil
 	}
 	return phaseexec.Run[Request, OutputCaptured](s.captureOperation(ref)), nil
 }

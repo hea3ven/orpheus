@@ -2,9 +2,9 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -13,242 +13,125 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-// implementationAdmission composes dispatch and checkout preparation for the
-// current phase. Only the resulting reservation enters a new Implementation.
-type implementationAdmission struct {
-	service  Controller
-	inv      *advanceInvocation
-	followUp *taskstate.ReviewFollowUp
-	opts     implementation.DispatchStartOptions
-	launch   implementationLaunch
-	prepare  *preparation.Service
-	intent   preparation.Intent
-}
-
-type implementationLaunch struct {
-	dispatch *implementation.Dispatch
-	setup    gitmeta.TaskWorktreeSetupResult
+type checkoutRequested struct {
+	implementation.CheckoutRequired
+	phase *implementation.Phase
 }
 
 type implementationReady struct {
-	reserve phaseexec.Operation
-	launch  implementationLaunch
+	preparation.ContextEstablished
+	phase *implementation.Phase
 }
 
-func (implementationReady) phaseOutcome() {}
+type implementationCaptured struct{ owner work.AttemptRef }
+type implementationRetry struct{ implementation.RetryRequested }
 
-func (s Controller) preparationDriver(inv *advanceInvocation) phaseDriver {
-	admission := implementationAdmission{service: s, inv: inv}
-	return phaseDriver{next: admission.next}
-}
+func (checkoutRequested) phaseOutcome()      {}
+func (implementationReady) phaseOutcome()    {}
+func (implementationCaptured) phaseOutcome() {}
+func (implementationRetry) phaseOutcome()    {}
 
-func (s *implementationAdmission) next(_ context.Context, current work.State) (phaseSelection, error) {
-	if s.launch.dispatch == nil {
-		if err := s.configure(); err != nil {
-			return phaseSelection{}, err
+func (s Controller) retryImplementation(inv *advanceInvocation, retry implementation.RetryRequested) (phaseDriver, error) {
+	if retry.FollowUp != nil {
+		if _, err := review.ResolvePausedTaskReviewPipeline(s.Paths, inv.base.Source.Repository, retry.Review, inv.pipelineName); err != nil {
+			return phaseDriver{}, err
 		}
 	}
-	if s.prepare == nil {
-		selected, err := s.launch.dispatch.Prepare(current, s.opts)
+	return s.implementationEntry(inv, retry.FollowUp)
+}
+
+func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp) (phaseDriver, error) {
+	base := inv.base
+	if followUp != nil {
+		inv.pipelineName = ""
+	}
+	backend, err := s.BackendFactory(base.Source)
+	if err != nil {
+		return phaseDriver{}, err
+	}
+	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	dispatch := &implementation.Dispatch{
+		Paths: s.Paths, Parents: s.Parents, Logger: s.Logger,
+		UsageCaptureEnv: s.UsageCaptureEnv, InspectResumeSession: s.InspectResumeSession,
+		Run: s.AgentRunner.RunImplementation, BeforeRun: func() error { return s.notifyImplementation(base) },
+		Results: phaseexec.AgentResults{Commit: runner.Commit},
+	}
+	opts := implementation.DispatchStartOptions{TaskID: base.TaskID(), Source: base.Source, Backend: backend, Task: base.Task,
+		AgentName: inv.agentName, RepoRootMode: followUp == nil && inv.options.RepoRootMode, ReviewFollowUp: followUp}
+	return implementationDriver(implementation.NewEntry(s.implementationOptions(inv), dispatch, opts)), nil
+}
+
+func (s Controller) preparationDriver(inv *advanceInvocation, requested checkoutRequested) phaseDriver {
+	base := inv.base
+	phase := preparation.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: requested.Task, Git: s.DispatchGit, Backend: requested.Backend}
+	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
+		selected, err := phase.Next(current, requested.Intent)
 		if err != nil {
 			return phaseSelection{}, err
 		}
 		if op, ok := selected.Operation(); ok {
 			return runPhase(op), nil
 		}
-		checkout, _ := selected.Outcome()
-		s.intent = checkout.Intent
-		s.prepare = &preparation.Service{Paths: s.service.Paths, Repository: s.opts.Source.Repository, Task: checkout.Task, Git: s.service.DispatchGit, Backend: s.opts.Backend}
-	}
-	return s.prepareCheckout(current)
+		outcome, _ := selected.Outcome()
+		return endPhase(implementationReady{ContextEstablished: outcome, phase: requested.phase}), nil
+	}}
 }
 
-func (s *implementationAdmission) prepareCheckout(current work.State) (phaseSelection, error) {
-	selected, err := s.prepare.Next(current, s.intent)
-	if err != nil {
-		return phaseSelection{}, err
-	}
-	if op, ok := selected.Operation(); ok {
-		return runPhase(op), nil
-	}
-	outcome, _ := selected.Outcome()
-	s.launch.setup = outcome.Setup
-	return endPhase(implementationReady{reserve: s.launch.dispatch.Reserve(outcome.Setup), launch: s.launch}), nil
-}
-
-func (s *implementationAdmission) configure() error {
-	base := s.inv.base
-	if s.followUp != nil {
-		s.inv.pipelineName = ""
-	}
-	backend, err := s.service.BackendFactory(base.Source)
-	if err != nil {
-		return err
-	}
-	runner := s.service.reviewRunner(base.RepoID(), base.TaskID())
-	s.launch.dispatch = &implementation.Dispatch{
-		Paths: s.service.Paths, Parents: s.service.Parents, Logger: s.service.Logger,
-		UsageCaptureEnv: s.service.UsageCaptureEnv, InspectResumeSession: s.service.InspectResumeSession,
-		Run: s.service.AgentRunner.RunImplementation, BeforeRun: func() error { return s.service.notifyImplementation(base) },
-		Results: phaseexec.AgentResults{Commit: runner.Commit},
-	}
-	s.opts = implementation.DispatchStartOptions{TaskID: base.TaskID(), Source: base.Source, Backend: backend, Task: base.Task,
-		AgentName: s.inv.agentName, RepoRootMode: s.followUp == nil && s.inv.options.RepoRootMode, ReviewFollowUp: s.followUp}
-	return nil
-}
-
-type implementationPhaseDriver struct {
-	service         Controller
-	inv             *advanceInvocation
-	launch          *implementationLaunch
-	recovery        implementation.ExecutionRecovery
-	reconciled      bool
-	retryAdmission  *implementationAdmission
-	reviewAdmission *reviewAdmission
-	capturing       bool
-	initial         bool
-}
-
-func (s Controller) implementationDriver(inv *advanceInvocation, initial bool, launch *implementationLaunch) phaseDriver {
-	driver := implementationPhaseDriver{service: s, inv: inv, launch: launch, initial: initial, reconciled: !initial,
-		recovery: implementation.ExecutionRecovery{Trigger: "task_run", Probe: s.ProcessProbe}}
-	return phaseDriver{next: driver.next, execute: driver.execute}
-}
-
-func (s *implementationPhaseDriver) next(ctx context.Context, current work.State) (phaseSelection, error) {
-	if s.reviewAdmission != nil {
-		return s.reviewAdmission.next(ctx, current)
-	}
-	if s.launch != nil {
-		selected, err := s.runLaunch(current)
-		if err != nil || s.launch != nil {
-			return selected, err
-		}
-	}
-	p := current.ActiveWorkflow().LastPhase().(*work.ImplementationPhase)
-	if !s.reconciled {
-		if selected, running, err := s.reconcile(current); err != nil || running {
-			return selected, err
-		}
-	}
-	if exit, ok := p.Execution.Process.(*work.ExitedProcess); ok && *exit.Code == 0 && p.Completion != nil {
-		return s.capture(ctx, current)
-	}
-	return s.retry(ctx, current)
-}
-
-func (s *implementationPhaseDriver) runLaunch(current work.State) (phaseSelection, error) {
-	selected, err := s.launch.dispatch.Next(current, s.launch.setup)
-	if err != nil {
-		return phaseSelection{}, err
-	}
-	if op, ok := selected.Operation(); ok {
-		return runPhase(op), nil
-	}
-	finished, _ := selected.Outcome()
-	s.inv.result.Implementation = &ImplementationResult{Owner: finished.Start.Attempt.Address, Completed: finished.Completed}
-	s.inv.agentName = finished.Start.Attempt.Execution.Agent
-	if finished.Completed {
-		s.launch = nil
-		return phaseSelection{}, nil
-	}
-	if finished.Start.Attempt.ReviewFollowUp != nil {
-		view, err := taskstate.Project(current)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		latest, _ := taskstate.LatestReview(view)
-		base := ReviewAttemptContext{ReviewContext: s.inv.base, Review: latest}
-		if err := s.service.Frontend.FollowUpRunIncomplete(base, finished.Start.Attempt.Attempt); err != nil {
-			return phaseSelection{}, err
-		}
-		s.inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeBlocked, Context: base}
-	}
-	return endPhase(phaseStopped{}), nil
-}
-
-func (s *implementationPhaseDriver) reconcile(current work.State) (phaseSelection, bool, error) {
-	selected, err := s.recovery.Next(current)
-	if err != nil {
-		return phaseSelection{}, false, err
-	}
-	if op, ok := selected.Operation(); ok {
-		return runPhase(op), true, nil
-	}
-	s.reconciled = true
-	inspection, _ := selected.Outcome()
-	s.inv.result.Inspection = inspection
-	switch inspection.Condition {
-	case phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
-		if err := validateFixedWorkOptions(s.inv.base.TaskID(), s.inv.options, false); err != nil {
-			return phaseSelection{}, false, err
-		}
-		selected, err := s.service.stopWithProgress(s.inv)
-		return selected, true, err
-	default:
-		return phaseSelection{}, false, nil
-	}
-}
-
-func (s *implementationPhaseDriver) capture(ctx context.Context, current work.State) (phaseSelection, error) {
-	base := s.inv.base
-	if s.initial {
-		if err := validateFixedWorkOptions(base.TaskID(), s.inv.options, true); err != nil {
-			return phaseSelection{}, err
-		}
-	}
-	output := implementation.Service{Git: s.service.OutputGit}
-	selected, err := output.Next(current, implementation.Intent{Owner: activePhaseOwner(current)})
-	if err != nil {
-		return phaseSelection{}, err
-	}
-	if op, ok := selected.Operation(); ok {
-		if err := s.service.notify(base.RepoID(), base.Task, false, &StepView{Name: "record-revision", Kind: "system", Attempt: 1}); err != nil {
-			return phaseSelection{}, err
-		}
-		s.capturing = true
-		return runPhase(op), nil
-	}
-	s.capturing = false
-	// Preparation may have activated the source and established the checkout
-	// since this invocation loaded it. Review admission needs those facts.
-	base, err = s.service.resolveReviewTask(ctx, base.TaskID())
-	if err != nil {
-		return phaseSelection{}, err
-	}
-	s.inv.base = base
-	s.reviewAdmission = s.service.newReviewAdmission(s.inv, activePhaseOwner(current), review.AdmissionFresh)
-	return s.reviewAdmission.next(ctx, current)
-}
-
-func (s *implementationPhaseDriver) execute(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
-	runner := s.service.reviewRunner(current.RepositoryID, current.TaskID)
-	if s.capturing {
-		return implementation.ExecuteCapture(ctx, current, op, runner.Execute)
-	}
-	saved, err := runner.Execute(ctx, current, op)
-	if err != nil && s.reviewAdmission != nil {
-		err = fmt.Errorf("task run %s: admit review attempt: %w", s.inv.base.TaskID(), err)
-	}
-	return saved, err
-}
-
-func (s *implementationPhaseDriver) retry(ctx context.Context, current work.State) (phaseSelection, error) {
-	if s.retryAdmission == nil {
-		view, err := taskstate.Project(current)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		run, _ := taskstate.LatestRun(view)
-		if run.ReviewFollowUp != nil {
-			prior, _ := taskstate.LatestReview(view)
-			if _, err := review.ResolvePausedTaskReviewPipeline(s.service.Paths, s.inv.base.Source.Repository, prior, s.inv.pipelineName); err != nil {
-				return phaseSelection{}, err
+func (s Controller) implementationOptions(inv *advanceInvocation) implementation.PhaseOptions {
+	base := inv.base
+	return implementation.PhaseOptions{
+		Runner: s.reviewRunner(base.RepoID(), base.TaskID()), OutputGit: s.OutputGit, Probe: s.ProcessProbe,
+		ValidateOptions: func(controls bool) error { return validateFixedWorkOptions(base.TaskID(), inv.options, controls) },
+		BeforeCapture: func() error {
+			return s.notify(base.RepoID(), base.Task, false, &StepView{Name: "record-revision", Kind: "system", Attempt: 1})
+		},
+		Finished: func(finished implementation.ExecutionFinished) error {
+			attempt := finished.Start.Attempt
+			inv.result.Implementation = &ImplementationResult{Owner: attempt.Address, Completed: finished.Completed}
+			inv.agentName = attempt.Execution.Agent
+			if finished.Completed || attempt.ReviewFollowUp == nil {
+				return nil
 			}
-		}
-		s.retryAdmission = &implementationAdmission{service: s.service, inv: s.inv, followUp: run.ReviewFollowUp}
+			view, err := s.RunStore.Load(base.RepoID(), base.TaskID())
+			if err != nil {
+				return err
+			}
+			latest, _ := taskstate.LatestReview(view)
+			review := ReviewAttemptContext{ReviewContext: base, Review: latest}
+			if err := s.Frontend.FollowUpRunIncomplete(review, attempt.Attempt); err != nil {
+				return err
+			}
+			inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeBlocked, Context: review}
+			return nil
+		},
+		Inspected:   func(inspection phaseexec.AttachedExecutionInspection) { inv.result.Inspection = inspection },
+		StillActive: func() error { return s.notify(base.RepoID(), base.Task, true, nil) },
 	}
-	return s.retryAdmission.next(ctx, current)
+}
+
+func implementationDriver(phase *implementation.Phase) phaseDriver {
+	return phaseDriver{execute: phase.Execute, next: func(ctx context.Context, current work.State) (phaseSelection, error) {
+		selected, err := phase.Next(ctx, current)
+		if err != nil {
+			return phaseSelection{}, err
+		}
+		if op, ok := selected.Operation(); ok {
+			return runPhase(op), nil
+		}
+		outcome, _ := selected.Outcome()
+		switch outcome := outcome.(type) {
+		case implementation.Stopped:
+			return endPhase(phaseStopped{}), nil
+		case implementation.CheckoutRequired:
+			return endPhase(checkoutRequested{CheckoutRequired: outcome, phase: phase}), nil
+		case implementation.OutputCaptured:
+			return endPhase(implementationCaptured{owner: outcome.Owner}), nil
+		case implementation.RetryRequested:
+			return endPhase(implementationRetry{outcome}), nil
+		default:
+			return phaseSelection{}, errors.New("implementation returned no operation or outcome")
+		}
+	}}
 }
 
 func (s Controller) notifyImplementation(base ReviewContext) error {

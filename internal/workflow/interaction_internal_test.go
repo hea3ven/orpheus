@@ -15,7 +15,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/state"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -166,7 +165,13 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 	require.NoError(t, err)
 	if phase, ok := snapshot.Workflows[0].LastPhase().(*work.ReviewPhase); ok {
 		kind := snapshot.Workflows[0].ReviewContracts[phase.Contract].Slots[0].Kind
-		config, err := json.Marshal(map[string]any{"reviews": map[string]any{"pipelines": map[string]any{"quality": map[string]any{"steps": []map[string]any{{"name": "inspect", "kind": kind, "command": "unused-check"}}}}}})
+		config, err := json.Marshal(map[string]any{
+			"reviews": map[string]any{"pipelines": map[string]any{"quality": map[string]any{"steps": []map[string]any{{"name": "inspect", "kind": kind, "command": "unused-check"}}}}},
+			"agents": map[string]any{
+				"defaults": map[string]any{"implementer": "fixture", "reviewer": "fixture"},
+				"profiles": map[string]any{"fixture": map[string]any{"harness": "pi", "model": "fixture-model", "interactive": false}},
+			},
+		})
 		require.NoError(t, err)
 		require.NoError(t, os.MkdirAll(configDir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.yaml"), config, 0o600))
@@ -190,6 +195,8 @@ func TestReviewProgressFailurePreservesAssessmentsAndSettlesUnstartedExecutions(
 				phase.Steps = []work.ReviewStep{&work.ManualReviewStep{Slot: 0}}
 			}
 			controller, store, _ := interactionController(t, snapshot)
+			controller.Sources[0].Repository.Path = "/fixture/task"
+			controller.Sources[0].Repository.DefaultBranch = "main"
 			controller.Frontend = &freshReviewFrontend{}
 			failure := errors.New("terminal disconnected")
 			controller.Progress = func(Progress) error { return failure }
@@ -198,31 +205,10 @@ func TestReviewProgressFailurePreservesAssessmentsAndSettlesUnstartedExecutions(
 			}
 			launcher := &unstartedReviewLauncher{}
 			controller.AgentLauncher = launcher
-			projected, err := controller.RunStore.Load("alpha", "op-review")
-			require.NoError(t, err)
 			before, err := store.Load("alpha", "op-review")
 			require.NoError(t, err)
-			attempt, _ := taskstate.LatestReview(projected)
-			pipeline := review.Pipeline{Name: "quality", Steps: []review.Step{{Name: "inspect", Kind: kind}}}
-			execution := review.FreshExecution()
-			if kind == review.KindManual {
-				execution, err = review.ResumeExecution(pipeline, attempt)
-				require.NoError(t, err)
-			}
-			current := ReviewAttemptContext{ReviewContext: ReviewContext{Source: task.RepositorySource{Repository: task.Repository{ID: "alpha"}}, Task: task.Task{ID: "op-review", Status: task.StatusInProgress}, store: controller.RunStore, Workdir: "/fixture/task"}, Review: attempt, Pipeline: pipeline, execution: execution, AgentConfig: agent.Config{Defaults: agent.AgentDefaults{Implementer: "reviewer", Reviewer: "reviewer"}, Agents: map[string]agent.Profile{"reviewer": {Command: "not-an-agent"}}}}
 
-			inv := advanceInvocation{base: current.ReviewContext}
-			driver := reviewPhaseDriver{service: controller, inv: &inv}
-			selected, err := driver.startPipeline(t.Context(), before, current)
-			committed := before
-			for err == nil {
-				op, ok := selected.Operation()
-				require.True(t, ok, "progress fails during a review operation")
-				committed, err = driver.execute(t.Context(), committed, op)
-				if err == nil {
-					selected, err = driver.next(t.Context(), committed)
-				}
-			}
+			_, err = controller.Advance(t.Context(), AdvanceOptions{TaskID: "op-review"})
 
 			require.ErrorIs(t, err, failure)
 			assert.False(t, launcher.called)

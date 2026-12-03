@@ -270,7 +270,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 
 func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 	for _, flow := range []publication.IntegrationFlow{publication.IntegrationFlowPullRequest, publication.IntegrationFlowDirectMerge} {
-		for _, failure := range []string{"close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "phase entry", "terminal observation"} {
+		for _, failure := range []string{"close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "terminal observation"} {
 			if flow == publication.IntegrationFlowDirectMerge && failure == "terminal observation" {
 				continue
 			}
@@ -338,8 +338,10 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 						external, isExternal := last.(*work.ExternalReviewPhase)
 						match := (failure == "closure recording" && isFinal && final.Closure != nil) ||
 							(failure == "closure intent" && isFinal && final.ClosureIntentAt != nil) ||
-							(failure == "phase entry" && isFinal) ||
 							(failure == "terminal observation" && isExternal && external.Outcome != nil)
+						if isFinal {
+							assert.NotNil(t, final.ClosureIntentAt, "the first Finalization save must include intent")
+						}
 						if match {
 							return injected
 						}
@@ -360,7 +362,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 
 				require.ErrorIs(t, err, injected)
-				if failure == "phase entry" || failure == "closure intent" {
+				if failure == "closure intent" {
 					assert.Zero(t, closes, "closure must not run before Finalization and its intent are durable")
 				}
 				pending, loadErr := f.taskStore.Load("alpha", id)
@@ -372,7 +374,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				if direct != nil {
 					require.NotNil(t, facts.PushedAt, "delivery must already be durable")
 					assert.Equal(t, facts.MergeCommit, repo.originHeads["main"])
-					if failure == "phase entry" {
+					if failure == "closure intent" {
 						assert.IsType(t, &work.PublicationPhase{}, pending.Work.ActiveWorkflow().LastPhase())
 					} else {
 						assert.IsType(t, &work.FinalizationPhase{}, pending.Work.ActiveWorkflow().LastPhase())
@@ -382,12 +384,15 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					outcome := pending.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).Outcome
 					require.NotNil(t, outcome)
 					assert.Equal(t, work.PRMerged, outcome.State)
+					if failure == "closure intent" {
+						assert.IsType(t, &work.ExternalReviewPhase{}, pending.Work.ActiveWorkflow().LastPhase())
+					}
 					// A terminal outcome, not another provider call, owns closure continuation.
 					pr.statusError = errors.New("provider no longer reachable")
 				}
 				backend.closedReadError = nil
 				inspection := inspectTaskRunWorkflow(t, f, id)
-				if failure != "terminal observation" && failure != "phase entry" && failure != "closure intent" {
+				if failure != "terminal observation" && failure != "closure intent" {
 					assert.NotNil(t, inspection.ClosureIntentAt)
 				}
 				expectedSource := taskmodel.StatusInProgress
