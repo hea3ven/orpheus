@@ -285,12 +285,13 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 		cause   error
 		started bool
 	}{
-		{name: "runtime failure", outcome: semanticAgentOutcome{err: runtimeErr}, cause: runtimeErr, started: true},
+		{name: "runtime failure after reporting", outcome: semanticAgentOutcome{err: runtimeErr, findings: []taskstate.ReviewFinding{aBlockingFinding()}}, cause: runtimeErr, started: true},
 		{name: "canceled", outcome: semanticAgentOutcome{err: context.Canceled}, cause: context.Canceled, started: true},
 		{name: "start failure", outcome: semanticAgentOutcome{startFailure: &agentexec.StartError{Err: context.Canceled}}, cause: context.Canceled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
+			fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 			taskID, _ := fixture.withCapturedImplementation()
 			fixture.reviewers(tt.outcome)
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}}})
@@ -308,7 +309,15 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 			require.Len(t, loaded.Reviews, 1)
 			assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
 			require.Len(t, loaded.Reviews[0].Steps, 1)
-			assert.Empty(t, loaded.Reviews[0].Findings)
+			if len(tt.outcome.findings) > 0 {
+				reviewInspectionArray(t, readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--workflow", "1"), "findings", 0)
+				step := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--step", "1", "--workflow", "1")
+				audit := reviewInspectionArray(t, step, "audit_findings", 1)[0].(map[string]any)
+				assert.Equal(t, aBlockingFinding().Title, audit["title"])
+				assert.Equal(t, "failed reviewer", audit["audit_reason"])
+			} else {
+				assert.Empty(t, loaded.Reviews[0].Findings)
+			}
 			assert.Equal(t, "agent_review", loaded.Reviews[0].Steps[0].Kind)
 			execution := loaded.Reviews[0].Steps[0].Execution
 			require.NotNil(t, execution)

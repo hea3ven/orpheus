@@ -39,6 +39,7 @@ func TestReviewAdmissionRetainsItsSubjectOnceAndReturnsCommittedState(t *testing
 				store.failure = injected
 			}
 			phase, intent := newReviewAdmission(t, paths, git)
+			phase.Task.Design = "Keep parsing separate.\nRetain source diagnostics."
 			current, ready, err := driveReviewAdmission(t, runner, &phase, intent, initial)
 			after, loadErr := raw.Load("repo", "task")
 			require.NoError(t, loadErr)
@@ -65,7 +66,7 @@ func TestReviewAdmissionRetainsItsSubjectOnceAndReturnsCommittedState(t *testing
 			require.Len(t, w.ReviewContracts, 1)
 			assert.Equal(t, work.ReviewContract{PipelineKey: "quality", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}, {Kind: work.ReviewCheck, ConfigKey: "check"}}}, w.ReviewContracts[0])
 			p := w.LastPhase().(*work.ReviewPhase)
-			assert.Equal(t, work.ReviewScope{Requirements: "Task title\n\nRequired outcome\n\nAccepted evidence", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "chosen-base", Commit: "destination"}}, p.Scope)
+			assert.Equal(t, work.ReviewScope{Requirements: "Title: Task title\n\nDescription:\nRequired outcome\n\nDesign:\nKeep parsing separate.\nRetain source diagnostics.\n\nAcceptance criteria:\nAccepted evidence", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "chosen-base", Commit: "destination"}}, p.Scope)
 			assert.Empty(t, p.Steps, "admission does not invent a started slot")
 			selection, err := phase.Next(current, intent)
 			require.NoError(t, err)

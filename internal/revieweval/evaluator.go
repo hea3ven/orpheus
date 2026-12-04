@@ -581,7 +581,7 @@ func prepareRunWithDeps(ctx context.Context, root string, scenarioDef scenario, 
 	if err != nil {
 		return runSetup{}, err
 	}
-	scope.Requirements = scenarioDef.title + "\n\n" + scenarioDef.description + "\n\n" + scenarioDef.acceptanceCriteria
+	scope.Requirements = review.CaptureRequirements(taskmodel.Task{Title: scenarioDef.title, Description: scenarioDef.description, AcceptanceCriteria: scenarioDef.acceptanceCriteria})
 
 	runner := phaseexec.Runner{Store: workstate.NewStore(paths), Paths: paths, RepositoryID: "review-eval", TaskID: taskID}
 	current, err := runner.Commit(ctx, review.ReserveChange(review.Reservation{Pipeline: "review-context-eval", Contract: work.ReviewContract{PipelineKey: "review-context-eval", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "ai-review"}}}, Scope: scope}))

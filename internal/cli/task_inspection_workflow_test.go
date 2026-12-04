@@ -592,7 +592,7 @@ func TestIntegrationWorkflowTaskShowReviewDisplaysCrossAttemptFindingHistory(t *
 			seedTaskShowReviewState(t, fixture.paths, repoPath)
 			stdout, stderr := fixture.mustExecute("task", "show", "review", "op-main")
 			is.Empty(stderr)
-			for _, want := range []string{"Review state for op-main (repo Alpha Repo)", "Authoritative review history:", "Attempt 1: passed (1 authoritative finding(s))", "1/1 · separate_task · open · Older cleanup", "Attempt 2: blocked (4 authoritative finding(s))", "2/1 · blocking · open · Tests fail", "2/2 · blocking · open · Race condition", "2/3 · blocking · waived · Known limitation", "2/4 · separate_task · open · Extract helper", "orpheus task show review <task-id> <review-attempt> <finding-number>"} {
+			for _, want := range []string{"Review state for op-main (repo Alpha Repo)", "Authoritative review history:", "Attempt 1: passed (1 authoritative finding(s))", "1/1 · separate_task · open · Older cleanup", "Attempt 2: blocked (4 authoritative finding(s))", "2/1 · blocking · open · Tests fail", "2/2 · blocking · open · Race condition", "2/3 · blocking · waived · Known limitation", "2/4 · separate_task · open · Extract helper", "orpheus task show review <task-id> <review-attempt> <finding-number> --workflow <workflow>"} {
 				is.Contains(stdout, want)
 			}
 			if status == taskmodel.StatusClosed {
@@ -608,6 +608,10 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 	f := newCommandWorkflow(t)
 	const taskID = "op-snapshot"
 	repoPath := setupTaskShowReviewWorkflowRepo(t, f, taskID, taskmodel.StatusClosed)
+	withWorkflowSources(t, f, map[string]taskSourceResult{repoPath: {tasks: []taskmodel.Task{
+		taskWFTask(taskID, "Ready for review show", taskmodel.StatusClosed, taskmodel.IssueTypeTask,
+			taskWFDetails("Current description", "New design, not captured by either review", "Current acceptance")),
+	}}})
 	snapshot := testutil.ReviewableWork("alpha", taskID, repoPath, "main")
 	current := testutil.ReviewableWork("alpha", taskID, repoPath, "main").Workflows[0]
 	snapshot.Workflows = append(snapshot.Workflows, current)
@@ -669,6 +673,10 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 	assert.Contains(t, detail, "Workflow next action: completed")
 
 	assertArchivedReviewInspection(t, f, taskID)
+
+	facts, _ := f.mustExecute("task", "show", taskID, "--json")
+	assert.Contains(t, facts, "New design, not captured by either review")
+	assert.NotContains(t, detail, "New design, not captured by either review")
 
 	historyText, _ := f.mustExecute("task", "show", taskID, "--history")
 	assert.Contains(t, historyText, "Review attempt 1 finding 1 (workflow 1) created follow-up task op-archived")

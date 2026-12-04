@@ -6,12 +6,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
 // ReviewContext is the backend-neutral execution contract rendered for review agents.
 type ReviewContext struct {
+	Progressive       bool
 	Publication       *work.PublicationContent
 	PublicationLocked bool
 	Repository        ContextRepository
@@ -103,22 +105,31 @@ func (r ActiveContextResolver) ResolveReview(ctx context.Context) (ReviewContext
 	}
 	activeContext.Target.BaselineCommit = scope.Baseline.Commit
 	completion := reviewCompletionContext(completions)
-	publication, locked := workflowPublicationContext(&state.Work.Workflows[review.Address.Workflow])
-	return ReviewContext{Publication: publication, PublicationLocked: locked,
+	owner := &state.Work.Workflows[review.Address.Workflow]
+	progressive := owner.Experiments[experimentcatalog.AgentContext] == experimentcatalog.Progressive
+	var prior []ContextPriorReviewFinding
+	var publication *work.PublicationContent
+	var locked bool
+	if !progressive {
+		prior = priorReviewFindings(state, review.Attempt)
+		publication, locked = workflowPublicationContext(owner)
+	}
+	step := latestReviewStep(review)
+	return ReviewContext{Progressive: progressive, Publication: publication, PublicationLocked: locked,
 		Repository: activeContext.Repository,
 		Task:       activeContext.Task,
 		Run:        activeContext.Run,
 		Target:     activeContext.Target,
 		Review: ContextReview{
 			Scope:               scope,
-			Address:             latestReviewStep(review).Address,
+			Address:             step.Address,
 			Attempt:             review.Attempt,
-			Step:                latestReviewStep(review).Name,
+			Step:                step.Name,
 			EnvStep:             strings.TrimSpace(r.envValue(envReviewStep)),
 			Completion:          completion.latest,
 			OriginalCompletion:  completion.original,
 			LatestFixCompletion: completion.latestFix,
-			PriorFindings:       priorReviewFindings(state, review.Attempt),
+			PriorFindings:       prior,
 		},
 	}, nil
 }

@@ -48,7 +48,7 @@ func TestTaskShowReviewScopesHistoryAttemptAndFinding(t *testing.T) {
 		"1/4 · separate_task · open · Extract helper",
 		"Attempt 2: running (1 authoritative finding(s))",
 		"2/1 · blocking · open · Current finding",
-		"orpheus task show review <task-id> <review-attempt> <finding-number>",
+		"orpheus task show review <task-id> <review-attempt> <finding-number> --workflow <workflow>",
 	} {
 		if !strings.Contains(history.String(), want) {
 			t.Fatalf("history missing %q:\n%s", want, history.String())

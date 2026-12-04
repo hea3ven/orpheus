@@ -56,7 +56,7 @@ func appendReviewHistoryText(text *strings.Builder, view reviewReadHistory) {
 			fmt.Fprintf(text, "    - %d/%d · %s · %s · %s\n", attempt.Attempt, f.ID, f.Type, f.Status, f.Title)
 		}
 	}
-	fmt.Fprintln(text, "\nInspect an attempt with `orpheus task show review <task-id> <review-attempt>` or a finding with `orpheus task show review <task-id> <review-attempt> <finding-number>`. Use the listed --workflow for earlier workflows.")
+	fmt.Fprintln(text, "\nInspect an attempt with `orpheus task show review <task-id> <review-attempt> --workflow <workflow>` or a finding with `orpheus task show review <task-id> <review-attempt> <finding-number> --workflow <workflow>`. Use the workflow shown for that attempt.")
 }
 
 func appendReviewAttempt(text *strings.Builder, v reviewReadAttempt) {

@@ -32,34 +32,34 @@ func TestResolveCreateContentReadsFilesVerbatimAndReportsErrors(t *testing.T) {
 	assert.Contains(t, err.Error(), "read --description-file")
 }
 
-func TestResolveExactlyOneTextReadsFilesVerbatimAndValidatesPresence(t *testing.T) {
+func TestResolveTextReadsFilesVerbatimAndValidatesPresence(t *testing.T) {
 	dir := testutil.CanonicalTempDir(t)
 	path := filepath.Join(dir, "finding.md")
 	emptyPath := filepath.Join(dir, "empty.md")
 	require.NoError(t, os.WriteFile(path, []byte("Finding details.\nKeep spacing.\n"), 0o644))
 	require.NoError(t, os.WriteFile(emptyPath, []byte(" \n\t"), 0o644))
 
-	got, err := resolveExactlyOneText("description", "", path)
+	got, err := resolveText("description", "", path, os.ReadFile)
 	require.NoError(t, err)
 	assert.Equal(t, "Finding details.\nKeep spacing.\n", got)
 
-	got, err = resolveExactlyOneText("description", " inline details ", "")
+	got, err = resolveText("description", " inline details ", "", os.ReadFile)
 	require.NoError(t, err)
 	assert.Equal(t, " inline details ", got)
 
-	_, err = resolveExactlyOneText("description", "inline", path)
+	_, err = resolveText("description", "inline", path, os.ReadFile)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "use exactly one of --description or --description-file")
 
-	_, err = resolveExactlyOneText("description", "", "")
+	_, err = resolveText("description", "", "", os.ReadFile)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "description is required")
 
-	_, err = resolveExactlyOneText("description", "", emptyPath)
+	_, err = resolveText("description", "", emptyPath, os.ReadFile)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "description is required; file is empty")
 
-	_, err = resolveExactlyOneText("description", "", filepath.Join(dir, "missing.md"))
+	_, err = resolveText("description", "", filepath.Join(dir, "missing.md"), os.ReadFile)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "read description file")
 }

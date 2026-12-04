@@ -21,7 +21,8 @@ func newTaskShowReviewCommand(opts *rootOptions) *cobra.Command {
 		Use:   "review <task-id> [review-attempt] [finding-number]",
 		Short: "Inspect review history, an attempt, a step, or a finding",
 		Long: "Read retained review state without advancing the workflow. With only a task ID, show lists attempts across workflows. " +
-			"Add an attempt number to inspect it, then a finding number or --step to read one finding or step occurrence. " +
+			"Add an attempt number for its captured requirements, full-task comparison endpoints, and any repair delta. " +
+			"Add a finding number or --step to read one finding or step occurrence. " +
 			"Attempt numbers default to the current workflow; use --workflow to select an earlier one. Audit-only reports are available through --step.",
 		Example: `  orpheus task show review op-123
   orpheus task show review op-123 2

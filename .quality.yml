@@ -26,7 +26,7 @@ lanes:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
         github.com/hea3ven/orpheus/internal/agent: 62.297
         github.com/hea3ven/orpheus/internal/agentexec: 82.441
-        github.com/hea3ven/orpheus/internal/cli: 69.795
+        github.com/hea3ven/orpheus/internal/cli: 73.845
         github.com/hea3ven/orpheus/internal/doctor: 72.231
         github.com/hea3ven/orpheus/internal/experimentcatalog: 96
         github.com/hea3ven/orpheus/internal/experiments: 80.615

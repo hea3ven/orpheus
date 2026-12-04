@@ -4,20 +4,23 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io/fs"
+	"strings"
+	"testing"
+	"time"
+
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	reviewphase "github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
-	"testing"
-
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"time"
 )
 
 func TestIntegrationWorkflowAgentContextRendersValidatedWorktreeContext(t *testing.T) {
@@ -137,7 +140,12 @@ func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidanceAfterPro
 
 func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
-	id, _ := fixture.withCapturedImplementation()
+	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+	id := fixture.createOpenTask("An open task", "--design", "Filter before paginating.\nPreserve result ordering.")
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial\n") })
+	checkout := fixture.captureImplementationBeforeReview(id, repo)
+	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 	fixture.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "ai-review"}})
 	fixture.reviewers(semanticAgentOutcome{captureContext: true})
 
@@ -156,6 +164,9 @@ func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
 		"Latest completion:",
 		"- Local commit subject: " + aCompletion().CommitSubject,
 		"- Local commit body: " + aCompletion().CommitBody,
+		"- Technical explanation: " + aCompletion().TechnicalExplanation,
+		"- Commit: " + checkout.head,
+		"Design:\n  Filter before paginating.\n  Preserve result ordering.",
 		"strict read-only review step",
 		"git status --short",
 		"orpheus agent review add",
@@ -173,45 +184,132 @@ func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
 }
 
 func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t *testing.T) {
-	f := newCommandWorkflow(t).withTaskRunner()
-	id := f.withOpenTask()
-	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	original, repair := aCompletion(), aRepairCompletion()
-	repair.PRDescription = "Follow-up detailed PR body."
-	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "implementation\n") })
-	checkout := f.captureImplementationBeforeReview(id, repo)
-	initial := checkout.head
-	f.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "correctness"}})
-	f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{aBlockingFinding()}})
-	f.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
-	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
+	for _, variant := range []string{"control", "progressive"} {
+		t.Run(variant, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = variant
+			id := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			original, repair := aCompletion(), aRepairCompletion()
+			repair.PRDescription = "Follow-up detailed PR body."
+			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "implementation\n") })
+			checkout := f.captureImplementationBeforeReview(id, repo)
+			initial := checkout.head
+			f.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "correctness"}})
+			f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{aBlockingFinding()}})
+			f.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
+			f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
+			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 
-	f.run("k\n", "task", "run", id)
+			f.run("k\n", "task", "run", id)
 
-	require.Len(t, f.agent.contexts, 3)
-	output := f.agent.contexts[2]
+			require.Len(t, f.agent.contexts, 3)
+			output := f.agent.contexts[2]
+			for _, want := range []string{
+				"Original completion:", "- Local commit subject: " + original.CommitSubject,
+				"- Local commit body: " + original.CommitBody, "- Technical explanation: " + original.TechnicalExplanation,
+				"- Commit: " + initial,
+				"Latest fix completion:", "- Local commit subject: " + repair.CommitSubject,
+				"- Local commit body: " + repair.CommitBody, "- Technical explanation: " + repair.TechnicalExplanation,
+				"- Commit: " + checkout.head,
+			} {
+				assert.Contains(t, output, want)
+			}
+			assert.NotContains(t, output, "Latest completion:")
+			scopeArgs := []string{"task", "show", "review", id, "2", "--workflow", "1", "--json"}
+			if variant == "progressive" {
+				scopeArgs = progressiveScopeRead(t, output, scopeArgs)
+				assertProgressiveReviewRole(t, output, id)
+				assert.Contains(t, output, "- **Task:** `"+id+"` | An open task")
+				assert.Contains(t, output, "- **Repository:** `alpha`")
+				assert.Contains(t, output, "- **Purpose:** review\n- **Workflow:** 1\n- **Review attempt:** 2\n- **Step occurrence:** 1 (`correctness`)")
+				assert.NotContains(t, output, repair.PRDescription)
+				assert.NotContains(t, output, aBlockingFinding().Title)
+				assert.NotContains(t, output, "Repair-delta input:")
+				finding := readReviewInspectionJSON(t, f.workflowFixture, id, "1", "1", "--workflow", "1")
+				assert.Equal(t, aBlockingFinding().Description, finding["description"])
+			} else {
+				for _, want := range []string{
+					"Workflow publication content:", repair.PRDescription, "Prior authoritative findings:", aBlockingFinding().Title,
+					"- Full-task baseline: " + checkout.initial, "- Reviewed output: " + checkout.head,
+					"- Repair-delta input: " + initial, "- Repair-delta output: " + checkout.head,
+					"- Captured task requirements:\n  Title: An open task\n  \n  Description:\n  Make the requested change.\n  \n  Acceptance criteria:\n  The change is ready for review.",
+				} {
+					assert.Contains(t, output, want)
+				}
+			}
+			scopeOutput, _ := f.mustExecute(scopeArgs...)
+			scope := reviewScopeJSON(t, scopeOutput)
+			assert.Equal(t, "Title: An open task\n\nDescription:\nMake the requested change.\n\nAcceptance criteria:\nThe change is ready for review.", scope["requirements"])
+			assert.Equal(t, checkout.initial, scope["baseline"].(map[string]any)["commit"])
+			assert.Equal(t, checkout.head, scope["revision"].(map[string]any)["commit"])
+			assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
+			t.Logf("context: %d bytes, %d words; exact scope read: %d bytes, %d words", len(output), len(strings.Fields(output)), len(scopeOutput), len(strings.Fields(scopeOutput)))
+		})
+	}
+}
+
+func assertProgressiveReviewRole(t *testing.T, output, id string) {
+	t.Helper()
 	for _, want := range []string{
-		"Original completion:", "- Local commit subject: " + original.CommitSubject,
-		"- Technical explanation: " + original.TechnicalExplanation,
-		"Latest fix completion:", "- Local commit subject: " + repair.CommitSubject,
-		"- Local commit body: " + repair.CommitBody,
-		"Workflow publication content:", repair.PRDescription,
-		"- Technical explanation: " + repair.TechnicalExplanation,
-		"- Full-task baseline: " + checkout.initial,
-		"- Reviewed output: " + checkout.head,
-		"- Repair-delta input: " + initial,
-		"- Repair-delta output: " + checkout.head,
-		"- Captured task requirements:\n  An open task\n  \n  Make the requested change.\n  \n  The change is ready for review.",
+		"Strictly read-only", "do not edit files, stage changes, commit", "Preserve your configured reviewer focus and supplemental instructions",
+		"Cover the complete change set within that focus", "This read is required", "Any repair delta is additional context, not a substitute",
+		"do not guess the scope", "orpheus agent review add --help", "one call per distinct finding",
+		"keep report files outside the candidate worktree", "Exit 0 after a completed review", "exit nonzero only for an operational review failure",
+		"Do not run `orpheus agent done`, advance the workflow, or publish", "## Supporting reads (only when relevant)",
+		"orpheus task show review " + id + " --workflow 1 --json",
+		"orpheus task show review " + id + " <attempt> <finding-number> --workflow 1 --json",
+		"orpheus task show review " + id + " <attempt> --step <step-id> --workflow 1 --json",
+		"Audit-only reports have no authoritative finding number",
 	} {
 		assert.Contains(t, output, want)
 	}
-	assert.NotContains(t, output, "Latest completion:")
+	for _, hidden := range []string{
+		"Work Directory:", "Current branch:", "Current directory:", "Registered root:",
+		"Make the requested change.", "The change is ready for review.",
+		"Workflow publication content:", aCompletion().PRDescription, "Prior authoritative findings:",
+		"Finding examples:", "Finding validation rules:", "base64 --decode",
+	} {
+		assert.NotContains(t, output, hidden)
+	}
+}
+
+func progressiveScopeRead(t *testing.T, output string, expected []string) []string {
+	t.Helper()
+	_, section, ok := strings.Cut(output, "## Read before reviewing\n\n~~~sh\n")
+	require.True(t, ok, "mandatory scope read section")
+	line, _, ok := strings.Cut(section, "\n~~~\n")
+	require.True(t, ok, "mandatory scope read command fence")
+	require.Equal(t, "orpheus "+strings.Join(expected, " "), line)
+	return strings.Fields(line)[1:]
+}
+
+func reviewScopeJSON(t *testing.T, output string) map[string]any {
+	t.Helper()
+	var detail struct {
+		Scope map[string]any
+	}
+	require.NoError(t, json.Unmarshal([]byte(output), &detail))
+	require.NotNil(t, detail.Scope)
+	return detail.Scope
 }
 
 func TestIntegrationWorkflowAgentReviewAddRecordsFindingTypesAndRejectsStaleAttempt(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	is := assert.New(t)
 	_, _, review := setupOwnershipActiveReview(t, fixture, "op-review")
+	// These are external report files; the semantic reader keeps the workflow off disk.
+	const details = "Keep `literal` and $(commands) for O'Brien.\nEOF\nSecond line."
+	const proposal = "Create a shared helper.\n\nKeep `existing callers`."
+	const acceptance = "- Callers use the shared helper."
+	files := map[string]string{"/fixture/report/finding.md": details, "/fixture/report/task.md": proposal, "/fixture/report/acceptance.md": acceptance}
+	fixture.options.Dependencies.ReadAgentInputFile = func(path string) ([]byte, error) {
+		content, ok := files[path]
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return []byte(content), nil
+	}
 
 	stdout, stderr := fixture.mustExecute(
 		"agent", "review", "add",
@@ -236,10 +334,10 @@ func TestIntegrationWorkflowAgentReviewAddRecordsFindingTypesAndRejectsStaleAtte
 		"agent", "review", "add",
 		"--type", "separate-task",
 		"--title", "Duplicate validation helper",
-		"--description", "Extracting validation would reduce duplication.",
-		"--task-title", "Extract shared validation helper",
-		"--task-description", "Create a shared helper for validation.",
-		"--task-acceptance-criteria", "Callers use the shared helper.",
+		"--description-file", "/fixture/report/finding.md",
+		"--task-title", "Extract O'Brien validation helper",
+		"--task-description-file", "/fixture/report/task.md",
+		"--task-acceptance-criteria-file", "/fixture/report/acceptance.md",
 	)
 	is.Empty(stderr)
 	is.Contains(stdout, "Recorded separate-task review finding 3 for op-review.")
@@ -255,9 +353,10 @@ func TestIntegrationWorkflowAgentReviewAddRecordsFindingTypesAndRejectsStaleAtte
 	is.Equal("Reject empty IDs and add tests.", latest.Findings[0].SuggestedAction)
 	is.Equal(taskstate.FindingTypeAdvisory, latest.Findings[1].Type)
 	is.Equal(taskstate.FindingTypeSeparateTask, latest.Findings[2].Type)
-	is.Equal("Extract shared validation helper", latest.Findings[2].TaskProposal.Title)
-	is.Equal("Create a shared helper for validation.", latest.Findings[2].TaskProposal.Description)
-	is.Equal("Callers use the shared helper.", latest.Findings[2].TaskProposal.AcceptanceCriteria)
+	is.Equal(details, latest.Findings[2].Description)
+	is.Equal("Extract O'Brien validation helper", latest.Findings[2].TaskProposal.Title)
+	is.Equal(proposal, latest.Findings[2].TaskProposal.Description)
+	is.Equal(acceptance, latest.Findings[2].TaskProposal.AcceptanceCriteria)
 
 	actor := latest.Steps[0].Address
 	_, err = (phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: "op-review"}).Commit(context.Background(), reviewphase.ProcessChange(review.Attempt, "ai-review", reviewphase.ProcessObservation{Address: actor, Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}}))
