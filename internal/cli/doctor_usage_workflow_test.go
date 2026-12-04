@@ -295,12 +295,20 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
 
 	store := workfixture.NewStore(paths)
-	start := workflowTime("2026-07-07T10:00:00Z")
+	start := workflowTime("2026-11-18T10:00:00Z")
 	snapshot := readerDeliveredHistory(t, "alpha", "op-stored-cost", repoDir, "orpheus/op-stored-cost", start)
 	w := &snapshot.Workflows[0]
 	usage := &workmodel.Usage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}
 	w.Phases[1].(*workmodel.ImplementationPhase).Execution.Usage = usage
-	w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution.Usage = usage
+	review := w.Phases[2].(*workmodel.ReviewPhase)
+	first := &review.Steps[0].(*workmodel.AgentReviewStep).Execution
+	first.Model, first.Args, first.Usage = "gpt-6-astra", []string{"exec", "--model", "gpt-6-astra", "Review"}, usage
+	unknown := &workmodel.AgentReviewStep{Execution: workmodel.AgentExecution{
+		Harness: "codex", Command: "codex", Model: "gpt-6.2-astra", Args: []string{"exec", "--model", "gpt-6.2-astra", "Review"},
+		StartedAt: start.Add(13 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(14 * time.Minute)},
+		Usage: &workmodel.Usage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050},
+	}}
+	review.Steps = append(review.Steps, unknown)
 	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Harness: "codex", Model: "gpt-5", Command: "codex", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(21 * time.Minute)}, Usage: usage}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "sync-output", ObservedAt: start.Add(22 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(23 * time.Minute)}}}
 	saveReaderHistory(t, fixture, snapshot)
 
@@ -313,7 +321,16 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 	loaded, err := store.Load("alpha", "op-stored-cost")
 	must.NoError(err)
 	assertDoctorCodexCostSnapshot(t, loaded.Runs[0].Execution.UsageCost)
-	assertDoctorCodexCostSnapshot(t, loaded.Reviews[0].Steps[0].Execution.UsageCost)
+	priced := loaded.Reviews[0].Steps[0].Execution
+	must.NotNil(priced.UsageCost)
+	must.NotNil(priced.UsageCost.Pricing)
+	is.Equal(int64(3_500), priced.UsageCost.AmountMicroUSD)
+	is.Equal("gpt-6-astra", priced.UsageCost.Pricing.Model)
+	is.Equal("2026-09-03", priced.UsageCost.Pricing.EffectiveDate)
+	is.Empty(priced.ObservedModel, "cost backfill must not rewrite model telemetry")
+	is.Equal(&taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, priced.Usage)
+	is.Nil(loaded.Reviews[0].Steps[1].Execution.UsageCost)
+	is.Contains(stdout, agent.UsageCostUnknownPricingContextUnverified)
 	for _, event := range loaded.Events {
 		if event.Type == taskstate.EventSyncConflictFinished {
 			must.NotNil(event.Execution)

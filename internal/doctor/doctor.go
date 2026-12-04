@@ -931,7 +931,7 @@ func missingCodexCostEstimate(execution taskstate.AgentExecution) bool {
 }
 
 // diagnoseStoredCodexCostEstimate repairs a missing Codex estimate directly
-// from already persisted final model and execution-attributed usage. It must
+// from the recorded model and execution-attributed usage. It must
 // not re-correlate session logs because historical logs may no longer exist.
 func diagnoseStoredCodexCostEstimate(
 	store taskstate.Store,
@@ -941,12 +941,9 @@ func diagnoseStoredCodexCostEstimate(
 	if !missingCodexCostEstimate(ref.execution) {
 		return nil, false, nil
 	}
-	if !agent.HasBillableUsage(*ref.execution.Usage) {
-		return unknownRow(ref, agent.UsageCostUnknownBillableUsageMissing), true, nil
-	}
-	cost, ok := agent.EstimateCodexUsageCostAt(ref.execution.Model, *ref.execution.Usage, ref.execution.StartedAt)
-	if !ok {
-		return unknownRow(ref, agent.UsageCostUnknownPricingMetadataMissing), true, nil
+	cost, reason := agent.EstimateMissingExecutionUsageCost(ref.execution)
+	if cost == nil {
+		return unknownRow(ref, reason), true, nil
 	}
 	usageOpts := taskstate.RecordRunUsageOptions{
 		Session:      ref.execution.Session,
@@ -959,7 +956,7 @@ func diagnoseStoredCodexCostEstimate(
 	if !fix {
 		return &row, true, nil
 	}
-	if err := persistRecovery(store, ref, usageOpts); err != nil {
+	if err := persistRecovery(store, ref, taskstate.RecordRunUsageOptions{UsageCost: cost}); err != nil {
 		return nil, true, err
 	}
 	return &row, true, nil
@@ -1119,6 +1116,8 @@ func captureUsageWithDirectoryPriority(
 		}
 		usageOpts := usage.capture(agent.UsageCaptureOptions{
 			Harness:        ref.execution.Harness,
+			Command:        ref.execution.Command,
+			Args:           ref.execution.Args,
 			ExecutionDirs:  dirs,
 			SessionName:    ref.execution.SessionName,
 			StartedAt:      ref.execution.StartedAt,

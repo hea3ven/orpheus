@@ -26,6 +26,12 @@ const (
 	// UsageCostUnknownPricingMetadataMissing means Orpheus has no pricing row.
 	UsageCostUnknownPricingMetadataMissing = "pricing_metadata_missing"
 
+	// UsageCostUnknownModelUnverified means the record does not establish the model for pricing.
+	UsageCostUnknownModelUnverified = "pricing_model_unverified"
+
+	// UsageCostUnknownPricingContextUnverified means the stored usage cannot establish the billable classes or tier.
+	UsageCostUnknownPricingContextUnverified = "pricing_context_unverified"
+
 	// UsageCostUnknownBillableUsageMissing means token classes needed to price usage were not captured.
 	UsageCostUnknownBillableUsageMissing = "billable_usage_not_recorded"
 
@@ -45,6 +51,11 @@ const (
 	openAIGPT5SourceURL       = "https://openai.com/index/introducing-gpt-5-for-developers/; " +
 		"https://openai.com/index/gpt-5-1-for-developers/"
 	openAIGPT5SourcePublished = "2025-08-07; 2025-11"
+
+	astraShortContextInputLimit = 272_000
+	// OpenAI documents this minimum for both cache reads and writes.
+	// https://developers.openai.com/api/docs/guides/prompt-caching#summary-of-model-differences
+	astraMinCacheableInputTokens = 1_024
 )
 
 // UsageCost records an estimated API-equivalent cost for token usage.
@@ -123,6 +134,32 @@ var effectiveUsagePrices = map[string][]usagePrice{
 		effectiveOpenAIAPIPrice("gpt-5.6-luna", "2026-07-09", 1_000_000, 100_000, 6_000_000, "2026-07-10"),
 		effectiveOpenAIAPIPrice("gpt-5.6-luna", "2026-07-30", 200_000, 20_000, 1_200_000, "2026-07-30"),
 	},
+	"gpt-6-astra": {{
+		model:                    "gpt-6-astra",
+		serviceTier:              "standard",
+		effectiveDate:            "2026-09-03",
+		inputMicroUSDPerMillion:  10_000_000,
+		cachedMicroUSDPerMillion: 1_000_000,
+		outputMicroUSDPerMillion: 50_000_000,
+		source:                   "OpenAI model documentation and launch announcement",
+		sourceURL: "https://developers.openai.com/api/docs/models/gpt-6-astra#pricing; " +
+			"https://openai.com/index/gpt-6-astra/",
+		sourceAccessed:  "2026-12-02",
+		sourcePublished: "2026-09-03",
+	}},
+	"gpt-6.2-astra": {{
+		model:                    "gpt-6.2-astra",
+		serviceTier:              "standard",
+		effectiveDate:            "2026-11-17",
+		inputMicroUSDPerMillion:  8_000_000,
+		cachedMicroUSDPerMillion: 400_000,
+		outputMicroUSDPerMillion: 40_000_000,
+		source:                   "OpenAI model documentation and launch announcement",
+		sourceURL: "https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing; " +
+			"https://openai.com/index/introducing-gpt-6-2-astra-sol/",
+		sourceAccessed:  "2026-12-02",
+		sourcePublished: "2026-11-17",
+	}},
 }
 
 // PiReportedUsageCost records a Pi-reported estimated cost in micro-USD.
@@ -266,14 +303,17 @@ func ResolveExecutionUsageCost(execution taskstate.AgentExecution) ResolvedUsage
 	if strings.TrimSpace(execution.Harness) == piHarness {
 		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPiReportedCostMissing}
 	}
-	if !HasBillableUsage(*usage) {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownBillableUsageMissing}
+	return estimateExecutionUsageCost(execution, *usage)
+}
+
+// EstimateMissingExecutionUsageCost returns the pricing snapshot to persist for
+// an execution without a stored estimate, or the reason pricing is unknown.
+func EstimateMissingExecutionUsageCost(execution taskstate.AgentExecution) (*taskstate.AgentUsageCost, string) {
+	resolved := ResolveExecutionUsageCost(execution)
+	if !resolved.Known || execution.UsageCost != nil {
+		return nil, resolved.UnknownReason
 	}
-	cost, ok := EstimateUsageCostAt(execution.Model, *usage, execution.StartedAt)
-	if !ok {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPricingMetadataMissing}
-	}
-	return ResolvedUsageCost{Cost: cost, Known: true}
+	return storedUsageCost(resolved.Cost), ""
 }
 
 // EstimateUsageCost estimates the API-equivalent cost for a model without
@@ -286,14 +326,87 @@ func EstimateUsageCost(model string, usage taskstate.AgentUsage) (UsageCost, boo
 	return estimateUsageCost(price, usage)
 }
 
-// EstimateUsageCostAt estimates API-equivalent cost after selecting the newest
-// known price effective on or before the recorded execution start date in UTC.
+// EstimateUsageCostAt uses the newest known price on or before the UTC start
+// date. For Astra, use ResolveExecutionUsageCost with a full execution record.
 func EstimateUsageCostAt(model string, usage taskstate.AgentUsage, startedAt time.Time) (UsageCost, bool) {
-	price, ok := usagePriceForModelAt(model, startedAt)
-	if !ok {
-		return UsageCost{}, false
+	resolved := estimateExecutionUsageCost(taskstate.AgentExecution{Model: model, StartedAt: startedAt}, usage)
+	return resolved.Cost, resolved.Known
+}
+
+func estimateExecutionUsageCost(execution taskstate.AgentExecution, usage taskstate.AgentUsage) ResolvedUsageCost {
+	if !HasBillableUsage(usage) {
+		return ResolvedUsageCost{UnknownReason: UsageCostUnknownBillableUsageMissing}
 	}
-	return estimateUsageCost(price, usage)
+	model := strings.TrimSpace(execution.Model)
+	if astraModelUnverified(execution) {
+		return ResolvedUsageCost{UnknownReason: UsageCostUnknownModelUnverified}
+	}
+	price, ok := usagePriceForModelAt(model, execution.StartedAt)
+	if !ok {
+		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPricingMetadataMissing}
+	}
+	if isAstraModel(price.model) && !hasVerifiedAstraPricingContext(usage) {
+		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPricingContextUnverified}
+	}
+	cost, known := estimateUsageCost(price, usage)
+	return ResolvedUsageCost{Cost: cost, Known: known}
+}
+
+func astraModelUnverified(execution taskstate.AgentExecution) bool {
+	model := strings.TrimSpace(execution.Model)
+	selected, resumeCommand := recordedCodexModel(execution)
+	if !isAstraModel(model) && !isAstraModel(selected) {
+		return false
+	}
+	// Shared session metadata does not establish a repair launch's model.
+	return !isExactAstraModel(model) || model != selected || resumeCommand ||
+		(execution.Launch != nil && execution.Launch.Mode != taskstate.AgentLaunchFresh)
+}
+
+func isAstraModel(model string) bool {
+	return isExactAstraModel(canonicalUsageModel(model))
+}
+
+func isExactAstraModel(model string) bool {
+	switch model {
+	case "gpt-6-astra", "gpt-6.2-astra":
+		return true
+	default:
+		return false
+	}
+}
+
+func recordedCodexModel(execution taskstate.AgentExecution) (model string, resumed bool) {
+	if strings.TrimSpace(execution.Harness) != codexHarness || execution.Command != codexCommand {
+		return "", false
+	}
+	// Structured Codex profiles put the model flag before the prompt.
+	args := execution.Args
+	if len(args) > 0 && args[0] == "exec" {
+		args = args[1:]
+	}
+	resumed = len(args) > 0 && args[0] == "resume"
+	if resumed {
+		args = args[1:]
+	}
+	if len(args) < 3 || args[0] != "--model" {
+		return "", resumed
+	}
+	return args[1], resumed
+}
+
+func hasVerifiedAstraPricingContext(usage taskstate.AgentUsage) bool {
+	input, cached, output := usage.InputTokens, usage.CachedInputTokens, usage.OutputTokens
+	if input <= 0 || input > astraShortContextInputLimit || output <= 0 ||
+		usage.TotalTokens-input != output || usage.ReasoningOutputTokens < 0 || usage.ReasoningOutputTokens > output {
+		return false
+	}
+	// Aggregate input bounds all requests. Storage has no cache-write count:
+	// writes are impossible below the cache minimum, or when all input was read.
+	if input < astraMinCacheableInputTokens {
+		return cached == 0
+	}
+	return cached == input
 }
 
 func estimateUsageCost(price usagePrice, usage taskstate.AgentUsage) (UsageCost, bool) {
