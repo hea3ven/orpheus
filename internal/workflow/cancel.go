@@ -30,9 +30,10 @@ type CancelService struct {
 	Store interface {
 		Load(repoID, taskID string) (taskstate.TaskState, error)
 	}
-	CleanupGit   finalization.ClosedTaskWorktreeGit
-	ProcessProbe phaseexec.ProcessProbe
-	Logger       *slog.Logger
+	CleanupGit      finalization.ClosedTaskWorktreeGit
+	InspectWorktree func(string) error
+	ProcessProbe    phaseexec.ProcessProbe
+	Logger          *slog.Logger
 }
 
 // CancelResult reports the source outcome and any separate worktree cleanup.
@@ -68,7 +69,7 @@ func (s CancelService) Cancel(ctx context.Context, repo task.Repository, backend
 	if err := s.checkCancellation(item, snapshot.Work); err != nil {
 		return result, err
 	}
-	directory, err := cancellationWorktree(s.Paths, repo, item, snapshot)
+	directory, err := s.cancellationWorktree(repo, item, snapshot)
 	if err != nil {
 		return result, err
 	}
@@ -90,7 +91,7 @@ func (s CancelService) Cancel(ctx context.Context, repo task.Repository, backend
 		if directory == "" {
 			return nil
 		}
-		_, recorded := taskstate.GitFactsFor(snapshot)
+		_, recorded := taskstate.GitFactsFor(s.Paths, snapshot)
 		result.ManualCleanup = !recorded
 		result.Cleanup = s.cleanupCancelledTask(ctx, repo, backend, id, directory, snapshot)
 		return nil
@@ -116,9 +117,9 @@ func (s CancelService) cleanupCancelledTask(ctx context.Context, repo task.Repos
 	return result
 }
 
-func cancellationWorktree(paths state.Paths, repo task.Repository, item task.Task, snapshot taskstate.TaskState) (string, error) {
-	facts, _ := taskstate.GitFactsFor(snapshot)
-	directory, _ := taskstate.WorkDirectoryFor(snapshot)
+func (s CancelService) cancellationWorktree(repo task.Repository, item task.Task, snapshot taskstate.TaskState) (string, error) {
+	facts, _ := taskstate.GitFactsFor(s.Paths, snapshot)
+	directory, _ := taskstate.WorkDirectoryFor(s.Paths, snapshot)
 	for _, path := range []string{facts.Worktree, directory.Path, item.OrpheusMetadata().Worktree} {
 		if path = strings.TrimSpace(path); path != "" && filepath.Clean(path) != filepath.Clean(repo.Path) {
 			return path, nil
@@ -128,12 +129,19 @@ func cancellationWorktree(paths state.Paths, repo task.Repository, item task.Tas
 	// before recording its identity. Disclose it, but never remove it without
 	// the same ownership evidence used for finalization.
 	expected, err := gitmeta.ExpectedTaskWorktree(gitmeta.TaskWorktreeOptions{
-		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, TaskID: item.ID, Paths: paths,
+		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, TaskID: item.ID, Paths: s.Paths,
 	})
 	if err != nil {
 		return "", err
 	}
-	_, err = os.Lstat(expected.WorktreePath)
+	inspect := s.InspectWorktree
+	if inspect == nil {
+		inspect = func(path string) error {
+			_, err := os.Lstat(path)
+			return err
+		}
+	}
+	err = inspect(expected.WorktreePath)
 	switch {
 	case err == nil:
 		return expected.WorktreePath, nil

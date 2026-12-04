@@ -13,14 +13,15 @@ import (
 type promptInput struct {
 	source   io.Reader
 	buffered *bufio.Reader
+	flush    func(io.Reader) (bool, error)
 }
 
-func newPromptInput(source io.Reader) *promptInput {
-	return &promptInput{source: source, buffered: bufio.NewReader(source)}
+func newPromptInput(source io.Reader, terminal TerminalCapabilities) *promptInput {
+	return &promptInput{source: source, buffered: bufio.NewReader(source), flush: terminal.withDefaults().FlushInput}
 }
 
 func (in *promptInput) showPrompt(output io.Writer, format string, args ...any) error {
-	flushed, err := flushTerminalInput(in.source)
+	flushed, err := in.flush(in.source)
 	if err != nil {
 		return fmt.Errorf("clear terminal input before prompt: %w", err)
 	}

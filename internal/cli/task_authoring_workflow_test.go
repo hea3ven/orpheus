@@ -130,6 +130,14 @@ func TestIntegrationWorkflowTaskCreateUsesExplicitRepositoryAndItsExternalRefere
 	}
 	assertTaskSourceContainsExactly(t, "beta", backends["beta"], "beta-1")
 	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"])
+
+	delete(fixture.options.Environment, "ORPHEUS_REPO_ID")
+	fixture.options.TaskWorkingDirectory = "/fixture/repos/alpha/nested"
+	stdout, _ = fixture.mustExecute("task", "create", "--title", "Follow-up",
+		"--description", "Create from the selected checkout.", "--acceptance", "Alpha owns the task.")
+	assert.Contains(t, stdout, "Created task alpha-1.")
+	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"], "alpha-1")
+	assertTaskSourceContainsExactly(t, "beta", backends["beta"], "beta-1")
 }
 
 func assertTaskSourceContainsExactly(t *testing.T, repo string, backend taskmodel.ReadBackend, wantIDs ...string) {

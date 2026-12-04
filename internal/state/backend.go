@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/hea3ven/orpheus/internal/pathutil"
 )
 
 type backend interface {
+	canonicalPath(path string) (string, error)
 	checkTree(path string) error
 	removeTree(path string) error
 	readFile(path string) ([]byte, error)
@@ -18,6 +21,10 @@ type backend interface {
 }
 
 type osBackend struct{}
+
+func (osBackend) canonicalPath(path string) (string, error) {
+	return pathutil.CanonicalAbs(path)
+}
 
 func (osBackend) readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)

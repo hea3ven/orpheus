@@ -6,7 +6,6 @@ import (
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -91,18 +90,29 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Contains(statsOut, "combined")
 }
 
-func TestIntegrationWorkflowDoctorVerifiesPersistedZeroCodexBoundaries(t *testing.T) {
+func TestIntegrationWorkflowDoctorRecoversCodexUsageWithRecordedLaunchBoundaries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		counters   string
-		wantTokens *taskstate.AgentUsage
+		name        string
+		wantTokens  *taskstate.AgentUsage
+		wantCapture taskstate.AgentUsageCapture
 	}{
-		{name: "only rate limits"},
 		{
-			name:       "native zero before both launches",
-			counters:   `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}` + "\n",
+			name: "missing native counters",
+			wantCapture: taskstate.AgentUsageCapture{
+				Status:         taskstate.UsageCaptureUnknown,
+				Reason:         "resumed_session_zero_boundary_unverified",
+				CandidateCount: 1,
+			},
+		},
+		{
+			name:       "verified native zero at both launches",
 			wantTokens: &taskstate.AgentUsage{},
+			wantCapture: taskstate.AgentUsageCapture{
+				Status:         taskstate.UsageCaptureCaptured,
+				Reason:         agent.UsageCaptureReasonVerifiedCodexZeroDelta,
+				CandidateCount: 1,
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,24 +122,10 @@ func TestIntegrationWorkflowDoctorVerifiesPersistedZeroCodexBoundaries(t *testin
 			start := workflowTime("2026-07-07T10:00:00Z")
 			resumedAt, laterAt := start.Add(2*time.Minute), start.Add(4*time.Minute)
 			store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, resumedAt, laterAt))
-			codexHome := testutil.CanonicalTempDir(t)
-			logPath := filepath.Join(codexHome, "sessions", "codex-zero.jsonl")
-			require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-			log := `{"timestamp":"2026-07-07T10:00:00Z","type":"session_meta","payload":{"id":"codex-zero","cwd":"` + repoDir + `","model":"gpt-5"}}
-{"timestamp":"2026-07-07T10:00:30Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
-`
-			log += tc.counters + `{"timestamp":"2026-07-07T10:03:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
-`
-			require.NoError(t, os.WriteFile(logPath, []byte(log), 0o600))
-			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				opts.Env = map[string]string{"CODEX_HOME": codexHome}
-				return agent.CaptureUsage(opts)
-			}
-
 			opts := doctorCodexStartOptions(repoDir)
 			fresh, err := store.SeedImplementation("alpha", taskID, opts)
 			require.NoError(t, err)
-			session := &taskstate.AgentSession{ID: "codex-zero", LogPath: logPath}
+			session := &taskstate.AgentSession{ID: "codex-zero", LogPath: "/fixture/codex/sessions/codex-zero.jsonl"}
 			_, err = store.SupplementUsage(fresh.Address, taskstate.RecordRunUsageOptions{Session: session})
 			require.NoError(t, err)
 			_, err = store.ObserveProcess(fresh.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(75 * time.Second)}, 0)
@@ -146,9 +142,39 @@ func TestIntegrationWorkflowDoctorVerifiesPersistedZeroCodexBoundaries(t *testin
 			_, err = store.ObserveProcess(later.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: start.Add(5 * time.Minute)}, 0)
 			require.NoError(t, err)
 
+			fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+				return left != nil && right != nil && *left == *right, nil
+			}
+			checkedInterruptedRun := false
+			withDoctorCapture(t, fixture, func(got agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				if !got.StartedAt.Equal(resumedAt) {
+					return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown}}
+				}
+				checkedInterruptedRun = true
+				require.Equal(t, "codex", got.Harness)
+				require.Equal(t, []string{repoDir}, got.ExecutionDirs)
+				require.True(t, got.ObservedExitAt.IsZero(), "interruption is not an observed exit")
+				require.NotNil(t, got.Launch)
+				assert.Equal(t, taskstate.AgentLaunchResumed, got.Launch.Mode)
+				assert.Equal(t, &fresh.Address, got.Launch.SourceExecution)
+				assert.Equal(t, session, got.Launch.SourceSession)
+				assert.Equal(t, &taskstate.AgentUsage{}, got.Launch.UsageBaseline)
+				require.NotNil(t, got.ResumeBoundary)
+				assert.Equal(t, session, got.ResumeBoundary.Session)
+				assert.Equal(t, &taskstate.AgentUsage{}, got.ResumeBoundary.Usage)
+				assert.Equal(t, laterAt, got.ResumeBoundary.StartedAt)
+				result := taskstate.RecordRunUsageOptions{Session: session, UsageCapture: tc.wantCapture}
+				if tc.wantTokens != nil {
+					result.Usage = &taskstate.AgentUsage{}
+				}
+				return result
+			})
+
 			stdout, stderr := fixture.mustExecute("doctor", "--fix")
 
 			assert.Empty(t, stderr)
+			assert.True(t, checkedInterruptedRun, "doctor must capture usage for the interrupted launch")
+			assert.Contains(t, stdout, tc.wantCapture.Reason)
 			loaded, err := store.Load("alpha", taskID)
 			require.NoError(t, err)
 			require.Len(t, loaded.Runs, 3)
@@ -157,11 +183,12 @@ func TestIntegrationWorkflowDoctorVerifiesPersistedZeroCodexBoundaries(t *testin
 			assert.Equal(t, tc.wantTokens, execution.Usage)
 			assert.Nil(t, execution.UsageCost)
 			if tc.wantTokens == nil {
-				assert.Contains(t, stdout, "resumed_session_zero_boundary_unverified")
-				assert.NotEqual(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
+				assert.Empty(t, execution.UsageCapture, "an unresolved observation must not be persisted as recovered usage")
+				assert.Nil(t, execution.Session)
 			} else {
-				assert.Equal(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
-				assert.Equal(t, agent.UsageCaptureReasonVerifiedCodexZeroDelta, execution.UsageCapture.Reason)
+				assert.Equal(t, session, execution.Session)
+				assert.Equal(t, tc.wantCapture.Status, execution.UsageCapture.Status)
+				assert.Equal(t, tc.wantCapture.Reason, execution.UsageCapture.Reason)
 			}
 		})
 	}

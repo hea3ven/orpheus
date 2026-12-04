@@ -57,6 +57,7 @@ type ExpectedTargets struct {
 	MainSolo     Target
 	WorktreeTeam Target
 	RepoRootTeam Target
+	paths        state.Paths
 }
 
 // ExpectedTargetsForTask returns compatibility targets for a task. New
@@ -81,7 +82,7 @@ func ExpectedTargetsForLegacyMainSolo(repo task.Repository) (ExpectedTargets, er
 	return ExpectedTargets{MainSolo: Target{
 		Kind:     TargetMainSolo,
 		Branch:   repoTarget.Branch,
-		Worktree: cleanPath(repoTarget.WorktreePath),
+		Worktree: pathutil.CleanPath(repoTarget.WorktreePath, pathutil.CanonicalAbs),
 	}}, nil
 }
 
@@ -126,6 +127,7 @@ func ExpectedTargetsForTaskBranch(repo task.Repository, taskID string, branch st
 	}
 
 	repoTarget, err := gitmeta.ExpectedRepoRoot(gitmeta.RepoRootOptions{
+		Paths:         paths,
 		RepoID:        repo.ID,
 		RepoName:      repo.Name,
 		RepoPath:      repo.Path,
@@ -160,20 +162,21 @@ func ExpectedTargetsForTaskBranch(repo task.Repository, taskID string, branch st
 	}
 
 	return ExpectedTargets{
+		paths: paths,
 		MainSolo: Target{
 			Kind:     TargetMainSolo,
 			Branch:   repoTarget.Branch,
-			Worktree: cleanPath(repoTarget.WorktreePath),
+			Worktree: pathutil.CleanPath(repoTarget.WorktreePath, paths.CanonicalPath),
 		},
 		WorktreeTeam: Target{
 			Kind:     TargetWorktreeTeam,
 			Branch:   worktreeTarget.Branch,
-			Worktree: cleanPath(worktreeTarget.WorktreePath),
+			Worktree: pathutil.CleanPath(worktreeTarget.WorktreePath, paths.CanonicalPath),
 		},
 		RepoRootTeam: Target{
 			Kind:     TargetRepoRootTeam,
 			Branch:   repoRootTaskTarget.Branch,
-			Worktree: cleanPath(repoRootTaskTarget.WorktreePath),
+			Worktree: pathutil.CleanPath(repoRootTaskTarget.WorktreePath, paths.CanonicalPath),
 		},
 	}, nil
 }
@@ -188,7 +191,7 @@ func ClassifyMetadataTarget(metadata task.OrpheusMetadata, targets ExpectedTarge
 		return Target{}, fmt.Errorf("%s is missing", task.MetadataWorktree)
 	}
 
-	metadataWorktree, err := cleanAbsPath(task.MetadataWorktree, metadata.Worktree)
+	metadataWorktree, err := cleanAbsPath(targets.paths, task.MetadataWorktree, metadata.Worktree)
 	if err != nil {
 		return Target{}, err
 	}
@@ -242,11 +245,11 @@ func ClassifyMetadataTarget(metadata task.OrpheusMetadata, targets ExpectedTarge
 }
 
 // ClassifyRunTarget classifies a branch/worktree pair using repository-level target rules.
-func ClassifyRunTarget(repo task.Repository, branch string, worktree string) TargetKind {
+func ClassifyRunTarget(paths state.Paths, repo task.Repository, branch string, worktree string) TargetKind {
 	defaultBranch := strings.TrimSpace(repo.DefaultBranch)
-	repoRoot := cleanPath(repo.Path)
+	repoRoot := pathutil.CleanPath(repo.Path, paths.CanonicalPath)
 	branch = strings.TrimSpace(branch)
-	worktree = cleanPath(worktree)
+	worktree = pathutil.CleanPath(worktree, paths.CanonicalPath)
 
 	if branch == "" || worktree == "" || defaultBranch == "" || repoRoot == "" {
 		return TargetUnknown
@@ -270,7 +273,7 @@ func ClassifyGitFacts(taskTarget taskstate.GitFacts, targets ExpectedTargets) (T
 	if branch == "" {
 		return Target{}, errors.New("taskstate target branch is missing")
 	}
-	worktree, err := cleanAbsPath("taskstate target worktree", taskTarget.Worktree)
+	worktree, err := cleanAbsPath(targets.paths, "taskstate target worktree", taskTarget.Worktree)
 	if err != nil {
 		return Target{}, err
 	}
@@ -292,13 +295,13 @@ func ClassifyGitFacts(taskTarget taskstate.GitFacts, targets ExpectedTargets) (T
 }
 
 func cleanExpectedTargets(targets ExpectedTargets) ExpectedTargets {
-	targets.MainSolo.Worktree = cleanPath(targets.MainSolo.Worktree)
-	targets.WorktreeTeam.Worktree = cleanPath(targets.WorktreeTeam.Worktree)
-	targets.RepoRootTeam.Worktree = cleanPath(targets.RepoRootTeam.Worktree)
+	targets.MainSolo.Worktree = pathutil.CleanPath(targets.MainSolo.Worktree, targets.paths.CanonicalPath)
+	targets.WorktreeTeam.Worktree = pathutil.CleanPath(targets.WorktreeTeam.Worktree, targets.paths.CanonicalPath)
+	targets.RepoRootTeam.Worktree = pathutil.CleanPath(targets.RepoRootTeam.Worktree, targets.paths.CanonicalPath)
 	return targets
 }
 
-func cleanAbsPath(label string, path string) (string, error) {
+func cleanAbsPath(paths state.Paths, label string, path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", fmt.Errorf("%s is required", label)
@@ -306,22 +309,9 @@ func cleanAbsPath(label string, path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s must be absolute, got %q", label, path)
 	}
-	canonicalPath, err := pathutil.CanonicalAbs(path)
+	canonicalPath, err := paths.CanonicalPath(path)
 	if err != nil {
 		return "", fmt.Errorf("normalize %s %q: %w", label, path, err)
 	}
 	return canonicalPath, nil
-}
-
-func cleanPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	if filepath.IsAbs(path) {
-		if canonicalPath, err := pathutil.CanonicalAbs(path); err == nil {
-			return canonicalPath
-		}
-	}
-	return filepath.Clean(path)
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -276,7 +275,7 @@ func (s Dispatch) validateDispatchStartTarget(
 	continuing := s.continuingRepoRootRun(taskItem, expected, targetKind)
 	snapshot := s.history
 	restarted := snapshot.Work != nil && snapshot.Work.ActiveWorkflow() != nil && (snapshot.Work.ActiveWorkflow().ResetRequestedAt != nil || snapshot.CurrentWorkflow > 0 && snapshot.Work.ActiveWorkflow().Context() != nil)
-	if err := ensureDispatchEligible(taskItem, expected, repo, opts.RepoRootMode, reviewPlan != nil || continuing || restarted); err != nil {
+	if err := ensureDispatchEligible(s.Paths, taskItem, expected, repo, opts.RepoRootMode, reviewPlan != nil || continuing || restarted); err != nil {
 		return dispatchStartPlan{}, err
 	}
 	if targetKind == tasktarget.TargetWorktreeTeam || targetKind == tasktarget.TargetRepoRootTeam {
@@ -285,7 +284,7 @@ func (s Dispatch) validateDispatchStartTarget(
 		}
 	}
 	if targetKind == tasktarget.TargetMainSolo || targetKind == tasktarget.TargetRepoRootTeam {
-		if err := tasktarget.CheckRepoRootAvailable(ctx, opts.Backend, repo, opts.TaskID, expected); err != nil {
+		if err := tasktarget.CheckRepoRootAvailable(ctx, s.Paths, opts.Backend, repo, opts.TaskID, expected); err != nil {
 			return dispatchStartPlan{}, err
 		}
 	}
@@ -307,19 +306,23 @@ func (s Dispatch) continuingRepoRootRun(taskItem task.Task, expected gitmeta.Tas
 	default:
 		return false
 	}
-	facts, hasFacts := taskstate.GitFactsFor(s.history)
-	directory, hasDirectory := taskstate.WorkDirectoryFor(s.history)
-	return hasFacts && hasDirectory && strings.TrimSpace(facts.Branch) == expected.Branch && cleanDispatchPath(facts.Worktree) == cleanDispatchPath(expected.WorktreePath) && cleanDispatchPath(directory.Path) == cleanDispatchPath(expected.WorktreePath) && dispatchMetadataMatches(taskItem.OrpheusMetadata(), expected)
+	facts, hasFacts := taskstate.GitFactsFor(s.Paths, s.history)
+	directory, hasDirectory := taskstate.WorkDirectoryFor(s.Paths, s.history)
+	clean := s.Paths.CanonicalPath
+	return hasFacts && hasDirectory && strings.TrimSpace(facts.Branch) == expected.Branch &&
+		pathutil.CleanPath(facts.Worktree, clean) == pathutil.CleanPath(expected.WorktreePath, clean) &&
+		pathutil.CleanPath(directory.Path, clean) == pathutil.CleanPath(expected.WorktreePath, clean) &&
+		dispatchMetadataMatches(s.Paths, taskItem.OrpheusMetadata(), expected)
 }
 
-func dispatchLockedTarget(repo task.Repository, state taskstate.TaskState) (tasktarget.Target, bool, error) {
-	locked, ok := taskstate.GitFactsFor(state)
+func dispatchLockedTarget(paths state.Paths, repo task.Repository, state taskstate.TaskState) (tasktarget.Target, bool, error) {
+	locked, ok := taskstate.GitFactsFor(paths, state)
 	if !ok {
 		return tasktarget.Target{}, false, nil
 	}
 	branch := strings.TrimSpace(locked.Branch)
-	worktree := cleanDispatchPath(locked.Worktree)
-	kind := tasktarget.ClassifyRunTarget(repo, branch, worktree)
+	worktree := pathutil.CleanPath(locked.Worktree, paths.CanonicalPath)
+	kind := tasktarget.ClassifyRunTarget(paths, repo, branch, worktree)
 	if kind == tasktarget.TargetUnknown {
 		return tasktarget.Target{}, false, fmt.Errorf(
 			"task %s has unsupported taskstate target branch %q and worktree %q",
@@ -346,7 +349,7 @@ func resolveDispatchLockedTarget(
 	paths state.Paths,
 	repoRootMode bool,
 ) (tasktarget.Target, bool, bool, error) {
-	locked, ok, err := dispatchLockedTarget(repo, state)
+	locked, ok, err := dispatchLockedTarget(paths, repo, state)
 	if err != nil || ok {
 		return locked, ok, false, err
 	}
@@ -382,7 +385,7 @@ func dispatchRecordedMetadataTarget(repo task.Repository, taskItem task.Task, pa
 		return tasktarget.Target{}, false, fmt.Errorf("task %s has invalid recorded metadata target: %w", taskItem.ID, err)
 	}
 	if strings.TrimSpace(metadata.Branch) == targets.MainSolo.Branch &&
-		cleanDispatchPath(metadata.Worktree) == targets.MainSolo.Worktree {
+		pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == targets.MainSolo.Worktree {
 		return targets.MainSolo, true, nil
 	}
 	target, err := tasktarget.ClassifyMetadataTarget(metadata, targets)
@@ -500,6 +503,7 @@ func queryDispatchTask(
 }
 
 func ensureDispatchEligible(
+	paths state.Paths,
 	taskItem task.Task,
 	expected gitmeta.TaskWorktreeSetupResult,
 	repo task.Repository,
@@ -513,21 +517,21 @@ func ensureDispatchEligible(
 
 	switch taskItem.Status {
 	case task.StatusOpen:
-		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRoot(metadata, repo) {
+		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRoot(paths, metadata, repo) {
 			return repoRootRetryRequiresRepoRootError(taskItem.ID, metadata)
 		}
-		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRootTaskBranch(metadata, repo) {
+		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRootTaskBranch(paths, metadata, repo) {
 			return repoRootRetryRequiresRepoRootError(taskItem.ID, metadata)
 		}
 		return nil
 	case task.StatusInProgress:
-		if dispatchMetadataMatches(metadata, expected) {
+		if dispatchMetadataMatches(paths, metadata, expected) {
 			return nil
 		}
-		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRoot(metadata, repo) {
+		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRoot(paths, metadata, repo) {
 			return repoRootRetryRequiresRepoRootError(taskItem.ID, metadata)
 		}
-		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRootTaskBranch(metadata, repo) {
+		if !preserveCurrentTarget && !repoRootMode && dispatchMetadataMatchesRepoRootTaskBranch(paths, metadata, repo) {
 			return repoRootRetryRequiresRepoRootError(taskItem.ID, metadata)
 		}
 
@@ -564,30 +568,30 @@ func repoRootRetryRequiresRepoRootError(taskID string, metadata task.OrpheusMeta
 	)
 }
 
-func dispatchMetadataMatches(metadata task.OrpheusMetadata, expected gitmeta.TaskWorktreeSetupResult) bool {
+func dispatchMetadataMatches(paths state.Paths, metadata task.OrpheusMetadata, expected gitmeta.TaskWorktreeSetupResult) bool {
 	return metadata.HasBranch && strings.TrimSpace(metadata.Branch) == expected.Branch &&
-		metadata.HasWorktree && cleanDispatchPath(metadata.Worktree) == cleanDispatchPath(expected.WorktreePath)
+		metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath)
 }
 
-func dispatchMetadataMatchesRepoRoot(metadata task.OrpheusMetadata, repo task.Repository) bool {
+func dispatchMetadataMatchesRepoRoot(paths state.Paths, metadata task.OrpheusMetadata, repo task.Repository) bool {
 	defaultBranch := strings.TrimSpace(repo.DefaultBranch)
-	repoPath := cleanDispatchPath(repo.Path)
+	repoPath := pathutil.CleanPath(repo.Path, paths.CanonicalPath)
 	if defaultBranch == "" || repoPath == "" {
 		return false
 	}
 	return metadata.HasBranch && strings.TrimSpace(metadata.Branch) == defaultBranch &&
-		metadata.HasWorktree && cleanDispatchPath(metadata.Worktree) == repoPath
+		metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == repoPath
 }
 
-func dispatchMetadataMatchesRepoRootTaskBranch(metadata task.OrpheusMetadata, repo task.Repository) bool {
+func dispatchMetadataMatchesRepoRootTaskBranch(paths state.Paths, metadata task.OrpheusMetadata, repo task.Repository) bool {
 	defaultBranch := strings.TrimSpace(repo.DefaultBranch)
-	repoPath := cleanDispatchPath(repo.Path)
+	repoPath := pathutil.CleanPath(repo.Path, paths.CanonicalPath)
 	branch := strings.TrimSpace(metadata.Branch)
 	if defaultBranch == "" || repoPath == "" || branch == "" {
 		return false
 	}
 	return metadata.HasBranch && branch != defaultBranch &&
-		metadata.HasWorktree && cleanDispatchPath(metadata.Worktree) == repoPath
+		metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == repoPath
 }
 
 func (s Dispatch) activeDispatchRunError(
@@ -635,19 +639,6 @@ func cloneInts(values []int) []int {
 	clone := make([]int, len(values))
 	copy(clone, values)
 	return clone
-}
-
-func cleanDispatchPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	if filepath.IsAbs(path) {
-		if canonicalPath, err := pathutil.CanonicalAbs(path); err == nil {
-			return canonicalPath
-		}
-	}
-	return filepath.Clean(path)
 }
 
 func validateImplementationReference(repo task.Repository, item task.Task) error {

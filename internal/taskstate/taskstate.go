@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/publication"
 	orstate "github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -1223,14 +1222,17 @@ func FinalizationFacts(state TaskState) Finalization {
 }
 
 // GitFactsFor returns workflow-derived branch and checkout facts.
-func GitFactsFor(state TaskState) (GitFacts, bool) {
-	facts := normalizeGitFacts(state.GitFacts)
+func GitFactsFor(paths orstate.Paths, state TaskState) (GitFacts, bool) {
+	facts := GitFacts{
+		Branch:   strings.TrimSpace(state.GitFacts.Branch),
+		Worktree: normalizeWorktreePath(paths, state.GitFacts.Worktree),
+	}
 	return facts, !facts.IsZero()
 }
 
 // WorkDirectoryFor returns the immutable task working directory.
-func WorkDirectoryFor(state TaskState) (WorkDirectory, bool) {
-	directory := normalizeWorkDirectory(state.WorkDirectory)
+func WorkDirectoryFor(paths orstate.Paths, state TaskState) (WorkDirectory, bool) {
+	directory := WorkDirectory{Path: normalizeWorktreePath(paths, state.WorkDirectory.Path)}
 	return directory, !directory.IsZero()
 }
 
@@ -1439,21 +1441,10 @@ func normalizeAgentUsageCapture(capture AgentUsageCapture, capturedAt time.Time)
 	return capture
 }
 
-func normalizeWorkDirectory(directory WorkDirectory) WorkDirectory {
-	return WorkDirectory{Path: normalizeWorktreePath(directory.Path)}
-}
-
-func normalizeGitFacts(facts GitFacts) GitFacts {
-	return GitFacts{
-		Branch:   strings.TrimSpace(facts.Branch),
-		Worktree: normalizeWorktreePath(facts.Worktree),
-	}
-}
-
-func normalizeWorktreePath(worktree string) string {
+func normalizeWorktreePath(paths orstate.Paths, worktree string) string {
 	worktree = strings.TrimSpace(worktree)
 	if filepath.IsAbs(worktree) {
-		if canonicalWorktree, err := pathutil.CanonicalAbs(worktree); err == nil {
+		if canonicalWorktree, err := paths.CanonicalPath(worktree); err == nil {
 			return canonicalWorktree
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/status"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -157,7 +158,7 @@ func TestProjectNativeBlockedPreservesNeedsAttentionDiagnostics(t *testing.T) {
 			}}}
 			states := status.LocalTaskStateIndex{status.RunStateKey("alpha", "a-blocked"): tt.localState}
 
-			projection := status.ProjectWithLocalTaskStates(snapshot, states)
+			projection := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, states)
 
 			entries := groupEntries(t, projection, status.GroupNeedsAttention)
 			if len(entries) == 0 || entries[0].Task.ID != "a-blocked" || entries[0].SemanticDetail.Kind != tt.wantKind || entries[0].Detail == "" {
@@ -367,7 +368,7 @@ func TestProjectCompletionRequiresRecordedCompletionRegardlessOfCommitOutcome(t 
 				ExpectedTargets: testExpectedTargets("main", "/fixture/alpha", "orpheus/a-task", "/fixture/worktree"),
 			}}
 
-			got := status.ProjectWithLocalTaskStates(snapshot, states)
+			got := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, states)
 
 			assertGroupTaskIDs(t, got, tt.wantGroup, []string{"a-task"})
 			assertGroupTaskIDs(t, got, status.GroupWorking, nil)
@@ -418,7 +419,7 @@ func TestProjectWithLocalTaskStatesDoesNotShowClosedFinalizationAsLocalReview(t 
 		},
 	}
 
-	got := status.ProjectWithLocalTaskStates(snapshot, localStates)
+	got := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, localStates)
 
 	assertGroupTaskIDs(t, got, status.GroupInReview, nil)
 	assertGroupTaskIDs(t, got, status.GroupNeedsAttention, []string{"a-main"})
@@ -544,7 +545,7 @@ func TestProjectWithLocalTaskStatesClassifiesLatestReviewAttempts(t *testing.T) 
 				},
 			}
 
-			got := status.ProjectWithLocalTaskStates(snapshot, localStates)
+			got := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, localStates)
 			assertGroupTaskIDs(t, got, tt.wantGroup, []string{"a-main"})
 			entry := groupEntries(t, got, tt.wantGroup)[0]
 			if tt.wantDetail != "" && entry.Detail != tt.wantDetail {
@@ -586,7 +587,7 @@ func TestProjectUsesControllerActionsBeforeHistoricalPRAndReviewFacts(t *testing
 			historicalReview := reviewAttempt(1, taskstate.ReviewStatusWaitingForManual, nil)
 			locals := status.LocalTaskStateIndex{status.RunStateKey("alpha", item.ID): {LatestRun: &run, LatestReview: &historicalReview, Workflow: &workflow.View{Next: route}}}
 
-			projected := status.ProjectWithLocalTaskStates(snapshot, locals)
+			projected := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, locals)
 
 			assertGroupTaskIDs(t, projected, tc.group, []string{item.ID})
 			entry := projectionEntryByTaskID(t, projected, item.ID)

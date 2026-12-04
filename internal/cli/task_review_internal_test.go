@@ -23,49 +23,28 @@ import (
 func TestTaskReviewPipelinePresentationRequiresBothOutputStreamsTerminal(t *testing.T) {
 	stdout := new(bytes.Buffer)
 	stderr := new(bytes.Buffer)
-	original := taskReviewOutputIsTerminal
-	taskReviewOutputIsTerminal = func(writer io.Writer) bool {
-		return writer == stderr
-	}
-	t.Cleanup(func() { taskReviewOutputIsTerminal = original })
-
 	command := &cobra.Command{}
 	command.SetOut(stdout)
 	command.SetErr(stderr)
 
-	presentation := taskReviewPipelinePresentation(
-		command,
-		minimalTaskReviewStart(),
-		newPromptInput(bytes.NewReader(nil)),
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
+	opts := taskReviewExecutionOptions{terminal: TerminalCapabilities{
+		OutputIsTerminal: func(writer io.Writer) bool { return writer == stderr },
+	}}
+	reader := newPromptInput(bytes.NewReader(nil), opts.terminal)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	presentation := taskReviewPipelinePresentation(command, minimalTaskReviewStart(), reader, logger, opts)
 	if presentation.OpenOutput(true).Stdout != stdout {
 		t.Fatal("InteractiveOutput = true, want false when stdout is redirected")
 	}
 
-	taskReviewOutputIsTerminal = func(writer io.Writer) bool {
-		return writer == stdout || writer == stderr
-	}
-	presentation = taskReviewPipelinePresentation(
-		command,
-		minimalTaskReviewStart(),
-		newPromptInput(bytes.NewReader(nil)),
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	)
+	opts.terminal.OutputIsTerminal = func(writer io.Writer) bool { return writer == stdout || writer == stderr }
+	presentation = taskReviewPipelinePresentation(command, minimalTaskReviewStart(), reader, logger, opts)
 	if presentation.OpenOutput(true).Stdout == stdout {
 		t.Fatal("InteractiveOutput = false, want true when stdout and stderr are terminals")
 	}
 }
 
 func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *testing.T) {
-	originalTerminal := taskReviewOutputIsTerminal
-	originalColorDisabled := manualReviewColorIsDisabled
-	t.Cleanup(func() {
-		taskReviewOutputIsTerminal = originalTerminal
-		manualReviewColorIsDisabled = originalColorDisabled
-	})
-	manualReviewColorIsDisabled = func() bool { return false }
-
 	snapshot := testutil.ReviewableWork("alpha", "op-42", "/fixture/task", "orpheus/op-42")
 	original := snapshot.Workflows[0].Phases[1].(*work.ImplementationPhase)
 	original.Completion.CommitSubject = "Original implementation summary"
@@ -119,12 +98,7 @@ func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *tes
 		{name: "unchanged clean checkout", unchanged: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			taskReviewOutputIsTerminal = func(io.Writer) bool { return mode.terminal }
-			manualReviewColorIsDisabled = func() bool { return false }
-			if mode.noColor {
-				t.Setenv("NO_COLOR", "1")
-				manualReviewColorIsDisabled = originalColorDisabled
-			}
+			terminal := TerminalCapabilities{OutputIsTerminal: func(io.Writer) bool { return mode.terminal }}
 			var output bytes.Buffer
 			command := &cobra.Command{}
 			command.SetOut(&output)
@@ -136,10 +110,11 @@ func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *tes
 				ctx.GitDiffStat, ctx.GitStatus = "", ""
 				statFact, statusFact = "(no changes against baseline)", "(clean)"
 			}
-			if err := renderManualReviewContext(command, ctx); err != nil {
+			style := newManualReviewStyle(command, terminal, mode.noColor)
+			if err := renderManualReviewContext(&output, style, ctx); err != nil {
 				t.Fatalf("render manual context: %v", err)
 			}
-			confirmed, err := promptManualCommandConfirmation(command, newPromptInput(strings.NewReader("y\n")), review.Step{Name: "manual", Command: "hunk", Args: []string{"diff"}})
+			confirmed, err := promptManualCommandConfirmation(&output, newPromptInput(strings.NewReader("y\n"), terminal), style, review.Step{Name: "manual", Command: "hunk", Args: []string{"diff"}})
 			if err != nil || !confirmed {
 				t.Fatalf("confirmation = %t, %v", confirmed, err)
 			}

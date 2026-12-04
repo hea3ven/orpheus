@@ -239,7 +239,7 @@ func (r ActiveContextResolver) resolveReviewCompletionRuns(
 			historyErr,
 		)
 	}
-	target, ok := taskstate.GitFactsFor(state)
+	target, ok := taskstate.GitFactsFor(r.Paths, state)
 	if !ok {
 		return taskstate.CompletionRunHistory{}, taskstate.GitFacts{}, fmt.Errorf(
 			"task %s/%s has no taskstate target",

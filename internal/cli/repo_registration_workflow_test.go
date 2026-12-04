@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/cli"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
@@ -42,7 +41,7 @@ func TestIntegrationWorkflowRegistrationSelectsManagedSourceAndPrefix(t *testing
 					// Default Gig registration must ignore even an existing local Beads store.
 					fixture.withLocalBeads(repo, "local")
 				}
-				fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return selection.interactive }}
+				fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return selection.interactive }
 				args := []string{"repo", "add", repo.path}
 				if source == "beads" || selection.flag != "" {
 					args = append(args, "--task-source", source)
@@ -254,7 +253,7 @@ func TestIntegrationWorkflowRepoAddRejectsInvalidRegistrationBeforeInitializatio
 				}
 				before := fixture.loadFinalRegistry()
 				stores := maps.Clone(fixture.gigStores)
-				fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return test.interactive }}
+				fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return test.interactive }
 				args := []string{"repo", "add", "--task-source", source, repo.path}
 				if !test.interactive && test.name != "default prefix collision" {
 					args = append(args, "--prefix", test.prefix)
@@ -311,7 +310,7 @@ func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *
 			assert.JSONEq(t, `[]`, empty)
 			assert.Empty(t, stderr)
 
-			fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return true }}
+			fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
 			args := []string{"repo", "add", "--task-source", "beads", local.path}
 			if explicit {
 				args = append(args, "--prefix", "op")
@@ -320,7 +319,7 @@ func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *
 			localOutput, stderr, err := fixture.executeWithInput("\n\ncapitalized\n[OPS] {{summary}}\n", args...)
 			require.NoError(t, err, "stderr: %s", stderr)
 			assert.NotContains(t, stderr, "Task prefix")
-			fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{}
+			fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 			managedOutput, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", managed.path)
 			require.NoError(t, err, "stderr: %s", stderr)
 			assert.Empty(t, stderr)

@@ -3,6 +3,7 @@
 package state
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,13 @@ func newMemoryBackend() *memoryBackend {
 		locks: make(map[string]struct{}),
 		dirs:  make(map[string]struct{}),
 	}
+}
+
+func (*memoryBackend) canonicalPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("virtual path %q must be absolute", path)
+	}
+	return filepath.Clean(path), nil
 }
 
 func (b *memoryBackend) readFile(path string) ([]byte, error) {

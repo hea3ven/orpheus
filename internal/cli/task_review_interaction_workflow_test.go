@@ -122,6 +122,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 				is.Contains(stats, "Pi-reported estimated cost=$0.000000 kind=pi_reported_estimated source=Pi usage.cost.total")
 				is.Contains(stats, "not exact billed cost")
 				diagnostics, _ := fixture.run("", "doctor")
+				is.Contains(diagnostics, "No supported agent usage telemetry issues found.")
 				is.NotContains(diagnostics, "review-agent", "the stored zero-cost review needs no usage diagnostic")
 			}
 		})

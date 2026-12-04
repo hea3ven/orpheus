@@ -225,8 +225,9 @@ type prepareRunDeps struct {
 }
 
 type pipelineDeps struct {
-	effects       review.Effects
-	agentLauncher agentexec.Launcher
+	effects         review.Effects
+	agentLauncher   agentexec.Launcher
+	usageCaptureEnv map[string]string
 }
 
 // Effects replaces the external boundaries of a live evaluation. Nil fields use
@@ -246,6 +247,8 @@ type Effects struct {
 	RunEnvironment  func(Environment, func() error) error
 	ReviewEffects   review.Effects
 	AgentLauncher   agentexec.Launcher
+	// UsageCaptureEnv supplies the session environment. Nil uses the run environment.
+	UsageCaptureEnv map[string]string
 }
 
 // Environment describes the isolated run environment passed to RunEnvironment.
@@ -456,8 +459,9 @@ func evaluatorDepsFromEffects(effects Effects) evaluatorDeps {
 	}
 	deps.runPipeline = func(ctx context.Context, opts Options, spec runSpec, scenarioDef scenario, setup runSetup) error {
 		return runPipelineWithDeps(ctx, opts, spec, scenarioDef, setup, pipelineDeps{
-			effects:       effects.ReviewEffects,
-			agentLauncher: effects.AgentLauncher,
+			effects:         effects.ReviewEffects,
+			agentLauncher:   effects.AgentLauncher,
+			usageCaptureEnv: effects.UsageCaptureEnv,
 		})
 	}
 	return deps
@@ -981,7 +985,8 @@ func runPipelineWithDeps(ctx context.Context, opts Options, spec runSpec, scenar
 		RecordChildPID: func(ref work.AttemptRef, pid int) error {
 			return review.RecordChildPID(recorder, ref, pid)
 		},
-		AgentLauncher: deps.agentLauncher,
+		AgentLauncher:   deps.agentLauncher,
+		UsageCaptureEnv: deps.usageCaptureEnv,
 		PromptAutomatedBlockers: func(review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error) {
 			return nil, nil
 		},

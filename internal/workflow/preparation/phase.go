@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -97,7 +96,7 @@ func (s *Service) setupOperation(intent Intent) phaseexec.Operation {
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			if setup.Branch != intent.Expected.Branch || cleanPath(setup.WorktreePath) != cleanPath(intent.Expected.WorktreePath) {
+			if setup.Branch != intent.Expected.Branch || pathutil.CleanPath(setup.WorktreePath, s.Paths.CanonicalPath) != pathutil.CleanPath(intent.Expected.WorktreePath, s.Paths.CanonicalPath) {
 				return phaseexec.Result{Err: errors.New("prepared Git target does not match the selected task context")}
 			}
 			baseline, err := git.PrepareBaseline(ctx, setup.WorktreePath, setup.Branch, ref, recorded)
@@ -124,7 +123,7 @@ func (s *Service) activationOperation() phaseexec.Operation {
 				return phaseexec.Result{Err: errors.New("task source returned a different task identity")}
 			}
 			metadata := observed.OrpheusMetadata()
-			reusing := established && observed.Status == task.StatusInProgress && metadata.HasBranch && strings.TrimSpace(metadata.Branch) == setup.Branch && metadata.HasWorktree && cleanPath(metadata.Worktree) == cleanPath(setup.WorktreePath)
+			reusing := established && observed.Status == task.StatusInProgress && metadata.HasBranch && strings.TrimSpace(metadata.Branch) == setup.Branch && metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, s.Paths.CanonicalPath) == pathutil.CleanPath(setup.WorktreePath, s.Paths.CanonicalPath)
 			if !reusing {
 				if err := s.Backend.MarkInProgress(ctx, s.Task.ID, setup.Branch, setup.WorktreePath); err != nil {
 					return phaseexec.Result{Err: fmt.Errorf("mark task in progress: %w", err)}
@@ -142,17 +141,4 @@ func setupContext(setup gitmeta.TaskWorktreeSetupResult) work.WorkContext {
 
 func baselineRef(repoID, taskID string, workflow int) string {
 	return fmt.Sprintf("refs/orpheus/baselines/%s/%s/%d", hex.EncodeToString([]byte(repoID)), hex.EncodeToString([]byte(taskID)), workflow)
-}
-
-func cleanPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	if filepath.IsAbs(path) {
-		if canonical, err := pathutil.CanonicalAbs(path); err == nil {
-			return canonical
-		}
-	}
-	return filepath.Clean(path)
 }

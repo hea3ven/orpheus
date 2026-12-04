@@ -129,6 +129,15 @@ func (p Paths) PropagateEnvironment(environment map[string]string) {
 	environment["XDG_DATA_HOME"] = filepath.Dir(p.dataRoot)
 }
 
+// CanonicalPath resolves a path in the filesystem used by this invocation.
+// This also applies to paths outside the state roots, such as a checkout.
+func (p Paths) CanonicalPath(path string) (string, error) {
+	if p.backend == nil {
+		return osBackend{}.canonicalPath(path)
+	}
+	return p.backend.canonicalPath(path)
+}
+
 // DataPath returns an absolute path under the Orpheus data root.
 func (p Paths) DataPath(rel string) (string, error) {
 	return p.join("data", p.dataRoot, rel)

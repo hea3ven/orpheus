@@ -46,6 +46,7 @@ type TaskWorktreeOptions struct {
 
 // RepoRootOptions describes a repo-root/default-branch task run target.
 type RepoRootOptions struct {
+	Paths         state.Paths
 	RepoID        string
 	RepoName      string
 	RepoPath      string
@@ -316,7 +317,7 @@ type taskBranchSyncPlan struct {
 
 // ExpectedTaskWorktree returns the deterministic branch and worktree path for a task without mutating Git.
 func ExpectedTaskWorktree(opts TaskWorktreeOptions) (TaskWorktreeSetupResult, error) {
-	plan, err := newTaskWorktreePlan(opts)
+	plan, err := planTaskWorktree(opts, opts.Paths.CanonicalPath)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, err
 	}
@@ -341,7 +342,7 @@ func ExpectedRepoRoot(opts RepoRootOptions) (TaskWorktreeSetupResult, error) {
 
 // ExpectedRepoRootTaskBranch returns the repo-root/task-branch target without mutating Git.
 func ExpectedRepoRootTaskBranch(opts TaskWorktreeOptions) (TaskWorktreeSetupResult, error) {
-	plan, err := newTaskWorktreePlan(opts)
+	plan, err := planTaskWorktree(opts, opts.Paths.CanonicalPath)
 	if err != nil {
 		return TaskWorktreeSetupResult{}, err
 	}
@@ -942,7 +943,7 @@ func newRepoRootPlan(opts RepoRootOptions) (repoRootPlan, error) {
 		return repoRootPlan{}, err
 	}
 
-	repoPath, err := normalizeRegisteredRepoPath(opts.RepoPath)
+	repoPath, err := canonicalRegisteredRepoPath(opts.RepoPath, opts.Paths.CanonicalPath)
 	if err != nil {
 		return repoRootPlan{}, err
 	}

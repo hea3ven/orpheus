@@ -104,7 +104,6 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		"pi-impl": {Harness: "pi", Model: "gpt-5"},
 	})
 	session := taskstate.AgentSession{ID: "session-1", LogPath: "/fixture/pi/session-1.jsonl"}
-	fixture.mustRemainOffDisk(session.LogPath)
 	var sessionStartedAt time.Time
 	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, _ map[string]string) (agent.ResumeSessionSnapshot, error) {
 		must.Equal("pi", harness)

@@ -95,13 +95,10 @@ func (f *taskWorkflowFixture) runWithWriters(input string, stdout, stderr io.Wri
 
 func (f *taskWorkflowFixture) forceInteractiveReviewOutput(width int) {
 	f.t.Helper()
-	f.options.Dependencies.Terminal = cli.TerminalCapabilities{
-		InputIsTerminal:  func(io.Reader) bool { return true },
-		OutputIsTerminal: func(io.Writer) bool { return true },
-		OutputWidth: func(io.Writer) (int, bool) {
-			return width, true
-		},
-	}
+	terminal := &f.options.Dependencies.Terminal
+	terminal.InputIsTerminal = func(io.Reader) bool { return true }
+	terminal.OutputIsTerminal = func(io.Writer) bool { return true }
+	terminal.OutputWidth = func(io.Writer) (int, bool) { return width, true }
 }
 
 func (f *taskWorkflowFixture) pipelines(name string, pipelines map[string][]map[string]any) {

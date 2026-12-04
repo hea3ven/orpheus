@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"io"
 	"io/fs"
 	"strings"
 	"testing"
@@ -76,7 +77,10 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 
 				context, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "context")
 				require.NoError(t, err)
-				inspection, _ := f.mustExecute("task", "show", "workflow", taskID)
+				options.Dependencies.Terminal.OutputIsTerminal = func(io.Writer) bool { return true }
+				inspection, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "task", "show", "workflow", taskID)
+				require.NoError(t, err)
+				assert.Contains(t, inspection, "◆ IMPLEMENTATION", "workflow inspection uses the invocation terminal")
 				renderedOutputs := []string{inspection}
 				if progressive {
 					assert.Contains(t, context, "- **Handoff for this attempt:** recorded")

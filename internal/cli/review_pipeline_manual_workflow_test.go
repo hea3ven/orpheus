@@ -62,11 +62,14 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 			repo := fixture.options.Dependencies.FinalizationGit.(reviewPublicationPreview).worktree.repo
 			reviewedDestination := checkout.head
 			repo.originHeads["main"] = reviewedDestination
+			fixture.forceInteractiveReviewOutput(100)
 
 			stdout, stderr := fixture.run("\nv\nNote\nRetain this observation.\nConsider later.\nq\n", "task", "run", "--pipeline", "standard", taskID)
 			assert.Contains(t, stdout, "manual command ran inspect")
 			assert.Contains(t, stderr, confirmation)
 			assert.Contains(t, stderr, "Review paused for "+taskID)
+			assert.Contains(t, stderr, "\x1b[34m≡ TASK CHANGES SINCE BASELINE")
+			assert.Contains(t, stderr, "\x1b[36m↳ NEXT")
 			paused, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, paused.Reviews[0].Steps, 1)
 			owner := paused.Reviews[0].Steps[0].Address
@@ -78,9 +81,13 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 			assert.Nil(t, initial.Decision)
 
 			repo.originHeads["main"] = checkout.initial
+			fixture.options.Environment["NO_COLOR"] = "" // Presence, even with no value, disables color.
 			stdout, stderr, err := fixture.runError("\na\n", "task", "run", taskID)
 			assert.Contains(t, stdout, "manual command reopened inspect")
 			assert.Contains(t, stderr, confirmation)
+			assert.Contains(t, stderr, "≡ TASK CHANGES SINCE BASELINE")
+			assert.NotContains(t, stderr, "\x1b[34m≡ TASK CHANGES SINCE BASELINE")
+			assert.NotContains(t, stderr, "\x1b[36m↳ NEXT")
 			assert.Equal(t, []string{"manual", "manual"}, script.checkCalls)
 			final, item := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Reviews, 1)

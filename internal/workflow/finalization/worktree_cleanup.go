@@ -65,7 +65,7 @@ func CleanClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeCleanup
 	if !opts.Task.Status.Terminal() {
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupNotApplicable, Reason: "task source does not confirm closure"}
 	}
-	facts, ok := taskstate.GitFactsFor(opts.TaskState)
+	facts, ok := taskstate.GitFactsFor(opts.Paths, opts.TaskState)
 	if !ok {
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Reason: "task state has no recorded Git target"}
 	}
@@ -91,7 +91,7 @@ func CleanClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeCleanup
 	if metadataTarget.Kind != tasktarget.TargetWorktreeTeam {
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupNotApplicable}
 	}
-	if directory, recorded := taskstate.WorkDirectoryFor(opts.TaskState); recorded && filepath.Clean(directory.Path) != stateTarget.Worktree {
+	if directory, recorded := taskstate.WorkDirectoryFor(opts.Paths, opts.TaskState); recorded && filepath.Clean(directory.Path) != stateTarget.Worktree {
 		return WorktreeCleanupResult{
 			Outcome:  WorktreeCleanupUnsafe,
 			Worktree: stateTarget.Worktree,

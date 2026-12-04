@@ -54,7 +54,7 @@ func (s *Dispatch) Prepare(current work.State, opts DispatchStartOptions) (phase
 	p := s.plan
 	return phaseexec.Return[struct{}](CheckoutRequired{Task: p.taskItem, Backend: opts.Backend, Intent: preparation.Intent{
 		Expected: p.expected, TargetKind: p.targetKind, AllowDirty: p.followUp != nil || p.continuing,
-		OwnedContext: dispatchMetadataMatches(p.taskItem.OrpheusMetadata(), p.expected),
+		OwnedContext: dispatchMetadataMatches(s.Paths, p.taskItem.OrpheusMetadata(), p.expected),
 	}}), nil
 }
 

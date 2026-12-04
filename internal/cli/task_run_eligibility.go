@@ -26,7 +26,7 @@ func validateTaskRunInitialEligibility(command *cobra.Command, execution taskRun
 		writeRepoFailures(command.ErrOrStderr(), "task run", snapshot.Failures)
 		return partialRepoFailureError{operation: "task run", failures: snapshot.Failures}
 	}
-	projection := status.ProjectWithLocalTaskStates(snapshot, localStates)
+	projection := status.ProjectWithLocalTaskStates(execution.deps.paths, snapshot, localStates)
 	for _, group := range projection.Groups {
 		for _, entry := range group.Entries {
 			if entry.Task.ID != candidate.Task.ID || entry.Repository.ID != candidate.Repository.ID {

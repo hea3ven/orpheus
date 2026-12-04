@@ -33,14 +33,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	taskReviewOutputIsTerminal  = writerIsTerminal
-	manualReviewColorIsDisabled = func() bool {
-		_, disabled := os.LookupEnv("NO_COLOR")
-		return disabled
-	}
-)
-
 const taskStatsCostEstimateDisclaimer = "Estimated cost uses harness-reported estimates when available; " +
 	"otherwise Orpheus may calculate API-equivalent estimates from recorded token usage and public pricing metadata. " +
 	"Costs may not match subscription billing or vendor invoices."
@@ -503,7 +495,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 		snapshot.Failures = append(snapshot.Failures, runStateFailures...)
 	}
 	projection := filteredTaskInventory(
-		status.ProjectWithLocalTaskStates(snapshot, runStates),
+		status.ProjectWithLocalTaskStates(deps.paths, snapshot, runStates),
 		candidates,
 		filter.statusGroups,
 	)
@@ -514,7 +506,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 		slog.Int("run_state_count", len(runStates)),
 	)
 
-	if err := renderTaskListProjection(command, projection, filter.sortMode, listOpts.jsonOutput); err != nil {
+	if err := renderTaskListProjection(command, projection, filter.sortMode, listOpts.jsonOutput, deps.terminal); err != nil {
 		return err
 	}
 	if snapshot.HasFailures() {
@@ -529,12 +521,13 @@ func renderTaskListProjection(
 	projection status.Projection,
 	sortMode taskViewSort,
 	jsonOutput bool,
+	terminal TerminalCapabilities,
 ) error {
 	output := command.OutOrStdout()
 	if jsonOutput {
 		return renderTaskViewJSON(output, projection, true, sortMode)
 	}
-	renderOptions := statusRenderOptionsForOutput(output, false, defaultStatusWidthDetector)
+	renderOptions := statusRenderOptionsForOutput(output, false, terminal.withDefaults())
 	return renderStatusWithSort(output, projection, true, renderOptions, sortMode)
 }
 
@@ -659,7 +652,7 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 	}
 
 	sources := filterTaskStatsRepositorySources(taskCtx.Sources, statsOpts.repos)
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, deps.logger)
+	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, deps.logger, deps.paths)
 	if err != nil {
 		return err
 	}
@@ -790,7 +783,7 @@ func runTaskDir(command *cobra.Command, opts *rootOptions, taskID string) error 
 		return err
 	}
 
-	dir, err := taskWorkingDirectory(resolvedCtx.Resolved.Source.Repository, resolvedCtx.Task)
+	dir, err := taskWorkingDirectory(deps.paths, resolvedCtx.Resolved.Source.Repository, resolvedCtx.Task)
 	if err != nil {
 		return fmt.Errorf("task dir %s: %w", resolvedCtx.Resolved.TaskID, err)
 	}
@@ -884,7 +877,7 @@ func executeTaskRun(command *cobra.Command, execution taskRunExecution, opts wor
 	if err != nil {
 		return err
 	}
-	reader := newPromptInput(command.InOrStdin())
+	reader := newPromptInput(command.InOrStdin(), execution.deps.terminal)
 	controller := newTaskWorkflowController(command, execution.deps, taskCtx, execution.logger, reader)
 	for {
 		result, advanceErr := controller.Advance(command.Context(), opts)
@@ -1070,6 +1063,7 @@ func renderTaskReviewLifecycleOutcome(
 
 type taskReviewExecutionOptions struct {
 	terminal          TerminalCapabilities
+	noColor           bool
 	pauseBeforeManual bool
 	interactiveManual bool
 }
@@ -1102,7 +1096,7 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 		}
 		return promptCheckoutRecovery(command.ErrOrStderr(), reviewInput)
 	}
-	return attachInteractiveReviewHooks(command, start, reviewInput, presentation, execOpts.terminal)
+	return attachInteractiveReviewHooks(command, start, reviewInput, presentation, execOpts)
 }
 
 func attachInteractiveReviewHooks(
@@ -1110,16 +1104,17 @@ func attachInteractiveReviewHooks(
 	start taskReviewStart,
 	reviewInput *promptInput,
 	presentation workflow.ReviewPipelinePresentation,
-	terminal TerminalCapabilities,
+	opts taskReviewExecutionOptions,
 ) workflow.ReviewPipelinePresentation {
+	style := newManualReviewStyle(command, opts.terminal, opts.noColor)
 	presentation.RenderManualStep = func(ctx review.ManualStepContext) error {
-		return renderManualReviewContext(command, ctx)
+		return renderManualReviewContext(command.ErrOrStderr(), style, ctx)
 	}
 	presentation.ConfirmManualCommand = func(step review.Step) (bool, error) {
-		if err := requireOperatorInput(command, terminal, start.taskID()); err != nil {
+		if err := requireOperatorInput(command, opts.terminal, start.taskID()); err != nil {
 			return false, err
 		}
-		confirmed, err := promptManualCommandConfirmation(command, reviewInput, step)
+		confirmed, err := promptManualCommandConfirmation(command.ErrOrStderr(), reviewInput, style, step)
 		if err != nil {
 			if errors.Is(err, review.ErrManualInputUnavailable) {
 				return false, renderManualReviewHandoff(command, start.taskID(), step.Name)
@@ -1133,7 +1128,7 @@ func attachInteractiveReviewHooks(
 		return false, err
 	}
 	presentation.PromptManualStep = func(prompt review.ManualStepPrompt) (review.ManualResult, error) {
-		if err := requireOperatorInput(command, terminal, prompt.TaskID()); err != nil {
+		if err := requireOperatorInput(command, opts.terminal, prompt.TaskID()); err != nil {
 			return review.ManualResult{}, err
 		}
 		outcome, err := runManualReviewPrompt(
@@ -1159,7 +1154,7 @@ func attachInteractiveReviewHooks(
 		}, nil
 	}
 	presentation.PromptAutomatedBlockers = func(blockers review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error) {
-		if err := requireOperatorInput(command, terminal, start.taskID()); err != nil {
+		if err := requireOperatorInput(command, opts.terminal, start.taskID()); err != nil {
 			return nil, err
 		}
 		return promptAutomatedBlockerDecisions(command, reviewInput, blockers)
@@ -1179,20 +1174,18 @@ func taskReviewOutputMode(command *cobra.Command, logger *slog.Logger, terminal 
 	terminal = terminal.withDefaults()
 	stdout := command.OutOrStdout()
 	stderr := command.ErrOrStderr()
-	stdoutInspection := inspectWriterTerminal(stdout)
-	stderrInspection := inspectWriterTerminal(stderr)
 	stdoutInteractive := terminal.OutputIsTerminal(stdout)
 	stderrInteractive := terminal.OutputIsTerminal(stderr)
 	interactiveOutput := stdoutInteractive && stderrInteractive
 	outputWidth, _ := terminal.OutputWidth(stderr)
-	logTaskReviewOutputDetection(
-		command.Context(),
-		logger,
-		stdoutInspection,
-		stderrInspection,
-		interactiveOutput,
-		outputWidth,
-	)
+	if logger != nil {
+		logger.DebugContext(command.Context(), "resolved task review output mode",
+			slog.Bool("interactive_output", interactiveOutput),
+			slog.Int("output_width", outputWidth),
+			slog.Bool("stdout_interactive", stdoutInteractive),
+			slog.Bool("stderr_interactive", stderrInteractive),
+		)
+	}
 	return taskReviewOutputModeResult{
 		stdout:      stdout,
 		stderr:      stderr,
@@ -1202,39 +1195,6 @@ func taskReviewOutputMode(command *cobra.Command, logger *slog.Logger, terminal 
 			return terminal.OutputWidth(stderr)
 		},
 	}
-}
-
-func logTaskReviewOutputDetection(
-	ctx context.Context,
-	logger *slog.Logger,
-	stdout writerTerminalInspection,
-	stderr writerTerminalInspection,
-	interactiveOutput bool,
-	outputWidth int,
-) {
-	if logger == nil {
-		return
-	}
-	logger.DebugContext(
-		ctx,
-		"resolved task review output mode",
-		slog.Bool("interactive_output", interactiveOutput),
-		slog.Int("output_width", outputWidth),
-		slog.Bool("stdout_interactive", stdout.interactive),
-		slog.String("stdout_writer_type", stdout.writerType),
-		slog.Bool("stdout_is_file", stdout.isFile),
-		slog.Uint64("stdout_fd", uint64(stdout.fd)),
-		slog.String("stdout_name", stdout.name),
-		slog.String("stdout_stat_mode", stdout.statMode),
-		slog.String("stdout_stat_error", stdout.statError),
-		slog.Bool("stderr_interactive", stderr.interactive),
-		slog.String("stderr_writer_type", stderr.writerType),
-		slog.Bool("stderr_is_file", stderr.isFile),
-		slog.Uint64("stderr_fd", uint64(stderr.fd)),
-		slog.String("stderr_name", stderr.name),
-		slog.String("stderr_stat_mode", stderr.statMode),
-		slog.String("stderr_stat_error", stderr.statError),
-	)
 }
 
 type taskReviewStart struct {
@@ -1263,9 +1223,7 @@ const (
 	manualReviewPaused
 )
 
-func renderManualReviewContext(command *cobra.Command, ctx review.ManualStepContext) error {
-	output := command.ErrOrStderr()
-	style := newManualReviewStyle(command)
+func renderManualReviewContext(output io.Writer, style manualReviewStyle, ctx review.ManualStepContext) error {
 	completions, err := manualReviewCompletions(ctx.TaskState)
 	if err != nil {
 		return err
@@ -1303,12 +1261,10 @@ type manualReviewStyle struct {
 	enabled bool
 }
 
-func newManualReviewStyle(command *cobra.Command) manualReviewStyle {
-	if manualReviewColorIsDisabled() {
-		return manualReviewStyle{}
-	}
+func newManualReviewStyle(command *cobra.Command, terminal TerminalCapabilities, noColor bool) manualReviewStyle {
+	terminal = terminal.withDefaults()
 	return manualReviewStyle{
-		enabled: taskReviewOutputIsTerminal(command.OutOrStdout()) && taskReviewOutputIsTerminal(command.ErrOrStderr()),
+		enabled: !noColor && terminal.OutputIsTerminal(command.OutOrStdout()) && terminal.OutputIsTerminal(command.ErrOrStderr()),
 	}
 }
 
@@ -2293,13 +2249,13 @@ func promptCheckoutRecovery(output io.Writer, reader *promptInput) (bool, error)
 }
 
 func promptManualCommandConfirmation(
-	command *cobra.Command,
+	output io.Writer,
 	reader *promptInput,
+	style manualReviewStyle,
 	step review.Step,
 ) (bool, error) {
-	style := newManualReviewStyle(command)
 	if err := reader.showPrompt(
-		command.ErrOrStderr(),
+		output,
 		"\n%s  Run manual command for step %q (%s)? [Y/n]: ",
 		style.cyan("↳ NEXT"),
 		step.Name,
@@ -2524,7 +2480,7 @@ func runTaskSync(command *cobra.Command, opts *rootOptions, taskID string) error
 
 func newTaskSyncService(command *cobra.Command, deps *invocationDependencies, taskCtx taskContext, logger *slog.Logger) workflow.SyncService {
 	return workflow.SyncService{
-		Progress:   newWorkflowHeaders(command, deps.terminal).Render,
+		Progress:   newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
 		Git:        deps.syncGit,
 		CleanupGit: deps.cleanupGit,
 		Paths:      deps.paths,
@@ -2787,7 +2743,7 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 	}, nil
 }
 
-func taskWorkingDirectory(repo taskmodel.Repository, taskItem taskmodel.Task) (string, error) {
+func taskWorkingDirectory(paths state.Paths, repo taskmodel.Repository, taskItem taskmodel.Task) (string, error) {
 	metadata := taskItem.OrpheusMetadata()
 	if !metadata.HasWorktree || strings.TrimSpace(metadata.Worktree) == "" {
 		return "", fmt.Errorf(
@@ -2808,7 +2764,7 @@ func taskWorkingDirectory(repo taskmodel.Repository, taskItem taskmodel.Task) (s
 		return "", fmt.Errorf("%s=%q is not an absolute path", taskmodel.MetadataWorktree, metadata.Worktree)
 	}
 
-	switch tasktarget.ClassifyRunTarget(repo, metadata.Branch, worktree) {
+	switch tasktarget.ClassifyRunTarget(paths, repo, metadata.Branch, worktree) {
 	case tasktarget.TargetMainSolo:
 		return cleanTaskRunPath(repo.Path), nil
 	case tasktarget.TargetWorktreeTeam:
