@@ -3,6 +3,7 @@ package tasktarget_test
 import (
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
@@ -22,7 +23,7 @@ func TestClassifyRunTargetDescribesShapeWithoutAuthorizingTarget(t *testing.T) {
 		{"missing branch", "", "/repo/alpha", tasktarget.TargetUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tasktarget.ClassifyRunTarget(repo, tc.branch, tc.worktree); got != tc.want {
+			if got := tasktarget.ClassifyRunTarget(state.Paths{}, repo, tc.branch, tc.worktree); got != tc.want {
 				t.Fatalf("shape = %q, want %q", got, tc.want)
 			}
 		})

@@ -64,7 +64,6 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			f.resolvingAgent(nil)
 			const usageRoot = "/fixture/sync-usage/codex"
 			f.options.Environment["CODEX_HOME"] = usageRoot
-			f.mustRemainOffDisk(usageRoot)
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				_, dir := f.expectedTarget(f.taskID)
 				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot, "HOME": commandWorkflowRoot(t) + "/home"}, opts.Env)

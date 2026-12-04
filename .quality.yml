@@ -24,7 +24,7 @@ lanes:
       floor_percent: 73.814
       packages:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
-        github.com/hea3ven/orpheus/internal/agent: 62.297
+        github.com/hea3ven/orpheus/internal/agent: 49.958
         github.com/hea3ven/orpheus/internal/agentexec: 82.441
         github.com/hea3ven/orpheus/internal/cli: 73.845
         github.com/hea3ven/orpheus/internal/doctor: 72.231

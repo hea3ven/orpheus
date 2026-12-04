@@ -37,7 +37,7 @@ func (s *Service) verifyDirectRecoveryExecution(p *work.PublicationPhase) error 
 }
 
 func (s *Service) validateRecovery(ctx context.Context, w *work.Workflow, p *work.PublicationPhase) error {
-	if err := verifyPublicationOwnership(ctx, s.Source, s.Task, s.Backend, w); err != nil {
+	if err := s.verifyPublicationOwnership(ctx, s.Source, s.Task, s.Backend, w); err != nil {
 		return err
 	}
 	return s.verifyDirectRecoveryExecution(p)

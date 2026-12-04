@@ -22,9 +22,12 @@ type workflowHeaders struct {
 
 type workflowHeaderField struct{ label, value string }
 
-func newWorkflowHeaders(command *cobra.Command, terminal TerminalCapabilities) *workflowHeaders {
-	terminal = terminal.withDefaults()
-	return &workflowHeaders{output: command.ErrOrStderr(), terminal: terminal, style: manualReviewStyle{enabled: !manualReviewColorIsDisabled() && terminal.OutputIsTerminal(command.OutOrStdout()) && terminal.OutputIsTerminal(command.ErrOrStderr())}}
+func newWorkflowHeaders(command *cobra.Command, terminal TerminalCapabilities, noColor bool) *workflowHeaders {
+	return &workflowHeaders{
+		output:   command.ErrOrStderr(),
+		terminal: terminal.withDefaults(),
+		style:    newManualReviewStyle(command, terminal, noColor),
+	}
 }
 
 func (h *workflowHeaders) Render(progress workflow.Progress) error {

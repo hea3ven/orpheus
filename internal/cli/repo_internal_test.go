@@ -39,7 +39,7 @@ func TestRepoWizardCollectsPublicationSettings(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			wizard := repoAddWizard{reader: newPromptInput(strings.NewReader(test.input + test.title + "\n")), output: &stderr, interactive: test.interactive}
+			wizard := repoAddWizard{reader: newPromptInput(strings.NewReader(test.input+test.title+"\n"), TerminalCapabilities{}), output: &stderr, interactive: test.interactive}
 			var repo registry.Repo
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 

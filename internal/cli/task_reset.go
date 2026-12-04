@@ -45,7 +45,7 @@ func confirmTaskReset(command *cobra.Command, terminal TerminalCapabilities, d w
 	if !terminal.withDefaults().InputIsTerminal(command.InOrStdin()) {
 		return false, fmt.Errorf("task reset %s requires confirmation from an interactive terminal; no restart scheduled", d.TaskID)
 	}
-	input := newPromptInput(command.InOrStdin())
+	input := newPromptInput(command.InOrStdin(), terminal)
 	if err := input.showPrompt(command.ErrOrStderr(), "Schedule this restart? [y/N] "); err != nil {
 		return false, err
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/readiness"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
@@ -185,11 +186,11 @@ func Project(snapshot task.SnapshotResult) Projection {
 
 // ProjectWithRunStates builds the status projection using latest run attempts.
 func ProjectWithRunStates(snapshot task.SnapshotResult, runStates RunStateIndex) Projection {
-	return ProjectWithLocalTaskStates(snapshot, localTaskStatesFromRunStates(runStates))
+	return ProjectWithLocalTaskStates(state.Paths{}, snapshot, localTaskStatesFromRunStates(runStates))
 }
 
 // ProjectWithLocalTaskStates builds the status projection using local Orpheus task-state facts.
-func ProjectWithLocalTaskStates(snapshot task.SnapshotResult, localStates LocalTaskStateIndex) Projection {
+func ProjectWithLocalTaskStates(paths state.Paths, snapshot task.SnapshotResult, localStates LocalTaskStateIndex) Projection {
 	projection := Projection{Groups: []Group{
 		{ID: GroupNeedsAttention, Title: "Needs attention"},
 		{ID: GroupInReview, Title: "Reviewing"},
@@ -202,7 +203,7 @@ func ProjectWithLocalTaskStates(snapshot task.SnapshotResult, localStates LocalT
 	}}
 
 	for _, repoSnapshot := range snapshot.Repositories {
-		projectRepository(&projection, repoSnapshot, localStates)
+		projectRepository(paths, &projection, repoSnapshot, localStates)
 	}
 	return projection
 }
@@ -263,7 +264,7 @@ func localTaskStateCanAffectProjection(
 	}
 }
 
-func projectRepository(projection *Projection, repoSnapshot task.RepositorySnapshot, localStates LocalTaskStateIndex) {
+func projectRepository(paths state.Paths, projection *Projection, repoSnapshot task.RepositorySnapshot, localStates LocalTaskStateIndex) {
 	index := newRepositoryIndex(append(append([]task.Task(nil), repoSnapshot.RelationshipTasks...), repoSnapshot.Tasks...))
 	context := make([]task.Task, 0, len(index))
 	for _, item := range index {
@@ -273,6 +274,7 @@ func projectRepository(projection *Projection, repoSnapshot task.RepositorySnaps
 	relationshipFailures := relationshipContextFailureIndex(repoSnapshot.RelationshipContextFailures)
 	for _, taskItem := range repoSnapshot.Tasks {
 		result := classify(
+			paths,
 			repoSnapshot.Repository,
 			taskItem,
 			index,
@@ -289,6 +291,7 @@ func projectRepository(projection *Projection, repoSnapshot task.RepositorySnaps
 }
 
 func classify(
+	paths state.Paths,
 	repository task.Repository,
 	taskItem task.Task,
 	index map[string]task.Task,
@@ -340,8 +343,7 @@ func classify(
 			Detail{Kind: DetailMissingExternalRef, ID: taskItem.ID},
 		)
 	}
-
-	if result, ok := classifyUnexpectedCompletionTarget(repository, taskItem, taskTarget, latestRun); ok {
+	if result, ok := classifyUnexpectedCompletionTarget(paths, repository, taskItem, taskTarget, latestRun); ok {
 		return result
 	}
 
@@ -466,6 +468,7 @@ func classifyOpenOrUnknownTask(
 }
 
 func classifyUnexpectedCompletionTarget(
+	paths state.Paths,
 	repository task.Repository,
 	taskItem task.Task,
 	taskTarget *taskstate.GitFacts,
@@ -474,14 +477,14 @@ func classifyUnexpectedCompletionTarget(
 	if taskTarget == nil {
 		return policyResult{}, false
 	}
-	if _, ok := workflow.ClassifyPRReviewReady(repository, taskItem, *taskTarget, latestRun); ok {
+	if _, ok := workflow.ClassifyPRReviewReady(paths, repository, taskItem, *taskTarget, latestRun); ok {
 		return newPolicyResult(
 			readinessAttention,
 			"completion target is not the deterministic Orpheus worktree/team target",
 			Detail{Kind: DetailWrongPRTarget},
 		), true
 	}
-	if _, ok := workflow.ClassifyLocalReviewReady(repository, taskItem, *taskTarget, latestRun); ok {
+	if _, ok := workflow.ClassifyLocalReviewReady(paths, repository, taskItem, *taskTarget, latestRun); ok {
 		return newPolicyResult(
 			readinessAttention,
 			"completion target is not the deterministic Orpheus main/solo target",

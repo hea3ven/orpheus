@@ -196,7 +196,7 @@ func diagnoseClosedTaskWorktree(
 	backendErr error,
 	taskState taskstate.TaskState,
 ) error {
-	worktree := recordedWorktree(taskState)
+	worktree := recordedWorktree(opts.Paths, taskState)
 	if worktree == "" || recordedWorktreeIsRepositoryRoot(source.Repository, worktree) {
 		return nil
 	}
@@ -269,7 +269,7 @@ func recordedDedicatedWorktreeIsAbsent(
 	gitState finalization.ClosedTaskWorktreeGit,
 	exists func(string) bool,
 ) bool {
-	facts, ok := taskstate.GitFactsFor(taskState)
+	facts, ok := taskstate.GitFactsFor(paths, taskState)
 	if !ok {
 		return false
 	}
@@ -281,7 +281,7 @@ func recordedDedicatedWorktreeIsAbsent(
 	if err != nil || target.Kind != tasktarget.TargetWorktreeTeam {
 		return false
 	}
-	if directory, recorded := taskstate.WorkDirectoryFor(taskState); recorded && filepath.Clean(directory.Path) != target.Worktree {
+	if directory, recorded := taskstate.WorkDirectoryFor(paths, taskState); recorded && filepath.Clean(directory.Path) != target.Worktree {
 		return false
 	}
 	if exists(target.Worktree) {
@@ -294,11 +294,11 @@ func recordedDedicatedWorktreeIsAbsent(
 	return inspection.Outcome == gitmeta.ClosedTaskWorktreeAbsent
 }
 
-func recordedWorktree(taskState taskstate.TaskState) string {
-	if facts, ok := taskstate.GitFactsFor(taskState); ok && strings.TrimSpace(facts.Worktree) != "" {
+func recordedWorktree(paths state.Paths, taskState taskstate.TaskState) string {
+	if facts, ok := taskstate.GitFactsFor(paths, taskState); ok && strings.TrimSpace(facts.Worktree) != "" {
 		return facts.Worktree
 	}
-	if directory, ok := taskstate.WorkDirectoryFor(taskState); ok {
+	if directory, ok := taskstate.WorkDirectoryFor(paths, taskState); ok {
 		return directory.Path
 	}
 	return ""
@@ -343,14 +343,14 @@ func diagnoseTask(
 	if err != nil {
 		return fmt.Errorf("reload task state after recovery diagnostics: %w", err)
 	}
-	executionDirs := taskExecutionDirs(repo, taskState)
+	executionDirs := taskExecutionDirs(paths, repo, taskState)
 	if err := diagnoseImplementationExecutions(result, store, usage, repo, taskState, executionDirs, fix); err != nil {
 		return err
 	}
 	if err := diagnoseReviewExecutions(result, store, usage, repo, taskState, executionDirs, fix); err != nil {
 		return err
 	}
-	return diagnoseSyncConflictExecutions(result, store, usage, repo, taskState, fix)
+	return diagnoseSyncConflictExecutions(result, paths, store, usage, repo, taskState, fix)
 }
 
 func diagnoseImplementationRunRecovery(
@@ -696,6 +696,7 @@ func diagnoseReviewExecutions(
 
 func diagnoseSyncConflictExecutions(
 	result *Result,
+	paths state.Paths,
 	store taskstate.Store,
 	usage usageReader,
 	repo registry.Repo,
@@ -713,7 +714,7 @@ func diagnoseSyncConflictExecutions(
 			attempt:            event.Attempt,
 			step:               "-",
 			execution:          *event.Execution,
-			executionDirGroups: syncConflictExecutionDirGroups(repo, taskState, event),
+			executionDirGroups: syncConflictExecutionDirGroups(paths, repo, taskState, event),
 			event:              event,
 		}
 		if err := appendDiagnosticRow(result, store, usage, ref, fix); err != nil {
@@ -1014,9 +1015,9 @@ func hasRecoverableUsageDetails(execution taskstate.AgentExecution) bool {
 	return execution.UsageCapture.Status != taskstate.UsageCaptureCaptured
 }
 
-func taskExecutionDirs(repo registry.Repo, taskState taskstate.TaskState) []string {
+func taskExecutionDirs(paths state.Paths, repo registry.Repo, taskState taskstate.TaskState) []string {
 	dirs := make([]string, 0, 2)
-	if facts, ok := taskstate.GitFactsFor(taskState); ok {
+	if facts, ok := taskstate.GitFactsFor(paths, taskState); ok {
 		dirs = appendTaskExecutionDir(dirs, facts.Worktree)
 	}
 	if len(dirs) == 0 {
@@ -1026,6 +1027,7 @@ func taskExecutionDirs(repo registry.Repo, taskState taskstate.TaskState) []stri
 }
 
 func syncConflictExecutionDirGroups(
+	paths state.Paths,
 	repo registry.Repo,
 	taskState taskstate.TaskState,
 	event taskstate.Event,
@@ -1035,7 +1037,7 @@ func syncConflictExecutionDirGroups(
 		return [][]string{primary}
 	}
 	fallbacks := make([]string, 0, 2)
-	if facts, ok := taskstate.GitFactsFor(taskState); ok {
+	if facts, ok := taskstate.GitFactsFor(paths, taskState); ok {
 		fallbacks = appendTaskExecutionDir(fallbacks, facts.Worktree)
 	}
 	fallbacks = appendTaskExecutionDir(fallbacks, repo.Path)

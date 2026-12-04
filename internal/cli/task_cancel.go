@@ -39,7 +39,7 @@ func runTaskCancel(command *cobra.Command, opts *rootOptions, id, reason string)
 	if err != nil {
 		return err
 	}
-	service := workflow.CancelService{Paths: deps.paths, Store: deps.taskStateStore, CleanupGit: deps.cleanupGit, ProcessProbe: deps.processProbe, Logger: deps.logger}
+	service := workflow.CancelService{Paths: deps.paths, Store: deps.taskStateStore, CleanupGit: deps.cleanupGit, InspectWorktree: deps.inspectWorktree, ProcessProbe: deps.processProbe, Logger: deps.logger}
 	result, err := service.Cancel(command.Context(), source.Repository, backend, resolved.Resolved.TaskID, reason, func(directory string) (bool, error) {
 		return confirmTaskCancel(command, deps.terminal, directory)
 	})
@@ -56,7 +56,7 @@ func confirmTaskCancel(command *cobra.Command, terminal TerminalCapabilities, di
 	if !terminal.withDefaults().InputIsTerminal(command.InOrStdin()) {
 		return false, errors.New("cancellation with a dedicated worktree requires confirmation from an interactive terminal")
 	}
-	input := newPromptInput(command.InOrStdin())
+	input := newPromptInput(command.InOrStdin(), terminal)
 	if err := input.showPrompt(command.ErrOrStderr(), "Cancel the task and ask Git to remove this worktree? [y/N] "); err != nil {
 		return false, err
 	}

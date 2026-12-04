@@ -37,7 +37,7 @@ func TestPromptAutomatedBlockerUsesAuthoritativeNumber(t *testing.T) {
 	command := &cobra.Command{}
 	command.SetErr(&output)
 
-	decisions, err := promptAutomatedBlockerDecisions(command, newPromptInput(strings.NewReader("p\n")), review.AutomatedBlockerReview{
+	decisions, err := promptAutomatedBlockerDecisions(command, newPromptInput(strings.NewReader("p\n"), TerminalCapabilities{}), review.AutomatedBlockerReview{
 		Step: review.Step{Name: "unit"},
 		Blockers: []review.AutomatedBlocker{{
 			Index:   4,

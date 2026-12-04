@@ -39,7 +39,7 @@ type CommandOptions struct {
 	// AgentWorkingDirectory overrides current-directory discovery for agent commands.
 	// Empty uses the process working directory.
 	AgentWorkingDirectory string
-	// TaskWorkingDirectory overrides current-directory discovery for shell completion.
+	// TaskWorkingDirectory overrides current-directory discovery for task creation and shell completion.
 	// Empty uses the process working directory.
 	TaskWorkingDirectory string
 	Dependencies         Dependencies
@@ -50,6 +50,9 @@ type CommandOptions struct {
 // valid for the lifetime of commands constructed with them.
 type Dependencies struct {
 	RepositoryRemovalGit RepositoryRemovalGit
+	// InspectWorktree reports whether a deterministic checkout path exists for cancellation.
+	// It returns fs.ErrNotExist for an absent path.
+	InspectWorktree func(string) error
 
 	Terminal          TerminalCapabilities
 	EvaluationEffects revieweval.Effects
@@ -93,6 +96,7 @@ func (o CommandOptions) resolvePaths() (state.Paths, error) {
 
 func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	invocation.terminal = d.Terminal
+	invocation.inspectWorktree = d.InspectWorktree
 	invocation.doctorEffects = d.DoctorEffects
 	invocation.prProvider = d.PRProvider
 	invocation.syncGit = cmp.Or(d.SyncGit, invocation.syncGit)
@@ -151,6 +155,10 @@ type TerminalCapabilities struct {
 	InputIsTerminal  func(io.Reader) bool
 	OutputIsTerminal func(io.Writer) bool
 	OutputWidth      func(io.Writer) (int, bool)
+	// WatchWidth observes the pane width if launched under watch.
+	WatchWidth func() (int, bool)
+	// FlushInput discards pending terminal input and reports whether it flushed.
+	FlushInput func(io.Reader) (bool, error)
 }
 
 func (t TerminalCapabilities) withDefaults() TerminalCapabilities {
@@ -158,10 +166,16 @@ func (t TerminalCapabilities) withDefaults() TerminalCapabilities {
 		t.InputIsTerminal = readerIsTerminal
 	}
 	if t.OutputIsTerminal == nil {
-		t.OutputIsTerminal = taskReviewOutputIsTerminal
+		t.OutputIsTerminal = writerIsTerminal
 	}
 	if t.OutputWidth == nil {
 		t.OutputWidth = interactiveTerminalWidth
+	}
+	if t.WatchWidth == nil {
+		t.WatchWidth = watchTerminalWidth
+	}
+	if t.FlushInput == nil {
+		t.FlushInput = flushTerminalInput
 	}
 	return t
 }

@@ -5,8 +5,8 @@
 `cli.NewRootCommandWithOptions`. Do not expose private helpers through
 `export_test.go` or add `testpackage` suppressions for workflow fixtures.
 
-`cli.CommandOptions` supplies state paths, an invocation environment, an optional
-agent working directory, and external collaborators. The CLI constructs the real
+`cli.CommandOptions` supplies state paths, an invocation environment, optional
+working directories, and external collaborators. The CLI constructs the real
 registry and task-state stores and uses the same command tree as
 `cli.NewRootCommand`. Nil collaborators select production adapters, so memory
 fixtures must explicitly replace the external effects their scenarios use.
@@ -14,8 +14,10 @@ fixtures must explicitly replace the external effects their scenarios use.
 The repository and task-run workflows use this public constructor. Their
 fixtures own the memory storage, semantic task backend, and scripted agents.
 Start with `newCommandWorkflow(t)` for memory paths, public command options,
-registry access, captured command streams, and cleanup checks that state stays
-off disk. Add setup through helpers such as `withRepoDiscovery` or
+registry access, captured command streams, and noninteractive terminal observations.
+Memory paths resolve virtual checkout and state paths lexically, without consulting
+the host. The fixture also supplies off-host PR and worktree observations.
+Add setup through helpers such as `withRepoDiscovery` or
 `withTaskRunner` instead of introducing another constructor for the same base.
 The task-run helper wires the scripted agent; the scenario still chooses its
 repository, tasks, and Git fake. The virtual registration fixture supplies checkout facts
@@ -28,8 +30,10 @@ storage but supplying their own environment and working directory.
 Construct a fresh command for each invocation. The constructor copies the supplied
 environment map and paths value; storage and collaborator instances remain shared.
 An explicit environment replaces the invocation's inherited environment. An empty
-map does not fall back to the process environment. Supplied paths override XDG
-resolution and determine the state roots passed to children.
+map does not fall back to the process environment, including for `NO_COLOR`.
+The workflow fixture supplies terminal detection, width, and input flushing;
+interactive scenarios override only the observations they need. Supplied paths
+override XDG resolution and determine the state roots passed to children.
 
 ## Workflow file names
 

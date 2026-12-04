@@ -68,7 +68,7 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 	if len(runStateFailures) > 0 {
 		snapshot.Failures = append(snapshot.Failures, runStateFailures...)
 	}
-	projection := status.ProjectWithLocalTaskStates(snapshot, runStates)
+	projection := status.ProjectWithLocalTaskStates(deps.paths, snapshot, runStates)
 	logger.DebugContext(
 		command.Context(),
 		"projected local status",
@@ -83,7 +83,7 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 			return err
 		}
 	} else {
-		renderOptions := statusRenderOptionsForOutput(output, noTruncate, defaultStatusWidthDetector)
+		renderOptions := statusRenderOptionsForOutput(output, noTruncate, deps.terminal.withDefaults())
 		if err := renderStatusWithSort(output, projection, full, renderOptions, sortMode); err != nil {
 			return err
 		}
@@ -270,7 +270,7 @@ func projectLocalTaskState(
 		latestCopy := latest
 		localState.LatestRun = &latestCopy
 	}
-	if target, hasTarget := taskstate.GitFactsFor(state); hasTarget {
+	if target, hasTarget := taskstate.GitFactsFor(paths, state); hasTarget {
 		localState.GitFacts = &target
 	}
 	if latestReview, hasReview := taskstate.LatestReview(state); hasReview {
@@ -290,16 +290,6 @@ func projectLocalTaskState(
 type statusRenderOptions struct {
 	MaxWidth   int
 	NoTruncate bool
-}
-
-type statusWidthDetector struct {
-	OutputWidth func(io.Writer) (int, bool)
-	WatchWidth  func() (int, bool)
-}
-
-var defaultStatusWidthDetector = statusWidthDetector{
-	OutputWidth: interactiveTerminalWidth,
-	WatchWidth:  watchTerminalWidth,
 }
 
 const statusSymbolPreferredTitleWidth = 35
@@ -337,7 +327,7 @@ type statusTaskKey struct {
 func statusRenderOptionsForOutput(
 	output io.Writer,
 	noTruncate bool,
-	detector statusWidthDetector,
+	detector TerminalCapabilities,
 ) statusRenderOptions {
 	options := statusRenderOptions{NoTruncate: noTruncate}
 	if noTruncate {

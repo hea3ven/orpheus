@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"os"
 	"sort"
 	"strings"
 
@@ -343,7 +342,7 @@ func (p completionProvider) tasks(command *cobra.Command, toComplete string, inc
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	sources := completionTaskRepositorySources(registryCtx)
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, nil)
+	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, nil, deps.paths)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -452,13 +451,9 @@ func (p completionProvider) selectedRepository(command *cobra.Command) (string, 
 	if err != nil {
 		return "", false
 	}
-	cwd := strings.TrimSpace(deps.taskCWD)
-	if cwd == "" {
-		var err error
-		cwd, err = os.Getwd()
-		if err != nil {
-			return "", false
-		}
+	cwd, err := deps.taskWorkingDirectory()
+	if err != nil {
+		return "", false
 	}
 	repository, err := taskmodel.ResolveCreationSource(completionTaskRepositorySources(registryCtx), taskmodel.CreationSourceOptions{
 		Repository:         flagString(command, "repo"),

@@ -36,6 +36,7 @@ import (
 
 type invocationDependencies struct {
 	repositoryRemovalGit RepositoryRemovalGit
+	inspectWorktree      func(string) error
 
 	terminal             TerminalCapabilities
 	doctorEffects        doctor.Effects
@@ -199,6 +200,18 @@ func stateEnvironmentEntries(paths state.Paths) []string {
 
 func (d *invocationDependencies) environmentValue(name string) string {
 	return d.environment[name]
+}
+
+func (d *invocationDependencies) noColor() bool {
+	_, disabled := d.environment["NO_COLOR"]
+	return disabled
+}
+
+func (d *invocationDependencies) taskWorkingDirectory() (string, error) {
+	if cwd := strings.TrimSpace(d.taskCWD); cwd != "" {
+		return cwd, nil
+	}
+	return os.Getwd()
 }
 
 func (d *invocationDependencies) executable(name string) string {

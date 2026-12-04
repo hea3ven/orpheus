@@ -437,7 +437,7 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 	logger.DebugContext(command.Context(), "derived repo identity", slog.String("repo_id", repo.ID), slog.String("repo_name", repo.Name))
 
 	wizard := repoAddWizard{
-		reader:      newPromptInput(command.InOrStdin()),
+		reader:      newPromptInput(command.InOrStdin(), deps.terminal),
 		output:      command.ErrOrStderr(),
 		interactive: deps.terminal.withDefaults().InputIsTerminal(command.InOrStdin()),
 	}
@@ -1052,35 +1052,6 @@ func readerIsTerminal(reader io.Reader) bool {
 }
 
 func writerIsTerminal(writer io.Writer) bool {
-	return inspectWriterTerminal(writer).interactive
-}
-
-type writerTerminalInspection struct {
-	interactive bool
-	writerType  string
-	isFile      bool
-	fd          uintptr
-	name        string
-	statMode    string
-	statError   string
-}
-
-func inspectWriterTerminal(writer io.Writer) writerTerminalInspection {
-	inspection := writerTerminalInspection{writerType: fmt.Sprintf("%T", writer)}
 	file, ok := writer.(*os.File)
-	if !ok {
-		return inspection
-	}
-	inspection.isFile = true
-	inspection.fd = file.Fd()
-	inspection.name = file.Name()
-
-	stat, err := file.Stat()
-	if err != nil {
-		inspection.statError = err.Error()
-	} else {
-		inspection.statMode = stat.Mode().String()
-	}
-	inspection.interactive = fileDescriptorIsTerminal(inspection.fd)
-	return inspection
+	return ok && fileDescriptorIsTerminal(file.Fd())
 }

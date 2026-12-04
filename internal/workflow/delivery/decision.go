@@ -121,7 +121,7 @@ func (s *Service) refreshPublicationSnapshot(ctx context.Context, source task.Re
 	if !ok || p.Delivery != nil {
 		return false, nil
 	}
-	if err := verifyPublicationOwnership(ctx, source, item, backend, w); err != nil {
+	if err := s.verifyPublicationOwnership(ctx, source, item, backend, w); err != nil {
 		return false, err
 	}
 
@@ -149,7 +149,7 @@ func (s *Service) refreshPublicationSnapshot(ctx context.Context, source task.Re
 	return true, nil
 }
 
-func verifyPublicationOwnership(ctx context.Context, source task.RepositorySource, item task.Task, backend task.Lister, w *work.Workflow) error {
+func (s *Service) verifyPublicationOwnership(ctx context.Context, source task.RepositorySource, item task.Task, backend task.Lister, w *work.Workflow) error {
 	prepared := w.Context()
 	metadata := item.OrpheusMetadata()
 	if !metadata.HasBranch || !metadata.HasWorktree || metadata.Branch != prepared.TaskBranch || metadata.Worktree != prepared.Directory {
@@ -164,7 +164,7 @@ func verifyPublicationOwnership(ctx context.Context, source task.RepositorySourc
 		_, direct = p.Target.(*work.DirectMergeTarget)
 	}
 	if direct || prepared.Directory == source.Repository.Path {
-		return tasktarget.CheckRepoRootAvailable(ctx, backend, source.Repository, item.ID, gitmeta.TaskWorktreeSetupResult{Branch: prepared.TaskBranch, WorktreePath: source.Repository.Path})
+		return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, source.Repository, item.ID, gitmeta.TaskWorktreeSetupResult{Branch: prepared.TaskBranch, WorktreePath: source.Repository.Path})
 	}
 	return nil
 }
@@ -181,7 +181,7 @@ func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.Stat
 	w := &snapshot.Workflows[owner.Workflow]
 	p := w.Phases[owner.Phase].(*work.PublicationPhase)
 	backend := s.Backend
-	if err := verifyPublicationOwnership(ctx, s.Source, s.Task, backend, w); err != nil {
+	if err := s.verifyPublicationOwnership(ctx, s.Source, s.Task, backend, w); err != nil {
 		return err
 	}
 	if p.PreparedFrom != nil {

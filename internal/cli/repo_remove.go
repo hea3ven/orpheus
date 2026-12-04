@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -102,7 +101,7 @@ func repositoryRemovalDataPath(paths state.Paths, reg registry.Registry, repo re
 		return "", err
 	}
 	for _, registered := range reg.Repos {
-		checkout, err := pathutil.CanonicalAbs(registered.Path)
+		checkout, err := paths.CanonicalPath(registered.Path)
 		if err != nil {
 			return "", err
 		}

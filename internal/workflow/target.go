@@ -1,10 +1,10 @@
 package workflow
 
 import (
-	"path/filepath"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/pathutil"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
@@ -36,6 +36,7 @@ func completedHandoffStatus(status taskstate.RunStatus) bool {
 
 // ClassifyCompletionTarget classifies a successful Orpheus completion into its review lifecycle.
 func ClassifyCompletionTarget(
+	paths state.Paths,
 	repo task.Repository,
 	taskItem task.Task,
 	taskTarget taskstate.GitFacts,
@@ -54,15 +55,15 @@ func ClassifyCompletionTarget(
 	}
 
 	branch := strings.TrimSpace(taskTarget.Branch)
-	worktree := cleanPath(taskTarget.Worktree)
+	worktree := pathutil.CleanPath(taskTarget.Worktree, paths.CanonicalPath)
 	if branch == "" || worktree == "" {
 		return CompletionClassification{}, false
 	}
-	if strings.TrimSpace(metadata.Branch) != branch || cleanPath(metadata.Worktree) != worktree {
+	if strings.TrimSpace(metadata.Branch) != branch || pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) != worktree {
 		return CompletionClassification{}, false
 	}
 
-	targetKind := tasktarget.ClassifyRunTarget(repo, branch, worktree)
+	targetKind := tasktarget.ClassifyRunTarget(paths, repo, branch, worktree)
 	switch targetKind {
 	case tasktarget.TargetMainSolo:
 		return CompletionClassification{
@@ -148,23 +149,25 @@ func ClassifyExpectedCompletionTarget(
 
 // ClassifyLocalReviewReady reports whether a task has a main/solo local-ready completion.
 func ClassifyLocalReviewReady(
+	paths state.Paths,
 	repo task.Repository,
 	taskItem task.Task,
 	taskTarget taskstate.GitFacts,
 	latestRun *taskstate.RunAttempt,
 ) (CompletionClassification, bool) {
-	classification, ok := ClassifyCompletionTarget(repo, taskItem, taskTarget, latestRun)
+	classification, ok := ClassifyCompletionTarget(paths, repo, taskItem, taskTarget, latestRun)
 	return classification, ok && classification.Target.Kind == tasktarget.TargetMainSolo
 }
 
 // ClassifyPRReviewReady reports whether a task has a worktree/team PR-ready completion.
 func ClassifyPRReviewReady(
+	paths state.Paths,
 	repo task.Repository,
 	taskItem task.Task,
 	taskTarget taskstate.GitFacts,
 	latestRun *taskstate.RunAttempt,
 ) (CompletionClassification, bool) {
-	classification, ok := ClassifyCompletionTarget(repo, taskItem, taskTarget, latestRun)
+	classification, ok := ClassifyCompletionTarget(paths, repo, taskItem, taskTarget, latestRun)
 	return classification, ok && isPRReviewTarget(classification.Target.Kind)
 }
 
@@ -192,17 +195,4 @@ func ClassifyExpectedPRReviewReady(
 
 func isPRReviewTarget(kind tasktarget.TargetKind) bool {
 	return kind == tasktarget.TargetWorktreeTeam || kind == tasktarget.TargetRepoRootTeam
-}
-
-func cleanPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return ""
-	}
-	if filepath.IsAbs(path) {
-		if canonicalPath, err := pathutil.CanonicalAbs(path); err == nil {
-			return canonicalPath
-		}
-	}
-	return filepath.Clean(path)
 }

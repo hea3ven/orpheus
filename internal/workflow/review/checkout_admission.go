@@ -97,7 +97,7 @@ func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) 
 	if err != nil {
 		return tasktarget.Target{}, err
 	}
-	facts, ok := taskstate.GitFactsFor(view)
+	facts, ok := taskstate.GitFactsFor(s.Paths, view)
 	if !ok {
 		return tasktarget.Target{}, fmt.Errorf("task has no Orpheus target; run `orpheus task run %s` first", s.Task.ID)
 	}
