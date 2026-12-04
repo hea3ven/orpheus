@@ -58,6 +58,8 @@ func ReportableUsage(execution taskstate.AgentExecution) *taskstate.AgentUsage {
 // UsageCaptureOptions describes a launched harness-backed process.
 type UsageCaptureOptions struct {
 	Harness       string
+	Command       string
+	Args          []string
 	ExecutionDir  string
 	ExecutionDirs []string
 	SessionName   string
@@ -130,7 +132,7 @@ func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 	var result taskstate.RecordRunUsageOptions
 	if opts.Launch != nil && opts.Launch.Mode == taskstate.AgentLaunchResumed {
 		result = captureResumedUsage(opts)
-		result = withCodexUsageCost(opts.Harness, opts.StartedAt, result)
+		result = opts.withLaunchUsageCost(result)
 		span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
 		return result
 	}
@@ -160,9 +162,24 @@ func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		}
 	}
 
-	result = withCodexUsageCost(opts.Harness, opts.StartedAt, result)
+	result = opts.withLaunchUsageCost(result)
 	span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
 	return result
+}
+
+func (opts UsageCaptureOptions) withLaunchUsageCost(result taskstate.RecordRunUsageOptions) taskstate.RecordRunUsageOptions {
+	if strings.TrimSpace(opts.Harness) != codexHarness {
+		return result
+	}
+	if astraModelUnverified(taskstate.AgentExecution{
+		Harness: opts.Harness, Command: opts.Command, Args: opts.Args, Model: result.Model, Launch: opts.Launch,
+	}) {
+		// Fresh-session capture may already have estimated the observed model.
+		// None of these costs are persisted yet.
+		result.UsageCost = nil
+		return result
+	}
+	return withCodexUsageCost(opts.Harness, opts.StartedAt, result)
 }
 
 func withCodexUsageCost(

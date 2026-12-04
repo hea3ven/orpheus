@@ -64,6 +64,7 @@ func Execute(ctx context.Context, launcher agentexec.Launcher, opts ExecutionOpt
 		return result
 	}
 	opts.Usage.Harness = opts.Command.Harness
+	opts.Usage.Command, opts.Usage.Args = opts.Command.Command, opts.Command.Args
 	opts.Usage.ExecutionDir = opts.Launch.Dir
 	opts.Usage.ObservedExitAt = time.Time{}
 	if result.Exit != nil {

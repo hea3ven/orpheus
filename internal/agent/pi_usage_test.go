@@ -282,6 +282,7 @@ type piSessionLogFixture struct {
 	cwd                string
 	sessionID          string
 	sessionName        string
+	model              string
 	startedAt          time.Time
 	omitAssistantUsage bool
 }
@@ -295,8 +296,12 @@ func writePiSessionLog(t *testing.T, path string, fixture piSessionLogFixture) {
 	if fixture.sessionName != "" {
 		nameField = `{"type":"session_info","id":"name","timestamp":"` + timestamp + `","name":"` + fixture.sessionName + `"}` + "\n"
 	}
+	model := fixture.model
+	if model == "" {
+		model = "gpt-5.5"
+	}
 	content := `{"type":"session","version":3,"id":"` + fixture.sessionID + `","timestamp":"` + timestamp + `","cwd":"` + fixture.cwd + `"}
-` + nameField + `{"type":"model_change","id":"model","timestamp":"` + timestamp + `","provider":"openai-codex","modelId":"gpt-5.5"}
+` + nameField + `{"type":"model_change","id":"model","timestamp":"` + timestamp + `","provider":"openai-codex","modelId":"` + model + `"}
 {"type":"message","id":"user","timestamp":"` + timestamp + `","message":{"role":"user","usage":{"input":999,"output":999,"cacheRead":999,"cacheWrite":999,"reasoning":999,"totalTokens":999,"cost":{"total":0.999999}}}}
 {"type":"message","id":"assistant-no-usage","timestamp":"` + timestamp + `","message":{"role":"assistant"}}
 {"type":"message","id":"assistant-top-level-usage","timestamp":"` + timestamp + `","message":{"role":"assistant"},"usage":{"input":999,"output":999,"cacheRead":999,"cacheWrite":999,"reasoning":999,"totalTokens":999,"cost":{"total":0.999999}}}

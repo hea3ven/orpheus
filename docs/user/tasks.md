@@ -549,7 +549,15 @@ For recognized Codex models with billable token counts, Orpheus stores an
 API-equivalent estimate and the pricing effective at execution start. Later
 catalog changes do not reprice it. Missing dates, unsupported prices, and dates
 before the earliest known rate leave estimates unknown. Usage spanning a price
-change is not split across rates.
+change is not split across rates. For GPT-6 Astra and GPT-6.2 Astra, Orpheus
+requires a fresh Codex launch with a matching recorded model and a complete,
+consistent input/output breakdown. The input total must rule out requests over
+272,000 input tokens. It must also rule out cache writes: either total input
+is below [OpenAI’s 1,024-token cache minimum](https://developers.openai.com/api/docs/guides/prompt-caching#summary-of-model-differences)
+or all input is reported as cache reads. Other Astra costs remain unknown.
+`orpheus task stats` can show an eligible Astra estimate from stored usage,
+but capture does not save it. `orpheus doctor --fix` saves eligible missing
+Astra estimates without rereading session logs or replacing existing estimates.
 
 Pi totals include usage reported by assistant messages, tool results, dedicated
 usage entries (such as cache warming), and summaries within the execution

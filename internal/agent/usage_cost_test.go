@@ -138,6 +138,73 @@ func TestEstimateCodexUsageCostPersistsEffectivePricingSnapshots(t *testing.T) {
 	}
 }
 
+func TestStoredAstraUsagePricingRequiresVerifiedModelAndBillableClasses(t *testing.T) {
+	const astra = "gpt-6-astra"
+	const astra62 = "gpt-6.2-astra"
+	short := taskstate.AgentUsage{InputTokens: 1_023, OutputTokens: 50, ReasoningOutputTokens: 20, TotalTokens: 1_073}
+	started := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, model, selected string
+		usage                 taskstate.AgentUsage
+		start                 time.Time
+		launch                *taskstate.AgentLaunch
+		wantAmount            int64
+		wantDate, wantReason  string
+		wantRates             [3]string // Ordinary input, cache reads, output.
+	}{
+		{name: "short requests cannot write cache", model: astra, selected: astra, usage: short, wantAmount: 12_730, wantDate: "2026-09-03",
+			wantRates: [3]string{"10", "1", "50"}},
+		{name: "all input read from cache at short-context limit", model: astra62, selected: astra62,
+			usage: taskstate.AgentUsage{InputTokens: 272_000, CachedInputTokens: 272_000, OutputTokens: 50, TotalTokens: 272_050}, wantAmount: 110_800, wantDate: "2026-11-17",
+			wantRates: [3]string{"8", "0.4", "40"}},
+		{name: "cache writes unallocated even with measured cache reads", model: astra, selected: astra,
+			usage: taskstate.AgentUsage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}, wantReason: agent.UsageCostUnknownPricingContextUnverified},
+		{name: "cache minimum is inclusive", model: astra, selected: astra,
+			usage: taskstate.AgentUsage{InputTokens: 1_024, OutputTokens: 50, TotalTokens: 1_074}, wantReason: agent.UsageCostUnknownPricingContextUnverified},
+		{name: "aggregate cannot rule out long context", model: astra62, selected: astra62,
+			usage: taskstate.AgentUsage{InputTokens: 272_001, CachedInputTokens: 272_001, OutputTokens: 50, TotalTokens: 272_051}, wantReason: agent.UsageCostUnknownPricingContextUnverified},
+		{name: "do not infer historical zero parent", model: astra, selected: astra,
+			usage: taskstate.AgentUsage{OutputTokens: 50, TotalTokens: 150}, wantReason: agent.UsageCostUnknownPricingContextUnverified},
+		{name: "contradictory output detail", model: astra, selected: astra,
+			usage: taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, ReasoningOutputTokens: 51, TotalTokens: 150}, wantReason: agent.UsageCostUnknownPricingContextUnverified},
+		{name: "before release", model: astra62, selected: astra62, usage: short, start: started.Add(-48 * time.Hour), wantReason: agent.UsageCostUnknownPricingMetadataMissing},
+		{name: "conflicting launch and observation", model: "gpt-5", selected: astra, usage: short, wantReason: agent.UsageCostUnknownModelUnverified},
+		{name: "unverified provider alias", model: "vendor/" + astra, selected: "vendor/" + astra, usage: short, wantReason: agent.UsageCostUnknownModelUnverified},
+		{name: "session observation without recorded model selection", model: astra, usage: short, wantReason: agent.UsageCostUnknownModelUnverified},
+		{name: "resume pricing is deferred", model: astra, selected: astra, usage: short,
+			launch: &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed}, wantReason: agent.UsageCostUnknownModelUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execution := taskstate.AgentExecution{Harness: "codex", Command: "codex", Model: tc.model, Usage: &tc.usage, StartedAt: started, Launch: tc.launch}
+			if tc.selected != "" {
+				execution.Args = []string{"exec", "--model", tc.selected, "Review"}
+			}
+			if !tc.start.IsZero() {
+				execution.StartedAt = tc.start
+			}
+			cost, reason := agent.EstimateMissingExecutionUsageCost(execution)
+			if tc.wantReason != "" {
+				if cost != nil || reason != tc.wantReason {
+					t.Fatalf("cost = %#v, reason = %q; want unknown: %s", cost, reason, tc.wantReason)
+				}
+				return
+			}
+			if cost == nil || cost.Pricing == nil || reason != "" {
+				t.Fatalf("cost = %#v, reason = %q; want pricing snapshot", cost, reason)
+			}
+			if cost.AmountMicroUSD != tc.wantAmount || cost.Pricing.Model != tc.model ||
+				cost.Pricing.EffectiveDate != tc.wantDate || cost.Pricing.ServiceTier != "standard" || cost.Pricing.SourceURL == "" {
+				t.Fatalf("cost = %#v, pricing = %#v; want %d micro-USD at %s Standard rates effective %s", cost, cost.Pricing, tc.wantAmount, tc.model, tc.wantDate)
+			}
+			p := cost.Pricing
+			got := [3]string{p.InputUSDPerMillionTokens, p.CachedUSDPerMillionTokens, p.OutputUSDPerMillionTokens}
+			if got != tc.wantRates {
+				t.Fatalf("input/cache-read/output rates = %v; want %v", got, tc.wantRates)
+			}
+		})
+	}
+}
+
 func TestEstimateUsageCostUsesReasoningOutputWhenOutputIsMissing(t *testing.T) {
 	cost, ok := agent.EstimateUsageCost("gpt-5.4-mini", taskstate.AgentUsage{
 		ReasoningOutputTokens: 10,

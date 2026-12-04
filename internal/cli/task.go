@@ -3975,6 +3975,10 @@ func formatTaskStatsUsageCostUnknown(execution taskstate.AgentExecution, reason 
 		return "unknown: usage was not recorded"
 	case agent.UsageCostUnknownBillableUsageMissing:
 		return "unknown: billable token classes were not captured"
+	case agent.UsageCostUnknownModelUnverified:
+		return "unknown: stored launch does not verify the Astra model for pricing"
+	case agent.UsageCostUnknownPricingContextUnverified:
+		return "unknown: stored usage does not establish a billable token breakdown or context rate"
 	default:
 		return fmt.Sprintf("unknown: no public pricing metadata for model %s", formatTaskStatsField(execution.Model))
 	}

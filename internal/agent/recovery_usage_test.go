@@ -1,12 +1,14 @@
 package agent_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
@@ -208,7 +210,7 @@ func TestCapturePiUsageAttributesSharedSessionOnlyWithinEachExecution(t *testing
 	start := time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
 	path := filepath.Join(root, "actual-launch.jsonl")
 	session := taskstate.AgentSession{ID: "actual-launch", LogPath: path}
-	writePiSessionLog(t, path, piSessionLogFixture{cwd: workdir, sessionID: session.ID, startedAt: start.Add(40 * time.Second)})
+	writePiSessionLog(t, path, piSessionLogFixture{cwd: workdir, sessionID: session.ID, model: "gpt-6-astra", startedAt: start.Add(40 * time.Second)})
 	appendSessionLog(t, path,
 		// These tokens were spent between managed executions, not in either launch.
 		`{"type":"message","id":"unmanaged","timestamp":"2026-07-07T10:01:10Z","message":{"role":"assistant","usage":{"input":7,"output":3,"totalTokens":10,"cost":{"total":0.000100}}}}
@@ -231,8 +233,10 @@ func TestCapturePiUsageAttributesSharedSessionOnlyWithinEachExecution(t *testing
 	opts.StartedAt, opts.ObservedExitAt = start.Add(35*time.Second), start.Add(time.Minute)
 	fresh := agent.CaptureUsage(opts)
 	assert.Equal(t, &session, fresh.Session)
+	assert.Equal(t, "openai-codex/gpt-6-astra", fresh.Model)
 	assert.Equal(t, &taskstate.AgentUsage{InputTokens: 150, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 180}, fresh.Usage)
 	require.NotNil(t, fresh.UsageCost)
+	assert.Equal(t, agent.UsageCostKindPiReportedEstimated, fresh.UsageCost.Kind)
 	assert.Equal(t, int64(1240), fresh.UsageCost.AmountMicroUSD)
 
 	initial := taskstate.AgentUsage{InputTokens: 157, CachedInputTokens: 20, OutputTokens: 33, ReasoningOutputTokens: 5, TotalTokens: 190}
@@ -243,6 +247,8 @@ func TestCapturePiUsageAttributesSharedSessionOnlyWithinEachExecution(t *testing
 	assert.Equal(t, &session, resumed.Session)
 	assert.Equal(t, &taskstate.AgentUsage{InputTokens: 11, CachedInputTokens: 3, OutputTokens: 7, ReasoningOutputTokens: 2, TotalTokens: 18}, resumed.Usage)
 	require.NotNil(t, resumed.UsageCost)
+	assert.Equal(t, "openai-codex/gpt-6-astra", resumed.Model)
+	assert.Equal(t, agent.UsageCostKindPiReportedEstimated, resumed.UsageCost.Kind)
 	assert.Equal(t, int64(321), resumed.UsageCost.AmountMicroUSD)
 	assert.Equal(t, taskstate.UsageCaptureCaptured, resumed.UsageCapture.Status)
 
@@ -383,6 +389,42 @@ func TestCaptureResumedCodexUsageDistinguishesEqualBoundariesFromUnchangedSnapsh
 	assert.Equal(t, agent.UsageCaptureReasonMeasuredCodexZero, fresh.UsageCapture.Reason)
 
 	t.Run("persisted boundary evidence", testCodexResumeBoundaryEvidence)
+}
+
+func TestExecuteDoesNotPriceAstraResumeUsingSourceSessionModel(t *testing.T) {
+	workdir := testutil.CanonicalTempDir(t)
+	session := writeResumeTestSession(t, "codex", workdir, "codex-session")
+	appendSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:04:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"cached_input_tokens":50,"output_tokens":80,"reasoning_output_tokens":10,"total_tokens":220}}}}`+"\n")
+	usage := agent.UsageCaptureOptions{
+		StartedAt: time.Date(2026, 11, 18, 10, 2, 0, 0, time.UTC), Env: resumeTestEnvironment("codex", session),
+		Launch: &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceSession: &session,
+			UsageBaseline: &taskstate.AgentUsage{InputTokens: 123, CachedInputTokens: 45, OutputTokens: 67, ReasoningOutputTokens: 8, TotalTokens: 190}},
+	}
+	launcher := executionLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
+		require.NoError(t, opts.OnStart(4321))
+		opts.OnExit(agentexec.ProcessExit{PID: 4321, Code: 0, At: time.Now().UTC()})
+		return nil
+	})
+
+	for _, model := range []string{"gpt-6-astra", "gpt-5"} {
+		t.Run(model, func(t *testing.T) {
+			result := agent.Execute(context.Background(), launcher, agent.ExecutionOptions{
+				Command: agentexec.Command{Harness: "codex", Command: "codex", Args: []string{"exec", "resume", "--model", model, session.ID, "Repair"}},
+				Launch:  agentexec.LaunchOptions{Dir: workdir}, Usage: usage, CaptureUsage: agent.CaptureUsage,
+			})
+			require.NoError(t, result.Err)
+			assert.Equal(t, &session, result.Usage.Session)
+			assert.Equal(t, "gpt-5", result.Usage.Model)
+			assert.Equal(t, taskstate.UsageCaptureCaptured, result.Usage.UsageCapture.Status)
+			assert.Equal(t, &taskstate.AgentUsage{InputTokens: 17, CachedInputTokens: 5, OutputTokens: 13, ReasoningOutputTokens: 2, TotalTokens: 30}, result.Usage.Usage)
+			if model == "gpt-6-astra" {
+				assert.Nil(t, result.Usage.UsageCost, "do not persist the source model's rate for the repair")
+			} else {
+				require.NotNil(t, result.Usage.UsageCost)
+				assert.Equal(t, int64(146), result.Usage.UsageCost.AmountMicroUSD)
+			}
+		})
+	}
 }
 
 // Native log permutations are capture contracts; doctor separately verifies
