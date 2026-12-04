@@ -996,7 +996,7 @@ func runPipelineWithDeps(ctx context.Context, opts Options, spec runSpec, scenar
 			return finishErr
 		}
 	}
-	if err != nil && !errors.Is(err, review.ErrInvalidExecution) {
+	if err != nil && !phaseexec.IsSaveError(err) && !errors.Is(err, review.ErrInvalidExecution) {
 		if _, finishErr := (phaseexec.Runner{Store: workstate.NewStore(setup.paths), Paths: setup.paths, RepositoryID: "review-eval", TaskID: setup.taskID}).Commit(context.WithoutCancel(ctx), review.FailureChange(setup.attempt.Address, err)); finishErr != nil {
 			return errors.Join(err, finishErr)
 		}

@@ -279,6 +279,9 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	if s.failure != nil && s.checkout == nil {
 		// The final safety check must run even when the assessment was canceled.
 		saved, err := s.opts.Runner.Execute(context.WithoutCancel(ctx), current, op)
+		if phaseexec.IsSaveError(err) {
+			return saved, s.recordFailure(ctx, errors.Join(s.failure.cause, err))
+		}
 		s.failure.verificationErr = err
 		return saved, nil
 	}
@@ -290,6 +293,9 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	case s.checkout != nil:
 		err = s.checkoutError(ctx, err)
 	case s.pipeline != nil:
+		if phaseexec.IsSaveError(err) {
+			return saved, s.recordFailure(ctx, s.pipeline.finishSaveError(err))
+		}
 		s.failure = &phaseFailure{cause: err}
 		return saved, nil
 	case s.followUps != nil:
@@ -304,6 +310,9 @@ func (s *Phase) recordFailure(ctx context.Context, err error) error {
 	if s.finishDiagnostics != nil {
 		s.finishDiagnostics(PipelineOutcome{}, err)
 		s.finishDiagnostics = nil
+	}
+	if phaseexec.IsSaveError(err) {
+		return err
 	}
 	if !errors.Is(err, ErrInteractionRequired) && !errors.Is(err, ErrInvalidExecution) && !errors.Is(err, ErrPresentationUnavailable) && !s.opts.PreserveFailure(err) {
 		if _, saveErr := s.opts.Runner.Commit(context.WithoutCancel(ctx), FailureChange(s.attempt.Review.Address, err)); saveErr != nil {

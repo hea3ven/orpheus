@@ -325,6 +325,23 @@ func TestWithGlobalMutationLockFailsFastOnContention(t *testing.T) {
 	}
 }
 
+func TestWithGlobalMutationLockRetryDoesNotReplayFailedCallback(t *testing.T) {
+	paths := newTestPaths(t)
+	failure := fmt.Errorf("save workflow state: %w", os.ErrExist)
+	attempts := 0
+
+	err := WithGlobalMutationLockRetry(t.Context(), paths, "record reviewer PID", nil, func() error {
+		attempts++
+		if attempts == 1 {
+			return failure
+		}
+		return nil
+	})
+
+	require.ErrorIs(t, err, failure)
+	assert.Equal(t, 1, attempts, "contention inside the callback must not cause another save")
+}
+
 func TestDataLockProtectsOneDocumentIndependentlyAndReleasesAfterFailure(t *testing.T) {
 	paths := newTestPaths(t)
 	failure := errors.New("save refused")
