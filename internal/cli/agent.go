@@ -35,7 +35,7 @@ func newAgentContextCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "context",
 		Short: "Render the active agent execution context",
-		Long:  "Render the active agent execution context. For implementation and repair, the owning workflow's recorded agent_context choice selects full context or compact Markdown with focused reads.",
+		Long:  "Render the active agent execution context. For implementation, repair, and review, the owning workflow's recorded agent_context choice selects full context or compact Markdown with focused reads.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runAgentContext(command, opts)
@@ -114,14 +114,8 @@ func newAgentReviewAddCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add",
 		Short: "Record a finding from an active review agent",
-		Long: "Record a finding from an active review agent.\n\n" +
-			"Use this only from an attached agent_review pipeline step. Blocking findings " +
-			"stop approval and should include --suggested-action for the follow-up task run. " +
-			"Advisory findings are recorded without blocking. Separate-task findings propose " +
-			"standalone follow-up work that task run may create as tasks with provenance.\n\n" +
-			"After the review agent exits, Orpheus records the step outcome. Operators " +
-			"inspect findings with task show review and use task run for all workflow advancement.",
-		Args: cobra.NoArgs,
+		Long:  agent.AgentReviewAddHelp(),
+		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runAgentReviewAdd(command, opts, agentReviewAddOptions{
 				findingType:                findingType,
@@ -229,8 +223,9 @@ type agentReviewAddOptions struct {
 }
 
 type agentReviewAddContext struct {
-	paths  state.Paths
-	review agent.ReviewContext
+	paths    state.Paths
+	review   agent.ReviewContext
+	readFile func(string) ([]byte, error)
 }
 
 func runAgentReviewAdd(command *cobra.Command, opts *rootOptions, addOpts agentReviewAddOptions) error {
@@ -244,7 +239,7 @@ func runAgentReviewAdd(command *cobra.Command, opts *rootOptions, addOpts agentR
 	if err != nil {
 		return err
 	}
-	finding, err := buildAgentReviewFinding(addContext.review, addOpts)
+	finding, err := buildAgentReviewFinding(addContext.review, addOpts, addContext.readFile)
 	if err != nil {
 		return fmt.Errorf("agent review add: %w", err)
 	}
@@ -282,8 +277,9 @@ func resolveAgentReviewAddContext(command *cobra.Command, opts *rootOptions) (ag
 		return agentReviewAddContext{}, fmt.Errorf("agent review add: %w", err)
 	}
 	return agentReviewAddContext{
-		paths:  deps.paths,
-		review: reviewContext,
+		paths:    deps.paths,
+		review:   reviewContext,
+		readFile: deps.readAgentInputFile,
 	}, nil
 }
 
@@ -332,7 +328,7 @@ func renderAgentReviewAddResult(
 	return err
 }
 
-func buildAgentReviewFinding(ctx agent.ReviewContext, opts agentReviewAddOptions) (taskstate.ReviewFinding, error) {
+func buildAgentReviewFinding(ctx agent.ReviewContext, opts agentReviewAddOptions, readFile func(string) ([]byte, error)) (taskstate.ReviewFinding, error) {
 	findingType, err := parseAgentReviewFindingType(opts.findingType)
 	if err != nil {
 		return taskstate.ReviewFinding{}, err
@@ -341,7 +337,7 @@ func buildAgentReviewFinding(ctx agent.ReviewContext, opts agentReviewAddOptions
 	if title == "" {
 		return taskstate.ReviewFinding{}, errors.New("title is required")
 	}
-	description, err := resolveExactlyOneText("description", opts.description, opts.descriptionFile)
+	description, err := resolveText("description", opts.description, opts.descriptionFile, readFile)
 	if err != nil {
 		return taskstate.ReviewFinding{}, err
 	}
@@ -359,7 +355,7 @@ func buildAgentReviewFinding(ctx agent.ReviewContext, opts agentReviewAddOptions
 		SuggestedAction: suggestedAction,
 	}
 	if findingType == taskstate.FindingTypeSeparateTask {
-		taskProposal, err := buildSeparateTaskProposal(opts)
+		taskProposal, err := buildSeparateTaskProposal(opts, readFile)
 		if err != nil {
 			return taskstate.ReviewFinding{}, err
 		}
@@ -381,20 +377,16 @@ func parseAgentReviewFindingType(raw string) (taskstate.FindingType, error) {
 	}
 }
 
-func buildSeparateTaskProposal(opts agentReviewAddOptions) (taskstate.ReviewTaskProposal, error) {
+func buildSeparateTaskProposal(opts agentReviewAddOptions, readFile func(string) ([]byte, error)) (taskstate.ReviewTaskProposal, error) {
 	title := strings.TrimSpace(opts.taskTitle)
 	if title == "" {
 		return taskstate.ReviewTaskProposal{}, errors.New("separate-task findings require --task-title")
 	}
-	description, err := resolveExactlyOneText("task description", opts.taskDescription, opts.taskDescriptionFile)
+	description, err := resolveText("task description", opts.taskDescription, opts.taskDescriptionFile, readFile)
 	if err != nil {
 		return taskstate.ReviewTaskProposal{}, fmt.Errorf("separate-task findings require %w", err)
 	}
-	acceptanceCriteria, err := resolveExactlyOneText(
-		"task acceptance criteria",
-		opts.taskAcceptanceCriteria,
-		opts.taskAcceptanceCriteriaFile,
-	)
+	acceptanceCriteria, err := resolveText("task acceptance criteria", opts.taskAcceptanceCriteria, opts.taskAcceptanceCriteriaFile, readFile)
 	if err != nil {
 		return taskstate.ReviewTaskProposal{}, fmt.Errorf("separate-task findings require %w", err)
 	}
@@ -403,10 +395,6 @@ func buildSeparateTaskProposal(opts agentReviewAddOptions) (taskstate.ReviewTask
 		Description:        description,
 		AcceptanceCriteria: acceptanceCriteria,
 	}, nil
-}
-
-func resolveExactlyOneText(label string, inline string, filePath string) (string, error) {
-	return resolveText(label, inline, filePath, os.ReadFile)
 }
 
 func resolveText(label, inline, filePath string, readFile func(string) ([]byte, error)) (string, error) {

@@ -327,6 +327,7 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
+			fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 			taskID, checkout := fixture.withCapturedImplementation()
 			reviewed := checkout.head
 			fixture.reviewers(semanticAgentOutcome{

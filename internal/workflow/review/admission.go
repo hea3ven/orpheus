@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -239,7 +240,7 @@ func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 		version := current.Version
 		options := Reservation{
 			Pipeline: s.configured.Pipeline.Name, Contract: capturedContract(s.configured.Pipeline),
-			Scope:           work.ReviewScope{Requirements: s.Task.Title + "\n\n" + s.Task.Description + "\n\n" + s.Task.AcceptanceCriteria, Output: output, DeltaFrom: effort.Input},
+			Scope:           work.ReviewScope{Requirements: CaptureRequirements(s.Task), Output: output, DeltaFrom: effort.Input},
 			ExpectedVersion: &version,
 		}
 		options.Scope.Selected = s.checkout.selected
@@ -257,6 +258,15 @@ func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 			return phaseexec.Result{Update: ReserveChange(options)}
 		}}, nil
 	}}
+}
+
+// CaptureRequirements formats the task facts retained when a new review is reserved.
+func CaptureRequirements(item task.Task) string {
+	sections := []string{"Title: " + item.Title, "Description:\n" + item.Description}
+	if strings.TrimSpace(item.Design) != "" {
+		sections = append(sections, "Design:\n"+item.Design)
+	}
+	return strings.Join(append(sections, "Acceptance criteria:\n"+item.AcceptanceCriteria), "\n\n")
 }
 
 // Stop the old assessment before accepting prior-finding dispositions. A

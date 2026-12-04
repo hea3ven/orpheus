@@ -5,10 +5,10 @@ Configure profiles in `$XDG_CONFIG_HOME/orpheus/config.yaml`, normally
 task it should perform. Orpheus supplies a bootstrap instruction to read
 `orpheus agent context` for the current task and execution constraints.
 
-## Implementation and repair context
+## Workflow context
 
-`orpheus agent context` normally prints the full implementation or repair
-context. To opt in to compact Markdown for a new workflow:
+`orpheus agent context` normally prints the full implementation, repair, or
+review context. To opt in to compact Markdown for a new workflow:
 
 ```sh
 ORPHEUS_EXPERIMENT_AGENT_CONTEXT=progressive orpheus task run op-123
@@ -21,7 +21,9 @@ that saved choice, not their current environment. A confirmed `task reset`
 records its invocation’s choice on the new workflow, even if Preparation runs
 later. Older workflows with no selection keep full context without enrollment.
 Use `orpheus task show workflow op-123` (or `--json`) to inspect the recorded
-selection. Review and sync conflict-resolution contexts are unchanged.
+selection. Sync conflict-resolution context is unchanged.
+
+### Implementation and repair
 
 Progressive context keeps the current assignment and handoff state. It directs
 agents to `task show <id> --json` for the task description, design, and
@@ -36,6 +38,24 @@ in progressive. A repair with one blocker, one advisory, and initialized
 publication content went from 8,018 bytes (1,074 words) to 2,583 bytes (375
 words). These figures measure only `agent context` output, not the cost of
 subsequent reads or total session tokens.
+
+### Review
+
+Progressive review context gives code and architecture reviewers the same
+read-only contract without replacing their configured focus or selected review
+procedure. Before reviewing, run the exact `task show review` command in the
+context. It identifies the workflow and attempt and returns the captured
+requirements and full-task comparison; any repair delta supplements that
+comparison. Original and latest-fix completion explanations stay inline.
+Read historical findings only when relevant, and consult
+`orpheus agent review add --help` before reporting. See [Reviews](reviews.md)
+for finding authority and operator decisions.
+
+On a synthetic repair review with two completions and one prior blocker,
+`agent context` output went from 7,270 bytes (844 whitespace-separated words)
+in control to 2,813 bytes (398 words) in progressive. The required scope read
+was another 1,431 bytes of JSON. This measures output sizes, not model tokens
+or the cost of optional reads or reporting help.
 
 ## Structured profiles
 

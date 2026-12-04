@@ -168,6 +168,21 @@ step's `agent` field; see
 [agent profiles](agents.md). Step names must be nonblank and unique within a
 pipeline. Empty pipelines are not allowed.
 
+New reviews retain the task title, description, design (if present), and
+acceptance criteria with the reviewed revision. Inspect that snapshot with
+`orpheus task show review <task-id> <attempt> --workflow <number> --json`.
+Compare the recorded full-task baseline to the reviewed output, even on a
+repair. Current task facts may provide supporting context, but they do not
+change an older scope or invalidate approval. The operator decides when to
+repeat review.
+
+Agent review is read-only. Report each distinct finding separately using
+`orpheus agent review add --help` for flags and safe file transport. A review
+that completes exits successfully even if it reports blockers; a nonzero exit
+means operational failure. Reports from unfinished, unsuccessful, or
+superseded reviewers are audit-only and are read by exact step occurrence,
+not authoritative finding number. The operator advances or publishes the task.
+
 Selection order:
 
 1. `orpheus task run --pipeline <name-or-alias> <task-id>`

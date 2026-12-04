@@ -98,6 +98,7 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 				item = fixture.backend.tasks[taskID]
 				item.Title = "Updated repair task"
 				item.Description = "Evaluate repaired output against current requirements."
+				item.Design = "Keep parsing separate from filtering."
 				item.AcceptanceCriteria = "Retain the original scope and capture this scope for the new review."
 				fixture.backend.tasks[item.ID] = item
 
@@ -113,6 +114,7 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 				assert.Equal(t, []int{0}, final.Runs[1].ReviewFollowUp.FindingIndexes)
 				priorScope := paused.Work.Workflows[0].Phases[paused.Reviews[0].Address.Phase].(*work.ReviewPhase).Scope
 				assert.Equal(t, priorScope, final.Work.Workflows[0].Phases[final.Reviews[0].Address.Phase].(*work.ReviewPhase).Scope)
+				assert.NotContains(t, priorScope.Requirements, "Design:")
 				prior := final.Reviews[0]
 				assert.Equal(t, paused.Reviews[0].StartedAt, prior.StartedAt)
 				assert.Equal(t, paused.Reviews[0].Steps, prior.Steps)
@@ -141,7 +143,7 @@ func TestIntegrationWorkflowTaskRunPausedAutomatedFindingRepairStartsFreshReview
 				assert.Equal(t, 2, fresh.Attempt)
 				assert.Equal(t, taskstate.ReviewStatusPassed, fresh.Status)
 				freshScope := final.Work.Workflows[0].Phases[fresh.Address.Phase].(*work.ReviewPhase).Scope
-				assert.Equal(t, "Updated repair task\n\nEvaluate repaired output against current requirements.\n\nRetain the original scope and capture this scope for the new review.", freshScope.Requirements)
+				assert.Equal(t, "Title: Updated repair task\n\nDescription:\nEvaluate repaired output against current requirements.\n\nDesign:\nKeep parsing separate from filtering.\n\nAcceptance criteria:\nRetain the original scope and capture this scope for the new review.", freshScope.Requirements)
 				assert.NotEqual(t, priorScope.Requirements, freshScope.Requirements)
 				require.Len(t, fresh.Steps, 3)
 				assert.Equal(t, "inserted-before", fresh.Steps[0].Name)
