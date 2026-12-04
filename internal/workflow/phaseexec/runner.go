@@ -166,10 +166,22 @@ func (r Runner) record(committed *work.State, result Result) error {
 func (r Runner) save(candidate work.State) (work.State, error) {
 	version, err := r.Store.Save(candidate, candidate.Version)
 	if err != nil {
-		return work.State{}, err
+		return work.State{}, &saveError{err: err}
 	}
 	candidate.Version = version
 	return candidate, nil
+}
+
+type saveError struct{ err error }
+
+func (e *saveError) Error() string { return "save workflow state: " + e.err.Error() }
+func (e *saveError) Unwrap() error { return e.err }
+
+// IsSaveError reports a failed workflow state save, even when joined with an
+// effect error. Preparation, effect, and update errors are not save failures.
+func IsSaveError(err error) bool {
+	var target *saveError
+	return errors.As(err, &target)
 }
 
 func copyState(current work.State) (work.State, error) {
