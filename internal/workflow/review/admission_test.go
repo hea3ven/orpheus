@@ -50,7 +50,11 @@ func TestReviewAdmissionRetainsItsSubjectOnceAndReturnsCommittedState(t *testing
 			assert.Equal(t, gitmeta.Revision{Commit: "fixture-output", Tree: "fixture-tree", RetainedRef: "refs/orpheus/fixture-output"}, git.revision)
 			if failure != "none" {
 				require.ErrorIs(t, err, injected)
-				assert.Equal(t, initial, current, "selection receives no unsaved reservation")
+				if failure == "save" {
+					assert.Equal(t, work.State{}, current, "selection receives no unsaved reservation")
+				} else {
+					assert.Equal(t, initial, current)
+				}
 				assert.Equal(t, initial, after)
 				return
 			}

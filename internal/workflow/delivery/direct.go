@@ -2,10 +2,12 @@ package delivery
 
 import (
 	"context"
+	"time"
+
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
-	"time"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
 // DirectGit provides local synchronization and split integration
@@ -47,7 +49,7 @@ func directIntegrationRequest(repo task.Repository, w *work.Workflow, p *work.Pu
 	}
 }
 
-func (s *Service) renewDirectPublication(ctx context.Context, selected committedPublication, input work.CodeIdentity, destination work.Destination, disclosure string, keepSync bool) error {
+func (s *Service) renewedDirectPlan(ctx context.Context, selected committedPublication, input work.CodeIdentity, destination work.Destination, disclosure string, keepSync bool) (*work.PublicationPhase, error) {
 	p := selected.publication
 	plan := publicationContinuation(p)
 	provenance := work.InputOperator
@@ -60,7 +62,7 @@ func (s *Service) renewDirectPublication(ctx context.Context, selected committed
 	if input.Commit != prepared.Operation.Public.Commit {
 		diff, err := s.DirectGit.DescribePublicChanges(ctx, selected.prepared.Directory, prepared.Operation.Public.Commit, input.Commit)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		changes += diff
 	}
@@ -71,36 +73,34 @@ func (s *Service) renewDirectPublication(ctx context.Context, selected committed
 	if preparation == nil {
 		preparation = &work.PublicationRef{Phase: selected.phaseIndex}
 	}
-	next := &plan
-	next.PreparedFrom = preparation
+	plan.PreparedFrom = preparation
 	if keepSync {
-		next.SyncFrom = p.SyncFrom
-		if next.SyncFrom == nil {
-			next.SyncFrom = &work.PublicationRef{Phase: selected.phaseIndex}
+		plan.SyncFrom = p.SyncFrom
+		if plan.SyncFrom == nil {
+			plan.SyncFrom = &work.PublicationRef{Phase: selected.phaseIndex}
 		}
 	}
-	selected.workflow.Phases = append(selected.workflow.Phases, next)
-	return nil
+	return &plan, nil
 }
 
-func (s *Service) refreshDirectPublication(ctx context.Context, repo task.Repository, snapshot *work.State, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
+func (s *Service) refreshDirectPublication(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Change, error) {
 	if p.NeedsPublicationRecovery() {
-		return false, nil
+		return nil, nil
 	}
 	prepared := w.PublicPreparation(p)
 	if prepared.PrivateRefsReleasedAt == nil {
-		return false, nil
+		return nil, nil
 	}
 	destination, err := s.Git.ObserveDestination(ctx, w.Context().Directory, w.FixedDestination().Branch)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if p.Integration != nil {
-		return s.refreshDirectIntegration(ctx, repo, w, p, destination)
+		return s.refreshDirectIntegration(ctx, owner, w, p, destination)
 	}
 	current, err := s.Git.InspectPublicationCheckout(ctx, w.Context().Directory, w.Context().TaskBranch)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	expected := *prepared.Operation.Public
 	if p.PreparedFrom != nil {
@@ -111,15 +111,19 @@ func (s *Service) refreshDirectPublication(ctx context.Context, repo task.Reposi
 		expected = *sync.Result
 	}
 	if current.Commit == expected.Commit && current.Tree == expected.Tree && destination == p.Destination && current.Tree == prepared.Operation.Public.Tree && current.Tree == prepared.Input.Code.Tree {
-		return false, nil
+		return nil, nil
 	}
 	if current.Commit == expected.Commit && current.Tree == expected.Tree && destination == p.Destination && p.Input.Code.CodeIdentity == expected {
-		return false, nil
+		return nil, nil
 	}
-	selected := committedPublication{workflowIndex: len(snapshot.Workflows) - 1, phaseIndex: len(w.Phases) - 1, workflow: w, publication: p, prepared: w.Context()}
-	keep := sync != nil && sync.Result != nil && *sync.Result == (work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}) && sync.Destination == destination
-	err = s.renewDirectPublication(ctx, selected, work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}, destination, "Actual public checkout or destination changed; no additional task review was performed", keep)
-	return true, err
+	selected := committedPublication{workflowIndex: owner.Workflow, phaseIndex: owner.Phase, workflow: w, publication: p, prepared: w.Context()}
+	input := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
+	keep := sync != nil && sync.Result != nil && *sync.Result == input && sync.Destination == destination
+	plan, err := s.renewedDirectPlan(ctx, selected, input, destination, "Actual public checkout or destination changed; no additional task review was performed", keep)
+	if err != nil {
+		return nil, err
+	}
+	return appendPublication(owner, plan), nil
 }
 
 func (LocalGit) ResumeDirectTaskCheckout(ctx context.Context, dir, branch string) error {
@@ -130,25 +134,27 @@ func (LocalGit) DescribePublicChanges(ctx context.Context, dir, from, to string)
 	return gitmeta.DescribePublicChanges(ctx, dir, from, to)
 }
 
-func (s *Service) refreshDirectIntegration(ctx context.Context, repo task.Repository, w *work.Workflow, p *work.PublicationPhase, destination work.Destination) (bool, error) {
+func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, destination work.Destination) (phaseexec.Change, error) {
 	integration := p.Integration
 	// Independently observed delivery wins over later local edits. It is not a
 	// grant to push changed input, and the original exact result is reconciled.
 	if destination.Commit == integration.Result.Commit {
-		return false, nil
+		return nil, nil
 	}
-	checkpoints, err := s.DirectGit.InspectDirectIntegrationCheckpoints(ctx, directIntegrationRequest(repo, w, p))
+	checkpoints, err := s.DirectGit.InspectDirectIntegrationCheckpoints(ctx, directIntegrationRequest(s.Source.Repository, w, p))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	source := work.CodeIdentity{Commit: checkpoints.Source.Commit, Tree: checkpoints.Source.Tree}
 	localDestination := work.CodeIdentity{Commit: checkpoints.Destination.Commit, Tree: checkpoints.Destination.Tree}
 	if destination == p.Destination && source == *w.PublicSync(p).Result && localDestination == *integration.Result {
-		return false, nil
+		return nil, nil
 	}
 	at := time.Now().UTC()
-	integration.InvalidatedAt = &at
-	return true, nil
+	return change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		p.Integration.InvalidatedAt = &at
+		return true, nil
+	}), nil
 }
 
 func (LocalGit) InspectDirectIntegrationCheckpoints(ctx context.Context, req gitmeta.DirectIntegrationRequest) (gitmeta.DirectIntegrationCheckpoints, error) {

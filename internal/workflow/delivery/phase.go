@@ -216,6 +216,13 @@ func change(owner work.AttemptRef, update func(*work.State, *work.Workflow, *wor
 	}
 }
 
+func appendPublication(owner work.AttemptRef, plan *work.PublicationPhase) phaseexec.Change {
+	return change(owner, func(_ *work.State, w *work.Workflow, _ *work.PublicationPhase) (bool, error) {
+		w.Phases = append(w.Phases, plan)
+		return true, nil
+	})
+}
+
 func (s *Service) recordPRMetadata(owner work.AttemptRef, url string) phaseexec.Operation {
 	return operation("record publication PR", owner, func(_ *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {

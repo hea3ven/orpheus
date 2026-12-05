@@ -65,6 +65,8 @@ func TestManualSubmissionCommitsEditsPromotionAndAssessmentTogether(t *testing.T
 			service := review.Assessments{Paths: paths, Repository: task.Repository{ID: "repo"}, Git: manualRevisionVerifier{}}
 			op, err := service.Respond(current, id, answer)
 			require.NoError(t, err)
+			before, err := savedStore.Load("repo", "task")
+			require.NoError(t, err)
 			saved, err := runner.Execute(context.Background(), current, op)
 			after, loadErr := savedStore.Load("repo", "task")
 			require.NoError(t, loadErr)
@@ -73,16 +75,17 @@ func TestManualSubmissionCommitsEditsPromotionAndAssessmentTogether(t *testing.T
 				if failure == "save" {
 					require.ErrorIs(t, err, injected)
 					assert.Equal(t, 1, savedStore.saves)
+					assert.Equal(t, work.State{}, saved)
 				} else {
 					assert.Zero(t, savedStore.saves)
+					assert.Equal(t, before, saved)
 				}
-				assert.Equal(t, current, saved)
-				assert.Equal(t, current, after, "no part of a refused submission may persist")
+				assert.Equal(t, before, after, "no part of a refused submission may persist")
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, 1, savedStore.saves, "edits and final decision share one save")
-			assert.Equal(t, current.Version+1, saved.Version)
+			assert.Equal(t, before.Version+1, saved.Version)
 			assert.Equal(t, saved, after)
 			require.IsType(t, &work.ReviewPhase{}, saved.ActiveWorkflow().LastPhase())
 			phase := saved.ActiveWorkflow().LastPhase().(*work.ReviewPhase)

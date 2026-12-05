@@ -15,7 +15,7 @@ import (
 )
 
 func TestReviewContinuationReceiptFailurePreservesTheStartedContractAndAssessment(t *testing.T) {
-	paths, initial, owner := manualSubmissionFixture(t)
+	paths, current, owner := manualSubmissionFixture(t)
 	require.NoError(t, testutil.WriteConfigYAML(paths, review.ConfigFile, map[string]any{"reviews": map[string]any{"pipelines": map[string]any{
 		"quality": map[string]any{"steps": []map[string]any{
 			{"kind": "agent_review", "name": "changed-earlier", "agent": "missing-earlier-profile"},
@@ -27,7 +27,8 @@ func TestReviewContinuationReceiptFailurePreservesTheStartedContractAndAssessmen
 	store := &manualSaveStore{Store: workstate.NewStore(paths), failure: injected}
 	runner := phaseexec.Runner{Paths: paths, Store: store, RepositoryID: "repo", TaskID: "task"}
 	ctx := context.Background()
-	current := initial
+	initial, err := runner.Load(ctx)
+	require.NoError(t, err)
 	continueReview := func() error {
 		op := review.Continue(paths, owner, nil, func(review.AdmissionMode) error { return nil }, func(review.AdmissionMode) {})
 		var err error
@@ -37,12 +38,13 @@ func TestReviewContinuationReceiptFailurePreservesTheStartedContractAndAssessmen
 
 	require.ErrorIs(t, continueReview(), injected)
 	assert.Equal(t, 1, store.saves)
-	assert.Equal(t, initial, current)
+	assert.Equal(t, work.State{}, current)
 	afterFailure, err := store.Load("repo", "task")
 	require.NoError(t, err)
 	assert.Equal(t, initial, afterFailure, "no partial forward contract or assessment edits survive a failed save")
 
 	store.failure = nil
+	current = afterFailure
 	require.NoError(t, continueReview())
 	assert.Equal(t, 2, store.saves, "retry records only the new forward contract")
 	assert.Equal(t, initial.Version+1, current.Version)

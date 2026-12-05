@@ -26,7 +26,7 @@ func (s *Phase) startFollowUps(ctx context.Context, current work.State, latest t
 func (s *Phase) nextFollowUps(ctx context.Context, current work.State) (PhaseSelection, error) {
 	selected, err := s.followUps.Next(current, s.attempt.Review.Address)
 	if err != nil {
-		return PhaseSelection{}, s.recordFailure(ctx, err)
+		return PhaseSelection{}, s.recordFailure(ctx, current, err)
 	}
 	if op, ok := selected.Operation(); ok {
 		return run(op), nil
@@ -40,7 +40,7 @@ func (s *Phase) nextFollowUps(ctx context.Context, current work.State) (PhaseSel
 				return run(op), nil
 			}
 		}
-		return PhaseSelection{}, s.recordFailure(ctx, err)
+		return PhaseSelection{}, s.recordFailure(ctx, current, err)
 	}
 	outcome, _ := selected.Outcome()
 	if outcome.Aborted {

@@ -3,14 +3,15 @@ package phaseexec
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workstate"
 )
 
 type Store interface {
+	// Load returns state owned by the caller, independent of other loads.
 	Load(repositoryID, taskID string) (work.State, error)
 	Save(work.State, work.StateVersion) (work.StateVersion, error)
 }
@@ -36,42 +37,45 @@ func (r Runner) lock(ctx context.Context, name string, f func() error) error {
 	return state.WithGlobalMutationLockLogger(ctx, r.Paths, name, r.Logger, f)
 }
 
-// Execute saves required intent before the effect and returns only committed
-// state. ReleaseForEffect also opts into reloading independent child/checkpoint
-// writes before applying the ordinary result, even when its Update is nil.
+// Execute takes ownership of current and saves required intent before the effect.
+// It returns only committed state. A failed save discards the edited state
+// without reloading; a preparation or update error attempts to reload it for
+// recovery. If no committed state is available, the returned state is empty.
+// Callers must not reuse the input or its aliases. ReleaseForEffect reloads
+// independent checkpoints before recording the result, even without an update.
 func (r Runner) Execute(ctx context.Context, current work.State, op Operation) (work.State, error) {
 	return r.execute(ctx, current, op, r.lock, true)
 }
 
-// ExecuteHeld preserves an existing coordinated mutation scope, such as batch
-// sync. The caller must already hold the global mutation lock. Operations in
-// that scope cannot release it to permit independent writers.
+// ExecuteHeld takes ownership of current like Execute, but uses the caller's
+// existing global mutation lock. Operations cannot release that lock.
 func (r Runner) ExecuteHeld(ctx context.Context, current work.State, op Operation) (work.State, error) {
 	return r.execute(ctx, current, op, func(_ context.Context, _ string, f func() error) error { return f() }, false)
 }
 
 func (r Runner) execute(ctx context.Context, current work.State, op Operation, lock func(context.Context, string, func() error) error, canRelease bool) (work.State, error) {
-	committed := current
 	var prepared Prepared
 	var observed Result
 	err := lock(ctx, op.Name, func() error {
-		candidate, err := r.operationSnapshot(ctx, &committed, op.ReloadBeforePrepare)
-		if err != nil {
-			return err
-		}
-		prepared, err = op.Prepare(&candidate)
-		if err != nil {
-			return err
-		}
-		if prepared.Scope == ReleaseForEffect && !canRelease {
-			return errors.New("operation cannot release a caller-owned mutation scope")
-		}
-		if prepared.Changed {
-			saved, err := r.save(candidate)
+		if op.ReloadBeforePrepare {
+			latest, err := r.Load(ctx)
 			if err != nil {
 				return err
 			}
-			committed = saved
+			current = latest
+		}
+		var err error
+		prepared, err = op.Prepare(&current)
+		if err != nil {
+			return r.discardEdit(&current, err)
+		}
+		if prepared.Scope == ReleaseForEffect && !canRelease {
+			return r.discardEdit(&current, errors.New("operation cannot release a caller-owned mutation scope"))
+		}
+		if prepared.Changed {
+			if err := r.save(&current); err != nil {
+				return err
+			}
 		}
 		if prepared.Scope == ReleaseForEffect {
 			return nil
@@ -84,15 +88,15 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 			if err != nil {
 				return errors.Join(observed.Err, err)
 			}
-			committed = latest
+			current = latest
 		}
-		return errors.Join(observed.Err, r.record(&committed, observed))
+		return errors.Join(observed.Err, r.record(&current, observed.Update))
 	})
 	if err != nil {
-		return committed, err
+		return current, err
 	}
 	if prepared.Scope != ReleaseForEffect {
-		return committed, observed.Err
+		return current, observed.Err
 	}
 	if prepared.Run != nil {
 		observed = prepared.Run(ctx)
@@ -103,23 +107,14 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 		if err != nil {
 			return err
 		}
-		committed = latest
-		return r.record(&committed, observed)
+		current = latest
+		return r.record(&current, observed.Update)
 	})
-	return committed, errors.Join(observed.Err, recordErr)
+	return current, errors.Join(observed.Err, recordErr)
 }
 
-func (r Runner) operationSnapshot(ctx context.Context, committed *work.State, reload bool) (work.State, error) {
-	if reload {
-		latest, err := r.Load(ctx)
-		if err != nil {
-			return work.State{}, err
-		}
-		*committed = latest
-	}
-	return copyState(*committed)
-}
-
+// Commit records a standalone checkpoint. A failed save returns empty state
+// without reloading.
 func (r Runner) Commit(ctx context.Context, change Change) (work.State, error) {
 	var committed work.State
 	err := r.lock(ctx, "record phase result", func() error {
@@ -133,43 +128,46 @@ func (r Runner) Commit(ctx context.Context, change Change) (work.State, error) {
 // CommitHeld records a checkpoint in an existing coordinated mutation scope.
 // Like Commit, it loads current state so it cannot erase earlier observations.
 func (r Runner) CommitHeld(ctx context.Context, change Change) (work.State, error) {
-	committed, err := r.Load(ctx)
+	current, err := r.Load(ctx)
 	if err != nil {
-		return committed, err
+		return current, err
 	}
-	err = r.record(&committed, Result{Update: change})
-	return committed, err
+	err = r.record(&current, change)
+	return current, err
 }
 
-func (r Runner) record(committed *work.State, result Result) error {
-	if result.Update == nil {
+func (r Runner) record(current *work.State, update Change) error {
+	if update == nil {
 		return nil
 	}
-	candidate, err := copyState(*committed)
+	changed, err := update(current)
 	if err != nil {
-		return err
-	}
-	changed, err := result.Update(&candidate)
-	if err != nil {
-		return err
+		return r.discardEdit(current, err)
 	}
 	if changed {
-		saved, err := r.save(candidate)
-		if err != nil {
-			return err
-		}
-		*committed = saved
+		return r.save(current)
 	}
 	return nil
 }
 
-func (r Runner) save(candidate work.State) (work.State, error) {
-	version, err := r.Store.Save(candidate, candidate.Version)
+func (r Runner) save(current *work.State) error {
+	version, err := r.Store.Save(*current, current.Version)
 	if err != nil {
-		return work.State{}, &saveError{err: err}
+		*current = work.State{}
+		return &saveError{err: err}
 	}
-	candidate.Version = version
-	return candidate, nil
+	current.Version = version
+	return nil
+}
+
+func (r Runner) discardEdit(current *work.State, cause error) error {
+	*current = work.State{}
+	committed, err := r.Store.Load(r.RepositoryID, r.TaskID)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("reload committed workflow state after failed edit: %w", err))
+	}
+	*current = committed
+	return cause
 }
 
 type saveError struct{ err error }
@@ -182,14 +180,6 @@ func (e *saveError) Unwrap() error { return e.err }
 func IsSaveError(err error) bool {
 	var target *saveError
 	return errors.As(err, &target)
-}
-
-func copyState(current work.State) (work.State, error) {
-	data, err := workstate.Encode(current)
-	if err != nil {
-		return work.State{}, err
-	}
-	return workstate.Decode(data)
 }
 
 // AgentResults retains the deliberately independent write orderings. A failed

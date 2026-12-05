@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -93,32 +92,13 @@ func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owne
 }
 
 func (s *Service) refresh(owner work.AttemptRef) phaseexec.Operation {
-	return operation("refresh publication input", owner, func(snapshot *work.State, _ *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+	return operation("refresh publication input", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			changed, err := s.refreshPublicationSnapshot(ctx, s.Source, s.Task, s.Backend, snapshot)
-			if err != nil {
-				return phaseexec.Result{Err: err}
+			update, err := s.refreshPublicationChange(ctx, owner, w, p)
+			if err == nil {
+				s.refreshed = true
 			}
-			s.refreshed = true
-			if !changed {
-				return phaseexec.Result{}
-			}
-			w := snapshot.ActiveWorkflow()
-			if len(w.Phases)-1 > owner.Phase {
-				plan := w.LastPhase().(*work.PublicationPhase)
-				return phaseexec.Result{Update: change(owner, func(_ *work.State, active *work.Workflow, _ *work.PublicationPhase) (bool, error) {
-					active.Phases = append(active.Phases, plan)
-					return true, nil
-				})}
-			}
-			if p.Integration != nil && p.Integration.InvalidatedAt != nil {
-				at := *p.Integration.InvalidatedAt
-				return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, active *work.PublicationPhase) (bool, error) {
-					active.Integration.InvalidatedAt = &at
-					return true, nil
-				})}
-			}
-			return phaseexec.Result{Err: fmt.Errorf("publication refresh produced no owned change")}
+			return phaseexec.Result{Update: update, Err: err}
 		}}, nil
 	})
 }

@@ -415,6 +415,7 @@ func (s *PipelineExecution) noticeOperation(effect func() error, done func()) ph
 func (s *PipelineExecution) verifyOperation(done func(), record bool) phaseexec.Operation {
 	a, opts := s.active, s.opts
 	return phaseexec.Operation{Name: "verify read-only review checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		opts.current = current
 		var owner work.AttemptRef
 		latest, err := pipelineReview(opts, opts.Attempt.Address)
 		if err != nil {

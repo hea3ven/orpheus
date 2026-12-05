@@ -56,7 +56,7 @@ func TestReconcileReviewExecutionRecordsFailedReview(t *testing.T) {
 			assert.Equal(t, 1, store.saves, "no automatic receipt or process retry")
 			if failedReceipt {
 				require.ErrorIs(t, err, injected)
-				assert.Equal(t, initial, current, "an unsaved interruption cannot select subsequent work")
+				assert.Equal(t, work.State{}, current, "an unsaved interruption cannot select subsequent work")
 				assert.Equal(t, initial, after)
 				store.failure = nil
 				inspection, retryErr := review.ReconcileExecution(context.Background(), runner, 1, "task_run", probe)

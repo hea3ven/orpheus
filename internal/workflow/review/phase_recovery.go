@@ -42,7 +42,7 @@ type phaseFailure struct {
 
 func (s *Phase) startPipelineRecovery(ctx context.Context, current work.State, cause error) (PhaseSelection, error) {
 	if phaseexec.IsSaveError(cause) {
-		return PhaseSelection{}, s.recordFailure(ctx, s.pipeline.finishSaveError(cause))
+		return PhaseSelection{}, s.recordFailure(ctx, current, s.pipeline.finishSaveError(cause))
 	}
 	s.failure = &phaseFailure{cause: cause}
 	return s.nextPipelineRecovery(ctx, current)
@@ -60,11 +60,11 @@ func (s *Phase) nextPipelineRecovery(ctx context.Context, current work.State) (P
 		return s.startCheckoutRecovery(ctx, current, recovery)
 	}
 	if failure.verificationErr != nil {
-		return PhaseSelection{}, s.recordFailure(ctx, errors.Join(failure.cause, failure.verificationErr))
+		return PhaseSelection{}, s.recordFailure(ctx, current, errors.Join(failure.cause, failure.verificationErr))
 	}
 	outcome, err := s.pipeline.ErrorOutcome(current, failure.cause)
 	if err != nil {
-		return PhaseSelection{}, s.recordFailure(ctx, err)
+		return PhaseSelection{}, s.recordFailure(ctx, current, err)
 	}
 	s.failure = nil
 	return s.pipelineFinished(ctx, current, outcome)
@@ -93,30 +93,30 @@ func (s *Phase) nextCheckoutRecovery(ctx context.Context, current work.State) (P
 	recovery := s.checkout
 	selected, err := recovery.phase.Next(current, recovery.Owner)
 	if err != nil {
-		return PhaseSelection{}, s.checkoutError(ctx, err)
+		return PhaseSelection{}, s.checkoutError(ctx, current, err)
 	}
 	if request, ok := selected.Input(); ok {
 		recovery.request = &request
 		answer, err := request.Prompt(ctx, recovery.Output, recovery.Prompt)
 		if err != nil || !answer.Restore {
-			return PhaseSelection{}, s.checkoutError(ctx, err)
+			return PhaseSelection{}, s.checkoutError(ctx, current, err)
 		}
 		op, err := recovery.phase.Respond(current, request.ID, answer)
 		if err != nil {
-			return PhaseSelection{}, s.checkoutError(ctx, err)
+			return PhaseSelection{}, s.checkoutError(ctx, current, err)
 		}
 		return run(op), nil
 	}
-	return finish(Stopped{}), s.checkoutError(ctx, nil)
+	return finish(Stopped{}), s.checkoutError(ctx, current, nil)
 }
 
-func (s *Phase) checkoutError(ctx context.Context, err error) error {
+func (s *Phase) checkoutError(ctx context.Context, current work.State, err error) error {
 	recovery := s.checkout
 	if recovery.request != nil {
 		err = errors.Join(recovery.request.Advice(), err, recovery.phase.ReportRestoration(recovery.Output))
 	}
 	if s.failure != nil {
-		err = s.recordFailure(ctx, errors.Join(s.failure.cause, s.failure.verificationErr, err))
+		err = s.recordFailure(ctx, current, errors.Join(s.failure.cause, s.failure.verificationErr, err))
 	}
 	return err
 }

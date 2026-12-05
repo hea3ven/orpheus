@@ -97,7 +97,6 @@ func TestFollowUpReceiptsPrecedePresentationAndStopOnFailure(t *testing.T) {
 			}
 			after, loadErr := raw.Load("repo", "task")
 			require.NoError(t, loadErr)
-			assert.Equal(t, current, after)
 			if failure != "none" {
 				require.ErrorIs(t, err, injected)
 				require.Len(t, backend.requests, 1, "failure does not retry creation or select the next proposal")
@@ -111,12 +110,15 @@ func TestFollowUpReceiptsPrecedePresentationAndStopOnFailure(t *testing.T) {
 			}
 			switch failure {
 			case "receipt":
-				assert.Equal(t, initial, current, "failed receipt does not leak an unsaved native identity")
-				_, err := phase.Next(current, owner)
+				assert.Equal(t, work.State{}, current, "failed receipt does not leak an unsaved native identity")
+				_, err := phase.Next(after, owner)
 				assert.ErrorContains(t, err, "receipt was not committed")
 			case "presentation":
 				assert.ErrorIs(t, err, review.ErrPresentationUnavailable)
 				assert.Equal(t, initial.Version+1, current.Version)
+				assert.Equal(t, current, after)
+			default:
+				assert.Equal(t, current, after)
 			}
 			assert.Equal(t, task.CreateOptions{Title: "Second native task", Description: "Second authored description\n\nProvenance:\nDiscovered during review of task in repository repo (review attempt 1, finding 4). Review step: assessment.", AcceptanceCriteria: "Second criteria", IssueType: task.IssueTypeTask}, backend.requests[0])
 			old, err := after.ActiveWorkflow().Finding(work.FindingRef{Phase: 2, Step: 0, Finding: 0})

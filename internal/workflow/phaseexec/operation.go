@@ -9,6 +9,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
+// Change edits owned state. It must leave the state unchanged if it reports
+// false without an error. On error the runner discards the edited state.
 type Change func(*work.State) (bool, error)
 
 type Operation struct {
@@ -16,7 +18,8 @@ type Operation struct {
 	// ReloadBeforePrepare adopts independently recorded facts at an existing
 	// recovery or response boundary, under the operation's mutation lock.
 	ReloadBeforePrepare bool
-	Prepare             func(*work.State) (Prepared, error)
+	// Prepare may edit owned state but must report those edits with Changed.
+	Prepare func(*work.State) (Prepared, error)
 }
 
 type LockScope uint8
@@ -31,7 +34,8 @@ type Prepared struct {
 	Scope   LockScope
 	// Reload adopts independent checkpoint writes even in a caller-held scope.
 	Reload bool
-	Run    func(context.Context) Result
+	// Run may read prepared state but proposes edits through Result.Update.
+	Run func(context.Context) Result
 }
 
 type Result struct {

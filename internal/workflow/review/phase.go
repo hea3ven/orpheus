@@ -235,7 +235,7 @@ func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt A
 	s.attempt = attempt
 	opts, err := s.opts.PipelineOptions(ctx, attempt)
 	if err != nil {
-		return PhaseSelection{}, s.recordFailure(ctx, err)
+		return PhaseSelection{}, s.recordFailure(ctx, current, err)
 	}
 	s.finishDiagnostics = StartPipelineDiagnostics(opts)
 	s.pipeline = NewPipelineExecution(opts)
@@ -279,8 +279,8 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	if s.failure != nil && s.checkout == nil {
 		// The final safety check must run even when the assessment was canceled.
 		saved, err := s.opts.Runner.Execute(context.WithoutCancel(ctx), current, op)
-		if phaseexec.IsSaveError(err) {
-			return saved, s.recordFailure(ctx, errors.Join(s.failure.cause, err))
+		if phaseexec.IsSaveError(err) || saved.RepositoryID == "" {
+			return saved, s.recordFailure(ctx, saved, errors.Join(s.failure.cause, err))
 		}
 		s.failure.verificationErr = err
 		return saved, nil
@@ -291,27 +291,33 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	}
 	switch {
 	case s.checkout != nil:
-		err = s.checkoutError(ctx, err)
+		err = s.checkoutError(ctx, saved, err)
 	case s.pipeline != nil:
 		if phaseexec.IsSaveError(err) {
-			return saved, s.recordFailure(ctx, s.pipeline.finishSaveError(err))
+			return saved, s.recordFailure(ctx, saved, s.pipeline.finishSaveError(err))
+		}
+		if saved.RepositoryID == "" {
+			s.pipeline.expandFailedStepOutput()
+			return saved, s.recordFailure(ctx, saved, err)
 		}
 		s.failure = &phaseFailure{cause: err}
 		return saved, nil
 	case s.followUps != nil:
-		err = s.recordFailure(ctx, err)
+		err = s.recordFailure(ctx, saved, err)
 	case s.admission != nil:
 		err = fmt.Errorf("task run %s: admit review attempt: %w", s.opts.Task.ID, err)
 	}
 	return saved, err
 }
 
-func (s *Phase) recordFailure(ctx context.Context, err error) error {
+func (s *Phase) recordFailure(ctx context.Context, current work.State, err error) error {
 	if s.finishDiagnostics != nil {
 		s.finishDiagnostics(PipelineOutcome{}, err)
 		s.finishDiagnostics = nil
 	}
-	if phaseexec.IsSaveError(err) {
+	// A checkpoint error can accompany a valid outer snapshot. Only an
+	// empty returned state means there is no committed state to continue from.
+	if phaseexec.IsSaveError(err) || current.RepositoryID == "" {
 		return err
 	}
 	if !errors.Is(err, ErrInteractionRequired) && !errors.Is(err, ErrInvalidExecution) && !errors.Is(err, ErrPresentationUnavailable) && !s.opts.PreserveFailure(err) {

@@ -68,10 +68,10 @@ func TestPriorFindingDispositionsValidateTogetherButRetainIndependentReceipts(t 
 		}
 	}
 	assert.Equal(t, 2, store.saves)
-	assert.Equal(t, initial.Version+1, current.Version)
+	assert.Equal(t, work.State{}, current)
 	after, err := raw.Load("repo", "task")
 	require.NoError(t, err)
-	assert.Equal(t, current, after)
+	assert.Equal(t, initial.Version+1, after.Version)
 	first, err := after.ActiveWorkflow().Finding(work.FindingRef{Phase: 2, Step: 0, Finding: 0})
 	require.NoError(t, err)
 	require.Len(t, first.Dispositions, 2)
