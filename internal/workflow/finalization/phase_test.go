@@ -52,10 +52,8 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 
 			if boundary == "stop after intent" {
 				// Stop after the first operation and resume with a fresh phase.
-				selected, err := phase.Next(current)
+				op, err := phase.Next(current)
 				require.NoError(t, err)
-				op, ok := selected.Operation()
-				require.True(t, ok)
 				committed, err := runner.Execute(t.Context(), current, op)
 				require.NoError(t, err)
 				final := committed.Workflows[0].LastPhase().(*work.FinalizationPhase)
@@ -79,7 +77,9 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 				require.NotNil(t, outcome.Cleanup)
 				assert.Equal(t, finalization.WorktreeCleanupAlreadyAbsent, outcome.Cleanup.Outcome)
 				assert.Equal(t, directory, outcome.Cleanup.Worktree)
+				assert.Contains(t, outcome.Cleanup.Reason, "could not record local cleanup history")
 				assert.Contains(t, outcome.Cleanup.Reason, failure.Error())
+				assert.Equal(t, 1, git.inspects, "cleanup must not repeat after a failed receipt")
 				assert.Equal(t, "https://example.test/pr/1", outcome.PRURL)
 				assert.Equal(t, task.StatusClosed, outcome.Task.Status)
 			} else {

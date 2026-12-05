@@ -123,7 +123,11 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 			if execute == nil {
 				execute = runner.Execute
 			}
-			current, err = execute(ctx, current, op)
+			saved, err := execute(ctx, current, op)
+			if err != nil || inv.result.Finalization != nil {
+				return err
+			}
+			current = saved
 			continue
 		}
 		if _, ok := selected.Input(); ok {
@@ -166,7 +170,7 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
 			return phaseDriver{}, err
 		}
-		return s.finalizationDriver(inv.base, true)
+		return s.finalizationDriver(inv, true)
 	case *work.ExternalReviewPhase:
 		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
 			return phaseDriver{}, err
@@ -227,9 +231,6 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 		return s.enterPublication(inv, outcome.review)
 	case publicationDelivered:
 		return s.completeDelivery(current, inv, outcome.Outcome)
-	case workflowFinalized:
-		inv.result.Finalization = &outcome.Outcome
-		return phaseDriver{}, nil
 	default:
 		return phaseDriver{}, fmt.Errorf("unsupported workflow outcome %T", outcome)
 	}

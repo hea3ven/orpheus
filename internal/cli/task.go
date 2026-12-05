@@ -2797,13 +2797,15 @@ func formatWorktreeCleanup(cleanup *finalization.WorktreeCleanupResult) string {
 	}
 	worktree := formatTaskStatsField(cleanup.Worktree)
 	switch cleanup.Outcome {
-	case finalization.WorktreeCleanupRemoved:
-		if reason := strings.TrimSpace(cleanup.Reason); reason != "" {
-			return fmt.Sprintf(" Worktree %s was removed. Cleanup issue: %s.", worktree, reason)
+	case finalization.WorktreeCleanupRemoved, finalization.WorktreeCleanupAlreadyAbsent:
+		status := "removed"
+		if cleanup.Outcome == finalization.WorktreeCleanupAlreadyAbsent {
+			status = "already absent"
 		}
-		return fmt.Sprintf(" Worktree %s was removed.", worktree)
-	case finalization.WorktreeCleanupAlreadyAbsent:
-		return fmt.Sprintf(" Worktree %s was already absent.", worktree)
+		if reason := strings.TrimSpace(cleanup.Reason); reason != "" {
+			return fmt.Sprintf(" Worktree %s was %s. Cleanup issue: %s.", worktree, status, reason)
+		}
+		return fmt.Sprintf(" Worktree %s was %s.", worktree, status)
 	case finalization.WorktreeCleanupUnsafe, finalization.WorktreeCleanupFailed:
 		reason := formatTaskStatsField(cleanup.Reason)
 		return fmt.Sprintf(" Worktree %s was retained; cleanup needs attention: %s.", worktree, reason)
