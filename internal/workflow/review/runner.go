@@ -28,6 +28,8 @@ type PipelineRunOptions struct {
 	Effects Effects
 	Context context.Context
 	Runner  phaseexec.Runner
+	// Initial optionally supplies state to RunPipeline instead of loading it.
+	// RunPipeline takes ownership; callers must not reuse it or its aliases.
 	Initial *work.State
 	current *work.State
 	Logger  *slog.Logger
@@ -303,10 +305,14 @@ func (s *PipelineExecution) FinishError(current work.State, cause error) (Pipeli
 	if phaseexec.IsSaveError(cause) {
 		return PipelineOutcome{}, s.finishSaveError(cause)
 	}
+	if current.RepositoryID == "" {
+		s.expandFailedStepOutput()
+		return PipelineOutcome{}, cause
+	}
 	var verificationErr error
 	if op, ok := s.VerifyAfterError(current); ok {
 		current, verificationErr = s.opts.Runner.Execute(context.WithoutCancel(s.opts.Context), current, op)
-		if phaseexec.IsSaveError(verificationErr) {
+		if phaseexec.IsSaveError(verificationErr) || current.RepositoryID == "" {
 			return PipelineOutcome{}, errors.Join(cause, verificationErr)
 		}
 	}

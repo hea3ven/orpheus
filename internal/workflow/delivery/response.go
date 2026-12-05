@@ -103,16 +103,15 @@ func (s *Service) Respond(current work.State, id phaseexec.InputID, answer Answe
 			return phaseexec.Prepared{}, nil
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			return s.applyAnswer(ctx, snapshot, id, answer)
-
+			return s.applyAnswer(ctx, *snapshot, id, answer)
 		}}, nil
 	}), nil
 }
 
-func (s *Service) applyAnswer(ctx context.Context, snapshot *work.State, id phaseexec.InputID, answer Answer) phaseexec.Result {
+func (s *Service) applyAnswer(ctx context.Context, snapshot work.State, id phaseexec.InputID, answer Answer) phaseexec.Result {
 	switch response := answer.(type) {
 	case ConsentAnswer:
-		return s.consent(ctx, *snapshot, id.Owner, response)
+		return s.consent(ctx, snapshot, id.Owner, response)
 	case FlowAnswer:
 		return s.flow(ctx, snapshot, id.Owner, response)
 	case RestoreAnswer:
@@ -135,29 +134,23 @@ func (s *Service) consent(ctx context.Context, snapshot work.State, owner work.A
 		err := current.AuthorizePublication(owner.Workflow, work.PublicationRef{Phase: owner.Phase}, at, response.Evidence)
 		return err == nil, err
 	})}
-
 }
 
-func (s *Service) flow(ctx context.Context, snapshot *work.State, owner work.AttemptRef, response FlowAnswer) phaseexec.Result {
-	changed, err := s.changePublicationChoices(ctx, snapshot, owner, response)
+func (s *Service) flow(ctx context.Context, snapshot work.State, owner work.AttemptRef, response FlowAnswer) phaseexec.Result {
+	plan, err := s.proposePublicationChoices(ctx, snapshot, owner, response)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
 	if err := ctx.Err(); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	if !changed {
+	if plan == nil {
 		return phaseexec.Result{}
 	}
-	plan := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, _ *work.PublicationPhase) (bool, error) {
-		w.Phases = append(w.Phases, plan)
-		return true, nil
-	})}
-
+	return phaseexec.Result{Update: appendPublication(owner, plan)}
 }
 
-func (s *Service) restore(ctx context.Context, snapshot *work.State, owner work.AttemptRef, response RestoreAnswer) phaseexec.Result {
+func (s *Service) restore(ctx context.Context, snapshot work.State, owner work.AttemptRef, response RestoreAnswer) phaseexec.Result {
 	w := snapshot.ActiveWorkflow()
 	p := w.LastPhase().(*work.PublicationPhase)
 	if err := s.validateRecovery(ctx, w, p); err != nil {
@@ -168,7 +161,7 @@ func (s *Service) restore(ctx context.Context, snapshot *work.State, owner work.
 		return phaseexec.Result{Err: err}
 	}
 	if p.DirectSync != nil || p.Integration != nil {
-		return s.repairedPublicHistory(ctx, snapshot, owner)
+		return s.repairedPublicHistory(ctx, owner, w, p)
 	}
 	public, err := s.Git.PackagePublicCommit(ctx, req)
 	if err != nil {
@@ -183,17 +176,16 @@ func (s *Service) restore(ctx context.Context, snapshot *work.State, owner work.
 		p.Operation.Public = &actual
 		return true, nil
 	})}
-
 }
 
-func (s *Service) manualRepair(ctx context.Context, snapshot *work.State, owner work.AttemptRef) phaseexec.Result {
+func (s *Service) manualRepair(ctx context.Context, snapshot work.State, owner work.AttemptRef) phaseexec.Result {
 	w := snapshot.ActiveWorkflow()
 	p := w.LastPhase().(*work.PublicationPhase)
 	if err := s.validateRecovery(ctx, w, p); err != nil {
 		return phaseexec.Result{Err: err}
 	}
 	if p.DirectSync != nil || p.Integration != nil {
-		return s.repairedPublicHistory(ctx, snapshot, owner)
+		return s.repairedPublicHistory(ctx, owner, w, p)
 	}
 	plan := publicationContinuation(p)
 	nextOwner := owner
@@ -201,8 +193,5 @@ func (s *Service) manualRepair(ctx context.Context, snapshot *work.State, owner 
 	if err := s.observePublicationInput(ctx, w, nextOwner, &plan, nil); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, _ *work.PublicationPhase) (bool, error) {
-		w.Phases = append(w.Phases, &plan)
-		return true, nil
-	})}
+	return phaseexec.Result{Update: appendPublication(owner, &plan)}
 }

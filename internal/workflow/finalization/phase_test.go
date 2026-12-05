@@ -88,7 +88,11 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			}
 			persisted, err := store.Load("alpha", "op-1")
 			require.NoError(t, err)
-			assert.Equal(t, persisted, saved, "the next selection must see only committed state")
+			if boundary == "lost close response" {
+				assert.Equal(t, persisted, saved, "source errors leave the last committed state available")
+			} else {
+				assert.Equal(t, work.State{}, saved, "a failed receipt cannot supply state for another selection")
+			}
 			last := persisted.Workflows[0].LastPhase()
 			if boundary == "intent save" {
 				assert.IsType(t, &work.ExternalReviewPhase{}, last, "a failed intent save must not leave a placeholder phase")
@@ -102,7 +106,7 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			}
 			faults.boundary, backend.closeErr = "", nil
 			phase = finalization.Service{Paths: paths, Repository: repo, Task: backend.item, Backend: backend, Git: git}
-			saved, outcome, err = phase.Run(context.Background(), saved, runner.Execute)
+			saved, outcome, err = phase.Run(context.Background(), persisted, runner.Execute)
 			require.NoError(t, err)
 			assert.Equal(t, 1, backend.closes, "reconcile an already closed source instead of repeating Close")
 			assert.Equal(t, task.StatusClosed, outcome.Task.Status)

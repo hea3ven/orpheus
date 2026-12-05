@@ -3,12 +3,13 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"time"
+
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"time"
 )
 
 func recoveryRequest(w *work.Workflow, p *work.PublicationPhase, repo task.Repository) gitmeta.PublicCommitRequest {
@@ -60,9 +61,7 @@ func (s *Service) InspectRecovery(ctx context.Context, current work.State, id ph
 	}
 	return s.Git.InspectPublicationRecovery(ctx, recoveryRequest(w, p, s.Source.Repository))
 }
-func (s *Service) repairedPublicHistory(ctx context.Context, snapshot *work.State, owner work.AttemptRef) phaseexec.Result {
-	w := snapshot.ActiveWorkflow()
-	p := w.LastPhase().(*work.PublicationPhase)
+func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) phaseexec.Result {
 	if p.Integration != nil && w.Context().Directory == s.Source.Repository.Path {
 		if err := s.DirectGit.ResumeDirectTaskCheckout(ctx, w.Context().Directory, w.Context().TaskBranch); err != nil {
 			return phaseexec.Result{Err: err}
@@ -85,21 +84,16 @@ func (s *Service) repairedPublicHistory(ctx context.Context, snapshot *work.Stat
 			return phaseexec.Result{Err: fmt.Errorf("local destination %s in %s still needs repair; restore recorded checkpoint %s or the observed destination %s before continuing the selected task input", p.Destination.Branch, s.Source.Repository.Path, p.Destination.Commit, destination.Commit)}
 		}
 	}
-	if p.DirectSync != nil && p.DirectSync.Execution != nil {
-		if _, running := p.DirectSync.Execution.Process.(*work.RunningProcess); running {
-			p.DirectSync.Execution.Process = &work.InterruptedProcess{At: time.Now().UTC(), Reason: "Operator recovered abandoned direct-sync checkout", Trigger: "publication_recovery"}
-		}
-	}
-	selected := committedPublication{workflowIndex: len(snapshot.Workflows) - 1, phaseIndex: len(w.Phases) - 1, workflow: w, publication: p, prepared: w.Context()}
-	err = s.renewDirectPublication(ctx, selected, work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}, destination, "Operator restored or manually repaired public history; result was not separately task reviewed", false)
-
-	if err != nil {
-		return phaseexec.Result{Err: err}
-	}
-	plan := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 	var interrupted *work.InterruptedProcess
 	if p.DirectSync != nil && p.DirectSync.Execution != nil {
-		interrupted, _ = p.DirectSync.Execution.Process.(*work.InterruptedProcess)
+		if _, running := p.DirectSync.Execution.Process.(*work.RunningProcess); running {
+			interrupted = &work.InterruptedProcess{At: time.Now().UTC(), Reason: "Operator recovered abandoned direct-sync checkout", Trigger: "publication_recovery"}
+		}
+	}
+	selected := committedPublication{workflowIndex: owner.Workflow, phaseIndex: owner.Phase, workflow: w, publication: p, prepared: w.Context()}
+	plan, err := s.renewedDirectPlan(ctx, selected, work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}, destination, "Operator restored or manually repaired public history; result was not separately task reviewed", false)
+	if err != nil {
+		return phaseexec.Result{Err: err}
 	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
 		if interrupted != nil {

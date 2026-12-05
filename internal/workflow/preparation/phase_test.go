@@ -59,18 +59,18 @@ func TestResetReceiptFailuresRetainTheAuthorizedTargetAndHistoricalWork(t *testi
 
 			returned, err := drive(t, runner, newPhase(), current)
 			require.ErrorIs(t, err, failure)
+			assert.Equal(t, work.State{}, returned, "no unsaved establishment may escape")
 			assert.Empty(t, backend.activations)
+			durable, err := store.Load("repo", "op-1")
+			require.NoError(t, err)
 			if failedSave == 1 {
 				assert.Empty(t, git.applications)
 				assert.Equal(t, original, store.data)
 			} else {
 				assert.Len(t, git.applications, 1)
-				assert.Nil(t, returned.ActiveWorkflow().Context())
-				assert.Equal(t, "selected-default", returned.ActiveWorkflow().Phases[0].(*work.PreparationPhase).ResetTarget.Baseline.Commit)
+				assert.Nil(t, durable.ActiveWorkflow().Context())
+				assert.Equal(t, "selected-default", durable.ActiveWorkflow().Phases[0].(*work.PreparationPhase).ResetTarget.Baseline.Commit)
 			}
-			durable, err := store.Load("repo", "op-1")
-			require.NoError(t, err)
-			assert.Equal(t, durable, returned, "no unsaved establishment may escape")
 
 			store.failAt = 0
 			// After a durable target exists, later default-branch changes cannot retarget it.
