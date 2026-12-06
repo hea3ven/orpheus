@@ -94,10 +94,18 @@ func (o CommandOptions) resolvePaths() (state.Paths, error) {
 	return state.ResolveFromEnvironment()
 }
 
+func (d Dependencies) doctorDependencies() doctor.Effects {
+	effects := d.DoctorEffects
+	if effects.CaptureUsage == nil {
+		effects.CaptureUsage = d.CaptureUsage
+	}
+	return effects
+}
+
 func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	invocation.terminal = d.Terminal
 	invocation.inspectWorktree = d.InspectWorktree
-	invocation.doctorEffects = d.DoctorEffects
+	invocation.doctorEffects = d.doctorDependencies()
 	invocation.prProvider = d.PRProvider
 	invocation.syncGit = cmp.Or(d.SyncGit, invocation.syncGit)
 	invocation.cleanupGit = cmp.Or(d.CleanupGit, invocation.cleanupGit)
