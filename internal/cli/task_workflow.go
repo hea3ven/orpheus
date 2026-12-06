@@ -84,7 +84,7 @@ func workflowControllerForCommand(command *cobra.Command, opts *rootOptions) (wo
 	if err != nil {
 		return workflow.Controller{}, err
 	}
-	return newTaskWorkflowController(command, deps, taskCtx, opts.log(), newPromptInput(command.InOrStdin(), deps.terminal)), nil
+	return newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal)), nil
 }
 
 func renderWorkflowNext(output io.Writer, view workflow.View) error {

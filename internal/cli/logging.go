@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/state"
@@ -61,9 +64,10 @@ func (o *rootOptions) configureLogging(command *cobra.Command) error {
 		config.TerminalLevel = new(slog.LevelInfo)
 	}
 
+	o.diagnostics = &terminalDiagnostics{output: command.ErrOrStderr()}
 	// Isolated evaluations deliberately work without normal invocation state.
 	if skipsInvocation(command) {
-		o.logger = logging.New(command.ErrOrStderr(), config)
+		o.logger = logging.New(o.diagnostics, config)
 		return nil
 	}
 	var paths state.Paths
@@ -90,8 +94,39 @@ func (o *rootOptions) configureLogging(command *cobra.Command) error {
 			config.FilePath = filepath.Join(root, "orpheus.log")
 		}
 	}
-	o.logger = logging.New(command.ErrOrStderr(), config)
+	o.logger = logging.New(o.diagnostics, config)
 	return nil
+}
+
+// terminalDiagnostics holds stderr diagnostics while a review tail owns the
+// cursor. File records bypass this writer; file sink warnings do not.
+type terminalDiagnostics struct {
+	mu      sync.Mutex
+	output  io.Writer
+	pending *bytes.Buffer
+}
+
+func (d *terminalDiagnostics) Write(p []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pending != nil {
+		return d.pending.Write(p)
+	}
+	return d.output.Write(p)
+}
+
+func (d *terminalDiagnostics) deferWrites() func() {
+	d.mu.Lock()
+	d.pending = new(bytes.Buffer)
+	d.mu.Unlock()
+	return sync.OnceFunc(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		pending := d.pending
+		d.pending = nil
+		// Diagnostics are best-effort, as with the direct slog terminal sink.
+		_, _ = pending.WriteTo(d.output)
+	})
 }
 
 func (o *rootOptions) loggingStateRoot() (string, error) {

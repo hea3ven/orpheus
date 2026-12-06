@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func reviewOutputFactory(mode taskReviewOutputModeResult) func(bool) review.StepOutput {
+func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalDiagnostics) func(bool) review.StepOutput {
 	return func(rolling bool) review.StepOutput {
 		output := review.StepOutput{Stdout: mode.stdout, Stderr: mode.stderr}
 		if !rolling || !mode.interactive {
@@ -16,6 +16,10 @@ func reviewOutputFactory(mode taskReviewOutputModeResult) func(bool) review.Step
 		tail := newRollingTail(mode.stderr, mode.width, mode.widthFunc)
 		stdout := newTailStreamWriter(tail, tailStreamStdout)
 		stderr := newTailStreamWriter(tail, tailStreamStderr)
+		var flushDiagnostics func()
+		if diagnostics != nil {
+			flushDiagnostics = diagnostics.deferWrites()
+		}
 		output.Stdout, output.Stderr = stdout, stderr
 		output.Finish = func(disposition review.OutputDisposition) {
 			stdout.flush()
@@ -28,6 +32,9 @@ func reviewOutputFactory(mode taskReviewOutputModeResult) func(bool) review.Step
 				finish = tailFinishExpanded
 			}
 			tail.finish(finish)
+			if flushDiagnostics != nil {
+				flushDiagnostics()
+			}
 		}
 		return output
 	}
