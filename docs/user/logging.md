@@ -1,7 +1,12 @@
-# Diagnostic file logging
+# Diagnostic logging
 
 Application diagnostics are separate from normal command output, agent
-transcripts, raw subprocess output, and persisted task events.
+transcripts, raw subprocess output, and persisted task events. By default, no
+diagnostic log records go to stderr. `--verbose` / `-v` shows INFO, WARN, and
+ERROR; `--debug` shows DEBUG and above and takes precedence if both flags are
+set. Normal output, JSON, prompts, and actionable command errors are unchanged.
+
+## File logging
 
 File logging is disabled by default. To enable it, add this section to
 `$XDG_CONFIG_HOME/orpheus/config.yaml` (normally `~/.config/orpheus/config.yaml`):
@@ -26,11 +31,10 @@ log directories are owner-only (`0700`) and the log file is owner-only (`0600`),
 subject to a more restrictive umask. Existing permissions are not changed.
 Storage is created on the first event meeting the file threshold.
 
-File and terminal filtering are independent. Stderr still receives INFO and
-above, or DEBUG and above with `--verbose` / `-v`. Enabling a DEBUG file captures
-debug diagnostics without requiring `--verbose`; selecting `error` for the file
-does not suppress warnings or verbose diagnostics on stderr. An event meeting
-both thresholds goes to both destinations. Stdout and command output are unchanged.
+File and terminal filtering are independent. A `debug` file captures DEBUG
+events without either terminal flag. An `error` file does not limit what
+`--verbose` or `--debug` shows on stderr. An event meeting both thresholds goes
+to both destinations.
 
 File events use UTC timestamps with milliseconds, aligned severity labels, the
 process ID, optional `component/operation`, and trailing `key=value` details:
