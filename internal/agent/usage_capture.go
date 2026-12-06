@@ -130,21 +130,21 @@ func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 	)
 
 	var result taskstate.RecordRunUsageOptions
-	if opts.Launch != nil && opts.Launch.Mode == taskstate.AgentLaunchResumed {
-		result = captureResumedUsage(opts)
-		result = opts.withLaunchUsageCost(result)
-		span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
-		return result
+	harness := strings.TrimSpace(opts.Harness)
+	execution := taskstate.AgentExecution{
+		Harness: harness, Command: opts.Command, Args: opts.Args, Launch: opts.Launch, StartedAt: opts.StartedAt,
 	}
-	switch strings.TrimSpace(opts.Harness) {
-	case codexHarness:
-		result = CaptureCodexUsage(CodexUsageCaptureOptions{
+	switch {
+	case opts.Launch != nil && opts.Launch.Mode == taskstate.AgentLaunchResumed:
+		result = captureResumedUsage(opts)
+	case harness == codexHarness:
+		result = captureCodexUsage(CodexUsageCaptureOptions{
 			ExecutionDir:  opts.ExecutionDir,
 			ExecutionDirs: opts.ExecutionDirs,
 			StartedAt:     opts.StartedAt,
 			Env:           opts.Env,
-		})
-	case piHarness:
+		}, execution)
+	case harness == piHarness:
 		result = CapturePiUsage(PiUsageCaptureOptions{
 			ExecutionDir:   opts.ExecutionDir,
 			ExecutionDirs:  opts.ExecutionDirs,
@@ -162,37 +162,11 @@ func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		}
 	}
 
-	result = opts.withLaunchUsageCost(result)
+	if harness == codexHarness {
+		execution.Model, execution.Usage, execution.UsageCapture = result.Model, result.Usage, result.UsageCapture
+		result.UsageCost, _ = EstimateMissingExecutionUsageCost(execution)
+	}
 	span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
-	return result
-}
-
-func (opts UsageCaptureOptions) withLaunchUsageCost(result taskstate.RecordRunUsageOptions) taskstate.RecordRunUsageOptions {
-	if strings.TrimSpace(opts.Harness) != codexHarness {
-		return result
-	}
-	if astraModelUnverified(taskstate.AgentExecution{
-		Harness: opts.Harness, Command: opts.Command, Args: opts.Args, Model: result.Model, Launch: opts.Launch,
-	}) {
-		// Fresh-session capture may already have estimated the observed model.
-		// None of these costs are persisted yet.
-		result.UsageCost = nil
-		return result
-	}
-	return withCodexUsageCost(opts.Harness, opts.StartedAt, result)
-}
-
-func withCodexUsageCost(
-	harness string,
-	startedAt time.Time,
-	result taskstate.RecordRunUsageOptions,
-) taskstate.RecordRunUsageOptions {
-	if strings.TrimSpace(harness) != codexHarness || result.Usage == nil || strings.TrimSpace(result.Model) == "" {
-		return result
-	}
-	if cost, ok := EstimateCodexUsageCostAt(result.Model, *result.Usage, startedAt); ok {
-		result.UsageCost = cost
-	}
 	return result
 }
 

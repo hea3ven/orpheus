@@ -108,12 +108,14 @@ func inspectResumeSource(inspect ResumeSessionInspector, harness string, source 
 
 // ResumeSessionSnapshot describes one validated session and its cumulative telemetry.
 type ResumeSessionSnapshot struct {
-	Session      taskstate.AgentSession
-	StartedAt    time.Time // Native session start, not the current repair launch.
-	LaunchName   string    // Initial native name, when the harness records it.
-	Usage        *taskstate.AgentUsage
-	CostMicroUSD *int64
-	Model        string
+	Session       taskstate.AgentSession
+	StartedAt     time.Time // Native session start, not the current repair launch.
+	LaunchName    string    // Initial native name, when the harness records it.
+	Usage         *taskstate.AgentUsage
+	CostMicroUSD  *int64
+	Model         string
+	turnModel     string
+	modelConflict bool
 }
 
 // ResumeSessionInspector observes one recorded session for a proposed execution directory.
@@ -191,9 +193,11 @@ func inspectCodexResumeSession(
 		return ResumeSessionSnapshot{}, err
 	}
 	return ResumeSessionSnapshot{
-		Session: session,
-		Usage:   cloneAgentUsage(parsed.usage),
-		Model:   parsed.model,
+		Session:       session,
+		Usage:         cloneAgentUsage(parsed.usage),
+		Model:         parsed.model,
+		turnModel:     parsed.turnModel,
+		modelConflict: parsed.modelConflictWith(""),
 	}, nil
 }
 
@@ -413,14 +417,19 @@ func captureResumedCodexUsage(opts UsageCaptureOptions) taskstate.RecordRunUsage
 		}
 		return unknownResumedCapture(result, reason)
 	}
+	unchanged := afterUsage.TotalTokens == launch.UsageBaseline.TotalTokens
 	for _, checkpoint := range checkpoints {
-		if !checkpoint.verified() {
-			return unknownResumedCapture(result, "resumed_session_zero_boundary_unverified")
+		if !checkpoint.verified(unchanged) {
+			reason := "resumed_session_zero_boundary_unverified"
+			if checkpoint.want.TotalTokens > 0 && !unchanged {
+				reason = "resumed_session_usage_boundary_unverified"
+			}
+			return unknownResumedCapture(result, reason)
 		}
 	}
 	var delta taskstate.AgentUsage
 	reason := "matched_resumed_codex_session"
-	if afterUsage.TotalTokens == launch.UsageBaseline.TotalTokens {
+	if unchanged {
 		// Equal totals with verified boundaries mean zero. Newly reported
 		// components are detail, not billable increments.
 		if opts.ResumeBoundary == nil {
@@ -429,41 +438,57 @@ func captureResumedCodexUsage(opts UsageCaptureOptions) taskstate.RecordRunUsage
 		reason = UsageCaptureReasonVerifiedCodexZeroDelta
 	} else {
 		var ok bool
-		delta, ok = subtractAgentUsage(*afterUsage, *launch.UsageBaseline)
+		delta, ok = subtractCodexCheckpointUsage(*afterUsage, checkpoints)
 		if !ok {
 			return unknownResumedCapture(result, "resumed_session_usage_regressed")
 		}
 	}
+	selected, _ := recordedCodexModel(taskstate.AgentExecution{Harness: opts.Harness, Command: opts.Command, Args: opts.Args})
 	result.Usage = &delta
 	result.UsageCapture = taskstate.AgentUsageCapture{
 		Status:         taskstate.UsageCaptureCaptured,
 		Reason:         reason,
 		CandidateCount: 1,
+		ModelConflict:  snapshot.modelConflict || (selected != "" && snapshot.turnModel != "" && selected != snapshot.turnModel),
 	}
 	return result
 }
 
-// Persisted counters alone do not say whether a total was measured. Verify
-// both ends and intervening counters for a proposed zero delta. An all-zero
-// baseline needs native evidence even when the other end differs.
+// subtractCodexCheckpointUsage applies observed uncertainty to temporary
+// endpoint values without changing the saved launch snapshots.
+func subtractCodexCheckpointUsage(after taskstate.AgentUsage, checkpoints []*codexCounterCheckpoint) (taskstate.AgentUsage, bool) {
+	lower := checkpoints[0]
+	before := *lower.want
+	before.CachedInputUnverified = before.CachedInputUnverified || lower.minimum.cacheConflict
+	if len(checkpoints) > 1 {
+		after.CachedInputUnverified = after.CachedInputUnverified || checkpoints[1].minimum.cacheConflict
+	}
+	return subtractAgentUsage(after, before)
+}
+
+// Check saved endpoints at their cutoffs, including earlier evidence that
+// they cannot account for. Equal endpoints also need interval verification.
 func codexResumeCheckpoints(opts UsageCaptureOptions) []*codexCounterCheckpoint {
 	before := opts.Launch.UsageBaseline
 	boundary := opts.ResumeBoundary
-	equal := boundary != nil && boundary.Usage != nil && before.TotalTokens == boundary.Usage.TotalTokens
-	var checkpoints []*codexCounterCheckpoint
-	var lower *codexCounterCheckpoint
-	if equal || *before == (taskstate.AgentUsage{}) {
-		lower = &codexCounterCheckpoint{before: opts.StartedAt, want: before}
-		checkpoints = append(checkpoints, lower)
-	}
-	if boundary != nil && boundary.Usage != nil && (equal || *boundary.Usage == (taskstate.AgentUsage{})) {
+	lower := &codexCounterCheckpoint{before: opts.StartedAt, want: before}
+	checkpoints := []*codexCounterCheckpoint{lower}
+	if boundary != nil && boundary.Usage != nil {
 		upper := &codexCounterCheckpoint{before: boundary.StartedAt, want: boundary.Usage}
-		if equal {
+		if before.TotalTokens == boundary.Usage.TotalTokens {
 			upper.from = lower
 		}
 		checkpoints = append(checkpoints, upper)
 	}
 	return checkpoints
+}
+
+// Older readers could synthesize totals from just one parent, even in place
+// of an explicit zero. A lone parent equal to the total needs native proof.
+func needsNativeCodexTotal(usage taskstate.AgentUsage) bool {
+	return usage.TotalTokens == 0 ||
+		(usage.OutputTokens == 0 && usage.InputTokens == usage.TotalTokens) ||
+		(usage.InputTokens == 0 && usage.OutputTokens == usage.TotalTokens)
 }
 
 func unknownResumedCapture(
@@ -557,20 +582,75 @@ func usageExecutionDirs(opts UsageCaptureOptions) []string {
 }
 
 func subtractAgentUsage(after taskstate.AgentUsage, before taskstate.AgentUsage) (taskstate.AgentUsage, bool) {
-	if after.InputTokens < before.InputTokens ||
-		after.CachedInputTokens < before.CachedInputTokens ||
-		after.OutputTokens < before.OutputTokens ||
-		after.ReasoningOutputTokens < before.ReasoningOutputTokens ||
-		after.TotalTokens < before.TotalTokens {
+	endInput, endOutput, endKnown := codexResumeParents(after)
+	startInput, startOutput, startKnown := codexResumeParents(before)
+	if after.TotalTokens < before.TotalTokens {
 		return taskstate.AgentUsage{}, false
 	}
+	totalDelta := after.TotalTokens - before.TotalTokens
+	if !endKnown || !startKnown {
+		// Without a parent split at both boundaries, only the total delta is
+		// attributable. Do not copy source tokens into billable classes.
+		return taskstate.AgentUsage{TotalTokens: totalDelta, CachedInputUnverified: true}, true
+	}
+	if endInput < startInput || endOutput < startOutput {
+		return taskstate.AgentUsage{}, false
+	}
+	inputDelta, outputDelta := endInput-startInput, endOutput-startOutput
+	// Reasoning is included in output. Only subtract the detail when both
+	// endpoints establish it; a zero-filled field can mean omission.
+	var reasoningDelta int
+	if (startOutput == 0 || before.ReasoningOutputTokens > 0 || before.ReasoningOutputMeasuredZero) &&
+		(endOutput == 0 || after.ReasoningOutputTokens > 0 || after.ReasoningOutputMeasuredZero) {
+		reasoningDelta = after.ReasoningOutputTokens - before.ReasoningOutputTokens
+		if reasoningDelta < 0 || reasoningDelta > outputDelta {
+			return taskstate.AgentUsage{}, false
+		}
+	}
+	cachedDelta := after.CachedInputTokens - before.CachedInputTokens
+	endCacheKnown := codexResumeCacheKnown(after, endInput)
+	cacheKnown := endCacheKnown && codexResumeCacheKnown(before, startInput)
+	if cacheKnown && (cachedDelta < 0 || cachedDelta > inputDelta) {
+		// A disputed cache split does not invalidate measured parent deltas.
+		cachedDelta, cacheKnown = 0, false
+	} else if !cacheKnown {
+		cachedDelta = 0
+		// A final input count entirely in one class fixes the incremental
+		// split even if the source omitted its cache count.
+		switch {
+		case inputDelta == 0, endCacheKnown && after.CachedInputTokens == 0:
+			cacheKnown = true
+		case endCacheKnown && after.CachedInputTokens == endInput:
+			cachedDelta, cacheKnown = inputDelta, true
+		}
+	}
 	return taskstate.AgentUsage{
-		InputTokens:           after.InputTokens - before.InputTokens,
-		CachedInputTokens:     after.CachedInputTokens - before.CachedInputTokens,
-		OutputTokens:          after.OutputTokens - before.OutputTokens,
-		ReasoningOutputTokens: after.ReasoningOutputTokens - before.ReasoningOutputTokens,
-		TotalTokens:           after.TotalTokens - before.TotalTokens,
+		InputTokens:           inputDelta,
+		CachedInputTokens:     cachedDelta,
+		OutputTokens:          outputDelta,
+		ReasoningOutputTokens: reasoningDelta,
+		TotalTokens:           totalDelta,
+		CachedInputUnverified: !cacheKnown,
 	}, true
+}
+
+// A measured total and one known parent suffice; keep the stored endpoint as reported.
+func codexResumeParents(usage taskstate.AgentUsage) (input, output int, known bool) {
+	input, output, total := usage.InputTokens, usage.OutputTokens, usage.TotalTokens
+	if input < 0 || output < 0 || input > total || output > total-input {
+		return 0, 0, false
+	}
+	switch {
+	case input == 0 && output > 0:
+		input = total - output
+	case output == 0 && input > 0:
+		output = total - input
+	}
+	return input, output, output == total-input
+}
+
+func codexResumeCacheKnown(usage taskstate.AgentUsage, input int) bool {
+	return !usage.CachedInputUnverified && (input == 0 || usage.CachedInputTokens > 0 || usage.CachedInputMeasuredZero)
 }
 
 func cloneAgentSession(session *taskstate.AgentSession) *taskstate.AgentSession {

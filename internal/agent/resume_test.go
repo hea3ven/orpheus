@@ -472,7 +472,7 @@ func TestExecuteCanceledResumedCodexAccountsOnlyIncrementalUsage(t *testing.T) {
 		opts.OnExit(agentexec.ProcessExit{PID: 4321, Code: -1, At: time.Now().UTC()})
 		return context.Canceled
 	}), agent.ExecutionOptions{
-		Command:      agentexec.Command{Harness: "codex"},
+		Command:      agentexec.Command{Harness: "codex", Command: "codex", Args: []string{"exec", "resume", "--model", "gpt-5", session.ID, "Repair"}},
 		Launch:       agentexec.LaunchOptions{Dir: workdir},
 		Usage:        agent.UsageCaptureOptions{Env: env, Launch: launch},
 		CaptureUsage: agent.CaptureUsage,

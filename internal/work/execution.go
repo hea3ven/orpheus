@@ -112,11 +112,14 @@ func (*ResumedExecution) executionLaunch() {}
 
 // Usage retains harness-reported counts; overlapping token categories are not summed.
 type Usage struct {
-	InputTokens           int64
-	CachedInputTokens     int64
-	OutputTokens          int64
-	ReasoningOutputTokens int64
-	TotalTokens           int64
+	InputTokens                 int64
+	CachedInputTokens           int64
+	OutputTokens                int64
+	ReasoningOutputTokens       int64
+	TotalTokens                 int64
+	CachedInputUnverified       bool `yaml:"cached_input_unverified,omitempty"`
+	CachedInputMeasuredZero     bool `yaml:"cached_input_measured_zero,omitempty"`
+	ReasoningOutputMeasuredZero bool `yaml:"reasoning_output_measured_zero,omitempty"`
 }
 
 // UsageCaptureStatus distinguishes captured telemetry from explicit uncertainty.
@@ -134,6 +137,7 @@ type UsageCapture struct {
 	Reason         string
 	CandidateCount int
 	CapturedAt     *time.Time
+	ModelConflict  bool `yaml:"model_conflict,omitempty"`
 }
 
 // UsageCost retains exact micro-USD amounts and their reported/estimated origin.

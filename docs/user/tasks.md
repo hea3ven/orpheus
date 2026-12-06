@@ -539,25 +539,45 @@ components, but it is never added to usage or used as a resume boundary.
 An unusable last-call breakdown does not erase a valid positive cumulative
 measurement, but cannot support a verified zero delta.
 Verification uses the reported total, including zero, and derives it
-from input and output only if the total is absent. Neither a partial counter
-nor an unchanged live snapshot alone establishes a zero delta. Malformed
-counter reports and unreadable log entries cannot establish zero. A positive partial count invalidates
-a zero snapshot, and a fresh session that already reported positive usage
-cannot establish zero by resetting its counters.
+from input and output only if the total is absent. Compatible partial details
+do not replace a measured checkpoint. Neither a partial counter nor an
+unchanged live snapshot alone establishes a zero delta. Doctor also checks
+ambiguous persisted totals against the native log before subtracting them,
+since an older reader could store one component as if it were the total. Malformed
+counter reports and unreadable log entries cannot establish zero. A later
+partial count can add compatible detail without invalidating the measured
+snapshot. If it disproves that snapshot, usage stays unknown until a new total
+accounts for the previously reported counts, including non-read input; a reset
+cannot erase them. If a valid total omits the cache count but other reports
+show cache reads, Orpheus keeps the total and leaves the cache split and cost
+unknown.
 
-For recognized Codex models with billable token counts, Orpheus stores an
-API-equivalent estimate and the pricing effective at execution start. Later
-catalog changes do not reprice it. Missing dates, unsupported prices, and dates
-before the earliest known rate leave estimates unknown. Usage spanning a price
-change is not split across rates. For GPT-6 Astra and GPT-6.2 Astra, Orpheus
-requires a fresh Codex launch with a matching recorded model and a complete,
-consistent input/output breakdown. The input total must rule out requests over
-272,000 input tokens. It must also rule out cache writes: either total input
-is below [OpenAI’s 1,024-token cache minimum](https://developers.openai.com/api/docs/guides/prompt-caching#summary-of-model-differences)
-or all input is reported as cache reads. Other Astra costs remain unknown.
-`orpheus task stats` can show an eligible Astra estimate from stored usage,
-but capture does not save it. `orpheus doctor --fix` saves eligible missing
-Astra estimates without rereading session logs or replacing existing estimates.
+Orpheus estimates Codex costs using [Standard API rates](https://developers.openai.com/api/docs/pricing)
+for the execution’s UTC start date. Usage spanning a price change is not split
+across rates. Saved estimates keep their original rates.
+
+For GPT-5.4, GPT-5.5, GPT-5.6 Sol/Terra/Luna, and GPT-6/GPT-6.2 Astra, an
+estimate requires a fresh launch with a verified model and consistent token
+counts. Aggregate input must be at most 272,000 tokens to rule out long-context
+requests. For GPT-5.4 and GPT-5.5, Orpheus needs a recorded cache-read count
+unless published rules for the start date rule out cache reads. An explicit
+native zero is evidence; a zero stored without that provenance is not. For GPT-5.6 and Astra, the counts
+must rule out cache writes:
+either input is below [the 1,024-token cache minimum](https://developers.openai.com/api/docs/guides/prompt-caching#summary-of-model-differences),
+or every input token was billed as a cache read. A resumed run cannot use its
+source session’s model alone to qualify for pricing.
+
+Capture can save eligible estimates, and `orpheus task stats` shows them from
+recorded facts. `orpheus doctor --fix` fills missing Codex estimates from those
+same facts without rereading session logs or changing usage, model, or session
+data. When rates or the billable breakdown cannot be verified, cost stays
+unknown while recorded tokens remain visible. Doctor rejects Codex usage that
+conflicts with the recorded session, a prior native model observation, or a
+fresh launch's recorded model. Once a recorded resume reuses a Codex session, doctor does not use
+its cumulative counters to fill missing usage for the fresh source execution.
+A verified resume delta can still be recovered if the source model and repair
+selection differ; that difference leaves cost unknown. Missing reasoning detail
+does not prevent pricing independently measured output tokens.
 
 Pi totals include usage reported by assistant messages, tool results, dedicated
 usage entries (such as cache warming), and summaries within the execution

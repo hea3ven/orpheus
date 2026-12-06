@@ -3739,6 +3739,7 @@ func (t *taskStatsTotals) add(execution taskstate.AgentExecution) {
 	if usage := agent.ReportableUsage(execution); usage != nil {
 		t.usage.InputTokens += usage.InputTokens
 		t.usage.CachedInputTokens += usage.CachedInputTokens
+		t.usage.CachedInputUnverified = t.usage.CachedInputUnverified || usage.CachedInputUnverified
 		t.usage.OutputTokens += usage.OutputTokens
 		t.usage.ReasoningOutputTokens += usage.ReasoningOutputTokens
 		t.usage.TotalTokens += usage.TotalTokens
@@ -3758,6 +3759,7 @@ func (t *taskStatsTotals) addTotals(other taskStatsTotals) {
 	t.duration += other.duration
 	t.usage.InputTokens += other.usage.InputTokens
 	t.usage.CachedInputTokens += other.usage.CachedInputTokens
+	t.usage.CachedInputUnverified = t.usage.CachedInputUnverified || other.usage.CachedInputUnverified
 	t.usage.OutputTokens += other.usage.OutputTokens
 	t.usage.ReasoningOutputTokens += other.usage.ReasoningOutputTokens
 	t.usage.TotalTokens += other.usage.TotalTokens
@@ -3773,7 +3775,7 @@ func taskStatsTotalRow(activity string, totals taskStatsTotals) []string {
 		formatTaskStatsTotalDuration(totals.duration),
 		strconv.Itoa(totals.usage.TotalTokens),
 		strconv.Itoa(totals.usage.InputTokens),
-		strconv.Itoa(totals.usage.CachedInputTokens),
+		formatCachedInputCount(totals.usage.CachedInputTokens, totals.usage.CachedInputUnverified),
 		strconv.Itoa(totals.usage.OutputTokens),
 		strconv.Itoa(totals.usage.ReasoningOutputTokens),
 		agent.FormatUsageCostUSD(totals.costMicroUSD),
@@ -3857,10 +3859,10 @@ func formatTaskStatsUsage(execution taskstate.AgentExecution) string {
 	}
 	if execution.Usage != nil {
 		return fmt.Sprintf(
-			"total=%d input=%d cached_input=%d output=%d reasoning_output=%d",
+			"total=%d input=%d cached_input=%s output=%d reasoning_output=%d",
 			execution.Usage.TotalTokens,
 			execution.Usage.InputTokens,
-			execution.Usage.CachedInputTokens,
+			formatCachedInputCount(execution.Usage.CachedInputTokens, execution.Usage.CachedInputUnverified),
 			execution.Usage.OutputTokens,
 			execution.Usage.ReasoningOutputTokens,
 		)
@@ -3878,6 +3880,13 @@ func formatTaskStatsUsage(execution taskstate.AgentExecution) string {
 		return fmt.Sprintf("%s: %s (candidates=%d)", status, reason, capture.CandidateCount)
 	}
 	return fmt.Sprintf("%s: %s", status, reason)
+}
+
+func formatCachedInputCount(tokens int, unverified bool) string {
+	if unverified {
+		return "unknown"
+	}
+	return strconv.Itoa(tokens)
 }
 
 func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
@@ -3934,7 +3943,7 @@ func formatTaskStatsUsageCostUnknown(execution taskstate.AgentExecution, reason 
 	case agent.UsageCostUnknownBillableUsageMissing:
 		return "unknown: billable token classes were not captured"
 	case agent.UsageCostUnknownModelUnverified:
-		return "unknown: stored launch does not verify the Astra model for pricing"
+		return "unknown: stored launch does not verify the model for pricing"
 	case agent.UsageCostUnknownPricingContextUnverified:
 		return "unknown: stored usage does not establish a billable token breakdown or context rate"
 	default:
