@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"io"
 	"testing"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -19,7 +20,10 @@ func TestIntegrationWorkflowTaskRunBlockingReviewDispatchesTargetedRepair(t *tes
 	baselineReview := checkout.head
 	implementation, repair := aCompletion(), aRepairCompletion()
 	finding := aBlockingFinding()
+	checks := fixture.withReviewCommands()
+	first := checks.check("first", checkResult{}, checkResult{})
 	fixture.configureReviewPipeline("inspect", []review.Step{
+		{Kind: review.KindCheck, Name: "first", Command: first},
 		{Kind: review.KindAgentReview, Name: finding.Step}, {Kind: review.KindManual, Name: "accept"},
 	})
 	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{finding}})
@@ -28,15 +32,19 @@ func TestIntegrationWorkflowTaskRunBlockingReviewDispatchesTargetedRepair(t *tes
 		inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
 		assert.Equal(t, "implementation", inspection["phase"])
 		assert.Equal(t, float64(2), inspection["phase_attempt"])
-		assert.Equal(t, []any{map[string]any{"workflow": float64(1), "attempt": float64(1), "step": float64(1), "finding": float64(1), "report_number": nil}}, inspection["findings"])
+		assert.Equal(t, []any{map[string]any{"workflow": float64(1), "attempt": float64(1), "step": float64(2), "finding": float64(1), "report_number": nil}}, inspection["findings"])
 		start := workflowJSONObject(t, inspection["start_revision"])
 		assert.Equal(t, map[string]any{"commit": baselineReview, "tree": memoryTreeID(checkout.filesAt(baselineReview))}, start["code"])
 		checkout.write("filters.conf", "repaired\n")
 		return nil
 	}}, semanticAgentOutcome{review: true})
 
-	_, stderr, err := fixture.executeWithInput("k\n", "task", "run", taskID)
-	require.NoError(t, err, "task run; stderr: %s", stderr)
+	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+	_, stderr, err := fixture.execute("task", "run", taskID)
+	require.ErrorIs(t, err, review.ErrInteractionRequired, "only the configured manual step requires interaction; stderr: %s", stderr)
+	is.NotContains(stderr, "Decision for finding")
+	is.Contains(stderr, "Review blocked for "+taskID+" by agent_review")
+	is.Equal([]string{"first", "first"}, checks.checkCalls, "fresh review must restart at step one")
 
 	loaded, finalTask := fixture.loadFinalTask(taskID)
 	finalTaskIDs := fixture.loadFinalTaskIDs()
@@ -50,6 +58,12 @@ func TestIntegrationWorkflowTaskRunBlockingReviewDispatchesTargetedRepair(t *tes
 	is.Equal(implementation.CommitBody, loaded.Work.Workflows[0].Publication.CommitBody)
 	is.Equal(implementation.PRDescription, loaded.Work.Workflows[0].Publication.PRDescription)
 	require.Len(t, loaded.Reviews, 2)
+	blocked := loaded.Reviews[0]
+	is.Equal(taskstate.ReviewStatusBlocked, blocked.Status)
+	require.Len(t, blocked.Steps, 2, "the manual step cannot run before repair")
+	require.Len(t, blocked.Findings, 1)
+	is.Equal(taskstate.FindingTypeBlocking, blocked.Findings[0].Type)
+	is.False(blocked.AutomatedBlockerDecisionKept, "no operator keep decision was made")
 	commit := loaded.Runs[1].Completion.Commit
 	is.Equal(baselineReview, checkout.commits[commit].parent)
 	is.Equal("fix: handle missing repositories\n\nReturn an empty result for unknown repositories.", checkout.commits[commit].message)

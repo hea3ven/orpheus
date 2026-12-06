@@ -67,15 +67,14 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				outcome.err = errors.New("reviewer failed")
 			}
 			fixture.reviewers(outcome)
+			if tc.findingType == taskstate.FindingTypeBlocking {
+				fixture.repairExitsWithoutCompletion()
+			}
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 			var stdout bytes.Buffer
 			stderr := newCLIVisualTerminal(80)
 
-			input := "q\n"
-			if tc.findingType == taskstate.FindingTypeBlocking {
-				input = "p\n"
-			}
-			err := fixture.runWithWriters(input, &stdout, stderr, "task", "run", taskID)
+			err := fixture.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 
 			if tc.failure {
 				require.ErrorIs(t, err, outcome.err)
@@ -92,11 +91,12 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.Contains(t, visible, "agent stdout 35")
 				assert.NotContains(t, visible, "agent stdout 05")
 			case tc.findingType == taskstate.FindingTypeBlocking:
-				assert.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)
+				assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
 				assert.Contains(t, visible, "agent stdout 07")
 				assert.Contains(t, visible, "agent stdout 35")
 				assert.NotContains(t, visible, "agent stdout 06")
-				assert.Less(t, strings.Index(visible, "agent stdout 35"), strings.Index(visible, "Decision for finding 1"))
+				require.Contains(t, visible, "Review blocked for "+taskID)
+				assert.Less(t, strings.Index(visible, "agent stdout 35"), strings.Index(visible, "Review blocked for "+taskID))
 			case tc.findingType == taskstate.FindingTypeAdvisory:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.Contains(t, visible, "agent stdout 35")

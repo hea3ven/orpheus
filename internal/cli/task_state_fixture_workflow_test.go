@@ -29,7 +29,10 @@ func seedTaskShowReviewState(t *testing.T, paths state.Paths, repoPath string) {
 	for i, f := range authored {
 		findings[i] = workmodel.Finding{Title: f.Title, Classification: workmodel.FindingClassification(f.Type), Description: f.Description, SuggestedAction: f.SuggestedAction}
 		if f.Type == taskstate.FindingTypeBlocking {
-			findings[i].Dispositions = []workmodel.FindingDisposition{&workmodel.RepairRequired{}, &workmodel.RepairRequired{At: at.Add(2 * time.Second)}}
+			findings[i].Dispositions = []workmodel.FindingDisposition{&workmodel.RepairRequired{}}
+			if f.Step == "unit-tests" {
+				findings[i].Dispositions = append(findings[i].Dispositions, &workmodel.RepairRequired{At: at.Add(2 * time.Second)})
+			}
 		}
 		if f.Waiver != "" {
 			findings[i].Dispositions = append(findings[i].Dispositions, &workmodel.WaivedFinding{Waiver: workmodel.Waiver{At: at.Add(3 * time.Second), Reason: f.Waiver}})

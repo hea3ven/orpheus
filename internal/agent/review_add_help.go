@@ -13,8 +13,8 @@ func AgentReviewAddHelp() string {
   without findings; exit nonzero only for an operational review failure.
 - Reports from unfinished, unsuccessful, or superseded reviewers are audit-only;
   inspect them by step occurrence with task show review.
-- There is no agent review done command. The operator owns review decisions,
-  workflow advancement, and publication through orpheus task run.
+- There is no agent review done command. The operator owns manual review
+  decisions, workflow advancement, and publication through orpheus task run.
 `)
 	appendReviewFindingInstructions(&builder)
 	return strings.TrimSpace(builder.String())
@@ -74,7 +74,7 @@ func appendReviewFindingValidationRules(builder *strings.Builder) {
 	builder.WriteString("- Separate-task findings require `--task-title`, exactly one of `--task-description` or `--task-description-file`, and exactly one of `--task-acceptance-criteria` or `--task-acceptance-criteria-file`. They propose standalone work for the operator to consider.\n")
 	builder.WriteString("- Invalid or stale calls fail without writing task state.\n")
 	builder.WriteString("- Verify every reporting command succeeded before exiting or retrying it. If its result is ambiguous, inspect recorded state; do not blindly retry a finding that may already be recorded.\n")
-	builder.WriteString("- Blocking findings from a successful review-agent process pause the pipeline for operator decisions.\n")
+	builder.WriteString("- Blocking findings from a successful reviewer trigger targeted repair without a per-finding prompt. At the autonomous repair limit, Orpheus requires a manual assessment before another repair.\n")
 	builder.WriteString("- Advisory and separate-task findings do not block by themselves.\n")
 	builder.WriteString("- Do not call `orpheus agent done`; implementation completion has already been recorded.\n")
 }

@@ -201,7 +201,7 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 			f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
 			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 
-			f.run("k\n", "task", "run", id)
+			f.run("", "task", "run", id)
 
 			require.Len(t, f.agent.contexts, 3)
 			output := f.agent.contexts[2]

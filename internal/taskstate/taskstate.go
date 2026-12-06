@@ -65,7 +65,7 @@ const (
 
 	// ReviewStatusWaitingForManual means automated review paused before the named manual step.
 	ReviewStatusWaitingForManual ReviewStatus = "waiting_for_manual"
-	// ReviewStatusWaitingForAutomatedDecision means a check or agent-review blocker is awaiting an operator disposition.
+	// ReviewStatusWaitingForAutomatedDecision means a check blocker is awaiting an operator disposition.
 	ReviewStatusWaitingForAutomatedDecision ReviewStatus = "waiting_for_automated_decision"
 )
 
@@ -1013,19 +1013,15 @@ func HasFailedReviewFollowUpTargets(state TaskState, review ReviewAttempt) bool 
 }
 
 // UntargetedAutomatedBlockingFindingIndexes returns open blocker indexes that
-// came from automated review steps and therefore require an explicit operator
-// keep decision before follow-up implementation work may target them. When the
-// attempt stopped at a manual step, prior automated-step advisories promoted by
-// the operator are treated as manual blocker decisions.
+// came from checks and require an explicit operator keep decision before repair.
+// A manual assessment owns the repair decision when it is the current step.
 func UntargetedAutomatedBlockingFindingIndexes(review ReviewAttempt) []int {
 	if currentReviewStepKind(review) == ReviewStepKindManual {
 		return nil
 	}
-	automatedSteps := automatedReviewStepNames(review)
 	indexes := make([]int, 0)
 	for _, index := range UntargetedBlockingFindingIndexes(review) {
-		finding := review.Findings[index]
-		if automatedSteps[finding.Step] {
+		if findingFromCheck(review, review.Findings[index]) {
 			indexes = append(indexes, index)
 		}
 	}
@@ -1065,32 +1061,32 @@ func HasUnkeptAutomatedBlockingFindingsInState(state TaskState, review ReviewAtt
 		len(UntargetedAutomatedBlockingFindingIndexesInState(state, review)) > 0
 }
 
-// UntargetedAutomatedBlockingFindingIndexesInState returns automated blockers
+// UntargetedAutomatedBlockingFindingIndexesInState returns check blockers
 // that still require an operator decision, excluding failed follow-up claims.
 func UntargetedAutomatedBlockingFindingIndexesInState(state TaskState, review ReviewAttempt) []int {
 	if currentReviewStepKind(review) == ReviewStepKindManual {
 		return nil
 	}
-	automatedSteps := automatedReviewStepNames(review)
 	indexes := make([]int, 0)
 	for _, index := range UntargetedBlockingFindingIndexesInState(state, review) {
 		finding := review.Findings[index]
-		if automatedSteps[finding.Step] && !ReviewFindingTargetedByFailedRun(state, finding) {
+		if findingFromCheck(review, finding) && !ReviewFindingTargetedByFailedRun(state, finding) {
 			indexes = append(indexes, index)
 		}
 	}
 	return indexes
 }
 
-func automatedReviewStepNames(review ReviewAttempt) map[string]bool {
-	automatedSteps := make(map[string]bool)
+func findingFromCheck(review ReviewAttempt, finding ReviewFinding) bool {
+	if finding.Address != nil && finding.Address.Step >= 0 && finding.Address.Step < len(review.Steps) {
+		return review.Steps[finding.Address.Step].Kind == ReviewStepKindCheck
+	}
 	for _, step := range review.Steps {
-		switch step.Kind {
-		case ReviewStepKindCheck, ReviewStepKindAgentReview:
-			automatedSteps[step.Name] = true
+		if step.Name == finding.Step && step.Kind == ReviewStepKindCheck {
+			return true
 		}
 	}
-	return automatedSteps
+	return false
 }
 
 // ReviewFindingAuditReason identifies retained findings that cannot drive current

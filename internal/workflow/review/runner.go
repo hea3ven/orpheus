@@ -600,10 +600,6 @@ func usageCaptureEnvironment(opts PipelineRunOptions) map[string]string {
 }
 
 func automatedBlockersForStep(reviewAttempt taskstate.ReviewAttempt, stepName string) []AutomatedBlocker {
-	return automatedBlockersForStepSince(reviewAttempt, stepName, 0)
-}
-
-func automatedBlockersForStepSince(reviewAttempt taskstate.ReviewAttempt, stepName string, firstIndex int) []AutomatedBlocker {
 	blockers := make([]AutomatedBlocker, 0)
 	authoritativeNumber := 0
 	for index, finding := range reviewAttempt.Findings {
@@ -611,7 +607,7 @@ func automatedBlockersForStepSince(reviewAttempt taskstate.ReviewAttempt, stepNa
 			continue
 		}
 		authoritativeNumber++
-		if index < firstIndex || finding.Step != stepName || !taskstate.IsOpenBlockingReviewFinding(finding) {
+		if finding.Step != stepName || !taskstate.IsOpenBlockingReviewFinding(finding) {
 			continue
 		}
 		blockers = append(blockers, AutomatedBlocker{
