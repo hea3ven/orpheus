@@ -15,7 +15,7 @@ type reviewWorkflowHelpCase struct {
 }
 
 var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
-	{name: "root", args: []string{"--help"}, want: []string{"Orpheus", "Usage:", "--verbose"}},
+	{name: "root", args: []string{"--help"}, want: []string{"Orpheus", "Usage:", "-v, --verbose", "INFO and above", "--debug", "DEBUG and above", "overrides --verbose"}},
 	{name: "repo list", args: []string{"repo", "list", "--help"}, want: []string{"human-readable table", "--json", "agents and tooling"}},
 	{name: "task", args: []string{"task", "--help"}, want: []string{"Available Commands:"}},
 	{name: "task list", args: []string{"task", "list", "--help"}, want: []string{"--repo", "repository"}},

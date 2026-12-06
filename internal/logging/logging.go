@@ -8,11 +8,11 @@ import (
 
 // Config is the MVP logging configuration passed in by the CLI layer.
 type Config struct {
-	// Verbose enables debug-level application diagnostics.
-	Verbose bool
+	// TerminalLevel sets the minimum terminal severity. Nil disables terminal diagnostics.
+	TerminalLevel *slog.Level
 	// FilePath enables append-only file diagnostics when non-empty.
 	FilePath string
-	// FileLevel is independent of Verbose. Callers default it to LevelDebug.
+	// FileLevel is independent of TerminalLevel. Callers default it to LevelDebug.
 	FileLevel slog.Level
 }
 
@@ -26,12 +26,10 @@ func New(w io.Writer, cfg Config) *slog.Logger {
 		w = io.Discard
 	}
 
-	level := slog.LevelInfo
-	if cfg.Verbose {
-		level = slog.LevelDebug
+	var terminal slog.Handler = discardHandler{}
+	if cfg.TerminalLevel != nil {
+		terminal = slog.NewTextHandler(w, &slog.HandlerOptions{Level: *cfg.TerminalLevel})
 	}
-
-	terminal := slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
 	if cfg.FilePath == "" {
 		return slog.New(terminal)
 	}

@@ -339,7 +339,7 @@ func executeCommandWithReaderAndError(t *testing.T, args []string, input io.Read
 
 	out := new(bytes.Buffer)
 	errOut := new(synchronizedBuffer)
-	cmd := newTestRootCommand(t, args, errOut)
+	cmd := newTestRootCommand(t)
 	cmd.SetIn(input)
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
@@ -365,29 +365,16 @@ func (b *synchronizedBuffer) String() string {
 	return b.buffer.String()
 }
 
-func newTestRootCommand(t *testing.T, args []string, errOut io.Writer) *cobra.Command {
+func newTestRootCommand(t *testing.T) *cobra.Command {
 	t.Helper()
 
 	fixture := testInvocationFor(t)
-	logger := logging.Discard()
-	if containsArgument(args, "--verbose") || containsArgument(args, "-v") {
-		logger = logging.New(errOut, logging.Config{Verbose: true})
-	}
-	deps := newInvocationDependenciesWithPaths(fixture.paths, logger, fixture.environment, Dependencies{})
+	deps := newInvocationDependenciesWithPaths(fixture.paths, logging.Discard(), fixture.environment, Dependencies{})
 	deps.terminal.InputIsTerminal = func(reader io.Reader) bool {
 		_, scripted := reader.(*scriptedInput)
 		return scripted
 	}
-	return newRootCommand(&rootOptions{logger: logger, invocationDeps: deps})
-}
-
-func containsArgument(args []string, want string) bool {
-	for _, arg := range args {
-		if arg == want {
-			return true
-		}
-	}
-	return false
+	return newRootCommand(&rootOptions{invocationDeps: deps})
 }
 
 func currentTestPaths(t *testing.T) state.Paths {

@@ -53,9 +53,17 @@ func (c *fileLoggingConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (o *rootOptions) configureLogging(command *cobra.Command) error {
-	o.logger = logging.New(command.ErrOrStderr(), logging.Config{Verbose: o.verbose})
+	var config logging.Config
+	switch {
+	case o.debug:
+		config.TerminalLevel = new(slog.LevelDebug)
+	case o.verbose:
+		config.TerminalLevel = new(slog.LevelInfo)
+	}
+
 	// Isolated evaluations deliberately work without normal invocation state.
 	if skipsInvocation(command) {
+		o.logger = logging.New(command.ErrOrStderr(), config)
 		return nil
 	}
 	var paths state.Paths
@@ -73,7 +81,7 @@ func (o *rootOptions) configureLogging(command *cobra.Command) error {
 	if err := paths.ReadConfigYAML("config.yaml", &file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("load logging configuration: %w", err)
 	}
-	config := logging.Config{Verbose: o.verbose, FileLevel: file.Level}
+	config.FileLevel = file.Level
 	if file.Enabled {
 		root, err := o.loggingStateRoot()
 		if err != nil {
