@@ -110,7 +110,7 @@ func TestCheckoutRecoveryReceiptFailureStopsWithoutLosingThePendingTarget(t *tes
 	require.ErrorIs(t, err, injected)
 	assert.Equal(t, 1, restores, "no generic retry of the external restoration")
 	assert.Equal(t, 1, savedStore.saves)
-	assert.Equal(t, current, returned, "an unsaved restoration cannot leak into progression")
+	assert.Equal(t, work.State{}, returned, "an unsaved restoration cannot leak into progression")
 	persisted, err := runner.Load(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, current, persisted)

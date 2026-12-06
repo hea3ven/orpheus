@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/status"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -61,7 +62,7 @@ func runTaskShow(command *cobra.Command, opts *rootOptions, taskID string, jsonO
 	if err != nil {
 		return fmt.Errorf("task show %s: project local task-state: %w", item.ID, err)
 	}
-	row, err := projectTaskShowRow(candidate, snapshot, local)
+	row, err := projectTaskShowRow(deps.paths, candidate, snapshot, local)
 	if err != nil {
 		return err
 	}
@@ -104,12 +105,12 @@ func loadTaskShowState(deps *invocationDependencies, candidate task.RepoTask) (t
 	return state, nil
 }
 
-func projectTaskShowRow(candidate task.RepoTask, snapshot task.SnapshotResult, local status.LocalTaskState) (statusDisplayRow, error) {
+func projectTaskShowRow(paths state.Paths, candidate task.RepoTask, snapshot task.SnapshotResult, local status.LocalTaskState) (statusDisplayRow, error) {
 	states := status.LocalTaskStateIndex{}
 	if status.LocalTaskStateCandidates(snapshot.Repositories[0])[candidate.Task.ID] {
 		states[status.RunStateKey(candidate.Repository.ID, candidate.Task.ID)] = local
 	}
-	for _, group := range status.ProjectWithLocalTaskStates(snapshot, states).Groups {
+	for _, group := range status.ProjectWithLocalTaskStates(paths, snapshot, states).Groups {
 		for _, entry := range group.Entries {
 			if entry.Task.ID == candidate.Task.ID && entry.Repository.ID == candidate.Repository.ID {
 				return statusDisplayRow{GroupID: group.ID, Entry: entry}, nil
@@ -192,7 +193,7 @@ func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, 
 			return taskShowChild{}, fmt.Errorf("load local task-state: %w", err)
 		}
 	}
-	row, err := projectTaskShowRow(candidate, snapshot, local)
+	row, err := projectTaskShowRow(deps.paths, candidate, snapshot, local)
 	if err != nil {
 		return taskShowChild{}, err
 	}

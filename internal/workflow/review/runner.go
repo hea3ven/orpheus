@@ -28,6 +28,8 @@ type PipelineRunOptions struct {
 	Effects Effects
 	Context context.Context
 	Runner  phaseexec.Runner
+	// Initial optionally supplies state to RunPipeline instead of loading it.
+	// RunPipeline takes ownership; callers must not reuse it or its aliases.
 	Initial *work.State
 	current *work.State
 	Logger  *slog.Logger
@@ -253,13 +255,20 @@ func pipelineInteraction(opts PipelineRunOptions, request PipelineRequest) (phas
 	}
 }
 
-// VerifyAfterError selects the final read-only check after a failed step,
-// including a failed response or presentation. A previously attempted safety
-// receipt is never retried in this invocation.
-func (s *PipelineExecution) VerifyAfterError(current work.State) (phaseexec.Operation, bool) {
+func (s *PipelineExecution) finishSaveError(cause error) error {
+	s.expandFailedStepOutput()
+	// Ordinary check errors are interpreted after saving the result. If that
+	// save fails, report the observed command error without advancing to that step.
+	if a := s.active; a != nil && !a.commandChecked && a.checkCommand != nil && a.checkCommand.err != nil {
+		return errors.Join(cause, a.checkCommand.err)
+	}
+	return cause
+}
+
+func (s *PipelineExecution) expandFailedStepOutput() {
 	a := s.active
 	if a == nil {
-		return phaseexec.Operation{}, false
+		return
 	}
 	if a.checkCommand != nil {
 		a.checkCommand.output.finish(OutputExpanded)
@@ -267,7 +276,15 @@ func (s *PipelineExecution) VerifyAfterError(current work.State) (phaseexec.Oper
 	if a.reviewer != nil {
 		a.reviewer.output.finish(OutputExpanded)
 	}
-	if a.check == nil || a.safetyVersion != nil {
+}
+
+// VerifyAfterError selects the final read-only check after a failed step,
+// including a failed response or presentation. A previously attempted safety
+// receipt is never retried in this invocation.
+func (s *PipelineExecution) VerifyAfterError(current work.State) (phaseexec.Operation, bool) {
+	s.expandFailedStepOutput()
+	a := s.active
+	if a == nil || a.check == nil || a.safetyVersion != nil {
 		return phaseexec.Operation{}, false
 	}
 	s.opts.current = &current
@@ -285,9 +302,19 @@ func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (Chec
 
 // FinishError drives error recovery for standalone pipeline callers.
 func (s *PipelineExecution) FinishError(current work.State, cause error) (PipelineOutcome, error) {
+	if phaseexec.IsSaveError(cause) {
+		return PipelineOutcome{}, s.finishSaveError(cause)
+	}
+	if current.RepositoryID == "" {
+		s.expandFailedStepOutput()
+		return PipelineOutcome{}, cause
+	}
 	var verificationErr error
 	if op, ok := s.VerifyAfterError(current); ok {
 		current, verificationErr = s.opts.Runner.Execute(context.WithoutCancel(s.opts.Context), current, op)
+		if phaseexec.IsSaveError(verificationErr) || current.RepositoryID == "" {
+			return PipelineOutcome{}, errors.Join(cause, verificationErr)
+		}
 	}
 	if recovery, ok := s.CheckoutRecoveryAfterError(current); ok {
 		return PipelineOutcome{}, errors.Join(cause, verificationErr, ResolveCheckoutRecovery(recovery))
@@ -300,7 +327,7 @@ func (s *PipelineExecution) FinishError(current work.State, cause error) (Pipeli
 
 // ErrorOutcome maps a manual interruption to an unanswered assessment, without
 // executing a check, writing a receipt or starting another attempt. A failed
-// safety check is not a pause, even if its receipt could not be saved.
+// safety check is not a pause.
 func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (PipelineOutcome, error) {
 	if s.active != nil && s.active.safetyVersion == nil && s.active.step.Kind == KindManual && !errors.Is(cause, ErrInteractionRequired) && (s.opts.Context.Err() != nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrManualInputUnavailable)) {
 		s.opts.current = &current
@@ -401,7 +428,7 @@ func runHunkBackedManualCommand(opts PipelineRunOptions, step Step, env []string
 	}
 
 	var latest []HunkNote
-	if notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, reviewStepAttrs(opts, step)...); err == nil {
+	if notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Environment); err == nil {
 		latest = notes
 	}
 
@@ -415,54 +442,42 @@ func runHunkBackedManualCommand(opts PipelineRunOptions, step Step, env []string
 	for {
 		select {
 		case err := <-done:
-			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, latest, reviewStepAttrs(opts, step)...)
+			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Environment, latest)
 			exitCode := process.ProcessState.ExitCode()
-			span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err), reviewCommandExitAttrs(process, err)...)
+			span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err),
+				slog.Int("exit_code", exitCode), slog.Int("note_count", len(latest)))
 			return &exitCode, latest, err
 		case <-ticker.C:
-			notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, reviewStepAttrs(opts, step)...)
+			notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Environment)
 			if err == nil {
 				latest = notes
 			}
 		case <-opts.Context.Done():
 			err := <-done
-			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, latest, reviewStepAttrs(opts, step)...)
+			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Environment, latest)
 			exitCode := process.ProcessState.ExitCode()
-			span.Finish(opts.Context, "canceled", reviewCommandExitAttrs(process, err)...)
+			span.Finish(opts.Context, "canceled",
+				slog.Int("exit_code", exitCode), slog.Int("note_count", len(latest)))
 			return &exitCode, latest, err
 		}
 	}
 }
 
-func captureFinalHunkUserNotes(
-	ctx context.Context,
-	workdir string,
-	logger *slog.Logger,
-	environment []string,
-	fallback []HunkNote,
-	attrs ...slog.Attr,
-) []HunkNote {
-	notes, err := captureHunkUserNotes(ctx, workdir, logger, environment, attrs...)
+func captureFinalHunkUserNotes(ctx context.Context, workdir string, environment []string, fallback []HunkNote) []HunkNote {
+	notes, err := captureHunkUserNotes(ctx, workdir, environment)
 	if err != nil {
 		return fallback
 	}
 	return notes
 }
 
-func captureHunkUserNotes(ctx context.Context, workdir string, logger *slog.Logger, environment []string, attrs ...slog.Attr) ([]HunkNote, error) {
-	spanAttrs := []slog.Attr{
-		slog.String("component", "review"),
-		slog.String("operation", "hunk_notes_poll"),
-		slog.String("cwd", workdir),
-	}
-	spanAttrs = append(spanAttrs, attrs...)
-	span := logging.Start(ctx, logger, "hunk notes poll", spanAttrs...)
+// captureHunkUserNotes stays quiet because Hunk shares the diagnostic terminal.
+func captureHunkUserNotes(ctx context.Context, workdir string, environment []string) ([]HunkNote, error) {
 	command := exec.CommandContext(ctx, executable(environment, "hunk"), "session", "comment", "list", "--repo", workdir, "--type", "user", "--json")
 	command.Dir = workdir
 	command.Env = mergeEnvironment(environment, nil)
 	output, err := command.Output()
 	if err != nil {
-		span.Finish(ctx, reviewCommandStatus(ctx, command, err), reviewCommandExitAttrs(command, err)...)
 		return nil, err
 	}
 
@@ -470,13 +485,8 @@ func captureHunkUserNotes(ctx context.Context, workdir string, logger *slog.Logg
 		Comments []HunkNote `json:"comments"`
 	}
 	if err := json.Unmarshal(output, &response); err != nil {
-		span.FinishError(ctx, err)
 		return nil, fmt.Errorf("decode Hunk user notes: %w", err)
 	}
-	span.Finish(ctx, logging.StatusSuccess,
-		slog.Int("note_count", len(response.Comments)),
-		slog.Int("exit_code", command.ProcessState.ExitCode()),
-	)
 	return response.Comments, nil
 }
 
@@ -573,10 +583,6 @@ func usageCaptureEnvironment(opts PipelineRunOptions) map[string]string {
 }
 
 func automatedBlockersForStep(reviewAttempt taskstate.ReviewAttempt, stepName string) []AutomatedBlocker {
-	return automatedBlockersForStepSince(reviewAttempt, stepName, 0)
-}
-
-func automatedBlockersForStepSince(reviewAttempt taskstate.ReviewAttempt, stepName string, firstIndex int) []AutomatedBlocker {
 	blockers := make([]AutomatedBlocker, 0)
 	authoritativeNumber := 0
 	for index, finding := range reviewAttempt.Findings {
@@ -584,7 +590,7 @@ func automatedBlockersForStepSince(reviewAttempt taskstate.ReviewAttempt, stepNa
 			continue
 		}
 		authoritativeNumber++
-		if index < firstIndex || finding.Step != stepName || !taskstate.IsOpenBlockingReviewFinding(finding) {
+		if finding.Step != stepName || !taskstate.IsOpenBlockingReviewFinding(finding) {
 			continue
 		}
 		blockers = append(blockers, AutomatedBlocker{

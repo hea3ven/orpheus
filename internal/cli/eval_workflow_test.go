@@ -152,7 +152,8 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 			CaptureCandidate: func(context.Context, string, review.CommittedCandidate, *slog.Logger, ...slog.Attr) (review.CandidateCheck, error) {
 				return func() error { return nil }, nil
 			},
-			CaptureUsage: func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			CaptureUsage: func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				must.Equal(map[string]string{"CODEX_HOME": f.dataRoot + "/eval-codex"}, opts.Env)
 				return taskstate.RecordRunUsageOptions{
 					Usage: &taskstate.AgentUsage{InputTokens: 10, CachedInputTokens: 2, OutputTokens: 4, TotalTokens: 14},
 					UsageCost: &taskstate.AgentUsageCost{
@@ -166,7 +167,8 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 				}
 			},
 		},
-		AgentLauncher: launcher,
+		AgentLauncher:   launcher,
+		UsageCaptureEnv: map[string]string{"CODEX_HOME": f.dataRoot + "/eval-codex"},
 	}
 	f.options.Dependencies.EvaluationEffects = effects
 	stdout, stderr, err := f.execute(

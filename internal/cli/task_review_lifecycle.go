@@ -24,6 +24,7 @@ import (
 
 type taskReviewLifecycleFrontend struct {
 	terminal TerminalCapabilities
+	noColor  bool
 	command  *cobra.Command
 	logger   *slog.Logger
 	reader   *promptInput
@@ -35,7 +36,7 @@ func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAt
 		taskReviewStartFromWorkflow(ctx),
 		f.reader,
 		f.logger,
-		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal},
+		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal, noColor: f.noColor},
 	), nil
 }
 
@@ -250,7 +251,7 @@ func newTaskWorkflowController(
 		effects.CaptureUsage = deps.captureUsage
 	}
 	service := workflow.ReviewLifecycleService{
-		Progress:      newWorkflowHeaders(command, deps.terminal).Render,
+		Progress:      newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
 		ReviewEffects: effects,
 		ReviewStatus:  deps.reviewStatus,
 		Paths:         deps.paths,
@@ -274,6 +275,7 @@ func newTaskWorkflowController(
 		}},
 		Frontend: &taskReviewLifecycleFrontend{
 			terminal: deps.terminal,
+			noColor:  deps.noColor(),
 			command:  command,
 			logger:   logger,
 			reader:   reader,

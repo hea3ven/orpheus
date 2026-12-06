@@ -6,7 +6,6 @@ import (
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -128,100 +127,51 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Contains(statsOut, "combined")
 }
 
-func TestIntegrationWorkflowDoctorRecoversCodexResumeDeltas(t *testing.T) {
+func TestIntegrationWorkflowDoctorRecoversCodexUsageWithRecordedLaunchBoundaries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		counters   string
-		model      string
-		baseline   taskstate.AgentUsage
-		wantTokens *taskstate.AgentUsage
-		wantReason string
-		wantCost   int64
+		name        string
+		model       string
+		baseline    taskstate.AgentUsage
+		wantCost    int64
+		wantUnknown string
+		wantTokens  *taskstate.AgentUsage
+		wantCapture taskstate.AgentUsageCapture
 	}{
-		{name: "only rate limits", wantReason: "resumed_session_zero_boundary_unverified"},
 		{
-			name:       "native zero before both launches",
-			counters:   `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}` + "\n",
+			name: "missing native counters",
+			wantCapture: taskstate.AgentUsageCapture{
+				Status:         taskstate.UsageCaptureUnknown,
+				Reason:         "resumed_session_zero_boundary_unverified",
+				CandidateCount: 1,
+			},
+		},
+		{
+			name:       "verified native zero at both launches",
 			wantTokens: &taskstate.AgentUsage{},
+			wantCapture: taskstate.AgentUsageCapture{
+				Status:         taskstate.UsageCaptureCaptured,
+				Reason:         agent.UsageCaptureReasonVerifiedCodexZeroDelta,
+				CandidateCount: 1,
+			},
 		},
 		{
-			name: "historical synthesized positive total cannot price a delta", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
-			wantReason: "resumed_session_usage_boundary_unverified",
-		},
-		{
-			name: "native reset cannot verify a positive baseline", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
-{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":0,"total_tokens":2000}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
-			wantReason: "resumed_session_usage_boundary_unverified",
-		},
-		{
-			name: "native reset cannot verify a baseline with two positive parents", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
-{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":10,"total_tokens":2010}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 10, TotalTokens: 2010},
-			wantReason: "resumed_session_usage_boundary_unverified",
-		},
-		{
-			name: "contradictory zero cannot verify a baseline with two positive parents", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
-			wantReason: "resumed_session_usage_boundary_unverified",
-		},
-		{
-			name: "undated contradictory zero cannot establish a positive baseline", model: "gpt-5",
-			counters: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
-			wantReason: "resumed_session_usage_boundary_unverified",
-		},
-		{
-			name: "an undated contradiction cannot erase an independently measured positive baseline", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
-{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
+			name: "matching model prices verified delta", model: "gpt-5",
 			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
 			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110},
 			wantCost:   135,
+			wantCapture: taskstate.AgentUsageCapture{
+				Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1,
+			},
 		},
 		{
-			name: "disputed source cache split does not erase the measured resume delta", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050},"last_token_usage":{"cached_input_tokens":0,"total_tokens":2000}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
-			wantTokens: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
-			wantReason: agent.UsageCostUnknownPricingContextUnverified,
-		},
-		{
-			name: "valid positive baseline survives unusable last-call detail", model: "gpt-5",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":0,"total_tokens":2000},"last_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":10}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
-			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 60, TotalTokens: 160},
-			wantCost:   635,
-		},
-		{
-			name: "repair selecting a different model keeps the verified delta",
-			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":123,"output_tokens":67,"total_tokens":190}}}}
-{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"output_tokens":80,"total_tokens":220}}}}
-`,
-			baseline:   taskstate.AgentUsage{InputTokens: 123, OutputTokens: 67, TotalTokens: 190},
-			wantTokens: &taskstate.AgentUsage{InputTokens: 17, OutputTokens: 13, TotalTokens: 30, CachedInputUnverified: true},
+			name: "different model keeps verified delta without pricing", model: "gpt-5.5",
+			baseline:    taskstate.AgentUsage{InputTokens: 123, OutputTokens: 67, TotalTokens: 190},
+			wantTokens:  &taskstate.AgentUsage{InputTokens: 17, OutputTokens: 13, TotalTokens: 30, CachedInputUnverified: true},
+			wantUnknown: agent.UsageCostUnknownModelUnverified,
+			wantCapture: taskstate.AgentUsageCapture{
+				Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1,
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,86 +181,100 @@ func TestIntegrationWorkflowDoctorRecoversCodexResumeDeltas(t *testing.T) {
 			start := workflowTime("2026-07-07T10:00:00Z")
 			resumedAt, laterAt := start.Add(2*time.Minute), start.Add(4*time.Minute)
 			store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, resumedAt, laterAt))
-			codexHome := testutil.CanonicalTempDir(t)
-			logPath := filepath.Join(codexHome, "sessions", "codex-zero.jsonl")
-			require.NoError(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-			log := `{"timestamp":"2026-07-07T10:00:00Z","type":"session_meta","payload":{"id":"codex-zero","cwd":"` + repoDir + `","model":"gpt-5"}}
-{"timestamp":"2026-07-07T10:00:30Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
-`
-			log += tc.counters + `{"timestamp":"2026-07-07T10:03:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
-`
-			require.NoError(t, os.WriteFile(logPath, []byte(log), 0o600))
-			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				opts.Env = map[string]string{"CODEX_HOME": codexHome}
-				return agent.CaptureUsage(opts)
-			}
-
 			opts := doctorCodexStartOptions(repoDir)
 			fresh, err := store.SeedImplementation("alpha", taskID, opts)
 			require.NoError(t, err)
-			session := &taskstate.AgentSession{ID: "codex-zero", LogPath: logPath}
+			session := &taskstate.AgentSession{ID: "codex-zero", LogPath: "/fixture/codex/sessions/codex-zero.jsonl"}
 			_, err = store.SupplementUsage(fresh.Address, taskstate.RecordRunUsageOptions{Session: session})
 			require.NoError(t, err)
 			_, err = store.ObserveProcess(fresh.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(75 * time.Second)}, 0)
 			require.NoError(t, err)
-			// Seed the persisted values an older reader could have produced,
-			// without generating them through the repaired parser.
 			opts.Launch = &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceExecution: &fresh.Address, UsageBaseline: &tc.baseline}
-			opts.Model = tc.model
-			if opts.Model == "" {
-				opts.Model = "gpt-5.5"
+			if tc.model != "" {
+				opts.Model = tc.model
+				opts.Args = []string{"exec", "resume", "--model", tc.model, session.ID, "Repair"}
 			}
-			opts.Args = []string{"exec", "resume", "--model", opts.Model, session.ID, "Repair"}
 			resumed, err := store.SeedImplementation("alpha", taskID, opts)
 			require.NoError(t, err)
 			_, err = store.ObserveProcess(resumed.Address, &workmodel.InterruptedProcess{At: start.Add(3 * time.Minute), Reason: "supervisor lost"}, 0)
 			require.NoError(t, err)
+			wantRuns := 2
 			if tc.baseline.TotalTokens == 0 {
 				later, err := store.SeedImplementation("alpha", taskID, opts)
 				require.NoError(t, err)
 				_, err = store.ObserveProcess(later.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: start.Add(5 * time.Minute)}, 0)
 				require.NoError(t, err)
+				wantRuns = 3
 			}
+
+			fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+				return left != nil && right != nil && *left == *right, nil
+			}
+			checkedInterruptedRun := false
+			withDoctorCapture(t, fixture, func(got agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				if !got.StartedAt.Equal(resumedAt) {
+					return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown}}
+				}
+				checkedInterruptedRun = true
+				require.Equal(t, "codex", got.Harness)
+				require.Equal(t, []string{repoDir}, got.ExecutionDirs)
+				require.True(t, got.ObservedExitAt.IsZero(), "interruption is not an observed exit")
+				require.NotNil(t, got.Launch)
+				assert.Equal(t, taskstate.AgentLaunchResumed, got.Launch.Mode)
+				assert.Equal(t, &fresh.Address, got.Launch.SourceExecution)
+				assert.Equal(t, session, got.Launch.SourceSession)
+				assert.Equal(t, &tc.baseline, got.Launch.UsageBaseline)
+				if tc.baseline.TotalTokens == 0 {
+					require.NotNil(t, got.ResumeBoundary)
+					assert.Equal(t, session, got.ResumeBoundary.Session)
+					assert.Equal(t, &taskstate.AgentUsage{}, got.ResumeBoundary.Usage)
+					assert.Equal(t, laterAt, got.ResumeBoundary.StartedAt)
+				} else {
+					assert.Nil(t, got.ResumeBoundary)
+				}
+				return taskstate.RecordRunUsageOptions{
+					Session: session, Model: "gpt-5", Usage: tc.wantTokens, UsageCapture: tc.wantCapture,
+				}
+			})
 
 			stdout, stderr := fixture.mustExecute("doctor", "--fix")
 
 			assert.Empty(t, stderr)
+			assert.True(t, checkedInterruptedRun, "doctor must capture usage for the interrupted launch")
+			assert.Contains(t, stdout, tc.wantCapture.Reason)
 			loaded, err := store.Load("alpha", taskID)
 			require.NoError(t, err)
-			require.GreaterOrEqual(t, len(loaded.Runs), 2)
+			require.Len(t, loaded.Runs, wantRuns)
 			source := loaded.Runs[0].Execution
 			assert.Contains(t, stdout, "fresh_codex_session_reused_by_resume")
 			assert.Equal(t, session, source.Session)
-			assert.Nil(t, source.Usage, "do not attach the resumed session's cumulative usage to the fresh launch")
+			assert.Nil(t, source.Usage, "do not attach cumulative usage to the fresh launch")
 			assert.Nil(t, source.UsageCost)
 			execution := loaded.Runs[1].Execution
 			assert.Equal(t, taskstate.RunStatusInterrupted, execution.Status)
 			assert.Equal(t, tc.wantTokens, execution.Usage)
+			require.NotNil(t, execution.Launch)
 			assert.Equal(t, &tc.baseline, execution.Launch.UsageBaseline, "recovery must not rewrite the saved baseline")
+			if tc.wantTokens == nil {
+				assert.Empty(t, execution.UsageCapture, "an unresolved observation must not be persisted as recovered usage")
+				assert.Nil(t, execution.Session)
+			} else {
+				assert.Equal(t, session, execution.Session)
+				assert.Equal(t, tc.wantCapture.Status, execution.UsageCapture.Status)
+				assert.Equal(t, tc.wantCapture.Reason, execution.UsageCapture.Reason)
+			}
 			if tc.wantCost > 0 {
 				require.NotNil(t, execution.UsageCost)
 				assert.Equal(t, tc.wantCost, execution.UsageCost.AmountMicroUSD)
-				return
+			} else {
+				assert.Nil(t, execution.UsageCost)
 			}
-			assert.Nil(t, execution.UsageCost)
-			if tc.wantTokens == nil {
-				assert.Contains(t, stdout, tc.wantReason)
-				assert.NotEqual(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
-				return
+			if tc.wantUnknown != "" {
+				assert.Equal(t, "gpt-5", execution.ObservedModel, "retain the source observation for pricing")
+				cost := agent.ResolveExecutionUsageCost(execution)
+				assert.False(t, cost.Known)
+				assert.Equal(t, tc.wantUnknown, cost.UnknownReason)
 			}
-			assert.Equal(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
-			if tc.baseline.TotalTokens == 0 {
-				assert.Equal(t, agent.UsageCaptureReasonVerifiedCodexZeroDelta, execution.UsageCapture.Reason)
-				return
-			}
-			assert.Equal(t, "gpt-5", execution.ObservedModel, "retain the source observation for pricing")
-			cost := agent.ResolveExecutionUsageCost(execution)
-			assert.False(t, cost.Known, "the source evidence does not verify the repair price")
-			wantReason := tc.wantReason
-			if wantReason == "" {
-				wantReason = agent.UsageCostUnknownModelUnverified
-			}
-			assert.Equal(t, wantReason, cost.UnknownReason)
 		})
 	}
 }

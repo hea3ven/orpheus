@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -246,21 +247,19 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 	if err != nil {
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
 	}
-	if len(automatedBlockersForStep(latest, a.step.Name)) > 0 {
-		if !a.outputFinished {
-			return pipelineOperation(s.noticeOperation(func() error { a.reviewer.output.finish(OutputExpanded); return nil }, func() { a.outputFinished = true })), nil
-		}
-		return s.nextAutomatedDecision(current)
-	}
-	mode := OutputClear
-	for _, finding := range latest.Findings {
-		if finding.Step == a.step.Name {
-			mode = OutputTail
-			break
-		}
-	}
+	blocked := latest.Status == taskstate.ReviewStatusBlocked
 	if !a.outputFinished {
+		mode := OutputClear
+		if blocked {
+			mode = OutputExpanded
+		} else if slices.ContainsFunc(latest.Findings, func(f taskstate.ReviewFinding) bool { return f.Step == a.step.Name }) {
+			mode = OutputTail
+		}
 		return pipelineOperation(s.noticeOperation(func() error { a.reviewer.output.finish(mode); return nil }, func() { a.outputFinished = true })), nil
+	}
+	if blocked {
+		a.terminal = &stepOutcome{status: taskstate.ReviewStatusBlocked, stop: true}
+		return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeBlocked, a.step) }, nil)), nil
 	}
 	a.terminal = &stepOutcome{}
 	return s.finishStep(current)
@@ -415,6 +414,7 @@ func (s *PipelineExecution) noticeOperation(effect func() error, done func()) ph
 func (s *PipelineExecution) verifyOperation(done func(), record bool) phaseexec.Operation {
 	a, opts := s.active, s.opts
 	return phaseexec.Operation{Name: "verify read-only review checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		opts.current = current
 		var owner work.AttemptRef
 		latest, err := pipelineReview(opts, opts.Attempt.Address)
 		if err != nil {

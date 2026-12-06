@@ -212,20 +212,11 @@ func automatedPauseChange(owner work.AttemptRef, kind work.AutomatedDecisionPaus
 			return false, errors.New("automated decision pause requires the actual last step")
 		}
 		pause := work.AutomatedDecisionPause{At: at, Kind: kind}
-		switch step := p.Steps[*owner.Step].(type) {
-		case *work.CheckStep:
-			if step.Result == nil {
-				return false, errors.New("pending check cannot request a finding disposition")
-			}
-			step.DecisionPauses = append(step.DecisionPauses, pause)
-		case *work.AgentReviewStep:
-			if _, running := step.Execution.Process.(*work.RunningProcess); running {
-				return false, errors.New("active reviewer cannot request a final finding disposition")
-			}
-			step.DecisionPauses = append(step.DecisionPauses, pause)
-		default:
-			return false, errors.New("decision pause does not belong to an automated step")
+		step, ok := p.Steps[*owner.Step].(*work.CheckStep)
+		if !ok || step.Result == nil {
+			return false, errors.New("decision pause requires a completed check")
 		}
+		step.DecisionPauses = append(step.DecisionPauses, pause)
 		return true, nil
 	}
 }

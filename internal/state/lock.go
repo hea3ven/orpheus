@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/logging"
 )
@@ -103,6 +105,28 @@ func WithGlobalMutationLockLogger(
 	}()
 
 	return mutate()
+}
+
+// WithGlobalMutationLockRetry waits briefly for the global lock when an
+// attached child and its supervisor need to record independent facts.
+// Once the callback starts, its result is returned without replaying it.
+func WithGlobalMutationLockRetry(ctx context.Context, paths Paths, operation string, logger *slog.Logger, mutate func() error, attrs ...slog.Attr) error {
+	if mutate == nil {
+		return WithGlobalMutationLockLogger(ctx, paths, operation, logger, nil, attrs...)
+	}
+	started := false
+	var err error
+	for retry := 0; retry < 100; retry++ {
+		err = WithGlobalMutationLockLogger(ctx, paths, operation, logger, func() error {
+			started = true
+			return mutate()
+		}, attrs...)
+		if started || !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 func lockAttrs(operation string, path string, attrs ...slog.Attr) []slog.Attr {

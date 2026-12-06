@@ -279,6 +279,9 @@ type memoryHostedPR struct {
 const fixturePRURL = "https://github.test/org/alpha/pull/42"
 
 func (p *memoryHostedPR) FindByBranch(_ context.Context, req pullrequest.FindByBranchRequest) (pullrequest.PullRequest, bool, error) {
+	if p.repo == nil {
+		return pullrequest.PullRequest{}, false, errors.New("no hosted PR fixture configured")
+	}
 	if p.findError != nil && p.repo.originHeads[req.HeadBranch] != "" {
 		return pullrequest.PullRequest{}, false, p.findError
 	}
@@ -292,7 +295,7 @@ func (p *memoryHostedPR) FindByBranch(_ context.Context, req pullrequest.FindByB
 }
 
 func (p *memoryHostedPR) Create(_ context.Context, req pullrequest.CreateRequest) (pullrequest.PullRequest, error) {
-	if p.request != nil || req.RepositoryPath != p.repo.root || p.repo.originHeads[req.HeadBranch] == "" || p.repo.originHeads[req.BaseBranch] == "" {
+	if p.repo == nil || p.request != nil || req.RepositoryPath != p.repo.root || p.repo.originHeads[req.HeadBranch] == "" || p.repo.originHeads[req.BaseBranch] == "" {
 		return pullrequest.PullRequest{}, errors.New("PR requires published head and base and no existing PR")
 	}
 	if p.beforeCreate != nil {

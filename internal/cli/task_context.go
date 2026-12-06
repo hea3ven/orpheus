@@ -66,7 +66,7 @@ func newTaskContext(
 	registryCtx registryContext,
 	sources []taskmodel.RepositorySource,
 ) (taskContext, error) {
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, deps.logger)
+	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, deps.logger, deps.paths)
 	if err != nil {
 		return taskContext{}, err
 	}

@@ -22,7 +22,7 @@ func TestIntegrationAdapterContractHunkNotesUseScopedEnvironment(t *testing.T) {
 	if err := testguard.WriteExecutable(binary, []byte("#!/bin/sh\n[ \"$HUNK_SCOPE\" = isolated ] || exit 17\nprintf '{\"comments\":[]}'\n")); err != nil {
 		t.Fatalf("write hunk: %v", err)
 	}
-	comments, err := captureHunkUserNotes(context.Background(), testutil.CanonicalTempDir(t), nil, []string{"PATH=" + binDir, "HUNK_SCOPE=isolated"})
+	comments, err := captureHunkUserNotes(context.Background(), testutil.CanonicalTempDir(t), []string{"PATH=" + binDir, "HUNK_SCOPE=isolated"})
 	if err != nil {
 		t.Fatalf("capture hunk notes: %v", err)
 	}

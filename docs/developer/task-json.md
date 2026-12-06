@@ -289,7 +289,7 @@ and other needs-attention projections are valid results, not read failures.
 On an epic, `epic_progress.incomplete` marks partial child information.
 
 List and status retain valid JSON arrays containing only task summaries on partial
-repository failures and exit nonzero with repository-attributed stderr diagnostics,
-even without `--verbose`. Epic progress includes `incomplete: true` when child
-context is unavailable; its counts may be partial and must not imply closure
-eligibility.
+repository failures and exit nonzero with repository-attributed stderr errors,
+regardless of diagnostic flags. Epic progress includes `incomplete: true` when
+child context is unavailable; its counts may be partial and must not imply
+closure eligibility.

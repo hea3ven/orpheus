@@ -53,7 +53,7 @@ func TestIntegrationAdapterContractPublicationPromptsDiscardTerminalTypeahead(t 
 		Flow:  string(publication.IntegrationFlowPullRequest),
 		Input: work.PublicationInput{Provenance: work.InputReviewed},
 	}}
-	answer, err := promptPublicationResponse(command, newPromptInput(terminal), view)
+	answer, err := promptPublicationResponse(command, newPromptInput(terminal, TerminalCapabilities{}), view)
 
 	require.NoError(t, err)
 	require.Equal(t, delivery.FlowAnswer{Flow: publication.IntegrationFlowDirectMerge}, answer)
@@ -71,7 +71,7 @@ func TestIntegrationAdapterContractPublicationPromptReportsUnavailableTerminal(t
 	command.SetErr(&output)
 	view := workflow.View{Publication: &workflow.PublicationView{Flow: string(publication.IntegrationFlowPullRequest)}}
 
-	answer, err := promptPublicationResponse(command, newPromptInput(terminal), view)
+	answer, err := promptPublicationResponse(command, newPromptInput(terminal, TerminalCapabilities{}), view)
 
 	require.ErrorContains(t, err, "clear terminal input before prompt")
 	require.Nil(t, answer)

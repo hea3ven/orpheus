@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/publication"
 	orstate "github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -66,7 +65,7 @@ const (
 
 	// ReviewStatusWaitingForManual means automated review paused before the named manual step.
 	ReviewStatusWaitingForManual ReviewStatus = "waiting_for_manual"
-	// ReviewStatusWaitingForAutomatedDecision means a check or agent-review blocker is awaiting an operator disposition.
+	// ReviewStatusWaitingForAutomatedDecision means a check blocker is awaiting an operator disposition.
 	ReviewStatusWaitingForAutomatedDecision ReviewStatus = "waiting_for_automated_decision"
 )
 
@@ -1022,19 +1021,15 @@ func HasFailedReviewFollowUpTargets(state TaskState, review ReviewAttempt) bool 
 }
 
 // UntargetedAutomatedBlockingFindingIndexes returns open blocker indexes that
-// came from automated review steps and therefore require an explicit operator
-// keep decision before follow-up implementation work may target them. When the
-// attempt stopped at a manual step, prior automated-step advisories promoted by
-// the operator are treated as manual blocker decisions.
+// came from checks and require an explicit operator keep decision before repair.
+// A manual assessment owns the repair decision when it is the current step.
 func UntargetedAutomatedBlockingFindingIndexes(review ReviewAttempt) []int {
 	if currentReviewStepKind(review) == ReviewStepKindManual {
 		return nil
 	}
-	automatedSteps := automatedReviewStepNames(review)
 	indexes := make([]int, 0)
 	for _, index := range UntargetedBlockingFindingIndexes(review) {
-		finding := review.Findings[index]
-		if automatedSteps[finding.Step] {
+		if findingFromCheck(review, review.Findings[index]) {
 			indexes = append(indexes, index)
 		}
 	}
@@ -1074,32 +1069,32 @@ func HasUnkeptAutomatedBlockingFindingsInState(state TaskState, review ReviewAtt
 		len(UntargetedAutomatedBlockingFindingIndexesInState(state, review)) > 0
 }
 
-// UntargetedAutomatedBlockingFindingIndexesInState returns automated blockers
+// UntargetedAutomatedBlockingFindingIndexesInState returns check blockers
 // that still require an operator decision, excluding failed follow-up claims.
 func UntargetedAutomatedBlockingFindingIndexesInState(state TaskState, review ReviewAttempt) []int {
 	if currentReviewStepKind(review) == ReviewStepKindManual {
 		return nil
 	}
-	automatedSteps := automatedReviewStepNames(review)
 	indexes := make([]int, 0)
 	for _, index := range UntargetedBlockingFindingIndexesInState(state, review) {
 		finding := review.Findings[index]
-		if automatedSteps[finding.Step] && !ReviewFindingTargetedByFailedRun(state, finding) {
+		if findingFromCheck(review, finding) && !ReviewFindingTargetedByFailedRun(state, finding) {
 			indexes = append(indexes, index)
 		}
 	}
 	return indexes
 }
 
-func automatedReviewStepNames(review ReviewAttempt) map[string]bool {
-	automatedSteps := make(map[string]bool)
+func findingFromCheck(review ReviewAttempt, finding ReviewFinding) bool {
+	if finding.Address != nil && finding.Address.Step >= 0 && finding.Address.Step < len(review.Steps) {
+		return review.Steps[finding.Address.Step].Kind == ReviewStepKindCheck
+	}
 	for _, step := range review.Steps {
-		switch step.Kind {
-		case ReviewStepKindCheck, ReviewStepKindAgentReview:
-			automatedSteps[step.Name] = true
+		if step.Name == finding.Step && step.Kind == ReviewStepKindCheck {
+			return true
 		}
 	}
-	return automatedSteps
+	return false
 }
 
 // ReviewFindingAuditReason identifies retained findings that cannot drive current
@@ -1231,14 +1226,17 @@ func FinalizationFacts(state TaskState) Finalization {
 }
 
 // GitFactsFor returns workflow-derived branch and checkout facts.
-func GitFactsFor(state TaskState) (GitFacts, bool) {
-	facts := normalizeGitFacts(state.GitFacts)
+func GitFactsFor(paths orstate.Paths, state TaskState) (GitFacts, bool) {
+	facts := GitFacts{
+		Branch:   strings.TrimSpace(state.GitFacts.Branch),
+		Worktree: normalizeWorktreePath(paths, state.GitFacts.Worktree),
+	}
 	return facts, !facts.IsZero()
 }
 
 // WorkDirectoryFor returns the immutable task working directory.
-func WorkDirectoryFor(state TaskState) (WorkDirectory, bool) {
-	directory := normalizeWorkDirectory(state.WorkDirectory)
+func WorkDirectoryFor(paths orstate.Paths, state TaskState) (WorkDirectory, bool) {
+	directory := WorkDirectory{Path: normalizeWorktreePath(paths, state.WorkDirectory.Path)}
 	return directory, !directory.IsZero()
 }
 
@@ -1447,21 +1445,10 @@ func normalizeAgentUsageCapture(capture AgentUsageCapture, capturedAt time.Time)
 	return capture
 }
 
-func normalizeWorkDirectory(directory WorkDirectory) WorkDirectory {
-	return WorkDirectory{Path: normalizeWorktreePath(directory.Path)}
-}
-
-func normalizeGitFacts(facts GitFacts) GitFacts {
-	return GitFacts{
-		Branch:   strings.TrimSpace(facts.Branch),
-		Worktree: normalizeWorktreePath(facts.Worktree),
-	}
-}
-
-func normalizeWorktreePath(worktree string) string {
+func normalizeWorktreePath(paths orstate.Paths, worktree string) string {
 	worktree = strings.TrimSpace(worktree)
 	if filepath.IsAbs(worktree) {
-		if canonicalWorktree, err := pathutil.CanonicalAbs(worktree); err == nil {
+		if canonicalWorktree, err := paths.CanonicalPath(worktree); err == nil {
 			return canonicalWorktree
 		}
 	}

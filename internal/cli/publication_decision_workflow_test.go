@@ -202,7 +202,8 @@ func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOut
 	taskID, checkout, pr := f.withCapturedPRInput()
 	direct := &memoryDirectGit{repo: pr.repo}
 	f.options.Dependencies.DirectPublicationGit = direct
-	f.options.Dependencies.Terminal = cli.TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return true }, OutputIsTerminal: func(io.Writer) bool { return false }}
+	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+	f.options.Dependencies.Terminal.OutputIsTerminal = func(io.Writer) bool { return false }
 	f.setConfig("publication", map[string]any{"pr_draft": true})
 	_, output := f.run("a\nd\np", "task", "run", taskID)
 	for _, fact := range []string{"PUBLICATION", "publication-decision (manual)", "PUBLICATION COMMIT", aCompletion().CommitSubject, "FLOW", "DESTINATION", "EFFECTS", "PR MODE", "ready for review", "d=change draft/ready", "Publication decision [p=publish (Enter), i=flow, q=pause"} {

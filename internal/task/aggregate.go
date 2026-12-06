@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	"github.com/hea3ven/orpheus/internal/logging"
-	"github.com/hea3ven/orpheus/internal/pathutil"
+	"github.com/hea3ven/orpheus/internal/state"
 )
 
 // maxConcurrentSnapshotWorkspaces caps default parallel task-source reads.
@@ -38,6 +38,7 @@ type Aggregator struct {
 	referenceSources []RepositorySource
 	factory          BackendFactory
 	logger           *slog.Logger
+	paths            state.Paths
 }
 
 // FilteredSnapshotResult keeps task-list output candidates separate from the
@@ -57,15 +58,15 @@ func (r FilteredSnapshotResult) Clone() FilteredSnapshotResult {
 
 // NewAggregator constructs a cross-repository task reader.
 func NewAggregator(sources []RepositorySource, factory BackendFactory) (Aggregator, error) {
-	return NewAggregatorWithLogger(sources, factory, nil)
+	return NewAggregatorWithLogger(sources, factory, nil, state.Paths{})
 }
 
 // NewAggregatorWithLogger constructs a cross-repository task reader with diagnostics.
-func NewAggregatorWithLogger(sources []RepositorySource, factory BackendFactory, logger *slog.Logger) (Aggregator, error) {
+func NewAggregatorWithLogger(sources []RepositorySource, factory BackendFactory, logger *slog.Logger, paths state.Paths) (Aggregator, error) {
 
 	copied := make([]RepositorySource, len(sources))
 	copy(copied, sources)
-	return Aggregator{sources: copied, referenceSources: copied, factory: factory, logger: logger}, nil
+	return Aggregator{sources: copied, referenceSources: copied, factory: factory, logger: logger, paths: paths}, nil
 }
 
 // WithReferenceSources retains the selected output sources while allowing
@@ -266,7 +267,10 @@ func (a Aggregator) snapshotWorkspaceSources() [][]int {
 	workspaceIndexes := make(map[string]int, len(a.sources))
 	workspaces := make([][]int, 0, len(a.sources))
 	for index, source := range a.sources {
-		workspace := normalizedWorkspace(source.BackendDir)
+		workspace, err := a.paths.CanonicalPath(source.BackendDir)
+		if err != nil {
+			workspace = source.BackendDir
+		}
 		workspaceIndex, ok := workspaceIndexes[workspace]
 		if !ok {
 			workspaceIndex = len(workspaces)
@@ -276,14 +280,6 @@ func (a Aggregator) snapshotWorkspaceSources() [][]int {
 		workspaces[workspaceIndex] = append(workspaces[workspaceIndex], index)
 	}
 	return workspaces
-}
-
-func normalizedWorkspace(dir string) string {
-	normalized, err := pathutil.CanonicalAbs(dir)
-	if err != nil {
-		return dir
-	}
-	return normalized
 }
 
 func (a Aggregator) readFilteredSnapshotSource(ctx context.Context, source RepositorySource, filter ListFilter) snapshotOutcome {

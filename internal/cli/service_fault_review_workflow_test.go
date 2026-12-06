@@ -3,13 +3,17 @@
 package cli_test
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -136,26 +140,42 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 	}
 }
 
-func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalErrors(t *testing.T) {
-	for _, failTerminal := range []bool{false, true} {
-		name := "review failure recorded"
-		if failTerminal {
-			name = "review failure write also fails"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependentRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failProcess bool
+		failUsage   bool
+	}{
+		{name: "usage write fails", failUsage: true},
+		{name: "process write fails", failProcess: true},
+		{name: "both writes fail", failProcess: true, failUsage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
 			taskID, _ := fixture.withCapturedImplementation()
-			processErr := errors.New("reviewer failed")
-			usageErr := errors.New("execution usage write failed")
-			terminalErr := errors.New("review terminal write failed")
-			fixture.reviewers(semanticAgentOutcome{err: processErr})
+			reviewerErr := errors.New("reviewer failed")
+			usageErr := errors.New("reviewer usage write failed")
+			processErr := errors.New("reviewer process write failed")
+			fixture.reviewers(semanticAgentOutcome{err: reviewerErr})
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}}})
 			captures := 0
 			fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				captures++
 				return aCapturedPiUsage()
 			}
-			terminalAttempted := false
+			checkoutChecks := 0
+			capture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
+			fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				check, err := capture(ctx, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
+				}
+				return func() error {
+					checkoutChecks++
+					return check()
+				}, nil
+			}
+			failureAttempted := false
 			require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, func(path string, data []byte) error {
 				if filepath.ToSlash(path) != "repos/alpha/tasks/"+taskID+".yaml" {
 					return nil
@@ -168,14 +188,19 @@ func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalEr
 				if !ok {
 					return nil
 				}
-				if latest.Status == taskstate.ReviewStatusFailed {
-					terminalAttempted = true
-					if failTerminal {
-						return terminalErr
-					}
+				phase := proposed.Work.ActiveWorkflow().LastPhase()
+				if reviewPhase, ok := phase.(*work.ReviewPhase); ok && reviewPhase.ExecutionFailure != nil {
+					failureAttempted = true
 				}
-				if len(latest.Steps) == 1 && latest.Steps[0].Execution != nil && latest.Steps[0].Execution.Usage != nil {
+				if len(latest.Steps) != 1 || latest.Steps[0].Execution == nil {
+					return nil
+				}
+				execution := latest.Steps[0].Execution
+				if tc.failUsage && execution.Usage != nil {
 					return usageErr
+				}
+				if tc.failProcess && execution.Status == taskstate.RunStatusFailed {
+					return processErr
 				}
 				return nil
 			}))
@@ -183,19 +208,30 @@ func TestIntegrationWorkflowReviewerUsageWriteFailureRetainsProcessAndTerminalEr
 
 			_, _, err := fixture.runError("", "task", "run", taskID)
 
-			require.ErrorIs(t, err, processErr)
-			require.ErrorIs(t, err, usageErr)
-			assert.True(t, terminalAttempted)
-			assert.Equal(t, 1, captures)
-			if failTerminal {
-				assert.ErrorIs(t, err, terminalErr)
+			require.ErrorIs(t, err, reviewerErr)
+			if tc.failProcess {
+				assert.ErrorIs(t, err, processErr)
 			}
+			if tc.failUsage {
+				assert.ErrorIs(t, err, usageErr)
+			}
+			assert.False(t, failureAttempted, "a save failure must not trigger a general review failure write")
+			assert.Equal(t, 1, checkoutChecks, "keep the normal reviewer checkout check but skip error-path verification")
+			assert.Equal(t, 1, captures)
 			loaded, task := fixture.loadFinalTask(taskID)
 			require.Len(t, loaded.Reviews, 1)
-			if failTerminal {
-				assert.Equal(t, taskstate.ReviewStatusRunning, loaded.Reviews[0].Status)
+			require.Len(t, loaded.Reviews[0].Steps, 1)
+			execution := loaded.Reviews[0].Steps[0].Execution
+			require.NotNil(t, execution)
+			if tc.failProcess {
+				assert.Equal(t, taskstate.RunStatusRunning, execution.Status)
 			} else {
-				assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
+				assert.Equal(t, taskstate.RunStatusFailed, execution.Status)
+			}
+			if tc.failUsage {
+				assert.Nil(t, execution.Usage)
+			} else {
+				assert.Equal(t, aCapturedPiUsage().Usage, execution.Usage)
 			}
 			assertTaskNotPublished(t, loaded, task)
 		})

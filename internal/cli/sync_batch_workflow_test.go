@@ -116,7 +116,6 @@ func TestIntegrationWorkflowTaskSyncAllGroupsCrossRepoResultsAndReturnsNonZeroAf
 			beta := aRegisteredRepo("beta")
 			gamma := aRegisteredRepo("gamma")
 			f.withRegisteredRepos(alpha, beta, gamma)
-			f.mustRemainOffDisk(beta.Path, gamma.Path)
 			unpublished := f.createOpenTask("Not yet published")
 			mergedURL, closedURL := "https://github.test/org/beta/pull/88", "https://github.test/org/beta/pull/99"
 			betaTasks := newMemoryTaskBackend([]taskmodel.Task{syncTask("beta-merged", mergedURL), syncTask("beta-closed", closedURL)})

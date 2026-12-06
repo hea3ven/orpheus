@@ -52,10 +52,8 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 
 			if boundary == "stop after intent" {
 				// Stop after the first operation and resume with a fresh phase.
-				selected, err := phase.Next(current)
+				op, err := phase.Next(current)
 				require.NoError(t, err)
-				op, ok := selected.Operation()
-				require.True(t, ok)
 				committed, err := runner.Execute(t.Context(), current, op)
 				require.NoError(t, err)
 				final := committed.Workflows[0].LastPhase().(*work.FinalizationPhase)
@@ -79,7 +77,9 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 				require.NotNil(t, outcome.Cleanup)
 				assert.Equal(t, finalization.WorktreeCleanupAlreadyAbsent, outcome.Cleanup.Outcome)
 				assert.Equal(t, directory, outcome.Cleanup.Worktree)
+				assert.Contains(t, outcome.Cleanup.Reason, "could not record local cleanup history")
 				assert.Contains(t, outcome.Cleanup.Reason, failure.Error())
+				assert.Equal(t, 1, git.inspects, "cleanup must not repeat after a failed receipt")
 				assert.Equal(t, "https://example.test/pr/1", outcome.PRURL)
 				assert.Equal(t, task.StatusClosed, outcome.Task.Status)
 			} else {
@@ -88,7 +88,11 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			}
 			persisted, err := store.Load("alpha", "op-1")
 			require.NoError(t, err)
-			assert.Equal(t, persisted, saved, "the next selection must see only committed state")
+			if boundary == "lost close response" {
+				assert.Equal(t, persisted, saved, "source errors leave the last committed state available")
+			} else {
+				assert.Equal(t, work.State{}, saved, "a failed receipt cannot supply state for another selection")
+			}
 			last := persisted.Workflows[0].LastPhase()
 			if boundary == "intent save" {
 				assert.IsType(t, &work.ExternalReviewPhase{}, last, "a failed intent save must not leave a placeholder phase")
@@ -102,7 +106,7 @@ func TestFinalizationReconcilesSourceClosureAndRetriesCleanupIndependently(t *te
 			}
 			faults.boundary, backend.closeErr = "", nil
 			phase = finalization.Service{Paths: paths, Repository: repo, Task: backend.item, Backend: backend, Git: git}
-			saved, outcome, err = phase.Run(context.Background(), saved, runner.Execute)
+			saved, outcome, err = phase.Run(context.Background(), persisted, runner.Execute)
 			require.NoError(t, err)
 			assert.Equal(t, 1, backend.closes, "reconcile an already closed source instead of repeating Close")
 			assert.Equal(t, task.StatusClosed, outcome.Task.Status)

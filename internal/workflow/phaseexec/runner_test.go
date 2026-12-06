@@ -47,51 +47,65 @@ func TestRunnerCommitsIntentAndPreservesIndependentHandoffAfterCanceledEffect(t 
 	require.Equal(t, work.StateVersion(4), saved.Version)
 	assert.Equal(t, 44, execution(&saved).ChildPID)
 	assert.IsType(t, &work.ExitedProcess{}, execution(&saved).Process)
-	assert.Zero(t, execution(&current).SupervisorPID, "preparation must not alias the caller's committed snapshot")
+	assert.Equal(t, 33, execution(&saved).SupervisorPID)
 	persisted, err := runner.Store.Load("repo", "task")
 	require.NoError(t, err)
 	assert.Equal(t, saved, persisted)
 }
 
-func TestRunnerFailuresReturnCommittedStateAndNeverExecuteUnsavedIntent(t *testing.T) {
-	for _, stage := range []string{"preparation", "intent save", "result save"} {
+func TestRunnerDiscardsFailedEditsAndNeverExecutesUnsavedIntent(t *testing.T) {
+	for _, stage := range []string{"preparation", "intent save", "result save", "checkpoint save"} {
 		t.Run(stage, func(t *testing.T) {
 			runner, current := runnerFixture(t)
 			failed := errors.New("injected boundary failure")
 			store := &failingStore{Store: runner.Store, fail: failed}
-			if stage == "intent save" {
+			switch stage {
+			case "intent save", "checkpoint save":
 				store.failAt = 1
-			}
-			if stage == "result save" {
+			case "result save":
 				store.failAt = 2
 			}
 			runner.Store = store
-			effects := 0
-			saved, err := runner.Execute(context.Background(), current, phaseexec.Operation{Name: "reserve then observe", Prepare: func(candidate *work.State) (phaseexec.Prepared, error) {
-				execution(candidate).SupervisorPID = 33
-				if stage == "preparation" {
-					return phaseexec.Prepared{}, failed
-				}
-				return phaseexec.Prepared{Changed: true, Run: func(context.Context) phaseexec.Result {
-					effects++
-					return phaseexec.Result{Update: func(result *work.State) (bool, error) { execution(result).ChildPID = 44; return true, nil }}
-				}}, nil
-			}})
+			effects, expectedLoads := 0, 0
+			var saved work.State
+			var err error
+			update := func(result *work.State) (bool, error) { execution(result).ChildPID = 44; return true, nil }
+			if stage == "checkpoint save" {
+				expectedLoads = 1 // Only the initial checkpoint read is needed.
+				saved, err = runner.Commit(t.Context(), update)
+			} else {
+				saved, err = runner.Execute(t.Context(), current, phaseexec.Operation{Name: "reserve then observe", Prepare: func(candidate *work.State) (phaseexec.Prepared, error) {
+					execution(candidate).SupervisorPID = 33
+					if stage == "preparation" {
+						return phaseexec.Prepared{}, failed
+					}
+					return phaseexec.Prepared{Changed: true, Run: func(context.Context) phaseexec.Result {
+						effects++
+						return phaseexec.Result{Update: update}
+					}}, nil
+				}})
+			}
 			require.ErrorIs(t, err, failed)
-			assert.Zero(t, execution(&current).SupervisorPID)
-			expectedVersion := work.StateVersion(1)
+			persisted, loadErr := store.Store.Load("repo", "task")
+			require.NoError(t, loadErr)
+			if stage == "preparation" {
+				assert.False(t, phaseexec.IsSaveError(err))
+				assert.Equal(t, persisted, saved, "non-persistence errors still return committed state for recovery")
+			} else {
+				assert.True(t, phaseexec.IsSaveError(err))
+				assert.Equal(t, work.State{}, saved, "a save failure discards the edited snapshot")
+				assert.Equal(t, expectedLoads, store.loads, "a save failure does not reload workflow state")
+			}
 			if stage == "result save" {
-				expectedVersion = 2
 				assert.Equal(t, 1, effects)
-				assert.Equal(t, 33, execution(&saved).SupervisorPID)
+				assert.Equal(t, work.StateVersion(2), persisted.Version)
+				assert.Equal(t, 33, execution(&persisted).SupervisorPID)
 			} else {
 				assert.Zero(t, effects)
+				assert.Equal(t, work.StateVersion(1), persisted.Version)
+				assert.Zero(t, execution(&persisted).SupervisorPID, "unsaved intent cannot escape")
 			}
-			assert.Equal(t, expectedVersion, saved.Version)
-			assert.Zero(t, execution(&saved).ChildPID, "unsaved ordinary observations cannot escape")
-			persisted, err := store.Load("repo", "task")
-			require.NoError(t, err)
-			assert.Equal(t, persisted, saved)
+			assert.Zero(t, execution(&persisted).ChildPID, "unsaved ordinary observations cannot escape")
 		})
 	}
 }
@@ -138,6 +152,12 @@ type failingStore struct {
 	phaseexec.Store
 	fail          error
 	failAt, calls int
+	loads         int
+}
+
+func (s *failingStore) Load(repoID, taskID string) (work.State, error) {
+	s.loads++
+	return s.Store.Load(repoID, taskID)
 }
 
 func (s *failingStore) Save(candidate work.State, version work.StateVersion) (work.StateVersion, error) {

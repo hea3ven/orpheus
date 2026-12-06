@@ -22,10 +22,8 @@ func (s DeliveryService) deliveryPhase(base ReviewContext, backend delivery.Back
 }
 
 type publicationDelivered struct{ Outcome delivery.Outcome }
-type workflowFinalized struct{ Outcome finalization.Outcome }
 
 func (publicationDelivered) phaseOutcome() {}
-func (workflowFinalized) phaseOutcome()    {}
 
 func (s Controller) newPublicationPhase(base ReviewContext, resumed bool) (*delivery.Service, error) {
 	backend, err := s.Delivery.BackendFactory(base.Source)
@@ -66,7 +64,8 @@ func publicationDriver(phase *delivery.Service, pending func()) phaseDriver {
 	}}
 }
 
-func (s Controller) finalizationDriver(base ReviewContext, resumed bool) (phaseDriver, error) {
+func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
+	base := inv.base
 	backend, err := s.FinalizationBackendFactory(base.Source)
 	if err != nil {
 		return phaseDriver{}, err
@@ -76,18 +75,16 @@ func (s Controller) finalizationDriver(base ReviewContext, resumed bool) (phaseD
 	runner := s.reviewRunner(base.RepoID(), base.TaskID())
 	return phaseDriver{
 		execute: func(ctx context.Context, snapshot work.State, op phaseexec.Operation) (work.State, error) {
-			return phase.Execute(ctx, snapshot, op, runner.Execute)
+			saved, outcome, err := phase.Execute(ctx, snapshot, op, runner.Execute)
+			inv.result.Finalization = outcome
+			return saved, err
 		},
 		next: func(_ context.Context, snapshot work.State) (phaseSelection, error) {
-			selected, err := phase.Next(snapshot)
+			op, err := phase.Next(snapshot)
 			if err != nil {
 				return phaseSelection{}, err
 			}
-			if op, ok := selected.Operation(); ok {
-				return runPhase(op), nil
-			}
-			outcome, _ := selected.Outcome()
-			return endPhase(workflowFinalized{Outcome: outcome}), nil
+			return runPhase(op), nil
 		},
 	}, nil
 }
@@ -98,7 +95,7 @@ func (s Controller) completeDelivery(current work.State, inv *advanceInvocation,
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
 		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: p.Destination.Branch}
-		return s.finalizationDriver(inv.base, false)
+		return s.finalizationDriver(inv, false)
 	case delivery.PRDelivered:
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)

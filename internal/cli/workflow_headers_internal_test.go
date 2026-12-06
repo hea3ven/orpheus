@@ -20,7 +20,7 @@ func TestWorkflowHeadersSeparatePhaseAndStepsAndRefreshContextOnResume(t *testin
 	command.SetOut(&output)
 	command.SetErr(&output)
 	terminal := TerminalCapabilities{OutputIsTerminal: func(io.Writer) bool { return false }, OutputWidth: func(io.Writer) (int, bool) { return 0, false }}
-	headers := newWorkflowHeaders(command, terminal)
+	headers := newWorkflowHeaders(command, terminal, false)
 	view := workflow.View{TaskID: "op-42", Title: "Review the retained output", Phase: workflow.PhaseReview, PhaseAttempt: 2, Revision: &workflow.RevisionView{Number: 2, Code: work.CodeIdentity{Commit: "repair-output"}}, Scope: &workflow.ScopeView{Baseline: "task-baseline", Head: "repair-output"}, Step: &workflow.StepView{Name: "checks", Kind: "check", Attempt: 2}}
 	require.NoError(t, headers.Render(workflow.Progress{View: view}))
 	view.Step = &workflow.StepView{Name: "architecture", Kind: "agent_review", Attempt: 1}
@@ -37,7 +37,7 @@ func TestWorkflowHeadersSeparatePhaseAndStepsAndRefreshContextOnResume(t *testin
 	assert.NotContains(t, text, "\x1b")
 
 	output.Reset()
-	require.NoError(t, newWorkflowHeaders(command, terminal).Render(workflow.Progress{View: view, Resumed: true}))
+	require.NoError(t, newWorkflowHeaders(command, terminal, false).Render(workflow.Progress{View: view, Resumed: true}))
 	assert.Contains(t, output.String(), "REVIEW | attempt 2 | resumed")
 	assert.Contains(t, output.String(), "op-42 - Review the retained output")
 	assert.Contains(t, output.String(), "Full task | task-baseline -> repair-output")
@@ -72,7 +72,7 @@ func TestWorkflowHeadersPresentPhaseFactsAndWrapCompleteIdentitiesAtDisplayWidth
 			command := &cobra.Command{}
 			command.SetOut(&output)
 			command.SetErr(&output)
-			headers := newWorkflowHeaders(command, TerminalCapabilities{OutputIsTerminal: func(io.Writer) bool { return false }, OutputWidth: func(io.Writer) (int, bool) { return 0, false }})
+			headers := newWorkflowHeaders(command, TerminalCapabilities{OutputIsTerminal: func(io.Writer) bool { return false }, OutputWidth: func(io.Writer) (int, bool) { return 0, false }}, false)
 			view.Phase = tc.phase
 			require.NoError(t, headers.Render(workflow.Progress{View: view}))
 			assert.Contains(t, output.String(), "WORKFLOW     2")

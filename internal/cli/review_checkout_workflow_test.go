@@ -354,6 +354,7 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.Contains(t, stderr, reviewed)
 			assert.NotContains(t, stderr, "Decision for finding")
 			loaded, item := fixture.loadFinalTask(taskID)
+			require.Len(t, loaded.Runs, 1, "a reviewer that changed the checkout cannot trigger repair")
 			require.Len(t, loaded.Reviews, 1)
 			assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
 			require.Len(t, loaded.Reviews[0].Steps, 1)

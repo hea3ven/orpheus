@@ -535,7 +535,8 @@ func TestCaptureResumedCodexUsageDistinguishesEqualBoundariesFromUnchangedSnapsh
 		})
 	}
 
-	t.Run("persisted boundary evidence", testCodexResumeBoundaryEvidence)
+	t.Run("persisted equal boundaries", testCodexResumeBoundaryEvidence)
+	t.Run("persisted positive baseline", testCodexPositiveResumeBoundaryEvidence)
 }
 
 func TestExecuteDoesNotPriceResumeUsingSourceSessionModelAlone(t *testing.T) {
@@ -848,6 +849,116 @@ func testCodexResumeBoundaryEvidence(t *testing.T) {
 			} else {
 				assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 				assert.Equal(t, agent.UsageCaptureReasonVerifiedCodexZeroDelta, got.UsageCapture.Reason)
+			}
+		})
+	}
+}
+
+func testCodexPositiveResumeBoundaryEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		counters   string
+		baseline   taskstate.AgentUsage
+		wantTokens *taskstate.AgentUsage
+		wantReason string
+		wantCost   int64
+	}{
+		{
+			name: "historical synthesized positive total cannot price a delta",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "native reset cannot verify a positive baseline",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
+{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":0,"total_tokens":2000}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "native reset cannot verify a baseline with two positive parents",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
+{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":10,"total_tokens":2010}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 10, TotalTokens: 2010},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "contradictory zero cannot verify a baseline with two positive parents",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "undated contradictory zero cannot establish a positive baseline",
+			counters: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "an undated contradiction cannot erase an independently measured positive baseline",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110},
+			wantCost:   135,
+		},
+		{
+			name: "disputed source cache split does not erase the measured resume delta",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050},"last_token_usage":{"cached_input_tokens":0,"total_tokens":2000}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
+		},
+		{
+			name: "valid positive baseline survives unusable last-call detail",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":0,"total_tokens":2000},"last_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":10}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 60, TotalTokens: 160},
+			wantCost:   635,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workdir := testutil.CanonicalTempDir(t)
+			session := writeResumeTestSessionWithoutUsage(t, "codex", workdir, "codex-session")
+			appendSessionLog(t, session.LogPath, tc.counters)
+
+			got := agent.CaptureUsage(agent.UsageCaptureOptions{
+				Harness: "codex", ExecutionDir: workdir, Env: resumeTestEnvironment("codex", session),
+				Command: "codex", Args: []string{"exec", "resume", "--model", "gpt-5", session.ID, "Repair"},
+				StartedAt: time.Date(2026, 7, 7, 10, 2, 0, 0, time.UTC),
+				Launch:    &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceSession: &session, UsageBaseline: &tc.baseline},
+			})
+
+			assert.Equal(t, &session, got.Session)
+			assert.Equal(t, tc.wantTokens, got.Usage)
+			if tc.wantTokens == nil {
+				assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+				assert.Equal(t, tc.wantReason, got.UsageCapture.Reason)
+			} else {
+				assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+				assert.Equal(t, "gpt-5", got.Model)
+			}
+			if tc.wantCost == 0 {
+				assert.Nil(t, got.UsageCost)
+			} else {
+				require.NotNil(t, got.UsageCost)
+				assert.Equal(t, tc.wantCost, got.UsageCost.AmountMicroUSD)
 			}
 		})
 	}

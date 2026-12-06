@@ -31,9 +31,7 @@ type Service struct {
 	Progress   func(work.State) error
 
 	reported bool
-	finished bool
-	observed task.Task
-	cleanup  *WorktreeCleanupResult
+	observed *Outcome
 }
 
 // Outcome separates observed source closure from optional cleanup observations.
@@ -102,58 +100,58 @@ func Pending(snapshot work.State, repoPath string) bool {
 }
 
 // Next selects intent, source closure, or cleanup from the committed state.
-func (s *Service) Next(current work.State) (phaseexec.Selection[struct{}, Outcome], error) {
+func (s *Service) Next(current work.State) (phaseexec.Operation, error) {
 	_, final, _ := selected(&current)
 	if final == nil || final.ClosureIntentAt == nil {
-		return phaseexec.Run[struct{}, Outcome](recordClosureIntent()), nil
-	}
-	if s.finished {
-		return phaseexec.Return[struct{}](s.outcome(current)), nil
+		return recordClosureIntent(), nil
 	}
 	if !s.reported && s.Progress != nil {
 		if err := s.Progress(current); err != nil {
-			return phaseexec.Selection[struct{}, Outcome]{}, err
+			return phaseexec.Operation{}, err
 		}
 		s.reported = true
 	}
 	if final.Closure == nil {
-		return phaseexec.Run[struct{}, Outcome](s.closeOperation()), nil
+		return s.closeOperation(), nil
 	}
-	return phaseexec.Run[struct{}, Outcome](s.cleanupOperation()), nil
+	return s.cleanupOperation(), nil
 }
 
-// Execute shares finalization's operation error policy without choosing its next
-// step. A cleanup receipt failure is reported in the outcome returned by Next.
-func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
+// Execute returns a terminal outcome once cleanup has been observed. A failed
+// cleanup receipt does not undo that observation or drive another selection.
+func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, *Outcome, error) {
+	_, final, _ := selected(&current)
+	closureRecorded := final != nil && final.Closure != nil
 	committed, err := execute(ctx, current, op)
 	if err == nil {
-		return committed, nil
+		return committed, s.observed, nil
 	}
-	if _, final, _ := selected(&current); final == nil || final.Closure == nil {
-		return committed, fmt.Errorf("finalize task %s source closure: %w", s.Task.ID, err)
+	if !closureRecorded {
+		return committed, nil, fmt.Errorf("finalize task %s source closure: %w", s.Task.ID, err)
 	}
-	if s.cleanup == nil {
-		return committed, err
+	if !phaseexec.IsSaveError(err) || s.observed == nil || s.observed.Cleanup == nil {
+		return committed, nil, err
 	}
-	s.cleanup.Reason = joinCleanupReason(s.cleanup.Reason, "could not record local cleanup history: "+err.Error())
-	return committed, nil
+	cleanup := s.observed.Cleanup
+	cleanup.Reason = joinCleanupReason(cleanup.Reason, "could not record local cleanup history: "+err.Error())
+	return committed, s.observed, nil
 }
 
 // Run drives Finalization for sync, which supplies its held-lock executor.
 func (s *Service) Run(ctx context.Context, current work.State, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, Outcome, error) {
 	for {
-		selection, err := s.Next(current)
+		op, err := s.Next(current)
 		if err != nil {
 			return current, Outcome{}, err
 		}
-		if outcome, ok := selection.Outcome(); ok {
-			return current, outcome, nil
-		}
-		op, _ := selection.Operation()
-		current, err = s.Execute(ctx, current, op, execute)
+		saved, outcome, err := s.Execute(ctx, current, op, execute)
 		if err != nil {
-			return current, Outcome{}, err
+			return saved, Outcome{}, err
 		}
+		if outcome != nil {
+			return saved, *outcome, nil
+		}
+		current = saved
 	}
 }
 
@@ -167,14 +165,6 @@ func selected(current *work.State) (*work.Workflow, *work.FinalizationPhase, err
 		return nil, nil, errors.New("closure handler requires a controller-selected finalization phase")
 	}
 	return w, final, nil
-}
-
-func (s *Service) outcome(current work.State) Outcome {
-	result := Outcome{Task: s.observed, Cleanup: s.cleanup}
-	w := &current.Workflows[len(current.Workflows)-1]
-	prerequisite, _ := w.FinalizationContext(len(w.Phases) - 1)
-	result.PRURL = prerequisite.PullRequest.URL
-	return result
 }
 
 func (s *Service) closeOperation() phaseexec.Operation {
@@ -235,33 +225,36 @@ func (s *Service) cleanupOperation() phaseexec.Operation {
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
+		// Project validated the prerequisite. Capture presentation data before
+		// recording cleanup so the outcome does not depend on that write.
+		prerequisite, _ := w.FinalizationContext(len(w.Phases) - 1)
 		directory := w.Context().Directory
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			return s.cleanWorktree(ctx, view, directory)
+			return s.cleanWorktree(ctx, view, directory, prerequisite.PullRequest.URL)
 		}}, nil
 	}}
 }
 
-func (s *Service) cleanWorktree(ctx context.Context, view taskstate.TaskState, directory string) phaseexec.Result {
+func (s *Service) cleanWorktree(ctx context.Context, view taskstate.TaskState, directory, prURL string) phaseexec.Result {
 	observed, err := s.Backend.Get(ctx, s.Task.ID)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	s.observed, s.finished = observed, true
+	s.observed = &Outcome{Task: observed, PRURL: prURL}
 	if directory == s.Repository.Path {
 		return phaseexec.Result{}
 	}
 	confirmed, err := s.Backend.Get(ctx, s.Task.ID)
 	if err != nil {
-		s.cleanup = &WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: directory, Reason: "confirm source closure before cleanup: " + err.Error()}
+		s.observed.Cleanup = &WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: directory, Reason: "confirm source closure before cleanup: " + err.Error()}
 		return phaseexec.Result{}
 	}
 	if confirmed.Status != task.StatusClosed {
-		s.cleanup = &WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: directory, Reason: "task source did not confirm closure before cleanup"}
+		s.observed.Cleanup = &WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: directory, Reason: "task source did not confirm closure before cleanup"}
 		return phaseexec.Result{}
 	}
 	result := CleanClosedTaskWorktree(ctx, ClosedTaskWorktreeCleanupOptions{Paths: s.Paths, Repository: s.Repository, Task: confirmed, TaskState: view, Fix: true, Git: s.Git})
-	s.cleanup = &result
+	s.observed.Cleanup = &result
 	var observation work.CleanupObservation
 	switch result.Outcome {
 	case WorktreeCleanupRemoved:

@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"reflect"
 )
 
 // continuation retains selection facts, not consent or delivery operations.
@@ -18,30 +19,30 @@ func publicationContinuation(p *work.PublicationPhase) work.PublicationPhase {
 	return work.PublicationPhase{Review: p.Review, Input: p.Input, Destination: p.Destination, Comparison: p.Comparison, Target: p.Target}
 }
 
-func (s *Service) changePublicationChoices(ctx context.Context, snapshot *work.State, owner work.AttemptRef, proposal FlowAnswer) (bool, error) {
-	if err := s.verifyPublicationInput(ctx, *snapshot, owner); err != nil {
-		return false, err
+func (s *Service) proposePublicationChoices(ctx context.Context, snapshot work.State, owner work.AttemptRef, proposal FlowAnswer) (*work.PublicationPhase, error) {
+	if err := s.verifyPublicationInput(ctx, snapshot, owner); err != nil {
+		return nil, err
 	}
-	_, selectedPR := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Target.(*work.PullRequestTarget)
+	w := snapshot.ActiveWorkflow()
+	p := w.LastPhase().(*work.PublicationPhase)
+	_, selectedPR := p.Target.(*work.PullRequestTarget)
 	if proposal.Flow == publication.IntegrationFlowPullRequest && proposal.PRDraft == nil && !selectedPR {
 		draft, err := s.defaultPRDraft(s.Source.Repository.PRDraft)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		proposal.PRDraft = &draft
 	}
-	return revisePublication(snapshot, proposal)
+	return revisePublication(w, p, proposal)
 }
 
-func revisePublication(snapshot *work.State, response FlowAnswer) (bool, error) {
+func revisePublication(w *work.Workflow, previous *work.PublicationPhase, response FlowAnswer) (*work.PublicationPhase, error) {
 	if response.Flow == "" {
-		return false, errors.New("publication requires an explicit flow")
+		return nil, errors.New("publication requires an explicit flow")
 	}
 	if err := publication.ValidateIntegrationFlow(response.Flow); err != nil {
-		return false, err
+		return nil, err
 	}
-	w := snapshot.ActiveWorkflow()
-	previous := w.LastPhase().(*work.PublicationPhase)
 	next := publicationContinuation(previous)
 	next.Target = &work.DirectMergeTarget{}
 	if response.Flow == publication.IntegrationFlowPullRequest {
@@ -54,16 +55,15 @@ func revisePublication(snapshot *work.State, response FlowAnswer) (bool, error) 
 		}
 		next.Target = &target
 	} else if response.PRDraft != nil {
-		return false, errors.New("draft status applies only to pull-request publication")
+		return nil, errors.New("draft status applies only to pull-request publication")
 	}
 	if reflect.DeepEqual(next, publicationContinuation(previous)) {
-		return false, nil
+		return nil, nil
 	}
 	if err := continueDirectPublication(w, previous, &next); err != nil {
-		return false, err
+		return nil, err
 	}
-	w.Phases = append(w.Phases, &next)
-	return true, nil
+	return &next, nil
 }
 
 func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow, owner work.AttemptRef, plan *work.PublicationPhase, consent *work.PublicationConsent) error {
@@ -110,46 +110,38 @@ func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow,
 	return err
 }
 
-// refreshPublicationSnapshot appends a new unconsented phase when actual input or
-// destination context changes. Previous decisions remain immutable history.
-func (s *Service) refreshPublicationSnapshot(ctx context.Context, source task.RepositorySource, item task.Task, backend task.Lister, snapshot *work.State) (bool, error) {
-	w := snapshot.ActiveWorkflow()
-	if w == nil {
-		return false, nil
+// refreshPublicationChange proposes an update without editing the selected publication.
+func (s *Service) refreshPublicationChange(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Change, error) {
+	if p.Delivery != nil {
+		return nil, nil
 	}
-	p, ok := w.LastPhase().(*work.PublicationPhase)
-	if !ok || p.Delivery != nil {
-		return false, nil
-	}
-	if err := verifyPublicationOwnership(ctx, source, item, backend, w); err != nil {
-		return false, err
+	if err := s.verifyPublicationOwnership(ctx, s.Source, s.Task, s.Backend, w); err != nil {
+		return nil, err
 	}
 
 	if _, direct := p.Target.(*work.DirectMergeTarget); direct {
 		if prepared := w.PublicPreparation(p); prepared != nil && prepared.Operation != nil && prepared.Operation.Public != nil {
-			return s.refreshDirectPublication(ctx, source.Repository, snapshot, w, p)
+			return s.refreshDirectPublication(ctx, owner, w, p)
 		}
 	}
 	if unchanged, err := s.recordedPublicationUnchanged(ctx, w, p); err != nil || unchanged {
-		return false, err
+		return nil, err
 	}
 
-	owner := work.AttemptRef{RepositoryID: snapshot.RepositoryID, TaskID: snapshot.TaskID, Workflow: len(snapshot.Workflows) - 1, Phase: len(w.Phases) - 1}
 	plan := publicationContinuation(p)
 	if err := s.observePublicationInput(ctx, w, owner, &plan, p.Consent); err != nil {
-		return false, err
+		return nil, err
 	}
 	if p.Operation != nil && plan.Input == p.Input {
 		plan.Destination = p.Destination
 	}
 	if reflect.DeepEqual(plan, publicationContinuation(p)) {
-		return false, nil
+		return nil, nil
 	}
-	w.Phases = append(w.Phases, &plan)
-	return true, nil
+	return appendPublication(owner, &plan), nil
 }
 
-func verifyPublicationOwnership(ctx context.Context, source task.RepositorySource, item task.Task, backend task.Lister, w *work.Workflow) error {
+func (s *Service) verifyPublicationOwnership(ctx context.Context, source task.RepositorySource, item task.Task, backend task.Lister, w *work.Workflow) error {
 	prepared := w.Context()
 	metadata := item.OrpheusMetadata()
 	if !metadata.HasBranch || !metadata.HasWorktree || metadata.Branch != prepared.TaskBranch || metadata.Worktree != prepared.Directory {
@@ -164,7 +156,7 @@ func verifyPublicationOwnership(ctx context.Context, source task.RepositorySourc
 		_, direct = p.Target.(*work.DirectMergeTarget)
 	}
 	if direct || prepared.Directory == source.Repository.Path {
-		return tasktarget.CheckRepoRootAvailable(ctx, backend, source.Repository, item.ID, gitmeta.TaskWorktreeSetupResult{Branch: prepared.TaskBranch, WorktreePath: source.Repository.Path})
+		return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, source.Repository, item.ID, gitmeta.TaskWorktreeSetupResult{Branch: prepared.TaskBranch, WorktreePath: source.Repository.Path})
 	}
 	return nil
 }
@@ -181,7 +173,7 @@ func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.Stat
 	w := &snapshot.Workflows[owner.Workflow]
 	p := w.Phases[owner.Phase].(*work.PublicationPhase)
 	backend := s.Backend
-	if err := verifyPublicationOwnership(ctx, s.Source, s.Task, backend, w); err != nil {
+	if err := s.verifyPublicationOwnership(ctx, s.Source, s.Task, backend, w); err != nil {
 		return err
 	}
 	if p.PreparedFrom != nil {

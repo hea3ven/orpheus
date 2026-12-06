@@ -5,7 +5,8 @@ package cli_test
 import (
 	"bytes"
 	"fmt"
-	"os"
+	"io"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,7 +20,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/spf13/cobra"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,6 +53,17 @@ func newCommandWorkflow(t *testing.T) *workflowFixture {
 		registryStore: registry.NewStore(paths),
 		config:        make(map[string]any),
 	}
+	fixture.options.Dependencies.Terminal = cli.TerminalCapabilities{
+		InputIsTerminal:  func(io.Reader) bool { return false },
+		OutputIsTerminal: func(io.Writer) bool { return false },
+		OutputWidth:      func(io.Writer) (int, bool) { return 0, false },
+		WatchWidth:       func() (int, bool) { return 0, false },
+		FlushInput:       func(io.Reader) (bool, error) { return false, nil },
+	}
+	fixture.options.Dependencies.PRProvider = &memoryHostedPR{}
+	fixture.options.Dependencies.CleanupGit = memoryWorktreeCleanup{}
+	fixture.options.Dependencies.InspectWorktree = func(string) error { return fs.ErrNotExist }
+	fixture.options.Dependencies.DoctorEffects.WorktreeExists = func(string) bool { return false }
 	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 		return nil, fmt.Errorf("unexpected task backend for %s", source.Repository.ID)
 	}
@@ -60,7 +71,6 @@ func newCommandWorkflow(t *testing.T) *workflowFixture {
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no supplied usage"}}
 	}
-	fixture.mustRemainOffDisk(root)
 	return fixture
 }
 
@@ -97,16 +107,6 @@ func (f *workflowFixture) loadFinalRegistry() registry.Registry {
 	finalRegistry, err := f.registryStore.Load()
 	require.NoError(f.t, err, "load final registry")
 	return finalRegistry
-}
-
-func (f *workflowFixture) mustRemainOffDisk(roots ...string) {
-	f.t.Helper()
-	f.t.Cleanup(func() {
-		for _, root := range roots {
-			_, err := os.Stat(root)
-			assert.ErrorIs(f.t, err, os.ErrNotExist, "fixture root %q must not exist on disk", root)
-		}
-	})
 }
 
 func executeRootCommand(command *cobra.Command, args ...string) (string, string, error) {

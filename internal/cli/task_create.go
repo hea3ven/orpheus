@@ -70,7 +70,7 @@ func runTaskCreate(command *cobra.Command, root *rootOptions, input taskCreateIn
 	if err != nil {
 		return err
 	}
-	cwd, err := os.Getwd()
+	cwd, err := deps.taskWorkingDirectory()
 	if err != nil {
 		return fmt.Errorf("resolve current directory for task creation: %w", err)
 	}

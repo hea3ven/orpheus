@@ -272,6 +272,7 @@ func envValue(env []string, key string) string {
 func TestTaskSyncOutputPreservesCleanupRecoveryDetails(t *testing.T) {
 	for _, cleanup := range []*finalization.WorktreeCleanupResult{
 		{Outcome: finalization.WorktreeCleanupRemoved, Worktree: "/worktrees/op-1", Reason: "removed, but could not record local cleanup history: disk full"},
+		{Outcome: finalization.WorktreeCleanupAlreadyAbsent, Worktree: "/worktrees/op-1", Reason: "could not record local cleanup history: disk full"},
 		{Outcome: finalization.WorktreeCleanupUnsafe, Worktree: "/worktrees/op-1", Reason: "reload local task state after closure: state storage unavailable"},
 	} {
 		t.Run(string(cleanup.Outcome), func(t *testing.T) {
@@ -282,6 +283,9 @@ func TestTaskSyncOutputPreservesCleanupRecoveryDetails(t *testing.T) {
 			}
 			if !strings.Contains(output.String(), cleanup.Reason) {
 				t.Fatalf("missing cleanup recovery reason: %s", output.String())
+			}
+			if cleanup.Outcome == finalization.WorktreeCleanupAlreadyAbsent && !strings.Contains(output.String(), "Worktree /worktrees/op-1 was already absent") {
+				t.Fatalf("missing already-absent worktree outcome: %s", output.String())
 			}
 			if cleanup.Outcome == finalization.WorktreeCleanupUnsafe && !strings.Contains(output.String(), cleanup.Worktree) {
 				t.Fatalf("missing retained worktree path: %s", output.String())

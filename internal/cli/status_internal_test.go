@@ -165,7 +165,7 @@ func TestStatusRenderOptionsChooseAvailableWidthUnlessUnbounded(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			detectCalls := 0
-			got := statusRenderOptionsForOutput(io.Discard, test.noTruncate, statusWidthDetector{
+			got := statusRenderOptionsForOutput(io.Discard, test.noTruncate, TerminalCapabilities{
 				OutputWidth: func(io.Writer) (int, bool) { detectCalls++; return test.outputWidth, test.outputAvailable },
 				WatchWidth:  func() (int, bool) { detectCalls++; return 72, test.watchAvailable },
 			})
@@ -472,7 +472,7 @@ func TestRenderStatusProjectionSemanticDetailsAcrossBoundary(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			projection := status.ProjectWithLocalTaskStates(tt.snapshot, tt.localStates)
+			projection := status.ProjectWithLocalTaskStates(state.Paths{}, tt.snapshot, tt.localStates)
 			entry := projectedStatusEntry(t, projection, tt.groupID, tt.taskID)
 			assertProjectedStatusDetail(t, entry.SemanticDetail, tt.wantDetail)
 			assertProjectedStatusDetail(t, entry.EpicProgress, tt.wantEpicProgress)

@@ -2,18 +2,15 @@ package review_test
 
 import (
 	"context"
-	"errors"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
@@ -48,7 +45,7 @@ func TestReviewerChildPIDPreservesIndependentFinding(t *testing.T) {
 	go func() {
 		defer wait.Done()
 		<-start
-		errs <- retryFindingMutationLock(paths, func() error {
+		errs <- state.WithGlobalMutationLockRetry(context.Background(), paths, "test independent reviewer finding", nil, func() error {
 			_, err := recorder.CommitHeld(context.Background(), review.FindingChange(actor, review.FindingInput{Classification: work.FindingSeparateTask, Title: " immediate ", Description: " finding ", Proposal: &work.FollowUpProposal{Title: " Follow-up ", Description: " Later work ", AcceptanceCriteria: " Required outcome "}}))
 			return err
 		})
@@ -71,16 +68,4 @@ func TestReviewerChildPIDPreservesIndependentFinding(t *testing.T) {
 	assert.Equal(t, taskstate.ReviewTaskProposal{Title: "Follow-up", Description: "Later work", AcceptanceCriteria: "Required outcome"}, latest.Findings[0].TaskProposal)
 	require.NotNil(t, latest.Findings[0].Address)
 	assert.Equal(t, work.FindingRef{Phase: 2, Step: 0, Finding: 0}, *latest.Findings[0].Address)
-}
-
-func retryFindingMutationLock(paths state.Paths, mutate func() error) error {
-	var err error
-	for retry := 0; retry < 100; retry++ {
-		err = state.WithGlobalMutationLock(paths, "test independent reviewer finding", mutate)
-		if err == nil || !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		time.Sleep(time.Millisecond)
-	}
-	return err
 }

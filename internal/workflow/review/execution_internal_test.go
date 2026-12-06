@@ -16,7 +16,7 @@ import (
 )
 
 func TestResumeExecutionDerivesInteractionBeforeRunning(t *testing.T) {
-	for _, kind := range []string{KindManual, KindCheck, KindAgentReview} {
+	for _, kind := range []string{KindManual, KindCheck} {
 		t.Run(kind, func(t *testing.T) {
 			pipeline, paused := pausedExecution(kind)
 
@@ -57,6 +57,9 @@ func TestResumeExecutionRejectsInvalidWaitingState(t *testing.T) {
 		{"manual wait at check", func(_ *Pipeline, a *taskstate.ReviewAttempt) { a.Status = taskstate.ReviewStatusWaitingForManual }},
 		{"check changed to reviewer", func(p *Pipeline, _ *taskstate.ReviewAttempt) { p.Steps[1].Kind = KindAgentReview }},
 		{"decision at manual step", func(p *Pipeline, _ *taskstate.ReviewAttempt) { p.Steps[1].Kind = KindManual }},
+		{"decision at reviewer", func(p *Pipeline, a *taskstate.ReviewAttempt) {
+			p.Steps[1].Kind, a.Steps[1].Kind = KindAgentReview, KindAgentReview
+		}},
 		{"unsupported step kind", func(p *Pipeline, _ *taskstate.ReviewAttempt) { p.Steps[1].Kind = "unknown" }},
 		{"no findings", func(_ *Pipeline, a *taskstate.ReviewAttempt) { a.Findings = nil }},
 		{"other step finding", func(_ *Pipeline, a *taskstate.ReviewAttempt) { a.Findings[0].Step = "first" }},

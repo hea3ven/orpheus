@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/experimentcatalog"
-	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
@@ -312,7 +311,7 @@ func (r ActiveContextResolver) resolveTask(
 	if err != nil {
 		return registry.Repo{}, taskmodel.RepositorySource{}, taskmodel.Task{}, err
 	}
-	if err := validateRepositorySource(repo, source); err != nil {
+	if err := r.validateRepositorySource(repo, source); err != nil {
 		return registry.Repo{}, taskmodel.RepositorySource{}, taskmodel.Task{}, err
 	}
 
@@ -358,7 +357,7 @@ func (r ActiveContextResolver) resolveConflictResolutionTask(
 	if err != nil {
 		return registry.Repo{}, taskmodel.RepositorySource{}, taskmodel.Task{}, err
 	}
-	if err := validateRepositorySource(repo, source); err != nil {
+	if err := r.validateRepositorySource(repo, source); err != nil {
 		return registry.Repo{}, taskmodel.RepositorySource{}, taskmodel.Task{}, err
 	}
 
@@ -420,7 +419,7 @@ func (r ActiveContextResolver) resolveRunningRun(
 			taskstate.RunStatusRunning,
 		)
 	}
-	target, ok := taskstate.GitFactsFor(state)
+	target, ok := taskstate.GitFactsFor(r.Paths, state)
 	if !ok {
 		return taskstate.RunAttempt{}, taskstate.GitFacts{}, taskstate.TaskState{}, fmt.Errorf(
 			"task %s/%s has no taskstate target",
@@ -503,7 +502,7 @@ func (r ActiveContextResolver) resolveTargetCWD(candidate tasktarget.Target) (st
 	if err != nil {
 		return "", err
 	}
-	ok, err := pathInside(cwd, candidate.Worktree)
+	ok, err := r.pathInside(cwd, candidate.Worktree)
 	if err != nil {
 		return "", err
 	}
@@ -629,7 +628,7 @@ func (r ActiveContextResolver) resolveEnvironment() (agentEnvironment, error) {
 	if err != nil {
 		return agentEnvironment{}, err
 	}
-	worktree, err := cleanAbsPath(envWorktree, r.envValue(envWorktree))
+	worktree, err := r.cleanAbsPath(envWorktree, r.envValue(envWorktree))
 	if err != nil {
 		return agentEnvironment{}, err
 	}
@@ -670,7 +669,7 @@ func (r ActiveContextResolver) resolveCWD() (string, error) {
 			return "", fmt.Errorf("resolve current directory: %w", err)
 		}
 	}
-	return cleanAbsPath("current directory", cwd)
+	return r.cleanAbsPath("current directory", cwd)
 }
 
 func registeredRepoByID(reg registry.Registry, repoID string) (registry.Repo, error) {
@@ -691,12 +690,12 @@ func repositorySourceByID(sources []taskmodel.RepositorySource, repoID string) (
 	return taskmodel.RepositorySource{}, fmt.Errorf("registered repo %q has no task source", repoID)
 }
 
-func validateRepositorySource(repo registry.Repo, source taskmodel.RepositorySource) error {
-	sourcePath, err := cleanAbsPath("task source repo path", source.Repository.Path)
+func (r ActiveContextResolver) validateRepositorySource(repo registry.Repo, source taskmodel.RepositorySource) error {
+	sourcePath, err := r.cleanAbsPath("task source repo path", source.Repository.Path)
 	if err != nil {
 		return err
 	}
-	repoPath, err := cleanAbsPath("registered repo path", repo.Path)
+	repoPath, err := r.cleanAbsPath("registered repo path", repo.Path)
 	if err != nil {
 		return err
 	}
@@ -749,7 +748,7 @@ func validateEnvironmentMatchesTarget(env agentEnvironment, target tasktarget.Ta
 	return nil
 }
 
-func cleanAbsPath(label string, path string) (string, error) {
+func (r ActiveContextResolver) cleanAbsPath(label string, path string) (string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", fmt.Errorf("%s is required", label)
@@ -757,19 +756,19 @@ func cleanAbsPath(label string, path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s must be absolute, got %q", label, path)
 	}
-	canonicalPath, err := pathutil.CanonicalAbs(path)
+	canonicalPath, err := r.Paths.CanonicalPath(path)
 	if err != nil {
 		return "", fmt.Errorf("normalize %s %q: %w", label, path, err)
 	}
 	return canonicalPath, nil
 }
 
-func pathInside(path string, root string) (bool, error) {
-	cleanPath, err := cleanAbsPath("path", path)
+func (r ActiveContextResolver) pathInside(path string, root string) (bool, error) {
+	cleanPath, err := r.cleanAbsPath("path", path)
 	if err != nil {
 		return false, err
 	}
-	cleanRoot, err := cleanAbsPath("execution target path", root)
+	cleanRoot, err := r.cleanAbsPath("execution target path", root)
 	if err != nil {
 		return false, err
 	}

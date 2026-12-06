@@ -33,8 +33,12 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 			runOpts := opts
 			runOpts.Context = ctx
 			result := launchAgentReview(runOpts, step, prepared, execution, c.output)
-			// Safety and process facts precede any finding disposition prompt.
-			mutationErr := checkCandidate()
+			// A failed PID checkpoint still leaves process and usage facts to
+			// record, but must not trigger a checkout check.
+			var mutationErr error
+			if !phaseexec.IsSaveError(result.Err) {
+				mutationErr = checkCandidate()
+			}
 			recordErr := finishAgentReviewExecution(runOpts, step, execution.Address, result, mutationErr)
 			err := errors.Join(result.Err, mutationErr, recordErr)
 			if err != nil {

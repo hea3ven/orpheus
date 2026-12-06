@@ -201,9 +201,9 @@ Add `--history` to either format for chronological retained task events. Use
 `task show review` for findings and `task show workflow` for workflow decisions.
 
 On partial repository failures, list and status retain successful task rows,
-print repository-attributed diagnostics to stderr without `--verbose`, and exit
-nonzero. Show writes no JSON on required read failures. Blocked and needs-attention
-tasks remain valid results.
+report repository-attributed errors to stderr regardless of diagnostic flags,
+and exit nonzero. Show writes no JSON on required read failures. Blocked and
+needs-attention tasks remain valid results.
 
 Agents and tooling can use the [task JSON reference](../developer/task-json.md).
 
@@ -635,7 +635,7 @@ processes. Coordinate commands for one task; concurrent controllers are unsuppor
 
 Plain doctor diagnoses local state without changing it. `--fix` attempts safe
 repairs, including interrupted executions, recoverable usage, and closed-task
-worktree cleanup. Use `--verbose` for diagnostics on stderr.
+worktree cleanup. See [diagnostic logging](logging.md) for terminal log flags.
 
 Finalization, cancellation, and `doctor --fix` use the same worktree ownership
 checks. After confirming a terminal task status, metadata, local

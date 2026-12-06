@@ -38,7 +38,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	foreign := reviewOwner
 	foreign.Workflow = 1
 	service.StartAfter(foreign)
-	_, err = runner.Execute(context.Background(), current, publicationReservation(t, service, current))
+	current, err = runner.Execute(context.Background(), current, publicationReservation(t, service, current))
 	require.ErrorIs(t, err, phaseexec.ErrStaleInput)
 	assert.Zero(t, boundary.observed)
 	assert.Equal(t, original, store.data)
@@ -57,14 +57,19 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	store.failure = failedSave
 	returned, err := runner.Execute(context.Background(), current, publicationReservation(t, service, current))
 	require.ErrorIs(t, err, failedSave)
-	assert.Equal(t, current, returned, "uncommitted phase cannot become the next selection")
+	previous, err := workstate.Decode(original)
+	require.NoError(t, err)
+	assert.Equal(t, work.State{}, returned, "uncommitted phase cannot become the next selection")
 	assert.Equal(t, original, store.data)
 
 	store.failure = nil
-	committed, err := runner.Execute(context.Background(), returned, publicationReservation(t, service, returned))
+	current, err = runner.Load(t.Context())
+	require.NoError(t, err)
+	reads := store.reads
+	committed, err := runner.Execute(t.Context(), current, publicationReservation(t, service, current))
 	require.NoError(t, err)
 	require.Equal(t, work.StateVersion(9), committed.Version)
-	assert.Equal(t, current.Workflows[0].Phases, committed.Workflows[0].Phases[:3], "initialization leaves review and implementation history unchanged")
+	assert.Equal(t, previous.Workflows[0].Phases, committed.Workflows[0].Phases[:3], "initialization leaves review and implementation history unchanged")
 	p := committed.Workflows[0].Phases[3].(*work.PublicationPhase)
 	assert.Equal(t, work.ReviewRef{Phase: 2}, p.Review)
 	assert.IsType(t, &work.PullRequestTarget{}, p.Target)
@@ -80,7 +85,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	consent := request.(delivery.ConsentRequest)
 	assert.Equal(t, work.StateVersion(9), consent.ID.Version)
 	assert.Equal(t, 3, consent.ID.Owner.Phase)
-	assert.Zero(t, store.reads, "the runner's saved state is used directly for the next selection")
+	assert.Equal(t, reads, store.reads, "a successful operation uses the saved state directly for the next selection")
 }
 
 func publicationReservation(t *testing.T, phase *delivery.Service, current work.State) phaseexec.Operation {

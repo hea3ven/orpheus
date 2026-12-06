@@ -112,17 +112,14 @@ func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
 }
 
 func (s *Service) renewSynchronizedInput(owner work.AttemptRef, input work.CodeIdentity, destination work.Destination) phaseexec.Operation {
-	return operation("select synchronized publication input", owner, func(snapshot *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+	return operation("select synchronized publication input", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		selected := committedPublication{workflowIndex: owner.Workflow, phaseIndex: owner.Phase, workflow: w, publication: p, prepared: w.Context()}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if err := s.renewDirectPublication(ctx, selected, input, destination, "Local destination synchronization; result has not been separately task reviewed", true); err != nil {
+			plan, err := s.renewedDirectPlan(ctx, selected, input, destination, "Local destination synchronization; result has not been separately task reviewed", true)
+			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			plan := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, _ *work.PublicationPhase) (bool, error) {
-				w.Phases = append(w.Phases, plan)
-				return true, nil
-			})}
+			return phaseexec.Result{Update: appendPublication(owner, plan)}
 		}}, nil
 	})
 }

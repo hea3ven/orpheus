@@ -43,7 +43,7 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 			}
 			return json.NewEncoder(command.OutOrStdout()).Encode(read)
 		}
-		headers := newWorkflowHeaders(command, TerminalCapabilities{})
+		headers := newWorkflowHeaders(command, deps.terminal, deps.noColor())
 		headers.output = command.OutOrStdout()
 		if err := headers.Render(workflow.Progress{View: view}); err != nil {
 			return err
@@ -84,7 +84,7 @@ func workflowControllerForCommand(command *cobra.Command, opts *rootOptions) (wo
 	if err != nil {
 		return workflow.Controller{}, err
 	}
-	return newTaskWorkflowController(command, deps, taskCtx, opts.log(), newPromptInput(command.InOrStdin())), nil
+	return newTaskWorkflowController(command, deps, taskCtx, opts.log(), newPromptInput(command.InOrStdin(), deps.terminal)), nil
 }
 
 func renderWorkflowNext(output io.Writer, view workflow.View) error {

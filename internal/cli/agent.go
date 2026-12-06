@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/state"
@@ -197,18 +195,6 @@ func runAgentContext(command *cobra.Command, opts *rootOptions) error {
 	return err
 }
 
-func withAgentReviewMutationLock(command *cobra.Command, paths state.Paths, logger *slog.Logger, mutate func() error) error {
-	var err error
-	for retry := 0; retry < 100; retry++ {
-		err = state.WithGlobalMutationLockLogger(command.Context(), paths, "agent review finding", logger, mutate)
-		if err == nil || !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return err
-}
-
 type agentReviewAddOptions struct {
 	findingType                string
 	title                      string
@@ -290,7 +276,7 @@ func recordAgentReviewFinding(
 	finding taskstate.ReviewFinding,
 ) (taskstate.ReviewAttempt, error) {
 	var reviewAttempt taskstate.ReviewAttempt
-	err := withAgentReviewMutationLock(command, ctx.paths, logger, func() error {
+	err := state.WithGlobalMutationLockRetry(command.Context(), ctx.paths, "agent review finding", logger, func() error {
 		runner := phaseexec.Runner{Paths: ctx.paths, Store: workstate.NewStore(ctx.paths), RepositoryID: ctx.review.Repository.ID, TaskID: ctx.review.Task.ID, Logger: logger}
 		current, err := runner.CommitHeld(command.Context(), review.FindingChange(ctx.review.Review.Address, review.FindingInputFromView(finding)))
 		if err != nil {

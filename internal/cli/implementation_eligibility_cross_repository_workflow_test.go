@@ -5,9 +5,9 @@ package cli_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/cli"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -224,7 +224,7 @@ func registerExternalEligibilitySource(f *taskWorkflowFixture, name, prefix stri
 	repo := aGitRepository(name)
 	f.withRepoDiscovery(repo)
 	terminal := f.options.Dependencies.Terminal
-	f.options.Dependencies.Terminal = cli.TerminalCapabilities{}
+	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 	defer func() { f.options.Dependencies.Terminal = terminal }()
 	f.mustExecute("repo", "add", "--task-source", "beads", "--prefix", prefix, repo.path)
 }

@@ -34,7 +34,6 @@ type taskWorkflowFixture struct {
 
 func (base *workflowFixture) withTaskRunner() *taskWorkflowFixture {
 	base.t.Helper()
-	base.mustRemainOffDisk(taskWorkflowRepoRoot)
 	fixture := &taskWorkflowFixture{
 		workflowFixture: base,
 		taskStore:       workfixture.NewStore(base.paths),

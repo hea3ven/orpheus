@@ -12,6 +12,7 @@ const skipInvocationAnnotation = "orpheus.skipInvocation"
 
 type rootOptions struct {
 	verbose        bool
+	debug          bool
 	logger         *slog.Logger
 	invocationDeps *invocationDependencies
 	commandOptions CommandOptions
@@ -78,7 +79,13 @@ control.`,
 		"verbose",
 		"v",
 		false,
-		"enable debug diagnostic logs on stderr",
+		"show INFO and above diagnostic logs on stderr",
+	)
+	cmd.PersistentFlags().BoolVar(
+		&opts.debug,
+		"debug",
+		false,
+		"show DEBUG and above diagnostic logs on stderr (overrides --verbose)",
 	)
 
 	cmd.AddCommand(

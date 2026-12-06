@@ -26,9 +26,10 @@ func TestRunnerCallerOwnedScopeRefusesReleaseBeforeSavingIntent(t *testing.T) {
 			}}, nil
 		}})
 		require.ErrorContains(t, err, "caller-owned mutation scope")
-		assert.Equal(t, current, saved)
+		assert.Equal(t, work.StateVersion(1), saved.Version)
+		assert.Zero(t, execution(&saved).SupervisorPID, "rejected intent must not be visible")
 		assert.Zero(t, effects)
-		saved, err = runner.ExecuteHeld(ctx, current, phaseexec.Operation{Name: "coordinated effect", Prepare: func(candidate *work.State) (phaseexec.Prepared, error) {
+		saved, err = runner.ExecuteHeld(ctx, saved, phaseexec.Operation{Name: "coordinated effect", Prepare: func(candidate *work.State) (phaseexec.Prepared, error) {
 			execution(candidate).SupervisorPID = 33
 			return phaseexec.Prepared{Changed: true, Reload: true, Run: func(ctx context.Context) phaseexec.Result {
 				path, err := runner.Paths.DataPath(filepath.Join("locks", "mutation.lock"))

@@ -27,15 +27,30 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial\n") })
 	checkout := fixture.captureImplementationBeforeReview(taskID, repo)
-	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{
-		{Type: taskstate.FindingTypeBlocking, Step: "lint", Title: "Lint failure", Description: "The new filter breaks lint.", SuggestedAction: "Fix the lint failure."},
-		{Type: taskstate.FindingTypeBlocking, Step: "lint", Title: "Compatibility risk", Description: "Older configurations omit the filter.", SuggestedAction: "Provide a default filter."},
-	}})
-	fixture.configureReviewPipeline("prior", []review.Step{{Kind: review.KindAgentReview, Name: "lint"}})
-	fixture.run("p\n", "task", "run", taskID)
+	// This journey starts from a new operator output with unresolved prior findings.
+	store := workstate.NewStore(fixture.paths)
+	priorState, err := store.Load("alpha", taskID)
+	must.NoError(err)
+	w := priorState.ActiveWorkflow()
+	output, ok := w.LatestOutput()
+	must.True(ok)
+	at := time.Now().UTC()
+	w.ReviewContracts = append(w.ReviewContracts, work.ReviewContract{PipelineKey: "prior", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "lint"}}})
+	w.Phases = append(w.Phases, &work.ReviewPhase{
+		Contract:  len(w.ReviewContracts) - 1,
+		StartedAt: at,
+		Scope:     work.ReviewScope{Requirements: "Check the filter", Output: output, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: checkout.initial}},
+		Steps: []work.ReviewStep{&work.AgentReviewStep{
+			Execution: work.AgentExecution{StartedAt: at, Process: &work.ExitedProcess{Code: fixtureExitCode(0), At: at}},
+			Report: &work.ReviewReport{Findings: []work.Finding{
+				{Classification: work.FindingBlocking, Title: "Lint failure", Description: "The new filter breaks lint."},
+				{Classification: work.FindingBlocking, Title: "Compatibility risk", Description: "Older configurations omit the filter."},
+			}},
+		}},
+	})
+	_, err = store.Save(priorState, priorState.Version)
+	must.NoError(err)
 	checkout.write("operator.txt", "direct operator repair\n")
-	// Seed the explicitly completed continuation that supersedes the paused
-	// reviewer. Moving HEAD alone cannot supersede a pending agent decision.
 	continuation, err := fixture.taskStore.SeedImplementation("alpha", taskID, implementation.Reservation{Agent: "operator"})
 	must.NoError(err)
 	_, err = fixture.taskStore.CompleteImplementation(continuation.Address, taskstate.CompleteRunOptions{CommitSubject: "Fix lint", CommitBody: "Repair the configuration", PRDescription: "Search filters", TechnicalExplanation: "Validate the configuration"})
@@ -104,7 +119,6 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		"pi-impl": {Harness: "pi", Model: "gpt-5"},
 	})
 	session := taskstate.AgentSession{ID: "session-1", LogPath: "/fixture/pi/session-1.jsonl"}
-	fixture.mustRemainOffDisk(session.LogPath)
 	var sessionStartedAt time.Time
 	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, _ map[string]string) (agent.ResumeSessionSnapshot, error) {
 		must.Equal("pi", harness)

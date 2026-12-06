@@ -70,88 +70,52 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	is.Empty(item.OrpheusMetadata().PRURL)
 }
 
-func TestIntegrationWorkflowTaskReviewAgentReviewBlockingFindingStopsPipeline(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
+func TestIntegrationWorkflowTaskRunAIBlockersAtRepairLimitResumeManualAssessment(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout := fixture.withCapturedImplementation()
-	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: "blocking", Title: "Generated blocker", Description: "The review agent found a blocker.", SuggestedAction: "Fix the blocker."}}})
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}, {"kind": "manual", "name": "approval"}}})
-	headBefore := checkout.head
-	stdout, stderr := fixture.run("", "task", "run", taskID)
+	firstBlocker, remainingBlocker := aBlockingFinding(), aBlockingFinding()
+	remainingBlocker.Title = "Handle empty repository names"
+	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{firstBlocker}})
+	repair := aRepairCompletion()
+	fixture.agent.outcomes = append(fixture.agent.outcomes,
+		semanticAgentOutcome{completion: &repair, editWorktree: func(string) error {
+			checkout.write("filters.conf", "repaired\n")
+			return nil
+		}},
+		semanticAgentOutcome{review: true, findings: []taskstate.ReviewFinding{remainingBlocker}},
+	)
+	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
+	fixture.budget(1)
 
-	is.Contains(stdout, "Recorded blocking review finding 1 for "+taskID+".")
-	is.Contains(stderr, "-- STEP: ai-review (agent_review) --")
-	is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
-	is.NotContains(stderr, "Review action")
-	is.Equal(headBefore, checkout.head)
+	_, stderr := fixture.run("q\n", "task", "run", taskID)
 
-	state, _ := fixture.loadFinalTask(taskID)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)
-	must.Len(latest.Findings, 1)
-	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
-	is.Equal("ai-review", latest.Findings[0].Step)
-	inspection := inspectTaskRunWorkflow(t, fixture, taskID)
-	pending := inspection.Pending
-	must.NotNil(pending)
-	is.Equal("finding_dispositions", pending.Kind)
-	is.NotEmpty(pending.ID)
-	is.Equal(1, inspection.Step.Number)
-	is.Equal([]string{"keep", "waive", "downgrade", "pause"}, pending.Responses)
-	is.Equal([]map[string]any{{"title": "Generated blocker", "ref": map[string]any{
-		"workflow": float64(1), "attempt": float64(1), "step": float64(1), "finding": float64(1), "report_number": nil,
-	}}}, pending.Findings)
-	_, item := fixture.loadFinalTask(taskID)
-	assertTaskNotPublished(t, state, item)
-}
+	assert.NotContains(t, stderr, "Decision for finding")
+	assert.Contains(t, stderr, "Manual assessment is required before another autonomous repair.")
+	assert.Contains(t, stderr, remainingBlocker.Title)
+	paused, item := fixture.loadFinalTask(taskID)
+	require.Len(t, paused.Runs, 2, "the budget allows only one repair")
+	require.Len(t, paused.Reviews, 2)
+	latest := paused.Reviews[1]
+	assert.Equal(t, taskstate.ReviewStatusWaitingForManual, latest.Status)
+	require.Len(t, latest.Findings, 1)
+	assert.Equal(t, taskstate.FindingTypeBlocking, latest.Findings[0].Type)
+	assert.Zero(t, latest.Findings[0].TargetedByRunAttempt)
+	require.Len(t, latest.Steps, 2)
+	assert.True(t, latest.Steps[1].RepairAssessment)
+	pending := inspectTaskRunWorkflow(t, fixture, taskID).Pending
+	require.NotNil(t, pending)
+	assert.Equal(t, "manual_review", pending.Kind)
+	assert.ElementsMatch(t, []string{"pause", "abort", "request_changes"}, pending.Responses)
+	assertTaskNotPublished(t, paused, item)
 
-func TestIntegrationWorkflowTaskReviewAgentReviewMixedAutomatedBlockerDecisions(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, _ := fixture.withCapturedImplementation()
-	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: "blocking", Title: "Keep blocker", Description: "Still blocks.", SuggestedAction: "Fix kept."}, {Type: "blocking", Title: "Downgrade blocker", Description: "Can be advisory.", SuggestedAction: "Document it."}, {Type: "blocking", Title: "Cancel blocker", Description: "False positive.", SuggestedAction: "Ignore it."}}})
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}, {"kind": "manual", "name": "approval"}}})
-	fixture.repairExitsWithoutCompletion()
-	stdout, stderr := fixture.run("k\nd\nNot required for this task.\nw\nFalse positive from reviewer.\n", "task", "run", "--pipeline", "standard", taskID)
+	_, stderr = fixture.run("q\n", "task", "run", taskID)
 
-	is.Contains(stdout, "Recorded blocking review finding 1 for "+taskID+".")
-	is.Contains(stdout, "Recorded blocking review finding 2 for "+taskID+".")
-	is.Contains(stdout, "Recorded blocking review finding 3 for "+taskID+".")
-	is.Contains(stderr, "Automated blocking findings from step \"ai-review\"")
-	is.Contains(stderr, "Review blocked for "+taskID+" by agent_review \"ai-review\".")
-	is.NotContains(stderr, "-- STEP: approval (manual)")
-
-	state, _ := fixture.loadFinalTask(taskID)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusBlocked, latest.Status)
-	must.Len(latest.Findings, 3)
-	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
-	is.Empty(latest.Findings[0].Waiver)
-	is.Equal(taskstate.FindingTypeAdvisory, latest.Findings[1].Type)
-	is.Equal("Not required for this task.", latest.Findings[1].DowngradeReason)
-	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[2].Type)
-	is.Equal("False positive from reviewer.", latest.Findings[2].Waiver)
-	showStdout, showStderr := fixture.run("", "task", "show", "review", taskID, "1")
-	is.Empty(showStderr)
-	is.Contains(showStdout, "1/1 · blocking · open · Keep blocker")
-	is.Contains(showStdout, "1/2 · advisory · open · Downgrade blocker")
-	is.Contains(showStdout, "1/3 · blocking · waived · Cancel blocker")
-	downgraded, _ := fixture.run("", "task", "show", "review", taskID, "1", "2")
-	is.Contains(downgraded, "Type change: blocking -> advisory")
-	is.Contains(downgraded, "Type change reason: Not required for this task.")
-	waived, _ := fixture.run("", "task", "show", "review", taskID, "1", "3")
-	is.Contains(waived, "Status reason: False positive from reviewer.")
-	is.Contains(stderr, "exited without completion")
-	must.Len(state.Runs, 2)
-	must.NotNil(state.Runs[1].ReviewFollowUp)
-	is.Equal([]int{0}, state.Runs[1].ReviewFollowUp.FindingIndexes)
-	is.Equal(2, latest.Findings[0].TargetedByRunAttempt)
-	is.Zero(latest.Findings[1].TargetedByRunAttempt)
-	is.Zero(latest.Findings[2].TargetedByRunAttempt)
+	assert.Contains(t, stderr, "Resuming review attempt 2 at manual step \"repair-assessment\".")
+	assert.Contains(t, stderr, remainingBlocker.Title)
+	assert.NotContains(t, stderr, "Decision for finding")
+	resumed, _ := fixture.loadFinalTask(taskID)
+	assert.Equal(t, paused.Work, resumed.Work, "resuming preserves the exact pending assessment")
+	assert.Len(t, fixture.agent.launches, 4, "resuming must not rerun the reviewer or dispatch another repair")
 }
 
 func TestIntegrationWorkflowTaskReviewPromotesAgentReviewAdvisoryAndTargetsFollowUp(t *testing.T) {
@@ -306,6 +270,7 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 			require.ErrorIs(t, err, tt.cause)
 			assert.ErrorContains(t, err, "run agent_review step \"review\"")
 			loaded, task := fixture.loadFinalTask(taskID)
+			require.Len(t, loaded.Runs, 1, "a failed reviewer cannot trigger repair")
 			require.Len(t, loaded.Reviews, 1)
 			assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
 			require.Len(t, loaded.Reviews[0].Steps, 1)
@@ -335,22 +300,17 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 	}
 }
 
-func TestIntegrationWorkflowTaskReviewCreatesSeparateTaskAfterReviewerFindingDecision(t *testing.T) {
+func TestIntegrationWorkflowTaskReviewCreatesSeparateTaskWithoutRepair(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, _ := fixture.withCapturedImplementation()
 	script := fixture.withReviewCommands()
 	prior := script.check("prior", checkResult{})
 	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{
 		{Type: taskstate.FindingTypeSeparateTask, Title: "Follow-up", Description: "Extract helper later", TaskProposal: taskstate.ReviewTaskProposal{Title: "Extract helper", Description: "Extract the helper later.", AcceptanceCriteria: "Helper extraction has tests."}},
-		aBlockingFinding(),
+		{Type: taskstate.FindingTypeAdvisory, Title: "Possible cleanup", Description: "Consider simplifying the API later."},
 	}})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "prior", "command": prior}, {"kind": "agent_review", "name": "local-review"}}})
-	fixture.run("p\n", "task", "run", taskID)
-	paused := loadLatestReview(t, fixture, taskID)
-	require.Len(t, paused.Steps, 2)
-	assert.Equal(t, []string{taskID}, fixture.loadFinalTaskIDs())
-
-	stdout, stderr := fixture.run("w\nAccepted risk\n1\n", "task", "run", taskID)
+	stdout, stderr := fixture.run("1\n", "task", "run", taskID)
 
 	assert.Contains(t, stdout, "Review passed for "+taskID)
 	assert.Contains(t, stderr, "Create follow-up tasks [numbers, a=all, n=none]")
@@ -358,8 +318,7 @@ func TestIntegrationWorkflowTaskReviewCreatesSeparateTaskAfterReviewerFindingDec
 	require.Len(t, state.Reviews, 1)
 	latest := state.Reviews[0]
 	assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
-	assert.Equal(t, paused.StartedAt, latest.StartedAt)
-	assert.Equal(t, paused.Steps[0], latest.Steps[0])
+	assert.Len(t, state.Runs, 1, "advisory and separate-task findings cannot trigger repair")
 	require.Len(t, latest.Findings, 2)
 	followUp := latest.Findings[0].CreatedTaskID
 	require.NotEmpty(t, followUp)

@@ -15,7 +15,7 @@ type reviewWorkflowHelpCase struct {
 }
 
 var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
-	{name: "root", args: []string{"--help"}, want: []string{"Orpheus", "Usage:", "--verbose"}},
+	{name: "root", args: []string{"--help"}, want: []string{"Orpheus", "Usage:", "-v, --verbose", "INFO and above", "--debug", "DEBUG and above", "overrides --verbose"}},
 	{name: "repo list", args: []string{"repo", "list", "--help"}, want: []string{"human-readable table", "--json", "agents and tooling"}},
 	{name: "task", args: []string{"task", "--help"}, want: []string{"Available Commands:"}},
 	{name: "task list", args: []string{"task", "list", "--help"}, want: []string{"--repo", "repository"}},
@@ -56,7 +56,9 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 			"Review is strictly read-only", "Use one call per distinct finding",
 			"Exit 0 after a completed review", "exit nonzero only for an operational review failure",
 			"audit-only", "inspect them by step occurrence with task show review",
-			"The operator owns review decisions", "Do not call `orpheus agent done`",
+			"The operator owns manual review", "workflow advancement, and publication", "Do not call `orpheus agent done`",
+			"trigger targeted repair without a per-finding prompt",
+			"At the autonomous repair limit, Orpheus requires a manual assessment before another repair",
 			"`--type` must be exactly one of `blocking`, `advisory`, or `separate-task`",
 			"`--title` is required", "exactly one of `--description` or `--description-file`",
 			"Blocking findings require `--suggested-action`", "Separate-task findings require `--task-title`",
