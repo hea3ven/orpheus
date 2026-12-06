@@ -619,11 +619,19 @@ func nextResumedUsageBoundary(
 		return nil, ""
 	}
 	execution := runs[index].Execution
-	launch := execution.Launch
 	// Pi can validate the original launch window directly against native entry
 	// timestamps, rather than treating a later pre-launch total as an exit snapshot.
-	if strings.EqualFold(strings.TrimSpace(execution.Harness), "pi") ||
-		launch == nil || launch.Mode != taskstate.AgentLaunchResumed || launch.SourceSession == nil {
+	if !strings.EqualFold(strings.TrimSpace(execution.Harness), "codex") {
+		return nil, ""
+	}
+	launch := execution.Launch
+	if launch == nil || launch.Mode != taskstate.AgentLaunchResumed {
+		if hasLaterResumeFrom(execution.Address, runs[index+1:]) {
+			return nil, "fresh_codex_session_reused_by_resume"
+		}
+		return nil, ""
+	}
+	if launch.SourceSession == nil {
 		return nil, ""
 	}
 
@@ -660,6 +668,19 @@ func nextResumedUsageBoundary(
 		}, ""
 	}
 	return nil, ""
+}
+
+// A resume baseline is cumulative, not a verified observation of the fresh
+// process's exit. Do not recover fresh usage from a log known to include a resume.
+func hasLaterResumeFrom(source work.AttemptRef, later []taskstate.RunAttempt) bool {
+	for _, run := range later {
+		launch := run.Execution.Launch
+		if launch != nil && launch.Mode == taskstate.AgentLaunchResumed &&
+			launch.SourceExecution != nil && source.Equal(*launch.SourceExecution) {
+			return true
+		}
+	}
+	return false
 }
 
 func diagnoseReviewExecutions(
@@ -765,8 +786,13 @@ func diagnoseExecution(
 		return unknownRow(ref, ref.resumeBoundaryFailure), nil
 	}
 	usageOpts := captureUsageWithDirectoryPriority(usage, ref)
-	if strings.TrimSpace(ref.execution.Harness) == "pi" {
+	harness := strings.TrimSpace(ref.execution.Harness)
+	if harness == "pi" {
 		return diagnosePiRecovery(store, usage, ref, usageOpts, unverifiedZero, fix)
+	}
+	if harness == "codex" && usageOpts.Session != nil &&
+		!usage.agreesWithStoredSession(ref.execution.Session, usageOpts.Session) {
+		return unknownRow(ref, "codex_session_recovery_conflicts_with_recorded_session"), nil
 	}
 	return diagnoseMatchedUsage(store, ref, usageOpts, fix)
 }
@@ -782,7 +808,7 @@ func diagnosePiRecovery(store taskstate.Store, usage usageReader, ref executionR
 		}
 		return unresolvedRow(ref, observation.UsageCapture, observation.Candidates), nil
 	}
-	if !usage.agreesWithStoredPiSession(ref.execution.Session, observation.Session) {
+	if !usage.agreesWithStoredSession(ref.execution.Session, observation.Session) {
 		return unknownRow(ref, "pi_session_recovery_conflicts_with_recorded_session"), nil
 	}
 	if costOnly {
@@ -792,6 +818,10 @@ func diagnosePiRecovery(store taskstate.Store, usage usageReader, ref executionR
 }
 
 func diagnoseMatchedUsage(store taskstate.Store, ref executionRef, usageOpts taskstate.RecordRunUsageOptions, fix bool) (*Row, error) {
+	codex := strings.TrimSpace(ref.execution.Harness) == "codex"
+	if codex && codexRecoveryModelConflicts(ref.execution, usageOpts.Model) {
+		return unknownRow(ref, "codex_session_recovery_conflicts_with_recorded_model"), nil
+	}
 	usageOpts = preserveStoredExecutionFacts(ref.execution, usageOpts)
 	if usageOpts.UsageCapture.Status != taskstate.UsageCaptureCaptured ||
 		usageOpts.Session == nil ||
@@ -806,7 +836,27 @@ func diagnoseMatchedUsage(store taskstate.Store, ref executionRef, usageOpts tas
 		}, usageOpts.Candidates), nil
 	}
 
+	if codex && ref.execution.UsageCost == nil {
+		// Price the same facts that recovery will persist.
+		execution := ref.execution
+		execution.Usage, execution.UsageCapture = usageOpts.Usage, usageOpts.UsageCapture
+		if usageOpts.Model != "" {
+			execution.Model = usageOpts.Model
+		}
+		usageOpts.UsageCost, _ = agent.EstimateMissingExecutionUsageCost(execution)
+	}
 	return recoverMeasurements(store, ref, usageOpts, fix)
+}
+
+func codexRecoveryModelConflicts(execution taskstate.AgentExecution, observed string) bool {
+	recorded := execution.Model
+	if execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed {
+		// A resumed log describes the source model, not the repair selection.
+		// Keep verified deltas but let pricing check the model independently.
+		recorded = execution.ObservedModel
+	}
+	recorded, observed = strings.TrimSpace(recorded), strings.TrimSpace(observed)
+	return recorded != "" && observed != "" && recorded != observed
 }
 
 func canRecoverPiCostOnly(execution taskstate.AgentExecution, observation taskstate.RecordRunUsageOptions) bool {
@@ -882,9 +932,9 @@ func recordNewPiAmbiguity(store taskstate.Store, ref executionRef, capture tasks
 	return persistRecovery(store, ref, taskstate.RecordRunUsageOptions{UsageCapture: capture})
 }
 
-// agreesWithStoredPiSession only checks agreement after correlation; stored
+// agreesWithStoredSession only checks agreement after correlation; stored
 // fresh-session matches are not independent launch evidence.
-func (usage usageReader) agreesWithStoredPiSession(stored, matched *taskstate.AgentSession) bool {
+func (usage usageReader) agreesWithStoredSession(stored, matched *taskstate.AgentSession) bool {
 	if matched == nil {
 		return false
 	}
@@ -901,7 +951,13 @@ func (usage usageReader) agreesWithStoredPiSession(stored, matched *taskstate.Ag
 
 func needsUsageDiagnostic(execution taskstate.AgentExecution) bool {
 	switch strings.TrimSpace(execution.Harness) {
-	case "codex", "pi":
+	case "codex":
+		// Recorded usage is never sent back through session recovery, even
+		// when its estimate is already present or it is a verified zero.
+		if execution.Usage != nil {
+			return missingCodexCostEstimate(execution)
+		}
+	case "pi":
 	default:
 		return false
 	}
@@ -917,21 +973,17 @@ func needsUsageDiagnostic(execution taskstate.AgentExecution) bool {
 	if execution.UsageCost == nil && strings.TrimSpace(execution.Harness) == "pi" {
 		return true
 	}
-	if missingCodexCostEstimate(execution) {
-		return true
-	}
 	return execution.UsageCapture.Status != taskstate.UsageCaptureCaptured
 }
 
 func missingCodexCostEstimate(execution taskstate.AgentExecution) bool {
 	return strings.TrimSpace(execution.Harness) == "codex" &&
 		execution.Usage != nil &&
-		strings.TrimSpace(execution.Model) != "" &&
 		execution.UsageCost == nil && *execution.Usage != (taskstate.AgentUsage{})
 }
 
 // diagnoseStoredCodexCostEstimate repairs a missing Codex estimate directly
-// from the recorded model and execution-attributed usage. It must
+// from recorded launch facts and execution-attributed usage. It must
 // not re-correlate session logs because historical logs may no longer exist.
 func diagnoseStoredCodexCostEstimate(
 	store taskstate.Store,
@@ -972,9 +1024,11 @@ func preserveStoredExecutionFacts(execution taskstate.AgentExecution, usageOpts 
 	if execution.ObservedModel != "" {
 		usageOpts.Model = execution.ObservedModel
 	}
+	modelConflict := usageOpts.UsageCapture.ModelConflict || execution.UsageCapture.ModelConflict
 	if execution.UsageCapture.Status == taskstate.UsageCaptureCaptured {
 		usageOpts.UsageCapture = execution.UsageCapture
 	}
+	usageOpts.UsageCapture.ModelConflict = modelConflict
 	if execution.Session != nil {
 		session := taskstate.AgentSession{}
 		if usageOpts.Session != nil {

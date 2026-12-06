@@ -243,7 +243,11 @@ func appendReviewExecution(text *strings.Builder, e *reviewReadExecution) {
 		appendReviewField(text, "    Session log path", s.LogPath)
 	}
 	if u := e.Usage; u != nil {
-		fmt.Fprintf(text, "    Usage: input=%d cached_input=%d output=%d reasoning_output=%d total=%d\n", u.InputTokens, u.CachedInputTokens, u.OutputTokens, u.ReasoningOutputTokens, u.TotalTokens)
+		cachedInput := "unknown"
+		if u.CachedInputTokens != nil {
+			cachedInput = strconv.Itoa(*u.CachedInputTokens)
+		}
+		fmt.Fprintf(text, "    Usage: input=%d cached_input=%s output=%d reasoning_output=%d total=%d\n", u.InputTokens, cachedInput, u.OutputTokens, u.ReasoningOutputTokens, u.TotalTokens)
 	}
 	if c := e.UsageCost; c != nil {
 		fmt.Fprintf(text, "    Usage cost: %d micro-USD (%s; %s; %s)\n", c.AmountMicroUSD, c.Kind, c.Currency, c.Source)

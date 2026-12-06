@@ -206,8 +206,13 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	if before.SessionAmbiguityCount != 0 {
 		g.same(before.SessionAmbiguityCount, after.SessionAmbiguityCount, "observed session ambiguity")
 	}
+	if before.UsageCapture.ModelConflict {
+		g.same(true, after.UsageCapture.ModelConflict, "observed native model conflict")
+	}
 	if before.UsageCapture.Status == UsageCaptured {
-		g.same(before.UsageCapture, after.UsageCapture, "captured usage diagnostics")
+		capture := after.UsageCapture
+		capture.ModelConflict = before.UsageCapture.ModelConflict
+		g.same(before.UsageCapture, capture, "captured usage diagnostics")
 	}
 	if !running(&before) {
 		g.same(before.Process, after.Process, "terminal process result")

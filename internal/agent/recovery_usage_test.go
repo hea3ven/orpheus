@@ -388,15 +388,162 @@ func TestCaptureResumedCodexUsageDistinguishesEqualBoundariesFromUnchangedSnapsh
 	assert.Equal(t, taskstate.UsageCaptureCaptured, fresh.UsageCapture.Status)
 	assert.Equal(t, agent.UsageCaptureReasonMeasuredCodexZero, fresh.UsageCapture.Reason)
 
+	for _, tc := range []struct {
+		name, before, partial, after string
+		baseline, delta              taskstate.AgentUsage
+		wantCost                     int64
+	}{
+		{
+			name:    "partial detail does not replace a measured zero baseline",
+			before:  `{"total_tokens":0}`,
+			partial: `{"cached_input_tokens":0}`,
+			after:   `{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}`,
+			delta:   taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, wantCost: 225,
+		},
+		{
+			name:     "missing baseline reasoning leaves a priceable output delta",
+			before:   `{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"reasoning_output_tokens":30,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}, wantCost: 135,
+		},
+		{
+			name:     "explicit zero reasoning establishes the delta",
+			before:   `{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"reasoning_output_tokens":7,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050, ReasoningOutputMeasuredZero: true},
+			delta:    taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, ReasoningOutputTokens: 7, TotalTokens: 110}, wantCost: 135,
+		},
+		{
+			name:     "omitted reasoning at end does not regress measured output",
+			before:   `{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"reasoning_output_tokens":30,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, ReasoningOutputTokens: 30, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}, wantCost: 135,
+		},
+		{
+			name:     "output-only increment is priceable with omitted cache counts",
+			before:   `{"input_tokens":2000,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2000,"output_tokens":60,"total_tokens":2060}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, OutputTokens: 50, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{OutputTokens: 10, TotalTokens: 10}, wantCost: 100,
+		},
+		{
+			name:     "omitted cache count at end",
+			before:   `{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
+		},
+		{
+			name:     "omitted cache count at baseline",
+			before:   `{"input_tokens":2000,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":1024,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, OutputTokens: 50, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
+		},
+		{
+			name:     "explicit zero final reads prove zero incremental reads",
+			before:   `{"input_tokens":2000,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":0,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, OutputTokens: 50, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}, wantCost: 225,
+		},
+		{
+			name:     "all-read final input proves all incremental input was cached",
+			before:   `{"input_tokens":2048,"output_tokens":50,"total_tokens":2098}`,
+			after:    `{"input_tokens":4096,"cached_input_tokens":4096,"output_tokens":60,"total_tokens":4156}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2048, OutputTokens: 50, TotalTokens: 2098},
+			delta:    taskstate.AgentUsage{InputTokens: 2048, CachedInputTokens: 2048, OutputTokens: 10, TotalTokens: 2058}, wantCost: 356,
+		},
+		{
+			name:     "baseline with a disputed cache allocation still establishes the parent deltas",
+			before:   `{"input_tokens":2048,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2098}`,
+			partial:  `{"input_tokens":4096,"cached_input_tokens":4096,"output_tokens":100,"total_tokens":4196}`,
+			after:    `{"input_tokens":4196,"cached_input_tokens":4096,"output_tokens":110,"total_tokens":4306}`,
+			baseline: taskstate.AgentUsage{InputTokens: 4096, CachedInputTokens: 4096, OutputTokens: 100, TotalTokens: 4196, CachedInputUnverified: true},
+			delta:    taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
+		},
+		{
+			name:     "both cache counts reported but delta exceeds incremental input",
+			before:   `{"input_tokens":2000,"cached_input_tokens":0,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":1024,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, OutputTokens: 50, TotalTokens: 2050, CachedInputMeasuredZero: true},
+			delta:    taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
+		},
+		{
+			name:     "native zero reads allow a measured cache delta",
+			before:   `{"input_tokens":2000,"cached_input_tokens":0,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":80,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{InputTokens: 2000, OutputTokens: 50, TotalTokens: 2050, CachedInputMeasuredZero: true},
+			delta:    taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}, wantCost: 135,
+		},
+		{
+			name:     "native zero reads allow a measured cache delta when input is implied",
+			before:   `{"cached_input_tokens":0,"output_tokens":50,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":80,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{OutputTokens: 50, TotalTokens: 2050, CachedInputMeasuredZero: true},
+			delta:    taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}, wantCost: 135,
+		},
+		{
+			name:     "total-only baseline preserves only the total delta",
+			before:   `{"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"output_tokens":60,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{TotalTokens: 110, CachedInputUnverified: true},
+		},
+		{
+			name:     "complementary counts avoid recharging the source input",
+			before:   `{"output_tokens":50,"cached_input_tokens":1024,"total_tokens":2050}`,
+			after:    `{"input_tokens":2100,"cached_input_tokens":1104,"total_tokens":2160}`,
+			baseline: taskstate.AgentUsage{CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			delta:    taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}, wantCost: 135,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := writeResumeTestSessionWithoutUsage(t, "codex", workdir, "codex-delta")
+			appendSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":`+tc.before+"}}}\n")
+			if tc.partial != "" {
+				appendSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":`+tc.partial+"}}}\n")
+			}
+			env := resumeTestEnvironment("codex", session)
+			command, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
+				Command: resumeTestCommand("codex", true), State: resumeTestState(1, "implementer", "codex", session),
+				ExecutionDir: workdir, Env: env,
+			})
+			require.Equal(t, taskstate.AgentLaunchResumed, launch.Mode)
+			require.Equal(t, &tc.baseline, launch.UsageBaseline, "cumulative observations retain their original fields")
+			appendSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":`+tc.after+"}}}\n")
+			got := agent.CaptureUsage(agent.UsageCaptureOptions{
+				Harness: command.Harness, Command: command.Command, Args: command.Args,
+				ExecutionDir: workdir, Env: env, StartedAt: startedAt, Launch: launch,
+			})
+			if tc.delta.TotalTokens == 0 {
+				assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+				assert.Nil(t, got.Usage)
+				assert.Nil(t, got.UsageCost)
+				return
+			}
+			assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+			assert.Equal(t, &tc.delta, got.Usage)
+			if tc.wantCost == 0 {
+				assert.Nil(t, got.UsageCost)
+			} else {
+				require.NotNil(t, got.UsageCost)
+				assert.Equal(t, tc.wantCost, got.UsageCost.AmountMicroUSD)
+			}
+		})
+	}
+
 	t.Run("persisted boundary evidence", testCodexResumeBoundaryEvidence)
 }
 
-func TestExecuteDoesNotPriceAstraResumeUsingSourceSessionModel(t *testing.T) {
+func TestExecuteDoesNotPriceResumeUsingSourceSessionModelAlone(t *testing.T) {
 	workdir := testutil.CanonicalTempDir(t)
 	session := writeResumeTestSession(t, "codex", workdir, "codex-session")
 	appendSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:04:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"cached_input_tokens":50,"output_tokens":80,"reasoning_output_tokens":10,"total_tokens":220}}}}`+"\n")
 	usage := agent.UsageCaptureOptions{
-		StartedAt: time.Date(2026, 11, 18, 10, 2, 0, 0, time.UTC), Env: resumeTestEnvironment("codex", session),
+		StartedAt: time.Date(2026, 7, 7, 10, 2, 0, 0, time.UTC), Env: resumeTestEnvironment("codex", session),
 		Launch: &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceSession: &session,
 			UsageBaseline: &taskstate.AgentUsage{InputTokens: 123, CachedInputTokens: 45, OutputTokens: 67, ReasoningOutputTokens: 8, TotalTokens: 190}},
 	}
@@ -406,7 +553,7 @@ func TestExecuteDoesNotPriceAstraResumeUsingSourceSessionModel(t *testing.T) {
 		return nil
 	})
 
-	for _, model := range []string{"gpt-6-astra", "gpt-5"} {
+	for _, model := range []string{"gpt-6-astra", "gpt-5.5", "gpt-5"} {
 		t.Run(model, func(t *testing.T) {
 			result := agent.Execute(context.Background(), launcher, agent.ExecutionOptions{
 				Command: agentexec.Command{Harness: "codex", Command: "codex", Args: []string{"exec", "resume", "--model", model, session.ID, "Repair"}},
@@ -417,7 +564,7 @@ func TestExecuteDoesNotPriceAstraResumeUsingSourceSessionModel(t *testing.T) {
 			assert.Equal(t, "gpt-5", result.Usage.Model)
 			assert.Equal(t, taskstate.UsageCaptureCaptured, result.Usage.UsageCapture.Status)
 			assert.Equal(t, &taskstate.AgentUsage{InputTokens: 17, CachedInputTokens: 5, OutputTokens: 13, ReasoningOutputTokens: 2, TotalTokens: 30}, result.Usage.Usage)
-			if model == "gpt-6-astra" {
+			if model != "gpt-5" {
 				assert.Nil(t, result.Usage.UsageCost, "do not persist the source model's rate for the repair")
 			} else {
 				require.NotNil(t, result.Usage.UsageCost)
@@ -444,6 +591,26 @@ func testCodexResumeBoundaryEvidence(t *testing.T) {
 		{name: "first counter between launches", counterAt: "2026-07-07T10:03:30Z", counters: `{"total_tokens":0}`},
 		{name: "first counter after both launches", counterAt: "2026-07-07T10:06:00Z", counters: `{"total_tokens":0}`},
 		{name: "native zero before both launches", counterAt: "2026-07-07T10:01:00Z", counters: `{"total_tokens":0}`, wantTokens: &taskstate.AgentUsage{}},
+		{
+			name: "trailing partial contradicts measured zero", counterAt: "2026-07-07T10:01:00Z", counters: `{"total_tokens":0}`,
+			additional: `{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"cached_input_tokens":1}}}}
+`,
+		},
+		{
+			name: "trailing partials contradict each other", counterAt: "2026-07-07T10:01:00Z", counters: `{"total_tokens":100}`,
+			baseline: taskstate.AgentUsage{TotalTokens: 100},
+			additional: `{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":20}}}}
+{"timestamp":"2026-07-07T10:01:45Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":10}}}}
+`,
+		},
+		{
+			name: "unchanged measured totals with an unverified cache split", counterAt: "2026-07-07T10:01:00Z",
+			counters: `{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}`,
+			additional: `{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2100, OutputTokens: 60, TotalTokens: 2160, CachedInputUnverified: true},
+			wantTokens: &taskstate.AgentUsage{},
+		},
 		{
 			name: "undated counter contradicts earlier zero", counterAt: "2026-07-07T10:01:00Z", counters: `{"total_tokens":0}`,
 			additional: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":50}}}}` + "\n",

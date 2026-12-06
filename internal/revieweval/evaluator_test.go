@@ -130,6 +130,20 @@ func TestExecuteRunReportsUsageAndCostUnknownWhenSetupFailsBeforeExecution(t *te
 	is.False(result.CompleteSession)
 }
 
+func TestUsageReportOmitsUnverifiedCacheReads(t *testing.T) {
+	execution := taskstate.AgentExecution{Usage: &taskstate.AgentUsage{
+		InputTokens: 100, CachedInputTokens: 30, OutputTokens: 10, TotalTokens: 110,
+		CachedInputUnverified: true,
+	}}
+	report := usageReport(execution)
+	assert.True(t, report.Available)
+	assert.Equal(t, 110, report.Tokens["total_tokens"])
+	assert.NotContains(t, report.Tokens, "cached_input_tokens")
+
+	execution.Usage.CachedInputUnverified = false
+	assert.Equal(t, 30, usageReport(execution).Tokens["cached_input_tokens"])
+}
+
 func TestAggregateResultsReportsUsageTotals(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)

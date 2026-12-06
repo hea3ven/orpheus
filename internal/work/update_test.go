@@ -176,6 +176,14 @@ func TestSuccessorPreservesAddressesAndRecordedFacts(t *testing.T) {
 		{"rewritten captured usage", capturedUsageState, func(s *work.State) {
 			s.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.InputTokens = 999
 		}, "captured usage"},
+		{"erased native model conflict", func(t *testing.T) work.State {
+			t.Helper()
+			s := capturedUsageState(t)
+			s.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.UsageCapture.ModelConflict = true
+			return s
+		}, func(s *work.State) {
+			s.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.UsageCapture.ModelConflict = false
+		}, "observed native model conflict"},
 		{"repriced captured cost", capturedUsageState, func(s *work.State) {
 			s.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Cost.AmountMicroUSD = 999
 		}, "captured cost"},

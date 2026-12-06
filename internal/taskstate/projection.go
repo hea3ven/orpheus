@@ -153,7 +153,7 @@ func projectExecution(w *work.Workflow, e *work.AgentExecution, purpose AgentExe
 			view.UsageCost.Pricing = &pricing
 		}
 	}
-	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt}
+	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt, ModelConflict: e.UsageCapture.ModelConflict}
 	view.SessionAmbiguityCount = e.SessionAmbiguityCount
 	switch launch := e.Launch.(type) {
 	case *work.FreshExecution:
@@ -172,7 +172,7 @@ func projectUsage(u *work.Usage) *AgentUsage {
 	if u == nil {
 		return nil
 	}
-	return &AgentUsage{InputTokens: int(u.InputTokens), CachedInputTokens: int(u.CachedInputTokens), OutputTokens: int(u.OutputTokens), ReasoningOutputTokens: int(u.ReasoningOutputTokens), TotalTokens: int(u.TotalTokens)}
+	return &AgentUsage{InputTokens: int(u.InputTokens), CachedInputTokens: int(u.CachedInputTokens), OutputTokens: int(u.OutputTokens), ReasoningOutputTokens: int(u.ReasoningOutputTokens), TotalTokens: int(u.TotalTokens), CachedInputUnverified: u.CachedInputUnverified, CachedInputMeasuredZero: u.CachedInputMeasuredZero, ReasoningOutputMeasuredZero: u.ReasoningOutputMeasuredZero}
 }
 
 func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRef) ReviewAttempt {

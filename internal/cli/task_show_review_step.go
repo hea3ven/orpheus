@@ -78,11 +78,11 @@ type reviewReadSession struct {
 }
 
 type reviewReadUsage struct {
-	InputTokens           int `json:"input_tokens"`
-	CachedInputTokens     int `json:"cached_input_tokens"`
-	OutputTokens          int `json:"output_tokens"`
-	ReasoningOutputTokens int `json:"reasoning_output_tokens"`
-	TotalTokens           int `json:"total_tokens"`
+	InputTokens           int  `json:"input_tokens"`
+	CachedInputTokens     *int `json:"cached_input_tokens"`
+	OutputTokens          int  `json:"output_tokens"`
+	ReasoningOutputTokens int  `json:"reasoning_output_tokens"`
+	TotalTokens           int  `json:"total_tokens"`
 }
 
 type reviewReadUsageCost struct {
@@ -268,8 +268,11 @@ func readReviewExecution(e *taskstate.AgentExecution, selectedModel string) *rev
 		view.Session = &reviewReadSession{ID: s.ID, LogPath: s.LogPath}
 	}
 	if u := e.Usage; u != nil {
-		view.Usage = &reviewReadUsage{InputTokens: u.InputTokens, CachedInputTokens: u.CachedInputTokens, OutputTokens: u.OutputTokens,
+		view.Usage = &reviewReadUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 			ReasoningOutputTokens: u.ReasoningOutputTokens, TotalTokens: u.TotalTokens}
+		if !u.CachedInputUnverified {
+			view.Usage.CachedInputTokens = &u.CachedInputTokens
+		}
 	}
 	if c := e.UsageCost; c != nil {
 		view.UsageCost = &reviewReadUsageCost{AmountMicroUSD: c.AmountMicroUSD, Currency: c.Currency, Kind: c.Kind, Source: c.Source, Notes: c.Notes}

@@ -1176,10 +1176,12 @@ func usageReport(execution taskstate.AgentExecution) UsageReport {
 	report.Available = true
 	report.Tokens = map[string]int{
 		"input_tokens":            execution.Usage.InputTokens,
-		"cached_input_tokens":     execution.Usage.CachedInputTokens,
 		"output_tokens":           execution.Usage.OutputTokens,
 		"reasoning_output_tokens": execution.Usage.ReasoningOutputTokens,
 		"total_tokens":            execution.Usage.TotalTokens,
+	}
+	if !execution.Usage.CachedInputUnverified {
+		report.Tokens["cached_input_tokens"] = execution.Usage.CachedInputTokens
 	}
 	return report
 }

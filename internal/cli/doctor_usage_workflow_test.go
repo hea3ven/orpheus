@@ -32,8 +32,16 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 
 	store := workfixture.NewStore(paths)
 	snapshot := readerDeliveredHistory(t, "alpha", "op-1", repoDir, "orpheus/op-1", workflowTime("2026-07-07T10:00:00Z"))
+	review := &snapshot.Workflows[0].Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
+	review.Model, review.ObservedModel = "gpt-5.5", "gpt-5.5"
+	review.Args = []string{"exec", "--model", "gpt-5.5", "Review"}
+	review.Session = &workmodel.Session{ID: "review-session", LogPath: "/fixture/sessions/review-session.jsonl"}
 	saveReaderHistory(t, fixture, snapshot)
 
+	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		return *left == *right, nil
+	}
+	reviewLogModel, reviewLogSession := "gpt-5", "review-session"
 	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		require.Equal(t, "codex", opts.Harness)
 		require.Equal(t, []string{repoDir}, opts.ExecutionDirs)
@@ -41,7 +49,11 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 		case "10:00":
 			return doctorCapturedUsage("codex", "run-session", 190)
 		case "10:10":
-			return doctorCapturedUsage("codex", "review-session", 50)
+			result := doctorCapturedUsage("codex", reviewLogSession, 2_050)
+			result.Model = reviewLogModel
+			result.Usage = &taskstate.AgentUsage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}
+			result.UsageCost = nil
+			return result
 		default:
 			t.Fatalf("unexpected capture start %v", opts.StartedAt)
 			return taskstate.RecordRunUsageOptions{}
@@ -52,18 +64,21 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Empty(stderr)
 	is.Contains(stdout, "would_recover")
 	is.Contains(stdout, "run-session")
-	is.Contains(stdout, "review-session")
+	is.Contains(stdout, "codex_session_recovery_conflicts_with_recorded_model")
 	is.NotContains(stdout, "wrong-cwd-session")
 	is.Contains(stdout, "CHECKED")
 
 	loaded, err := store.Load("alpha", "op-1")
 	must.NoError(err)
 	is.Nil(loaded.Runs[0].Execution.Usage)
-	is.Nil(loaded.Reviews[0].Steps[0].Execution.Usage)
+	originalReview := loaded.Reviews[0].Steps[0].Execution
+	is.Nil(originalReview.Usage)
+	is.Nil(originalReview.UsageCost)
 
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
 	is.Contains(stdout, "recovered")
+	is.Contains(stdout, "codex_session_recovery_conflicts_with_recorded_model")
 
 	loaded, err = store.Load("alpha", "op-1")
 	must.NoError(err)
@@ -74,41 +89,145 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Equal("gpt-5", loaded.Runs[0].Execution.Model)
 	is.Equal(190, loaded.Runs[0].Execution.Usage.TotalTokens)
 	is.Equal(taskstate.UsageCaptureCaptured, loaded.Runs[0].Execution.UsageCapture.Status)
+	is.Equal(originalReview, loaded.Reviews[0].Steps[0].Execution, "conflicting recovery must not change any review facts")
+
+	reviewLogModel, reviewLogSession = "gpt-5.5", "other-review-session"
+	stdout, stderr = fixture.mustExecute("doctor", "--fix")
+	is.Empty(stderr)
+	is.Contains(stdout, "codex_session_recovery_conflicts_with_recorded_session")
+	loaded, err = store.Load("alpha", "op-1")
+	must.NoError(err)
+	is.Equal(originalReview, loaded.Reviews[0].Steps[0].Execution, "matching a model is not enough to replace the recorded session")
+
+	reviewLogSession = "review-session"
+	stdout, stderr = fixture.mustExecute("doctor", "--fix")
+	is.Empty(stderr)
+	is.Contains(stdout, "recovered")
+	is.Contains(stdout, "review-session")
+	loaded, err = store.Load("alpha", "op-1")
+	must.NoError(err)
 	reviewExecution := loaded.Reviews[0].Steps[0].Execution
 	must.NotNil(reviewExecution)
 	must.NotNil(reviewExecution.Session)
 	must.NotNil(reviewExecution.Usage)
 	is.Equal("review-session", reviewExecution.Session.ID)
 	is.NotEmpty(reviewExecution.Session.LogPath)
-	is.Equal(50, reviewExecution.Usage.TotalTokens)
+	is.Equal(2_050, reviewExecution.Usage.TotalTokens)
 	is.Equal(taskstate.UsageCaptureCaptured, reviewExecution.UsageCapture.Status)
+	is.Equal("gpt-5.5", reviewExecution.ObservedModel)
+	must.NotNil(reviewExecution.UsageCost)
+	must.NotNil(reviewExecution.UsageCost.Pricing)
+	is.Equal("gpt-5.5", reviewExecution.UsageCost.Pricing.Model)
+	is.Equal(int64(6_892), reviewExecution.UsageCost.AmountMicroUSD)
 
 	statsOut, statsErr := fixture.mustExecute("task", "stats", "op-1")
 	is.Empty(statsErr)
 	is.Contains(statsOut, "total=190")
-	is.Contains(statsOut, "total=50")
+	is.Contains(statsOut, "total=2050")
 	is.Contains(statsOut, "UNKNOWN_USAGE")
 	is.Contains(statsOut, "combined")
 }
 
-func TestIntegrationWorkflowDoctorVerifiesPersistedZeroCodexBoundaries(t *testing.T) {
+func TestIntegrationWorkflowDoctorRecoversCodexResumeDeltas(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		counters   string
+		model      string
+		baseline   taskstate.AgentUsage
 		wantTokens *taskstate.AgentUsage
+		wantReason string
+		wantCost   int64
 	}{
-		{name: "only rate limits"},
+		{name: "only rate limits", wantReason: "resumed_session_zero_boundary_unverified"},
 		{
 			name:       "native zero before both launches",
 			counters:   `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":0}}}}` + "\n",
 			wantTokens: &taskstate.AgentUsage{},
 		},
+		{
+			name: "historical synthesized positive total cannot price a delta", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "native reset cannot verify a positive baseline", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
+{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":0,"total_tokens":2000}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "native reset cannot verify a baseline with two positive parents", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
+{"timestamp":"2026-07-07T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":10,"total_tokens":2010}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 10, TotalTokens: 2010},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "contradictory zero cannot verify a baseline with two positive parents", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "undated contradictory zero cannot establish a positive baseline", model: "gpt-5",
+			counters: `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantReason: "resumed_session_usage_boundary_unverified",
+		},
+		{
+			name: "an undated contradiction cannot erase an independently measured positive baseline", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":0}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110},
+			wantCost:   135,
+		},
+		{
+			name: "disputed source cache split does not erase the measured resume delta", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":50,"total_tokens":2050},"last_token_usage":{"cached_input_tokens":0,"total_tokens":2000}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputUnverified: true},
+			wantReason: agent.UsageCostUnknownPricingContextUnverified,
+		},
+		{
+			name: "valid positive baseline survives unusable last-call detail", model: "gpt-5",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1024,"output_tokens":0,"total_tokens":2000},"last_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":10}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2100,"cached_input_tokens":1104,"output_tokens":60,"total_tokens":2160}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, TotalTokens: 2000},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 60, TotalTokens: 160},
+			wantCost:   635,
+		},
+		{
+			name: "repair selecting a different model keeps the verified delta",
+			counters: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":123,"output_tokens":67,"total_tokens":190}}}}
+{"timestamp":"2026-07-07T10:02:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"output_tokens":80,"total_tokens":220}}}}
+`,
+			baseline:   taskstate.AgentUsage{InputTokens: 123, OutputTokens: 67, TotalTokens: 190},
+			wantTokens: &taskstate.AgentUsage{InputTokens: 17, OutputTokens: 13, TotalTokens: 30, CachedInputUnverified: true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
 			repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-			const taskID = "op-codex-zero"
+			const taskID = "op-codex-resume"
 			start := workflowTime("2026-07-07T10:00:00Z")
 			resumedAt, laterAt := start.Add(2*time.Minute), start.Add(4*time.Minute)
 			store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, resumedAt, laterAt))
@@ -136,33 +255,62 @@ func TestIntegrationWorkflowDoctorVerifiesPersistedZeroCodexBoundaries(t *testin
 			require.NoError(t, err)
 			// Seed the persisted values an older reader could have produced,
 			// without generating them through the repaired parser.
-			opts.Launch = &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceExecution: &fresh.Address, UsageBaseline: &taskstate.AgentUsage{}}
+			opts.Launch = &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceExecution: &fresh.Address, UsageBaseline: &tc.baseline}
+			opts.Model = tc.model
+			if opts.Model == "" {
+				opts.Model = "gpt-5.5"
+			}
+			opts.Args = []string{"exec", "resume", "--model", opts.Model, session.ID, "Repair"}
 			resumed, err := store.SeedImplementation("alpha", taskID, opts)
 			require.NoError(t, err)
 			_, err = store.ObserveProcess(resumed.Address, &workmodel.InterruptedProcess{At: start.Add(3 * time.Minute), Reason: "supervisor lost"}, 0)
 			require.NoError(t, err)
-			later, err := store.SeedImplementation("alpha", taskID, opts)
-			require.NoError(t, err)
-			_, err = store.ObserveProcess(later.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: start.Add(5 * time.Minute)}, 0)
-			require.NoError(t, err)
+			if tc.baseline.TotalTokens == 0 {
+				later, err := store.SeedImplementation("alpha", taskID, opts)
+				require.NoError(t, err)
+				_, err = store.ObserveProcess(later.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: start.Add(5 * time.Minute)}, 0)
+				require.NoError(t, err)
+			}
 
 			stdout, stderr := fixture.mustExecute("doctor", "--fix")
 
 			assert.Empty(t, stderr)
 			loaded, err := store.Load("alpha", taskID)
 			require.NoError(t, err)
-			require.Len(t, loaded.Runs, 3)
+			require.GreaterOrEqual(t, len(loaded.Runs), 2)
+			source := loaded.Runs[0].Execution
+			assert.Contains(t, stdout, "fresh_codex_session_reused_by_resume")
+			assert.Equal(t, session, source.Session)
+			assert.Nil(t, source.Usage, "do not attach the resumed session's cumulative usage to the fresh launch")
+			assert.Nil(t, source.UsageCost)
 			execution := loaded.Runs[1].Execution
 			assert.Equal(t, taskstate.RunStatusInterrupted, execution.Status)
 			assert.Equal(t, tc.wantTokens, execution.Usage)
+			assert.Equal(t, &tc.baseline, execution.Launch.UsageBaseline, "recovery must not rewrite the saved baseline")
+			if tc.wantCost > 0 {
+				require.NotNil(t, execution.UsageCost)
+				assert.Equal(t, tc.wantCost, execution.UsageCost.AmountMicroUSD)
+				return
+			}
 			assert.Nil(t, execution.UsageCost)
 			if tc.wantTokens == nil {
-				assert.Contains(t, stdout, "resumed_session_zero_boundary_unverified")
+				assert.Contains(t, stdout, tc.wantReason)
 				assert.NotEqual(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
-			} else {
-				assert.Equal(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
-				assert.Equal(t, agent.UsageCaptureReasonVerifiedCodexZeroDelta, execution.UsageCapture.Reason)
+				return
 			}
+			assert.Equal(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
+			if tc.baseline.TotalTokens == 0 {
+				assert.Equal(t, agent.UsageCaptureReasonVerifiedCodexZeroDelta, execution.UsageCapture.Reason)
+				return
+			}
+			assert.Equal(t, "gpt-5", execution.ObservedModel, "retain the source observation for pricing")
+			cost := agent.ResolveExecutionUsageCost(execution)
+			assert.False(t, cost.Known, "the source evidence does not verify the repair price")
+			wantReason := tc.wantReason
+			if wantReason == "" {
+				wantReason = agent.UsageCostUnknownModelUnverified
+			}
+			assert.Equal(t, wantReason, cost.UnknownReason)
 		})
 	}
 }
@@ -191,7 +339,7 @@ func TestIntegrationWorkflowDoctorDoesNotOverwriteExistingCodexCostWhenRecoverin
 		},
 	}
 	_, err = seedFixtureUsage(store, "alpha", "op-immutable-cost", run.Attempt, taskstate.RecordRunUsageOptions{
-		Model: "gpt-5", Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, UsageCost: &oldCost,
+		Model: "gpt-5", UsageCost: &oldCost,
 	})
 	must.NoError(err)
 
@@ -296,6 +444,9 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 
 	store := workfixture.NewStore(paths)
 	start := workflowTime("2026-11-18T10:00:00Z")
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{repoDir: {tasks: []taskmodel.Task{
+		taskWFTask("op-stored-cost", "Stored costs", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+	}}})
 	snapshot := readerDeliveredHistory(t, "alpha", "op-stored-cost", repoDir, "orpheus/op-stored-cost", start)
 	w := &snapshot.Workflows[0]
 	usage := &workmodel.Usage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}
@@ -303,21 +454,50 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 	review := w.Phases[2].(*workmodel.ReviewPhase)
 	first := &review.Steps[0].(*workmodel.AgentReviewStep).Execution
 	first.Model, first.Args, first.Usage = "gpt-6-astra", []string{"exec", "--model", "gpt-6-astra", "Review"}, usage
-	unknown := &workmodel.AgentReviewStep{Execution: workmodel.AgentExecution{
-		Harness: "codex", Command: "codex", Model: "gpt-6.2-astra", Args: []string{"exec", "--model", "gpt-6.2-astra", "Review"},
-		StartedAt: start.Add(13 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(14 * time.Minute)},
-		Usage: &workmodel.Usage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050},
-	}}
-	review.Steps = append(review.Steps, unknown)
+	first.Session = &workmodel.Session{ID: "recorded-astra", LogPath: "/fixture/sessions/recorded-astra.jsonl"}
+	for _, candidate := range []struct {
+		model string
+		usage *workmodel.Usage
+	}{
+		{"gpt-5.5", &workmodel.Usage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}},
+		{"gpt-5.6-sol", &workmodel.Usage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}},
+		{"gpt-6.2-astra", nil},
+		{"gpt-5.5", nil},
+	} {
+		review.Steps = append(review.Steps, &workmodel.AgentReviewStep{Execution: workmodel.AgentExecution{
+			Harness: "codex", Command: "codex", Model: candidate.model, Args: []string{"exec", "--model", candidate.model, "Review"},
+			StartedAt: start.Add(13 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(14 * time.Minute)},
+			Usage: candidate.usage,
+		}})
+	}
+	review.Steps[4].(*workmodel.AgentReviewStep).Execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session"}
 	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Harness: "codex", Model: "gpt-5", Command: "codex", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(21 * time.Minute)}, Usage: usage}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "sync-output", ObservedAt: start.Add(22 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(23 * time.Minute)}}}
 	saveReaderHistory(t, fixture, snapshot)
-
+	before, err := store.Load("alpha", "op-stored-cost")
+	must.NoError(err)
+	// Use the normal telemetry write path as well as the read projection.
+	// The short total could otherwise be priced as entirely uncached.
+	unallocatedUsage := &taskstate.AgentUsage{InputTokens: 123, OutputTokens: 67, TotalTokens: 190, CachedInputUnverified: true}
+	unallocatedRef := before.Reviews[0].Steps[3].Execution.Address
+	err = taskstate.NewStore(paths).RecordExecutionUsage(unallocatedRef, taskstate.RecordRunUsageOptions{Usage: unallocatedUsage})
+	must.NoError(err)
+	modelConflictRef := before.Reviews[0].Steps[4].Execution.Address
+	modelConflictUsage := &taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050}
+	err = taskstate.NewStore(paths).RecordExecutionUsage(modelConflictRef, taskstate.RecordRunUsageOptions{
+		Usage: modelConflictUsage, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session", ModelConflict: true},
+	})
+	must.NoError(err)
 	rejectDoctorCapture(t, fixture)
+	stats, _ := fixture.mustExecute("task", "stats", "op-stored-cost")
+	is.Contains(stats, "estimated API-equivalent cost=$0.006892 kind=estimated_api_equivalent pricing=openai/gpt-5.5/standard")
+	is.Contains(stats, "unknown: stored usage does not establish a billable token breakdown or context rate")
 
 	stdout, stderr := fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
 	is.Contains(stdout, "recovered")
-	is.NotContains(stdout, "codex_home_unavailable")
+	is.Regexp(`(?m)^alpha[ \t]+op-stored-cost.*pricing_context_unverified.*\b2050[ \t]+-[ \t]+-[ \t]*$`, stdout)
+	is.Regexp(`(?m)^alpha[ \t]+op-stored-cost.*pricing_context_unverified.*\b190[ \t]+-[ \t]+-[ \t]*$`, stdout)
+	is.Regexp(`(?m)^alpha[ \t]+op-stored-cost.*pricing_model_unverified.*\b2050[ \t]+-[ \t]+-[ \t]*$`, stdout)
 	loaded, err := store.Load("alpha", "op-stored-cost")
 	must.NoError(err)
 	assertDoctorCodexCostSnapshot(t, loaded.Runs[0].Execution.UsageCost)
@@ -327,10 +507,42 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 	is.Equal(int64(3_500), priced.UsageCost.AmountMicroUSD)
 	is.Equal("gpt-6-astra", priced.UsageCost.Pricing.Model)
 	is.Equal("2026-09-03", priced.UsageCost.Pricing.EffectiveDate)
-	is.Empty(priced.ObservedModel, "cost backfill must not rewrite model telemetry")
-	is.Equal(&taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, priced.Usage)
-	is.Nil(loaded.Reviews[0].Steps[1].Execution.UsageCost)
-	is.Contains(stdout, agent.UsageCostUnknownPricingContextUnverified)
+	beforeReview := before.Reviews[0]
+	originalAstra := *beforeReview.Steps[0].Execution
+	originalAstra.UsageCost = priced.UsageCost
+	is.Equal(originalAstra, *priced, "only the Astra cost may change")
+	priced55 := loaded.Reviews[0].Steps[1].Execution
+	must.NotNil(priced55.UsageCost)
+	must.NotNil(priced55.UsageCost.Pricing)
+	is.Equal(int64(6_892), priced55.UsageCost.AmountMicroUSD)
+	is.Equal("gpt-5.5", priced55.UsageCost.Pricing.Model)
+	original55 := *beforeReview.Steps[1].Execution
+	original55.UsageCost = priced55.UsageCost
+	is.Equal(original55, *priced55, "only the GPT-5.5 cost may change")
+	unknown := loaded.Reviews[0].Steps[2].Execution
+	is.Nil(unknown.UsageCost)
+	is.Equal(beforeReview.Steps[2].Execution, unknown, "ambiguous cost must not change the execution")
+	unallocated := loaded.Reviews[0].Steps[3].Execution
+	is.Equal(unallocatedUsage, unallocated.Usage)
+	is.Nil(unallocated.UsageCost, "do not backfill an uncached rate when cache reads cannot be allocated")
+	conflicting := loaded.Reviews[0].Steps[4].Execution
+	is.Equal(modelConflictUsage, conflicting.Usage)
+	is.True(conflicting.UsageCapture.ModelConflict)
+	is.Equal("matched_codex_session", conflicting.UsageCapture.Reason)
+	is.Empty(conflicting.ObservedModel, "model conflict is not a replacement model observation")
+	is.Nil(conflicting.UsageCost, "do not backfill a rate contradicted by native model evidence")
+	statsAfter, _ := fixture.mustExecute("task", "stats", "op-stored-cost")
+	is.Contains(statsAfter, "total=190 input=123 cached_input=unknown")
+	is.Regexp(`(?m)^review-agent\s+5\s+\S+\s+6490\s+6223\s+unknown\b`, statsAfter)
+	is.Regexp(`(?m)^combined\s+7\s+\S+\s+6790\s+6423\s+unknown\b`, statsAfter)
+	is.NotContains(statsAfter, "pricing=openai/gpt-6.2-astra/standard")
+	is.Contains(statsAfter, "estimated API-equivalent cost=$0.006892 kind=estimated_api_equivalent pricing=openai/gpt-5.5/standard")
+	is.Contains(statsAfter, "unknown: stored usage does not establish a billable token breakdown or context rate")
+
+	fixture.mustExecute("doctor", "--fix") // The rejecting reader stays installed on retry.
+	afterRetry, err := store.Load("alpha", "op-stored-cost")
+	must.NoError(err)
+	is.Equal(loaded, afterRetry, "retry must not supplement any recorded Codex usage, session, or model")
 	for _, event := range loaded.Events {
 		if event.Type == taskstate.EventSyncConflictFinished {
 			must.NotNil(event.Execution)
@@ -353,11 +565,11 @@ func TestIntegrationWorkflowDoctorBackfillSelectsPricingByExecutionStart(t *test
 	startedAt := time.Date(2026, 7, 29, 23, 59, 59, 0, time.UTC)
 	store := workfixture.NewStoreWithClock(paths, func() time.Time { return startedAt })
 	run, err := store.SeedImplementation("alpha", "op-effective-price", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repoDir, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Harness: "codex", Model: "gpt-5.6-luna", Command: "codex", Branch: "main", Worktree: repoDir,
+		Harness: "codex", Model: "gpt-5.6-luna", Command: "codex", Args: []string{"exec", "--model", "gpt-5.6-luna", "Implement"}, Branch: "main", Worktree: repoDir,
 	})
 	must.NoError(err)
 	_, err = seedFixtureUsage(store, "alpha", "op-effective-price", run.Attempt, taskstate.RecordRunUsageOptions{
-		Model: "gpt-5.6-luna", Usage: &taskstate.AgentUsage{InputTokens: 1_000_000, TotalTokens: 1_000_000},
+		Model: "gpt-5.6-luna", Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
 	})
 	must.NoError(err)
 
@@ -371,7 +583,7 @@ func TestIntegrationWorkflowDoctorBackfillSelectsPricingByExecutionStart(t *test
 	cost := loaded.Runs[0].Execution.UsageCost
 	must.NotNil(cost)
 	must.NotNil(cost.Pricing)
-	is.Equal(int64(1_000_000), cost.AmountMicroUSD)
+	is.Equal(int64(400), cost.AmountMicroUSD)
 	is.Equal("2026-07-09", cost.Pricing.EffectiveDate)
 	is.Equal("1", cost.Pricing.InputUSDPerMillionTokens)
 	is.NotEmpty(cost.Pricing.Source)
@@ -1097,7 +1309,9 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 		require.Equal(t, []string{repoDir}, opts.ExecutionDirs)
 		if opts.Harness == "codex" {
 			require.Equal(t, codexStart, opts.StartedAt)
-			return doctorCapturedUsage("codex", "sync-codex-session", 165)
+			captured := doctorCapturedUsage("codex", "sync-codex-session", 165)
+			captured.Usage = &taskstate.AgentUsage{InputTokens: 120, CachedInputTokens: 20, OutputTokens: 45, ReasoningOutputTokens: 4, TotalTokens: 165}
+			return captured
 		}
 		require.Equal(t, "pi", opts.Harness)
 		require.Equal(t, piStart, opts.StartedAt)
@@ -1165,7 +1379,7 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 	is.Contains(statsOut, "sync-conflict-resolution")
 	is.Contains(statsOut, "total=165")
 	is.Contains(statsOut, "total=180")
-	is.Regexp(`(?m)^sync-conflict-resolution\s+2\s+10m0s\s+345\s+151\s+22\s+33\s+9\s+\$[0-9.]+\s+0\s+0$`, statsOut)
+	is.Regexp(`(?m)^sync-conflict-resolution\s+2\s+10m0s\s+345\s+270\s+40\s+75\s+9\s+\$0\.001818\s+0\s+0$`, statsOut)
 }
 
 func TestIntegrationWorkflowDoctorRetainsAmbiguityOnHistoricalDirectSync(t *testing.T) {

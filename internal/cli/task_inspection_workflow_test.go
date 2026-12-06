@@ -314,7 +314,7 @@ func TestIntegrationWorkflowTaskStatsRendersImplementationExecutionUsage(t *test
 	reviewer.Session = &workmodel.Session{ID: "review-session-123", LogPath: "/fixture/codex-review.jsonl"}
 	reviewer.Usage = &workmodel.Usage{InputTokens: 20, CachedInputTokens: 5, OutputTokens: 30, ReasoningOutputTokens: 7, TotalTokens: 50}
 	reviewer.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}
-	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Profile: "sync-profile", Harness: "codex", Model: "gpt-5", Command: "codex", Args: []string{"exec", "--profile", "sync-profile"}, SessionName: "sync-conflict-op-1", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(32 * time.Minute)}, Session: &workmodel.Session{ID: "sync-session-123", LogPath: "/fixture/codex-sync.jsonl"}, Usage: &workmodel.Usage{InputTokens: 120, CachedInputTokens: 10, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 165}, UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: start.Add(33 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(34 * time.Minute)}}}
+	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Profile: "sync-profile", Harness: "codex", Model: "gpt-5", Command: "codex", Args: []string{"exec", "--profile", "sync-profile"}, SessionName: "sync-conflict-op-1", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(32 * time.Minute)}, Session: &workmodel.Session{ID: "sync-session-123", LogPath: "/fixture/codex-sync.jsonl"}, Usage: &workmodel.Usage{InputTokens: 120, CachedInputTokens: 10, OutputTokens: 45, ReasoningOutputTokens: 5, TotalTokens: 165}, UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: start.Add(33 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(34 * time.Minute)}}}
 	saveReaderHistory(t, fixture, snapshot)
 
 	stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
@@ -323,10 +323,10 @@ func TestIntegrationWorkflowTaskStatsRendersImplementationExecutionUsage(t *test
 	for _, want := range []string{"Executions", "Estimated cost uses harness-reported estimates", "implementation", "codex-profile", "codex", "gpt-5", `"codex" "exec" "--model" "gpt-5"`, "2026-07-07T10:00:00Z", "2026-07-07T10:02:00Z", "2m0s", "succeeded", "session-123", "total=190 input=123 cached_input=45 output=67 reasoning_output=8", "estimated API-equivalent cost=$0.000773", "review-agent", "ai-review", "review-session-123", "total=50 input=20 cached_input=5 output=30 reasoning_output=7", "combined"} {
 		is.Contains(stdout, want)
 	}
-	for _, want := range []string{"sync-conflict-resolution", "sync-profile", `"codex" "exec" "--profile" "sync-profile"`, "2026-07-07T10:32:00Z", "12m0s", "sync-session-123", "total=165 input=120 cached_input=10 output=30 reasoning_output=5"} {
+	for _, want := range []string{"sync-conflict-resolution", "sync-profile", `"codex" "exec" "--profile" "sync-profile"`, "2026-07-07T10:32:00Z", "12m0s", "sync-session-123", "total=165 input=120 cached_input=10 output=45 reasoning_output=5"} {
 		is.Contains(stdout, want)
 	}
-	is.Regexp(`(?m)^sync-conflict-resolution\s+1\s+12m0s\s+165\s+120\s+10\s+30\s+5\s+\$[0-9.]+\s+0\s+0$`, stdout)
+	is.Regexp(`(?m)^sync-conflict-resolution\s+1\s+12m0s\s+165\s+120\s+10\s+45\s+5\s+\$0\.000589\s+0\s+0$`, stdout)
 }
 
 func TestIntegrationWorkflowTaskStatsKeepsTokenUsageWhenCostPricingIsUnknown(t *testing.T) {
@@ -431,8 +431,8 @@ func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByDay(t *testin
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "First", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-01T00:00:00Z"), taskWFClosed("2026-07-02T12:00:00Z")), taskWFTask("op-2", "Second", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-02T08:00:00Z"), taskWFClosed("2026-07-02T18:00:00Z")), taskWFTask("op-3", "Unknown usage", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-03T11:00:00Z")), taskWFTask("op-open", "Still open", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFCreated("2026-07-03T12:00:00Z"))}}})
 	now := time.Time{}
 	stateStore := workfixture.NewStoreWithClock(fixture.paths, func() time.Time { return now })
-	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-1", model: "gpt-5", startedAt: workflowTime("2026-07-02T10:00:00Z"), finishedAt: workflowTime("2026-07-02T10:30:00Z"), usage: &taskstate.AgentUsage{InputTokens: 123, CachedInputTokens: 45, OutputTokens: 67, ReasoningOutputTokens: 8, TotalTokens: 1900}})
-	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-2", model: "vendor-model", startedAt: workflowTime("2026-07-02T16:00:00Z"), finishedAt: workflowTime("2026-07-02T16:20:00Z"), usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 1150}})
+	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-1", model: "gpt-5", startedAt: workflowTime("2026-07-02T10:00:00Z"), finishedAt: workflowTime("2026-07-02T10:30:00Z"), usage: &taskstate.AgentUsage{InputTokens: 1230, CachedInputTokens: 450, OutputTokens: 670, ReasoningOutputTokens: 80, TotalTokens: 1900}})
+	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-2", model: "vendor-model", startedAt: workflowTime("2026-07-02T16:00:00Z"), finishedAt: workflowTime("2026-07-02T16:20:00Z"), usage: &taskstate.AgentUsage{InputTokens: 1000, OutputTokens: 150, TotalTokens: 1150}})
 	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-3", model: "gpt-5", startedAt: workflowTime("2026-07-03T10:00:00Z"), finishedAt: workflowTime("2026-07-03T10:15:00Z")})
 	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day")
 	is.Empty(stderr)
@@ -444,7 +444,7 @@ func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByDay(t *testin
 	is.Empty(stderr)
 	is.Contains(stdout, "Task stats consumption view grouped by day")
 	is.Contains(stdout, "Filters: from=2026-07-02 to=2026-07-02 repo=alpha")
-	is.Regexp(`(?m)^2026-07-02\s+2\s+2\s+3K\s+1\.5K\s+2/2\s+\$0\.000773\s+\$0\.000773\s+1/2$`, stdout)
+	is.Regexp(`(?m)^2026-07-02\s+2\s+2\s+3K\s+1\.5K\s+2/2\s+\$0\.007731\s+\$0\.007731\s+1/2$`, stdout)
 }
 
 func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByMonth(t *testing.T) {

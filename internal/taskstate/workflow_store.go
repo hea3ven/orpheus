@@ -43,7 +43,7 @@ func workUsage(usage *AgentUsage) *work.Usage {
 	if usage == nil {
 		return nil
 	}
-	return &work.Usage{InputTokens: int64(usage.InputTokens), CachedInputTokens: int64(usage.CachedInputTokens), OutputTokens: int64(usage.OutputTokens), ReasoningOutputTokens: int64(usage.ReasoningOutputTokens), TotalTokens: int64(usage.TotalTokens)}
+	return &work.Usage{InputTokens: int64(usage.InputTokens), CachedInputTokens: int64(usage.CachedInputTokens), OutputTokens: int64(usage.OutputTokens), ReasoningOutputTokens: int64(usage.ReasoningOutputTokens), TotalTokens: int64(usage.TotalTokens), CachedInputUnverified: usage.CachedInputUnverified, CachedInputMeasuredZero: usage.CachedInputMeasuredZero, ReasoningOutputMeasuredZero: usage.ReasoningOutputMeasuredZero}
 }
 
 // ApplyObservedUsage supplements execution facts without inferring missing usage.
@@ -76,7 +76,7 @@ func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptio
 				capture.CapturedAt = &at
 			}
 		}
-		execution.UsageCapture = work.UsageCapture{Status: work.UsageCaptureStatus(capture.Status), Reason: capture.Reason, CandidateCount: capture.CandidateCount, CapturedAt: capture.CapturedAt}
+		execution.UsageCapture = work.UsageCapture{Status: work.UsageCaptureStatus(capture.Status), Reason: capture.Reason, CandidateCount: capture.CandidateCount, CapturedAt: capture.CapturedAt, ModelConflict: capture.ModelConflict || execution.UsageCapture.ModelConflict}
 	}
 }
 

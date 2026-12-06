@@ -390,6 +390,12 @@ type AgentUsage struct {
 	OutputTokens          int `yaml:"output_tokens,omitempty" json:"output_tokens,omitempty"`
 	ReasoningOutputTokens int `yaml:"reasoning_output_tokens,omitempty" json:"reasoning_output_tokens,omitempty"`
 	TotalTokens           int `yaml:"total_tokens,omitempty" json:"total_tokens,omitempty"`
+	// CachedInputUnverified means observed cache reads cannot be allocated to this total.
+	CachedInputUnverified bool `yaml:"cached_input_unverified,omitempty" json:"cached_input_unverified,omitempty"`
+	// CachedInputMeasuredZero distinguishes an explicit native zero from omission.
+	CachedInputMeasuredZero bool `yaml:"cached_input_measured_zero,omitempty" json:"cached_input_measured_zero,omitempty"`
+	// ReasoningOutputMeasuredZero distinguishes an explicit native zero from omission.
+	ReasoningOutputMeasuredZero bool `yaml:"reasoning_output_measured_zero,omitempty" json:"reasoning_output_measured_zero,omitempty"`
 }
 
 // AgentUsageCost records a harness-reported or Orpheus-estimated usage cost.
@@ -427,6 +433,8 @@ type AgentUsageCapture struct {
 	Reason         string             `yaml:"reason,omitempty"`
 	CandidateCount int                `yaml:"candidate_count,omitempty"`
 	CapturedAt     *time.Time         `yaml:"captured_at,omitempty"`
+	// ModelConflict means native evidence contradicts single-model attribution.
+	ModelConflict bool `yaml:"model_conflict,omitempty" json:"model_conflict,omitempty"`
 }
 
 // IsZero allows YAML omitempty to omit absent usage-capture diagnostics.
@@ -434,7 +442,7 @@ func (c AgentUsageCapture) IsZero() bool {
 	return c.Status == "" &&
 		strings.TrimSpace(c.Reason) == "" &&
 		c.CandidateCount == 0 &&
-		c.CapturedAt == nil
+		c.CapturedAt == nil && !c.ModelConflict
 }
 
 // ReviewFollowUp records the scoped findings shown to a blocker-triggered follow-up run.
