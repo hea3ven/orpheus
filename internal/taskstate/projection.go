@@ -196,7 +196,7 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 	repairAssessment := len(view.Steps) > 0 && view.Steps[len(view.Steps)-1].RepairAssessment
 	view.Status = projectReviewStatus(view.Outcome, p, repairAssessment)
 	view.AutonomousBudgetExhausted = len(p.RepairBudgetStops) > 0
-	projectAutomatedDecisions(&view, p)
+	projectCheckDecisions(&view, p)
 	view.LastResultObservedAt = reviewObservedBoundary(p)
 	if view.Status == ReviewStatusPassed || view.Status == ReviewStatusFailed || view.Status == ReviewStatusBlocked || view.Status == ReviewStatusAborted {
 		view.FinishedAt = view.LastResultObservedAt
@@ -472,7 +472,7 @@ func projectManualCommandFailed(result work.ProcessResult) bool {
 	return !ok || exit == nil || exit.Code == nil || *exit.Code != 0
 }
 
-func projectAutomatedDecisions(view *ReviewAttempt, phase *work.ReviewPhase) {
+func projectCheckDecisions(view *ReviewAttempt, phase *work.ReviewPhase) {
 	found, kept := false, true
 	var decisionAt time.Time
 	for _, finding := range view.Findings {
@@ -482,8 +482,7 @@ func projectAutomatedDecisions(view *ReviewAttempt, phase *work.ReviewPhase) {
 		if finding.NonAuthoritative || finding.Superseded || finding.Address == nil || !IsOpenBlockingReviewFinding(finding) {
 			continue
 		}
-		step := phase.Steps[finding.Address.Step]
-		if _, manual := step.(*work.ManualReviewStep); manual {
+		if _, check := phase.Steps[finding.Address.Step].(*work.CheckStep); !check {
 			continue
 		}
 		found = true
@@ -504,29 +503,24 @@ func projectAutomatedDecisions(view *ReviewAttempt, phase *work.ReviewPhase) {
 		}
 	}
 	view.AutomatedBlockerDecisionKept = found && kept
-	if !found || len(phase.Steps) == 0 || view.Steps[len(view.Steps)-1].Kind == ReviewStepKindManual || phase.AdmissionFailure != nil || phase.ExecutionFailure != nil || phase.Abort != nil || projectSafetyFailure(phase) {
+	if !found || phase.AdmissionFailure != nil || phase.ExecutionFailure != nil || phase.Abort != nil || projectSafetyFailure(phase) {
 		return
 	}
-	pauses := projectDecisionPauses(phase.Steps[len(phase.Steps)-1])
-	if len(pauses) > 0 {
-		last := pauses[len(pauses)-1]
-		view.AutomatedBlockerDecisionInterrupted = last.Kind == work.DecisionInputUnavailable && last.At.After(decisionAt)
+	switch step := phase.Steps[len(phase.Steps)-1].(type) {
+	case *work.ManualReviewStep:
+		return
+	case *work.CheckStep:
+		if len(step.DecisionPauses) > 0 {
+			last := step.DecisionPauses[len(step.DecisionPauses)-1]
+			view.AutomatedBlockerDecisionInterrupted = last.Kind == work.DecisionInputUnavailable && last.At.After(decisionAt)
+		}
+		if !kept {
+			view.Status = ReviewStatusWaitingForAutomatedDecision
+		}
 	}
-	if !kept {
-		view.Status = ReviewStatusWaitingForAutomatedDecision
-	} else if view.Status == ReviewStatusFailed {
+	if kept && view.Status == ReviewStatusFailed {
 		view.Status = ReviewStatusBlocked
 	}
-}
-
-func projectDecisionPauses(step work.ReviewStep) []work.AutomatedDecisionPause {
-	switch step := step.(type) {
-	case *work.CheckStep:
-		return step.DecisionPauses
-	case *work.AgentReviewStep:
-		return step.DecisionPauses
-	}
-	return nil
 }
 
 func projectSafetyFailure(phase *work.ReviewPhase) bool {

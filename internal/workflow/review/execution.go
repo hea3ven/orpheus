@@ -170,8 +170,8 @@ func (r ExecutionRequest) validateTarget(pipeline Pipeline, attempt taskstate.Re
 		}
 		return nil
 	}
-	if step.Kind != KindCheck && step.Kind != KindAgentReview {
-		return fmt.Errorf("%w: pending step %q is not automated", ErrInvalidExecution, step.Name)
+	if step.Kind != KindCheck {
+		return fmt.Errorf("%w: pending step %q is not a check", ErrInvalidExecution, step.Name)
 	}
 	if len(automatedBlockersForStep(attempt, step.Name)) == 0 {
 		return fmt.Errorf("%w: pending step %q has no active blockers", ErrInvalidExecution, step.Name)

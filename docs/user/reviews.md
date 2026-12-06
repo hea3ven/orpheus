@@ -253,7 +253,9 @@ different pipeline when starting the fresh review.
 - Separate-task findings propose independent follow-up work without blocking
   approval by themselves.
 
-For check and agent-review blockers, Orpheus asks the operator to choose:
+Blockers reported by a successful `agent_review` trigger targeted repair without
+asking for individual decisions. For check blockers, Orpheus asks the operator to
+choose:
 
 | Decision | Effect |
 | --- | --- |
@@ -273,7 +275,8 @@ repair does not start another review or publish.
 autonomous repair-and-review loops. The initial review counts as zero. If the
 review after the last allowed repair still requests another repair, Orpheus
 adds a required manual assessment to that review, even in an automated-only
-pipeline. A passing review proceeds normally to publication consent.
+pipeline. AI review blockers go directly to that assessment at the limit. A
+passing review proceeds normally to publication consent.
 
 Restarting `task run` presents the same unanswered assessment for the same
 revision and requirements. Restarting a review step or retrying an incomplete
@@ -288,9 +291,10 @@ orpheus task run op-123
 ```
 
 A waiting manual step resumes within the same attempt without rerunning completed
-steps. Interrupted blocker input launches no repair and grants no approval. On
-continuation, Orpheus resumes the exact pending automated decision; when a fresh
-review is required it first asks for dispositions of unresolved prior blockers.
+steps. Interrupted input for check blockers launches no repair and grants no
+approval. On continuation, Orpheus resumes the exact pending check decision; when
+a fresh review is required it first asks for dispositions of unresolved prior
+blockers.
 Addressed-manually and waiver decisions require reasons. Waivers apply to
 individual findings, not to a whole check, and the failed check result stays
 in history. A later successful review does not record verification of an

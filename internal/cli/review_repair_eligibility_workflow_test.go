@@ -35,7 +35,7 @@ func TestIntegrationWorkflowTaskRunReviewsAndRepairsIgnoreNewEligibilityProblems
 		{Kind: review.KindAgentReview, Name: "correctness"}, {Kind: review.KindManual, Name: "accept"},
 	})
 
-	_, stderr, err := fixture.executeWithInput("k\n", "task", "run", taskID)
+	_, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.NoError(t, err, "stderr: %s", stderr)
 	state, item := fixture.loadFinalTask(taskID)

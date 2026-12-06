@@ -225,11 +225,10 @@ func TestUntargetedBlockingFindingIndexesForFollowUp(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			name: "kept automated blocker is eligible",
+			name: "reviewer blocker requires no operator disposition",
 			review: taskstate.ReviewAttempt{
-				Step:                         "ai-review",
-				AutomatedBlockerDecisionKept: true,
-				Steps:                        []taskstate.ReviewStep{{Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review"}},
+				Step:  "ai-review",
+				Steps: []taskstate.ReviewStep{{Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review"}},
 				Findings: []taskstate.ReviewFinding{{
 					Type:        taskstate.FindingTypeBlocking,
 					Step:        "ai-review",

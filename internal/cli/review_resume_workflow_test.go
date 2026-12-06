@@ -12,112 +12,96 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowTaskRunRepeatedAutomatedPausePreservesDecisionTarget(t *testing.T) {
-	for _, kind := range []string{"check", "agent_review"} {
-		for _, action := range []string{"keep", "downgrade", "waive", "restart"} {
-			t.Run(kind+"/"+action, func(t *testing.T) {
-				fixture := newCommandWorkflow(t).withTaskRunner()
-				taskID, _ := fixture.withCapturedImplementation()
-				script := fixture.withReviewCommands()
-				if kind == "agent_review" {
-					results := []semanticAgentOutcome{{findings: []taskstate.ReviewFinding{aBlockingFinding()}}}
-					if action == "restart" {
-						results = append(results, semanticAgentOutcome{})
-					}
-					fixture.reviewers(results...)
-				}
-				first := script.check("first", checkResult{})
-				pending := map[string]any{"name": "pending", "kind": kind}
-				if kind == "check" {
-					results := []checkResult{{code: 7}}
-					if action == "restart" {
-						results = append(results, checkResult{})
-					}
-					pending["command"] = script.check("pending", results...)
-				}
-				last := "must-not-run"
-				if action != "keep" {
-					last = script.check("last", checkResult{})
-				}
-				fixture.pipelines("standard", map[string][]map[string]any{"standard": {
-					{"kind": "check", "name": "first", "command": first}, pending,
-					{"kind": "check", "name": "last", "command": last},
-				}})
-				if action == "keep" {
-					fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
-				}
-				fixture.run("p\n", "task", "run", taskID)
-				paused := loadLatestReview(t, fixture, taskID)
-				require.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Status)
-				require.Len(t, paused.Findings, 1)
-				require.Len(t, paused.Steps, 2)
+func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *testing.T) {
+	for _, action := range []string{"keep", "downgrade", "waive", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			script := fixture.withReviewCommands()
+			first := script.check("first", checkResult{})
+			results := []checkResult{{code: 7}}
+			if action == "restart" {
+				results = append(results, checkResult{})
+			}
+			pending := map[string]any{"name": "pending", "kind": "check", "command": script.check("pending", results...)}
+			last := "must-not-run"
+			if action != "keep" {
+				last = script.check("last", checkResult{})
+			}
+			fixture.pipelines("standard", map[string][]map[string]any{"standard": {
+				{"kind": "check", "name": "first", "command": first}, pending,
+				{"kind": "check", "name": "last", "command": last},
+			}})
+			if action == "keep" {
+				fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
+			}
+			fixture.run("p\n", "task", "run", taskID)
+			paused := loadLatestReview(t, fixture, taskID)
+			require.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Status)
+			require.Len(t, paused.Findings, 1)
+			require.Len(t, paused.Steps, 2)
 
-				_, stderr := fixture.run("p\n", "task", "run", taskID)
+			_, stderr := fixture.run("p\n", "task", "run", taskID)
 
-				assert.Contains(t, stderr, "Resuming review attempt 1 at automated blocker decision for step \"pending\".")
-				assert.Contains(t, stderr, paused.Findings[0].Title)
-				pausedAgain := loadLatestReview(t, fixture, taskID)
-				assert.Equal(t, paused, pausedAgain, "pausing the same decision must retain its execution and findings")
-				inputs := map[string]string{"keep": "k\n", "downgrade": "d\nNot blocking.\n", "waive": "w\nAccepted risk.\n", "restart": "r\n"}
+			assert.Contains(t, stderr, "Resuming review attempt 1 at automated blocker decision for step \"pending\".")
+			assert.Contains(t, stderr, paused.Findings[0].Title)
+			pausedAgain := loadLatestReview(t, fixture, taskID)
+			assert.Equal(t, paused, pausedAgain, "pausing the same decision must retain its execution and findings")
+			inputs := map[string]string{"keep": "k\n", "downgrade": "d\nNot blocking.\n", "waive": "w\nAccepted risk.\n", "restart": "r\n"}
 
-				fixture.run(inputs[action], "task", "run", taskID)
+			fixture.run(inputs[action], "task", "run", taskID)
 
-				latest := loadLatestReview(t, fixture, taskID)
-				assert.Equal(t, paused.Attempt, latest.Attempt)
-				assert.Equal(t, paused.StartedAt, latest.StartedAt)
-				assert.Equal(t, paused.Steps[0], latest.Steps[0], "earlier step must not rerun")
-				wantChecks := []string{"first"}
-				wantReviews := 0
-				if kind == "check" {
-					wantChecks = append(wantChecks, "pending")
-					if action == "restart" {
-						wantChecks = append(wantChecks, "pending")
-					}
-				} else {
-					wantReviews = 1
-					if action == "restart" {
-						wantReviews++
-					}
-				}
-				if action == "keep" {
-					assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
-					assert.True(t, latest.AutomatedBlockerDecisionKept)
-					require.Len(t, latest.Findings, 1)
-					assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
-					assert.Equal(t, paused.Findings[0].Title, latest.Findings[0].Title)
-					current, _ := fixture.loadFinalTask(taskID)
-					indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(current, latest)
-					assert.True(t, eligible)
-					assert.Equal(t, []int{0}, indexes)
-					assert.Equal(t, paused.Steps[1], latest.Steps[1], "keeping a finding cannot rewrite the native failure or reporting execution")
-				} else {
-					assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
-					wantChecks = append(wantChecks, "last")
-				}
-				switch action {
-				case "downgrade":
-					require.Len(t, latest.Findings, 1)
-					assert.Equal(t, taskstate.FindingTypeAdvisory, latest.Findings[0].Type)
-					assert.Equal(t, "Not blocking.", latest.Findings[0].DowngradeReason)
-				case "waive":
-					require.Len(t, latest.Findings, 1)
-					assert.Equal(t, "Accepted risk.", latest.Findings[0].Waiver)
-				case "restart":
-					require.Len(t, latest.Steps, 4)
-					assert.Equal(t, "pending", latest.Steps[1].Name)
-					assert.Equal(t, "pending", latest.Steps[2].Name)
-					require.Len(t, latest.Findings, 1)
-					assert.True(t, latest.Findings[0].Superseded)
-					assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
-				}
-				assert.Equal(t, wantChecks, script.checkCalls)
-				wantLaunches := 1 + wantReviews
-				if action == "keep" {
-					wantLaunches++
-				}
-				assert.Len(t, fixture.agent.launches, wantLaunches)
-			})
-		}
+			latest := loadLatestReview(t, fixture, taskID)
+			assert.Equal(t, paused.Attempt, latest.Attempt)
+			assert.Equal(t, paused.StartedAt, latest.StartedAt)
+			assert.Equal(t, paused.Steps[0], latest.Steps[0], "earlier step must not rerun")
+			wantChecks := []string{"first", "pending"}
+			if action == "restart" {
+				wantChecks = append(wantChecks, "pending")
+			}
+			if action == "keep" {
+				assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
+				assert.True(t, latest.AutomatedBlockerDecisionKept)
+				require.Len(t, latest.Findings, 1)
+				assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
+				assert.Equal(t, paused.Findings[0].Title, latest.Findings[0].Title)
+				current, _ := fixture.loadFinalTask(taskID)
+				indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(current, latest)
+				assert.True(t, eligible)
+				assert.Equal(t, []int{0}, indexes)
+				assert.Equal(t, paused.Steps[1], latest.Steps[1], "keeping a finding cannot rewrite the native failure or reporting execution")
+			} else {
+				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
+				wantChecks = append(wantChecks, "last")
+			}
+			switch action {
+			case "downgrade":
+				require.Len(t, latest.Findings, 1)
+				assert.Equal(t, taskstate.FindingTypeAdvisory, latest.Findings[0].Type)
+				assert.Equal(t, "Not blocking.", latest.Findings[0].DowngradeReason)
+				shown, _ := fixture.run("", "task", "show", "review", taskID, "1", "1")
+				assert.Contains(t, shown, "Type change: blocking -> advisory")
+				assert.Contains(t, shown, "Type change reason: Not blocking.")
+			case "waive":
+				require.Len(t, latest.Findings, 1)
+				assert.Equal(t, "Accepted risk.", latest.Findings[0].Waiver)
+				shown, _ := fixture.run("", "task", "show", "review", taskID, "1", "1")
+				assert.Contains(t, shown, "Status reason: Accepted risk.")
+			case "restart":
+				require.Len(t, latest.Steps, 4)
+				assert.Equal(t, "pending", latest.Steps[1].Name)
+				assert.Equal(t, "pending", latest.Steps[2].Name)
+				require.Len(t, latest.Findings, 1)
+				assert.True(t, latest.Findings[0].Superseded)
+				assert.Equal(t, paused.Findings[0].Address, latest.Findings[0].Address)
+			}
+			assert.Equal(t, wantChecks, script.checkCalls)
+			wantLaunches := 1
+			if action == "keep" {
+				wantLaunches++
+			}
+			assert.Len(t, fixture.agent.launches, wantLaunches)
+		})
 	}
 }
 
