@@ -106,6 +106,7 @@ type Row struct {
 	Activity       string
 	Attempt        int
 	Step           string
+	Gap            string
 	Outcome        string
 	Reason         string
 	CandidateCount int
@@ -802,20 +803,27 @@ func diagnosePiRecovery(store taskstate.Store, usage usageReader, ref executionR
 	if row, err := diagnosePiSessionAmbiguity(store, ref, observation, fix); row != nil || err != nil {
 		return row, err
 	}
-	costOnly := unverifiedZero != "" || observation.UsageCapture.Status != taskstate.UsageCaptureCaptured
-	if costOnly && !canRecoverPiCostOnly(ref.execution, observation) {
-		if unverifiedZero != "" {
-			return unknownRow(ref, unverifiedZero), nil
-		}
-		return unresolvedRow(ref, observation.UsageCapture, observation.Candidates), nil
+	missingCostOnly := missingPiCostOnly(ref.execution)
+	costOnly := missingCostOnly || unverifiedZero != "" || observation.UsageCapture.Status != taskstate.UsageCaptureCaptured
+	canRecoverCost := canRecoverPiCostOnly(ref.execution, observation)
+	if costOnly && !canRecoverCost && unverifiedZero != "" {
+		return unknownRow(ref, unverifiedZero), nil
 	}
-	if !usage.agreesWithStoredSession(ref.execution.Session, observation.Session) {
+	// A resumed reader can return the proposed source even when it could not
+	// validate the log or its baseline. A session alone is not a match.
+	matchedWithoutCost := missingCostOnly && observation.Session != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured
+	if (!costOnly || canRecoverCost || matchedWithoutCost) && !usage.agreesWithStoredSession(ref.execution.Session, observation.Session) {
 		return unknownRow(ref, "pi_session_recovery_conflicts_with_recorded_session"), nil
 	}
-	if costOnly {
+	switch {
+	case !costOnly:
+		return diagnoseMatchedUsage(store, ref, observation, fix)
+	case canRecoverCost:
 		return recoverPiCostOnly(store, ref, observation, fix)
+	case matchedWithoutCost && observation.UsageCost == nil:
+		observation.UsageCapture.Reason = "matching_pi_session_has_no_reported_cost"
 	}
-	return diagnoseMatchedUsage(store, ref, observation, fix)
+	return unresolvedRow(ref, observation.UsageCapture, observation.Candidates), nil
 }
 
 func diagnoseMatchedUsage(store taskstate.Store, ref executionRef, usageOpts taskstate.RecordRunUsageOptions, fix bool) (*Row, error) {
@@ -829,7 +837,7 @@ func diagnoseMatchedUsage(store taskstate.Store, ref executionRef, usageOpts tas
 		usageOpts.Usage == nil {
 		return unresolvedRow(ref, usageOpts.UsageCapture, usageOpts.Candidates), nil
 	}
-	if missingRequiredPiUsageCost(ref.execution, usageOpts) {
+	if needsPiCost(ref.execution) && usageOpts.UsageCost == nil && !hasRecoverableUsageDetails(ref.execution) {
 		return unresolvedRow(ref, taskstate.AgentUsageCapture{
 			Status:         taskstate.UsageCaptureUnknown,
 			Reason:         "matching_pi_session_has_no_reported_cost",
@@ -962,19 +970,7 @@ func needsUsageDiagnostic(execution taskstate.AgentExecution) bool {
 	default:
 		return false
 	}
-	if execution.Usage == nil || execution.Session == nil {
-		return true
-	}
-	if strings.TrimSpace(execution.Session.ID) == "" && strings.TrimSpace(execution.Session.LogPath) == "" {
-		return true
-	}
-	if strings.TrimSpace(execution.Model) == "" {
-		return true
-	}
-	if execution.UsageCost == nil && strings.TrimSpace(execution.Harness) == "pi" {
-		return true
-	}
-	return execution.UsageCapture.Status != taskstate.UsageCaptureCaptured
+	return needsPiCost(execution) || hasRecoverableUsageDetails(execution)
 }
 
 func missingCodexCostEstimate(execution taskstate.AgentExecution) bool {
@@ -1046,27 +1042,32 @@ func preserveStoredExecutionFacts(execution taskstate.AgentExecution, usageOpts 
 	return usageOpts
 }
 
-func missingRequiredPiUsageCost(
-	execution taskstate.AgentExecution,
-	usageOpts taskstate.RecordRunUsageOptions,
-) bool {
-	return strings.TrimSpace(execution.Harness) == "pi" &&
-		execution.UsageCost == nil &&
-		usageOpts.UsageCost == nil &&
-		!hasRecoverableUsageDetails(execution)
+func missingPiCostOnly(execution taskstate.AgentExecution) bool {
+	return needsPiCost(execution) && agent.ReportableUsage(execution) != nil && !hasRecoverableUsageDetails(execution) &&
+		strings.TrimSpace(execution.Session.ID) != "" && strings.TrimSpace(execution.Session.LogPath) != ""
+}
+
+func needsPiCost(execution taskstate.AgentExecution) bool {
+	return strings.TrimSpace(execution.Harness) == "pi" && execution.UsageCost == nil
+}
+
+func usageDiagnosticGap(execution taskstate.AgentExecution) string {
+	switch {
+	case agent.ReportableUsage(execution) == nil:
+		return "usage_missing"
+	case missingPiCostOnly(execution) || missingCodexCostEstimate(execution):
+		return "cost_only"
+	default:
+		return "usage_details_missing"
+	}
 }
 
 func hasRecoverableUsageDetails(execution taskstate.AgentExecution) bool {
 	if execution.Usage == nil || execution.Session == nil {
 		return true
 	}
-	if strings.TrimSpace(execution.Session.ID) == "" && strings.TrimSpace(execution.Session.LogPath) == "" {
-		return true
-	}
-	if strings.TrimSpace(execution.Model) == "" {
-		return true
-	}
-	return execution.UsageCapture.Status != taskstate.UsageCaptureCaptured
+	return (strings.TrimSpace(execution.Session.ID) == "" && strings.TrimSpace(execution.Session.LogPath) == "") ||
+		strings.TrimSpace(execution.Model) == "" || execution.UsageCapture.Status != taskstate.UsageCaptureCaptured
 }
 
 func taskExecutionDirs(paths state.Paths, repo registry.Repo, taskState taskstate.TaskState) []string {
@@ -1228,6 +1229,7 @@ func unresolvedRow(
 		Activity:       ref.activity,
 		Attempt:        ref.attempt,
 		Step:           ref.step,
+		Gap:            usageDiagnosticGap(ref.execution),
 		Outcome:        outcome,
 		Reason:         reason,
 		CandidateCount: capture.CandidateCount,
@@ -1255,6 +1257,7 @@ func recoveredRow(ref executionRef, usageOpts taskstate.RecordRunUsageOptions, f
 		Activity:       ref.activity,
 		Attempt:        ref.attempt,
 		Step:           ref.step,
+		Gap:            usageDiagnosticGap(ref.execution),
 		Outcome:        outcome,
 		Reason:         usageOpts.UsageCapture.Reason,
 		CandidateCount: usageOpts.UsageCapture.CandidateCount,

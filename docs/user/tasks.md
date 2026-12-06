@@ -511,13 +511,17 @@ local JSONL logs by working directory, execution start, and session name where
 available. For Pi, a fresh session must start during the execution and usage
 must be bounded by an observed child exit. The session must start within two
 minutes of launch. Timing proximity and unreadable usage do not break a tie
-between Pi sessions. Doctor rematches fresh Pi sessions independently and only
-adds facts when the result agrees with any stored session identity. Losing
-a candidate log does not resolve a prior ambiguity. Doctor with `--fix` records
-new ambiguity without attaching telemetry or replacing previous capture facts,
-and repairs do not resume Pi sessions with ambiguous attribution. For Pi Sync resolvers, doctor uses the recorded
-execution directory when available. A match is not proof of vendor billing
-identity.
+between Pi sessions. Doctor shares one header discovery pass for fresh Pi
+executions, then reads only plausible logs for each execution. A previous single
+match does not rule out newly available candidates. For resumed Pi executions,
+doctor reads the recorded source directly and checks the pre-launch baseline
+and execution window. The `GAP` column distinguishes `cost_only` from
+`usage_missing` and other missing usage details. Losing a candidate log does not
+resolve a prior ambiguity. Doctor with `--fix` records new ambiguity without
+attaching telemetry or replacing previous capture facts, and repairs do not
+resume Pi sessions with ambiguous attribution. For Pi Sync resolvers, doctor
+uses the recorded execution directory when available. A match is not proof of
+vendor billing identity.
 
 Codex logs are under `$CODEX_HOME/sessions` or `~/.codex/sessions`. Pi lookup uses
 `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR/sessions`, then

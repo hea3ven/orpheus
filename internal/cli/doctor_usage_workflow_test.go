@@ -6,6 +6,7 @@ import (
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"io/fs"
 	"path/filepath"
 	"testing"
 	"time"
@@ -707,7 +708,7 @@ func TestIntegrationWorkflowDoctorRechecksStoredPiMatchBeforeAddingCost(t *testi
 	}{
 		{name: "proximity match still ambiguous", priorReason: "matched_closest_pi_session", priorCandidates: 2, wantOutcome: "multiple_matching_pi_sessions"},
 		{name: "only proximity match remains", priorReason: "matched_closest_pi_session", priorCandidates: 2, independentSessionID: "old-guess", wantOutcome: "prior_pi_session_ambiguity_unresolved"},
-		{name: "single candidate now ambiguous then pruned", priorReason: "matched_pi_session", priorCandidates: 1, wantOutcome: "multiple_matching_pi_sessions", pruneAfterFix: true},
+		{name: "bounded single candidate now ambiguous then pruned", priorReason: "matched_pi_session_in_execution_window", priorCandidates: 1, wantOutcome: "multiple_matching_pi_sessions", pruneAfterFix: true},
 		{name: "single candidate contradicted", priorReason: "matched_pi_session", priorCandidates: 1, independentSessionID: "actual-launch", wantOutcome: "pi_session_recovery_conflicts_with_recorded_session"},
 		{name: "single candidate confirmed", priorReason: "matched_pi_session", priorCandidates: 1, independentSessionID: "old-guess", wantOutcome: "recovered", wantRecovered: true},
 	} {
@@ -752,12 +753,13 @@ func TestIntegrationWorkflowDoctorRechecksStoredPiMatchBeforeAddingCost(t *testi
 			execution := loaded.Runs[0].Execution
 			assert.Equal(t, guess.Session, execution.Session)
 			assert.Equal(t, guess.Usage, execution.Usage)
+			assert.Equal(t, tc.priorReason, execution.UsageCapture.Reason)
 			if tc.wantRecovered {
+				assert.Regexp(t, `cost_only\s+recovered`, stdout)
 				require.NotNil(t, execution.UsageCost)
 				assert.Equal(t, int64(1240), execution.UsageCost.AmountMicroUSD)
 			} else {
 				assert.Nil(t, execution.UsageCost)
-				assert.Equal(t, tc.priorReason, execution.UsageCapture.Reason)
 			}
 			if tc.pruneAfterFix {
 				assert.Equal(t, guess.UsageCapture.Status, execution.UsageCapture.Status)
@@ -785,7 +787,8 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	failedExit := start.Add(5 * time.Second)
 	freshStart, freshExit := start.Add(10*time.Second), start.Add(30*time.Second)
 	resumedStart, resumedExit := start.Add(time.Minute), start.Add(2*time.Minute)
-	store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, freshStart, resumedStart, start.Add(3*time.Minute)))
+	costStart, costExit := start.Add(3*time.Minute), start.Add(4*time.Minute)
+	store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, freshStart, resumedStart, costStart, start.Add(5*time.Minute)))
 	opts := doctorPiStartOptions(repoDir, "(op-pi-retry) Pi task")
 	failed, err := store.SeedImplementation("alpha", taskID, opts)
 	require.NoError(t, err)
@@ -794,7 +797,11 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	fresh, err := store.SeedImplementation("alpha", taskID, opts)
 	require.NoError(t, err)
 	session := &taskstate.AgentSession{ID: "actual-launch", LogPath: "/fixture/sessions/actual-launch.jsonl"}
+	logPruned := false
 	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		if logPruned {
+			return false, fs.ErrNotExist
+		}
 		return left != nil && right != nil && *left == *right, nil
 	}
 	_, err = store.SupplementUsage(fresh.Address, taskstate.RecordRunUsageOptions{Session: session})
@@ -811,10 +818,19 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	require.NoError(t, err)
 	_, err = store.ObserveProcess(resumed.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: resumedExit}, 0)
 	require.NoError(t, err)
+	costOnly, err := store.SeedImplementation("alpha", taskID, opts)
+	require.NoError(t, err)
+	_, err = store.ObserveProcess(costOnly.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: costExit}, 0)
+	require.NoError(t, err)
+	known := doctorCapturedUsage("pi", session.ID, 10)
+	known.UsageCost = nil
+	known.UsageCapture.Reason = "matched_resumed_pi_session"
+	_, err = store.SupplementUsage(costOnly.Address, known)
+	require.NoError(t, err)
 	interrupted, err := store.SeedImplementation("alpha", taskID, opts)
 	require.NoError(t, err)
 	_, err = store.ObserveProcess(interrupted.Address, &workmodel.InterruptedProcess{
-		At: start.Add(4 * time.Minute), Reason: "supervisor lost",
+		At: start.Add(6 * time.Minute), Reason: "supervisor lost",
 	}, 0)
 	require.NoError(t, err)
 
@@ -841,6 +857,16 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 			result.Usage = &taskstate.AgentUsage{InputTokens: 11, OutputTokens: 7, TotalTokens: 18}
 			result.UsageCost = agentUsageCost(321)
 			return result
+		case costStart:
+			require.Equal(t, costExit, opts.ObservedExitAt)
+			require.Equal(t, session, opts.Launch.SourceSession)
+			reason := "resumed_pi_session_usage_window_unsafe"
+			if logPruned {
+				reason = "read_resumed_session_failed: session log is unavailable"
+			}
+			return taskstate.RecordRunUsageOptions{Session: session, UsageCapture: taskstate.AgentUsageCapture{
+				Status: taskstate.UsageCaptureUnknown, Reason: reason, CandidateCount: 1,
+			}}
 		default:
 			require.Equal(t, interrupted.Execution.StartedAt, opts.StartedAt)
 			require.True(t, opts.ObservedExitAt.IsZero(), "interruption time is not an observed exit")
@@ -852,6 +878,7 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "no_matching_pi_session")
 	assert.Contains(t, stdout, "pi_execution_window_unavailable")
+	assert.Regexp(t, `cost_only\s+unknown\s+resumed_pi_session_usage_window_unsafe`, stdout)
 	assert.Contains(t, stdout, "recovered")
 	loaded, err := store.Load("alpha", taskID)
 	require.NoError(t, err)
@@ -871,10 +898,22 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 		require.NotNil(t, execution.UsageCost)
 		assert.Equal(t, want.cost, execution.UsageCost.AmountMicroUSD)
 	}
-	unknown := loaded.Runs[3].Execution
+	missingCost := loaded.Runs[3].Execution
+	assert.Equal(t, known.Session, missingCost.Session)
+	assert.Equal(t, known.Usage, missingCost.Usage)
+	assert.Nil(t, missingCost.UsageCost)
+	unknown := loaded.Runs[4].Execution
 	assert.Equal(t, taskstate.RunStatusInterrupted, unknown.Status)
 	assert.Nil(t, unknown.Usage, "interruption time is not an observed exit")
 	assert.Nil(t, unknown.UsageCost)
+
+	logPruned = true
+	stdout, stderr = fixture.mustExecute("doctor", "--fix")
+	assert.Empty(t, stderr)
+	assert.Regexp(t, `cost_only\s+unknown\s+read_resumed_session_failed`, stdout)
+	loaded, err = store.Load("alpha", taskID)
+	require.NoError(t, err)
+	assert.Equal(t, missingCost, loaded.Runs[3].Execution)
 }
 
 func agentUsageCost(amount int64) *taskstate.AgentUsageCost {
@@ -1022,11 +1061,11 @@ func TestIntegrationWorkflowDoctorShowsStoredZeroWhenOtherPiTelemetryIsMissing(t
 	}{
 		{
 			name: "missing cost", usage: &taskstate.AgentUsage{}, status: taskstate.UsageCaptureCaptured,
-			reason: agent.UsageCaptureReasonMeasuredPiZero, wantRow: `(?m)matching_pi_session_has_no_reported_cost.*\b0[ \t]+-[ \t]+-[ \t]*$`,
+			reason: agent.UsageCaptureReasonMeasuredPiZero, wantRow: `(?m)cost_only\s+unknown\s+matching_pi_session_has_no_reported_cost.*\b0[ \t]+-[ \t]+-[ \t]*$`,
 		},
 		{
 			name: "missing tokens", cost: agentUsageCost(0), status: taskstate.UsageCaptureUnknown,
-			reason: "matching_pi_session_has_no_assistant_usage", wantRow: `(?m)matching_pi_session_has_no_assistant_usage.*-[ \t]+\$0\.000000[ \t]+-[ \t]*$`,
+			reason: "matching_pi_session_has_no_assistant_usage", wantRow: `(?m)usage_missing\s+unknown\s+matching_pi_session_has_no_assistant_usage.*-[ \t]+\$0\.000000[ \t]+-[ \t]*$`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1045,7 +1084,7 @@ func TestIntegrationWorkflowDoctorShowsStoredZeroWhenOtherPiTelemetryIsMissing(t
 			}
 			_, err = store.SupplementUsage(run.Address, taskstate.RecordRunUsageOptions{
 				Session: capture.Session, Usage: tc.usage, UsageCost: tc.cost, Model: capture.Model,
-				UsageCapture: taskstate.AgentUsageCapture{Status: tc.status, Reason: tc.reason},
+				UsageCapture: taskstate.AgentUsageCapture{Status: tc.status, Reason: tc.reason, CandidateCount: 1},
 			})
 			require.NoError(t, err)
 			if tc.usage == nil {

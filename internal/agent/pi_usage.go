@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/big"
 	"os"
@@ -46,6 +47,10 @@ func (w piUsageWindow) valid() bool {
 
 // CapturePiUsage correlates an Orpheus run with one Pi session log.
 func CapturePiUsage(opts PiUsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	return capturePiUsage(opts, nil)
+}
+
+func capturePiUsage(opts PiUsageCaptureOptions, discovery *piSessionDiscovery) taskstate.RecordRunUsageOptions {
 	window := piUsageWindow{start: opts.StartedAt, exit: opts.ObservedExitAt}
 	if !window.valid() {
 		return unknownUsage("pi_execution_window_unavailable", 0)
@@ -55,7 +60,7 @@ func CapturePiUsage(opts PiUsageCaptureOptions) taskstate.RecordRunUsageOptions 
 		return unknownUsage("pi_session_dir_unavailable: "+err.Error(), 0)
 	}
 
-	candidates, err := matchingPiSessions(root, opts, window)
+	candidates, err := matchingPiSessions(root, opts, window, discovery)
 	if err != nil {
 		return unknownUsage("read_pi_sessions_failed: "+err.Error(), 0)
 	}
@@ -156,9 +161,37 @@ type piUsageTotals struct {
 	costIncomplete  bool
 }
 
-func matchingPiSessions(root string, opts PiUsageCaptureOptions, window piUsageWindow) ([]piSessionCandidate, error) {
+func matchingPiSessions(root string, opts PiUsageCaptureOptions, window piUsageWindow, discovery *piSessionDiscovery) ([]piSessionCandidate, error) {
 	var candidates []piSessionCandidate
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	match := func(path string) {
+		session, err := readPiSession(path, window, false, discovery.openLog)
+		if err != nil {
+			session.recordErr = err
+		}
+		if piSessionMatches(session, opts, window) {
+			candidates = append(candidates, session)
+		}
+	}
+	if discovery == nil {
+		if err := walkPiSessionLogs(root, match); err != nil {
+			return nil, err
+		}
+		return candidates, nil
+	}
+	index := discovery.index(root)
+	if index.err != nil {
+		return nil, index.err
+	}
+	for _, header := range index.headers {
+		if piSessionMatches(header, opts, window) {
+			match(header.path)
+		}
+	}
+	return candidates, nil
+}
+
+func walkPiSessionLogs(root string, visit func(string)) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if path == root && entry == nil && errors.Is(walkErr, os.ErrNotExist) {
 			return nil
 		}
@@ -168,19 +201,9 @@ func matchingPiSessions(root string, opts PiUsageCaptureOptions, window piUsageW
 		if entry.IsDir() || filepath.Ext(path) != ".jsonl" {
 			return nil
 		}
-		session, parseErr := parsePiSession(path, window)
-		if parseErr != nil {
-			session.recordErr = parseErr
-		}
-		if piSessionMatches(session, opts, window) {
-			candidates = append(candidates, session)
-		}
+		visit(path)
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return candidates, nil
 }
 
 func piSessionMatches(session piSessionCandidate, opts PiUsageCaptureOptions, window piUsageWindow) bool {
@@ -190,14 +213,12 @@ func piSessionMatches(session piSessionCandidate, opts PiUsageCaptureOptions, wi
 	}
 	// Unreadable identity metadata cannot rule a log out. Known directory or
 	// time evidence still can, including a native filename timestamp.
-	if session.cwd != "" && !piSessionCWDMatches(session.cwd, opts) {
-		return false
-	}
 	if !session.startedAt.IsZero() && (session.startedAt.Before(window.start) ||
 		session.startedAt.After(window.exit) || session.startedAt.After(window.start.Add(piFreshLaunchWindow))) {
 		return false
 	}
-	return piLaunchNameMatches(opts.SessionName, session.name)
+	return piLaunchNameMatches(opts.SessionName, session.name) &&
+		(session.cwd == "" || piSessionCWDMatches(session.cwd, opts))
 }
 
 func piLaunchNameMatches(expected, native string) bool {
@@ -306,8 +327,12 @@ func (usage piUsageRecord) dollars() (*big.Rat, bool) {
 }
 
 func parsePiSession(path string, window piUsageWindow) (piSessionCandidate, error) {
+	return readPiSession(path, window, false, openPiLog)
+}
+
+func readPiSession(path string, window piUsageWindow, headerOnly bool, open func(string) (io.ReadCloser, error)) (piSessionCandidate, error) {
 	session := piSessionCandidate{path: path, startedAt: piTimestampFromFilename(path)}
-	file, err := os.Open(path)
+	file, err := open(path)
 	if err != nil {
 		return session, err
 	}
@@ -330,7 +355,13 @@ func parsePiSession(path string, window piUsageWindow) (piSessionCandidate, erro
 			}
 			continue
 		}
+		if headerOnly && record.Type != "session" {
+			continue
+		}
 		session.applyRecord(record, window)
+		if headerOnly {
+			break
+		}
 	}
 	if session.startedAt.IsZero() || session.id == "" || session.cwd == "" {
 		return session, errors.Join(errors.New("missing session metadata"), scanner.Err())

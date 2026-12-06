@@ -121,6 +121,18 @@ func usageCaptureEnvironmentValue(key string) (string, bool) {
 
 // CaptureUsage correlates an Orpheus execution with harness-specific usage logs.
 func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	return captureUsage(opts, nil)
+}
+
+// NewUsageRecoveryCapture shares lazy Pi session discovery across one doctor invocation.
+func NewUsageRecoveryCapture() func(UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	discovery := &piSessionDiscovery{}
+	return func(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		return captureUsage(opts, discovery)
+	}
+}
+
+func captureUsage(opts UsageCaptureOptions, discovery *piSessionDiscovery) taskstate.RecordRunUsageOptions {
 	ctx := opts.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -145,14 +157,14 @@ func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 			Env:           opts.Env,
 		}, execution)
 	case harness == piHarness:
-		result = CapturePiUsage(PiUsageCaptureOptions{
+		result = capturePiUsage(PiUsageCaptureOptions{
 			ExecutionDir:   opts.ExecutionDir,
 			ExecutionDirs:  opts.ExecutionDirs,
 			SessionName:    opts.SessionName,
 			StartedAt:      opts.StartedAt,
 			ObservedExitAt: opts.ObservedExitAt,
 			Env:            opts.Env,
-		})
+		}, discovery)
 	default:
 		result = taskstate.RecordRunUsageOptions{
 			UsageCapture: taskstate.AgentUsageCapture{

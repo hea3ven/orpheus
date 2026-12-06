@@ -51,12 +51,8 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix bool) error {
 		return err
 	}
 
-	effects := deps.doctorEffects
-	if effects.CaptureUsage == nil {
-		effects.CaptureUsage = deps.captureUsage
-	}
 	result, err := doctor.Run(doctor.Options{
-		Effects:        effects,
+		Effects:        deps.doctorEffects,
 		CleanupGit:     deps.cleanupGit,
 		Probe:          deps.processProbe,
 		Paths:          deps.paths,
@@ -140,6 +136,7 @@ func renderAgentUsageTelemetry(output io.Writer, result doctor.Result) error {
 			"TYPE",
 			"ATTEMPT",
 			"STEP",
+			"GAP",
 			"OUTCOME",
 			"REASON",
 			"CANDIDATES",
@@ -242,6 +239,7 @@ func doctorRows(rows []doctor.Row) [][]string {
 			formatTaskStatsField(row.Activity),
 			formatDoctorAttempt(row.Attempt),
 			formatTaskStatsField(row.Step),
+			formatTaskStatsField(row.Gap),
 			formatTaskStatsField(row.Outcome),
 			formatTaskStatsField(row.Reason),
 			strconv.Itoa(row.CandidateCount),
