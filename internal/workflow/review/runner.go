@@ -428,7 +428,7 @@ func runHunkBackedManualCommand(opts PipelineRunOptions, step Step, env []string
 	}
 
 	var latest []HunkNote
-	if notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, reviewStepAttrs(opts, step)...); err == nil {
+	if notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Environment); err == nil {
 		latest = notes
 	}
 
@@ -442,54 +442,42 @@ func runHunkBackedManualCommand(opts PipelineRunOptions, step Step, env []string
 	for {
 		select {
 		case err := <-done:
-			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, latest, reviewStepAttrs(opts, step)...)
+			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Environment, latest)
 			exitCode := process.ProcessState.ExitCode()
-			span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err), reviewCommandExitAttrs(process, err)...)
+			span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err),
+				slog.Int("exit_code", exitCode), slog.Int("note_count", len(latest)))
 			return &exitCode, latest, err
 		case <-ticker.C:
-			notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, reviewStepAttrs(opts, step)...)
+			notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Environment)
 			if err == nil {
 				latest = notes
 			}
 		case <-opts.Context.Done():
 			err := <-done
-			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Logger, opts.Environment, latest, reviewStepAttrs(opts, step)...)
+			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Environment, latest)
 			exitCode := process.ProcessState.ExitCode()
-			span.Finish(opts.Context, "canceled", reviewCommandExitAttrs(process, err)...)
+			span.Finish(opts.Context, "canceled",
+				slog.Int("exit_code", exitCode), slog.Int("note_count", len(latest)))
 			return &exitCode, latest, err
 		}
 	}
 }
 
-func captureFinalHunkUserNotes(
-	ctx context.Context,
-	workdir string,
-	logger *slog.Logger,
-	environment []string,
-	fallback []HunkNote,
-	attrs ...slog.Attr,
-) []HunkNote {
-	notes, err := captureHunkUserNotes(ctx, workdir, logger, environment, attrs...)
+func captureFinalHunkUserNotes(ctx context.Context, workdir string, environment []string, fallback []HunkNote) []HunkNote {
+	notes, err := captureHunkUserNotes(ctx, workdir, environment)
 	if err != nil {
 		return fallback
 	}
 	return notes
 }
 
-func captureHunkUserNotes(ctx context.Context, workdir string, logger *slog.Logger, environment []string, attrs ...slog.Attr) ([]HunkNote, error) {
-	spanAttrs := []slog.Attr{
-		slog.String("component", "review"),
-		slog.String("operation", "hunk_notes_poll"),
-		slog.String("cwd", workdir),
-	}
-	spanAttrs = append(spanAttrs, attrs...)
-	span := logging.Start(ctx, logger, "hunk notes poll", spanAttrs...)
+// captureHunkUserNotes stays quiet because Hunk shares the diagnostic terminal.
+func captureHunkUserNotes(ctx context.Context, workdir string, environment []string) ([]HunkNote, error) {
 	command := exec.CommandContext(ctx, executable(environment, "hunk"), "session", "comment", "list", "--repo", workdir, "--type", "user", "--json")
 	command.Dir = workdir
 	command.Env = mergeEnvironment(environment, nil)
 	output, err := command.Output()
 	if err != nil {
-		span.Finish(ctx, reviewCommandStatus(ctx, command, err), reviewCommandExitAttrs(command, err)...)
 		return nil, err
 	}
 
@@ -497,13 +485,8 @@ func captureHunkUserNotes(ctx context.Context, workdir string, logger *slog.Logg
 		Comments []HunkNote `json:"comments"`
 	}
 	if err := json.Unmarshal(output, &response); err != nil {
-		span.FinishError(ctx, err)
 		return nil, fmt.Errorf("decode Hunk user notes: %w", err)
 	}
-	span.Finish(ctx, logging.StatusSuccess,
-		slog.Int("note_count", len(response.Comments)),
-		slog.Int("exit_code", command.ProcessState.ExitCode()),
-	)
 	return response.Comments, nil
 }
 
