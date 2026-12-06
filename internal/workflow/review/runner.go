@@ -179,25 +179,34 @@ func RunPipeline(opts PipelineRunOptions) (outcome PipelineOutcome, err error) {
 	return executePipeline(opts)
 }
 
-// StartPipelineDiagnostics reports one pipeline execution, including a pause,
-// regardless of which caller drives its operations.
+// StartPipelineDiagnostics reports one admitted pipeline execution, regardless
+// of which caller drives its operations.
 func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, error) {
-	span := logging.Start(opts.Context, opts.Logger, "review pipeline",
+	identity := []slog.Attr{
 		slog.String("component", "review"),
 		slog.String("operation", "pipeline"),
 		slog.String("repo_id", opts.RepoID),
 		slog.String("task_id", opts.TaskID),
 		slog.Int("attempt", opts.Attempt.Attempt),
 		slog.String("pipeline", opts.Pipeline.Name),
+	}
+	if opts.Logger != nil {
+		opts.Logger.LogAttrs(opts.Context, slog.LevelInfo, "using review pipeline", identity...)
+	}
+	span := logging.Start(opts.Context, opts.Logger, "review pipeline", append(identity,
 		slog.String("branch", opts.Branch),
 		slog.String("cwd", opts.Workdir),
-	)
+	)...)
 	return func(outcome PipelineOutcome, err error) {
 		attrs := []slog.Attr{}
 		if outcome.Status != "" {
 			attrs = append(attrs, slog.String("review_status", string(outcome.Status)))
 		}
 		span.Finish(opts.Context, reviewPipelineDiagnosticStatus(opts.Context, outcome, err), attrs...)
+		if opts.Logger != nil && phaseexec.IsSaveError(err) {
+			// Report the impact once; the caller returns the actionable cause.
+			opts.Logger.LogAttrs(opts.Context, slog.LevelError, "review stopped with unsaved workflow state", identity...)
+		}
 	}
 }
 
@@ -507,6 +516,7 @@ func launchAgentReview(
 		Prepared: prepared, Execution: execution, Workdir: opts.Workdir, Branch: opts.Branch,
 		Stdin: opts.Stdin, Stdout: output.Stdout, Stderr: output.Stderr,
 		UsageEnvironment: usageCaptureEnvironment(opts), CaptureUsage: opts.Effects.CaptureUsage,
+		Logger: opts.Logger, Attempt: opts.Attempt.Attempt,
 	})
 	span.Finish(opts.Context, agentReviewCommandStatus(opts.Context, result.Err), agentReviewCommandExitAttrs(result.Err)...)
 	return result

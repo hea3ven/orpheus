@@ -310,20 +310,21 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	return saved, err
 }
 
-func (s *Phase) recordFailure(ctx context.Context, current work.State, err error) error {
+func (s *Phase) recordFailure(ctx context.Context, current work.State, cause error) (err error) {
 	if s.finishDiagnostics != nil {
-		s.finishDiagnostics(PipelineOutcome{}, err)
+		finish := s.finishDiagnostics
 		s.finishDiagnostics = nil
+		defer func() { finish(PipelineOutcome{}, err) }()
 	}
 	// A checkpoint error can accompany a valid outer snapshot. Only an
 	// empty returned state means there is no committed state to continue from.
-	if phaseexec.IsSaveError(err) || current.RepositoryID == "" {
-		return err
+	if phaseexec.IsSaveError(cause) || current.RepositoryID == "" {
+		return cause
 	}
-	if !errors.Is(err, ErrInteractionRequired) && !errors.Is(err, ErrInvalidExecution) && !errors.Is(err, ErrPresentationUnavailable) && !s.opts.PreserveFailure(err) {
-		if _, saveErr := s.opts.Runner.Commit(context.WithoutCancel(ctx), FailureChange(s.attempt.Review.Address, err)); saveErr != nil {
-			err = errors.Join(err, fmt.Errorf("task run %s: record failed review: %w", s.opts.Task.ID, saveErr))
+	if !errors.Is(cause, ErrInteractionRequired) && !errors.Is(cause, ErrInvalidExecution) && !errors.Is(cause, ErrPresentationUnavailable) && !s.opts.PreserveFailure(cause) {
+		if _, saveErr := s.opts.Runner.Commit(context.WithoutCancel(ctx), FailureChange(s.attempt.Review.Address, cause)); saveErr != nil {
+			return errors.Join(cause, fmt.Errorf("task run %s: record failed review: %w", s.opts.Task.ID, saveErr))
 		}
 	}
-	return err
+	return cause
 }

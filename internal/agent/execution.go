@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -73,7 +75,23 @@ func Execute(ctx context.Context, launcher agentexec.Launcher, opts ExecutionOpt
 	// Accounting must remain possible after cancellation of the attached process.
 	opts.Usage.Context = context.WithoutCancel(ctx)
 	result.Usage = opts.CaptureUsage(opts.Usage)
+	warnAmbiguousUsage(opts.Usage, result.Usage.UsageCapture)
 	return result
+}
+
+func warnAmbiguousUsage(opts UsageCaptureOptions, capture taskstate.AgentUsageCapture) {
+	harness := strings.TrimSpace(opts.Harness)
+	if opts.Logger == nil || capture.Status != taskstate.UsageCaptureAmbiguous || (harness != codexHarness && harness != piHarness) {
+		return
+	}
+	opts.Logger.LogAttrs(opts.Context, slog.LevelWarn, "agent usage left unknown: matching sessions are ambiguous",
+		slog.String("component", "agent"),
+		slog.String("operation", "usage_capture"),
+		slog.String("repo_id", opts.RepoID),
+		slog.String("task_id", opts.TaskID),
+		slog.String("harness", harness),
+		slog.Int("candidate_count", capture.CandidateCount),
+	)
 }
 
 // runObservedProcess keeps direct-child evidence independent of telemetry and

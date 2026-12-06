@@ -807,24 +807,19 @@ func runTaskRun(
 	pipelineName string,
 	repoRootMode bool,
 ) error {
-	logger := opts.log().With(
-		slog.String("component", "cli"),
-		slog.String("operation", "task_run"),
-	)
-	execution, err := resolveTaskRunTaskAndBackend(command, opts, logger, taskID)
+	execution, err := resolveTaskRunTaskAndBackend(command, opts, taskID)
 	if err != nil {
 		return err
 	}
 	if err := validateTaskRunInitialEligibility(command, execution); err != nil {
 		return err
 	}
-	return executeTaskRun(command, execution, workflow.AdvanceOptions{TaskID: execution.resolved.TaskID, AgentName: agentName, PipelineName: pipelineName, RepoRootMode: repoRootMode})
+	return executeTaskRun(command, opts, execution, workflow.AdvanceOptions{TaskID: execution.resolved.TaskID, AgentName: agentName, PipelineName: pipelineName, RepoRootMode: repoRootMode})
 }
 
 func resolveTaskRunTaskAndBackend(
 	command *cobra.Command,
 	opts *rootOptions,
-	logger *slog.Logger,
 	taskID string,
 ) (taskRunExecution, error) {
 	deps, err := opts.invocation(command)
@@ -855,7 +850,6 @@ func resolveTaskRunTaskAndBackend(
 	}
 	return taskRunExecution{
 		deps:     deps,
-		logger:   logger,
 		resolved: resolved,
 		repo:     resolvedCtx.RegisteredRepo,
 		backend:  backend,
@@ -865,20 +859,19 @@ func resolveTaskRunTaskAndBackend(
 
 type taskRunExecution struct {
 	deps     *invocationDependencies
-	logger   *slog.Logger
 	resolved taskmodel.ResolvedTaskSource
 	repo     registry.Repo
 	backend  taskmodel.ReadBackend
 	task     taskmodel.Task
 }
 
-func executeTaskRun(command *cobra.Command, execution taskRunExecution, opts workflow.AdvanceOptions) error {
+func executeTaskRun(command *cobra.Command, root *rootOptions, execution taskRunExecution, opts workflow.AdvanceOptions) error {
 	taskCtx, err := loadTaskContextFromInvocation(execution.deps)
 	if err != nil {
 		return err
 	}
 	reader := newPromptInput(command.InOrStdin(), execution.deps.terminal)
-	controller := newTaskWorkflowController(command, execution.deps, taskCtx, execution.logger, reader)
+	controller := newTaskWorkflowController(command, root, execution.deps, taskCtx, reader)
 	for {
 		result, advanceErr := controller.Advance(command.Context(), opts)
 		if result.Inspection.Condition == phaseexec.AttachedExecutionRecoverable {
@@ -978,28 +971,6 @@ func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunR
 	return err
 }
 
-func logTaskRunLaunch(
-	command *cobra.Command,
-	logger *slog.Logger,
-	repoID string,
-	taskID string,
-	start implementation.DispatchStartResult,
-) {
-	logger.DebugContext(
-		command.Context(),
-		"launching attached agent",
-		slog.String("repo_id", repoID),
-		slog.String("task_id", taskID),
-		slog.String("agent", start.Attempt.Execution.Agent),
-		slog.String("profile", start.Attempt.Execution.Profile),
-		slog.String("harness", start.Attempt.Execution.Harness),
-		slog.Int("arg_count", len(start.Attempt.Execution.Args)),
-		slog.String("execution_dir", start.ExecutionDir),
-		slog.String("branch", start.Setup.Branch),
-		slog.String("worktree_lifecycle", string(start.Setup.Lifecycle)),
-	)
-}
-
 func taskRunProcessAttrs(repoID string, taskID string, start implementation.DispatchStartResult) []slog.Attr {
 	return []slog.Attr{
 		slog.String("component", "cli"),
@@ -1011,7 +982,10 @@ func taskRunProcessAttrs(repoID string, taskID string, start implementation.Disp
 		slog.String("agent", start.Attempt.Execution.Agent),
 		slog.String("profile", start.Attempt.Execution.Profile),
 		slog.String("harness", start.Attempt.Execution.Harness),
+		slog.Int("arg_count", len(start.Attempt.Execution.Args)),
 		slog.String("execution_dir", start.ExecutionDir),
+		slog.String("branch", start.Setup.Branch),
+		slog.String("worktree_lifecycle", string(start.Setup.Lifecycle)),
 	}
 }
 
@@ -1062,6 +1036,7 @@ func renderTaskReviewLifecycleOutcome(
 }
 
 type taskReviewExecutionOptions struct {
+	diagnostics       *terminalDiagnostics
 	terminal          TerminalCapabilities
 	noColor           bool
 	pauseBeforeManual bool
@@ -1083,7 +1058,7 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 		Stdout:            outputMode.stdout,
 		Stderr:            outputMode.stderr,
 		Stdin:             command.InOrStdin(),
-		OpenOutput:        reviewOutputFactory(outputMode),
+		OpenOutput:        reviewOutputFactory(outputMode, execOpts.diagnostics),
 		Report:            reviewNoticeRenderer(command, start.taskID()),
 		PauseBeforeManual: execOpts.pauseBeforeManual,
 	}
@@ -2384,13 +2359,17 @@ func renderManualReviewHandoff(command *cobra.Command, taskID string, stepName s
 }
 func newTaskDeliveryService(command *cobra.Command, deps *invocationDependencies, logger *slog.Logger, progress func(workflow.Progress) error) workflow.DeliveryService {
 	return workflow.DeliveryService{
-		Store:            deps.workStore,
-		DirectGit:        deps.directPublicationGit,
-		ProcessProbe:     deps.processProbe,
-		Progress:         progress,
-		ConflictResolver: syncConflictAgentResolver{paths: deps.paths, stdout: command.OutOrStdout(), stderr: command.ErrOrStderr(), launcher: deps.agentLauncher, usageEnvironment: deps.usageCaptureEnvironment(), captureUsage: deps.captureUsage},
-		Git:              deps.finalizationGit,
-		Paths:            deps.paths,
+		Store:        deps.workStore,
+		DirectGit:    deps.directPublicationGit,
+		ProcessProbe: deps.processProbe,
+		Progress:     progress,
+		ConflictResolver: syncConflictAgentResolver{
+			paths: deps.paths, stdout: command.OutOrStdout(), stderr: command.ErrOrStderr(),
+			launcher: deps.agentLauncher, usageEnvironment: deps.usageCaptureEnvironment(),
+			captureUsage: deps.captureUsage, logger: logger,
+		},
+		Git:   deps.finalizationGit,
+		Paths: deps.paths,
 		BackendFactory: func(source taskmodel.RepositorySource) (delivery.Backend, error) {
 			return invocationTaskBackend[delivery.Backend](deps, source)
 		},
@@ -2499,6 +2478,7 @@ func newTaskSyncService(command *cobra.Command, deps *invocationDependencies, ta
 			launcher:         deps.agentLauncher,
 			usageEnvironment: deps.usageCaptureEnvironment(),
 			captureUsage:     deps.captureUsage,
+			logger:           logger,
 		},
 		PRProvider: newInvocationGHProvider(deps, logger),
 		Logger:     logger,
@@ -2710,6 +2690,7 @@ type syncConflictAgentResolver struct {
 	launcher         agentexec.Launcher
 	usageEnvironment map[string]string
 	captureUsage     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	logger           *slog.Logger
 }
 
 func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
@@ -2738,6 +2719,7 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 				Prepared: prepared, Execution: execution, Workdir: opts.Worktree, Branch: opts.Branch,
 				Environment: stateEnvironmentEntries(r.paths), Stdout: r.stdout, Stderr: r.stderr,
 				UsageEnvironment: r.usageEnvironment, CaptureUsage: r.captureUsage,
+				Logger: r.logger,
 			})
 		},
 	}, nil

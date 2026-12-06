@@ -136,13 +136,19 @@ func (s Dispatch) resolveCommandPhase(
 		span.FinishError(ctx, err)
 		return agent.PreparedExecution{}, err
 	}
-	execution := prepared.Execution()
-	span.Finish(ctx, logging.StatusSuccess,
-		slog.String("agent", execution.Agent),
-		slog.String("profile", execution.Profile),
-		slog.String("harness", execution.Harness),
-		slog.String("launch_mode", dispatchLaunchMode(execution.Launch)),
-	)
+	span.Finish(ctx, logging.StatusSuccess)
+	if s.Logger != nil {
+		execution := prepared.Execution()
+		attrs := append(dispatchContextAttrs(opts.Source.Repository.ID, opts.TaskID),
+			slog.String("profile", execution.Profile),
+			slog.String("harness", execution.Harness),
+			slog.String("launch_mode", dispatchLaunchMode(execution.Launch)),
+		)
+		if execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed {
+			attrs = append(attrs, slog.Int("source_attempt", execution.Launch.SourceRunAttempt))
+		}
+		s.Logger.LogAttrs(ctx, slog.LevelInfo, "selected implementation agent launch", attrs...)
+	}
 	return prepared, nil
 }
 

@@ -14,6 +14,7 @@ type rootOptions struct {
 	verbose        bool
 	debug          bool
 	logger         *slog.Logger
+	diagnostics    *terminalDiagnostics
 	invocationDeps *invocationDependencies
 	commandOptions CommandOptions
 }

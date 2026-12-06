@@ -23,11 +23,12 @@ import (
 )
 
 type taskReviewLifecycleFrontend struct {
-	terminal TerminalCapabilities
-	noColor  bool
-	command  *cobra.Command
-	logger   *slog.Logger
-	reader   *promptInput
+	terminal    TerminalCapabilities
+	noColor     bool
+	command     *cobra.Command
+	logger      *slog.Logger
+	diagnostics *terminalDiagnostics
+	reader      *promptInput
 }
 
 func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAttemptContext) (workflow.ReviewPipelinePresentation, error) {
@@ -36,7 +37,7 @@ func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAt
 		taskReviewStartFromWorkflow(ctx),
 		f.reader,
 		f.logger,
-		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal, noColor: f.noColor},
+		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal, noColor: f.noColor, diagnostics: f.diagnostics},
 	), nil
 }
 
@@ -201,7 +202,6 @@ func (r taskImplementationRunner) RunImplementation(
 	ctx context.Context,
 	run implementation.ImplementationRun,
 ) agent.ExecutionResult {
-	logTaskRunLaunch(r.command, r.logger, run.RepoID, run.TaskID, run.Start)
 	span := logging.Start(ctx, r.logger, "attached agent process", taskRunProcessAttrs(run.RepoID, run.TaskID, run.Start)...)
 	runner := phaseexec.Runner{Store: r.deps.workStore, Paths: r.deps.paths, RepositoryID: run.RepoID, TaskID: run.TaskID, Logger: r.logger}
 	attached := phaseexec.AttachedAgents{Launcher: r.deps.agentLauncher, RecordPID: func(owner work.AttemptRef, pid int) error {
@@ -241,11 +241,12 @@ func taskReviewStartFromWorkflow(ctx workflow.ReviewAttemptContext) taskReviewSt
 }
 func newTaskWorkflowController(
 	command *cobra.Command,
+	root *rootOptions,
 	deps *invocationDependencies,
 	taskCtx taskContext,
-	logger *slog.Logger,
 	reader *promptInput,
 ) workflow.Controller {
+	logger := root.log()
 	effects := deps.reviewEffects
 	if effects.CaptureUsage == nil {
 		effects.CaptureUsage = deps.captureUsage
@@ -274,11 +275,12 @@ func newTaskWorkflowController(
 			return deps.taskBackendFactory(source)
 		}},
 		Frontend: &taskReviewLifecycleFrontend{
-			terminal: deps.terminal,
-			noColor:  deps.noColor(),
-			command:  command,
-			logger:   logger,
-			reader:   reader,
+			terminal:    deps.terminal,
+			noColor:     deps.noColor(),
+			command:     command,
+			logger:      logger,
+			diagnostics: root.diagnostics,
+			reader:      reader,
 		},
 	}
 	service.AgentRunner = taskImplementationRunner{command: command, deps: deps, logger: logger}
