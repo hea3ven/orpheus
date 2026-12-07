@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/state"
@@ -29,6 +30,7 @@ type Service struct {
 	Backend    Backend
 	Git        ClosedTaskWorktreeGit
 	Progress   func(work.State) error
+	Logger     *slog.Logger
 
 	reported bool
 	observed *Outcome
@@ -124,6 +126,9 @@ func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.
 	closureRecorded := final != nil && final.Closure != nil
 	committed, err := execute(ctx, current, op)
 	if err == nil {
+		if !closureRecorded {
+			s.logClosure(ctx, committed)
+		}
 		return committed, s.observed, nil
 	}
 	if !closureRecorded {
@@ -135,6 +140,20 @@ func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.
 	cleanup := s.observed.Cleanup
 	cleanup.Reason = joinCleanupReason(cleanup.Reason, "could not record local cleanup history: "+err.Error())
 	return committed, s.observed, nil
+}
+
+func (s *Service) logClosure(ctx context.Context, committed work.State) {
+	_, final, _ := selected(&committed)
+	if final == nil || final.Closure == nil || s.Logger == nil {
+		return
+	}
+	s.Logger.InfoContext(ctx, "task closure confirmed",
+		slog.String("component", "workflow"),
+		slog.String("operation", "finalize_task"),
+		slog.String("repo_id", s.Repository.ID),
+		slog.String("task_id", s.Task.ID),
+		slog.String("reason", final.Closure.Reason),
+	)
 }
 
 // Run drives Finalization for sync, which supplies its held-lock executor.

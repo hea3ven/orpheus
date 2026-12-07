@@ -191,7 +191,11 @@ func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, err
 		slog.String("pipeline", opts.Pipeline.Name),
 	}
 	if opts.Logger != nil {
-		opts.Logger.LogAttrs(opts.Context, slog.LevelInfo, "using review pipeline", identity...)
+		mode := "fresh"
+		if opts.Execution.Resumed() {
+			mode = "resumed"
+		}
+		opts.Logger.LogAttrs(opts.Context, slog.LevelInfo, "using review pipeline", append(identity, slog.String("execution_mode", mode))...)
 	}
 	span := logging.Start(opts.Context, opts.Logger, "review pipeline", append(identity,
 		slog.String("branch", opts.Branch),

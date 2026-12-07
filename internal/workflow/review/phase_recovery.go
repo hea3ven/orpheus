@@ -9,7 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
+func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelection, bool, error) {
 	selected, err := s.recovery.Next(current)
 	if err != nil {
 		return PhaseSelection{}, false, err
@@ -27,6 +27,9 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 			return PhaseSelection{}, false, err
 		}
 		latest, _ := taskstate.LatestReview(view)
+		if inspection.Condition == phaseexec.AttachedExecutionRecoverable {
+			s.reportReviewOutcome(ctx, latest)
+		}
 		s.opts.Recovered(latest, inspection)
 		return finish(Stopped{}), true, nil
 	default:

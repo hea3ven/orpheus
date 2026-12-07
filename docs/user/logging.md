@@ -6,6 +6,11 @@ diagnostic log records go to stderr. `--verbose` / `-v` shows INFO, WARN, and
 ERROR; `--debug` shows DEBUG and above and takes precedence if both flags are
 set. Normal output, JSON, prompts, and actionable command errors are unchanged.
 
+INFO identifies the Orpheus command by its canonical name, without logging its
+arguments. For task runs it also records decisions such as the review pipeline
+and fresh or resumed execution, and milestones such as activation, handoff to
+review, review outcomes, confirmed publication, and task closure.
+
 ## File logging
 
 File logging is disabled by default. To enable it, add this section to
