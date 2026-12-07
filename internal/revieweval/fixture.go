@@ -47,7 +47,7 @@ func prepareCommittedFixture(ctx context.Context, paths state.Paths, repoPath, t
 		return work.ReviewScope{}, err
 	}
 	run, _ := taskstate.LatestRun(view)
-	_, err = runner.Commit(ctx, implementation.CompletionChange(run.Address, taskstate.CompleteRunOptions{CommitSubject: "Prepare synthetic review scenario", CommitBody: "Retain deliberately defective fixture input for review-context evaluation.", PRDescription: "This is isolated synthetic benchmark setup, not model-authored implementation.", TechnicalExplanation: "The fixture stager has a real observed process boundary; review consumes its retained native Git output."}, time.Now().UTC()))
+	_, err = runner.Commit(ctx, implementation.CompletionChange(run.Address, taskstate.CompleteRunOptions{CommitSubject: "Prepare synthetic review scenario", CommitBody: "Retain deliberately defective fixture input for review procedure evaluation.", PRDescription: "This is isolated synthetic benchmark setup, not model-authored implementation.", TechnicalExplanation: "The fixture stager has a real observed process boundary; review consumes its retained native Git output."}, time.Now().UTC()))
 	if err != nil {
 		return work.ReviewScope{}, err
 	}

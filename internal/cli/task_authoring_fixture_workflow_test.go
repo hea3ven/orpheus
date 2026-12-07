@@ -284,7 +284,7 @@ func writeOwnershipAgentProfileConfig(t *testing.T, fixture *workflowFixture, na
 	}))
 }
 
-func setupOwnershipAgentImplementation(t *testing.T, fixture *workflowFixture, interactive bool) (*ownershipAuthoringBackend, string, string, string) {
+func setupOwnershipAgentImplementation(t *testing.T, fixture *workflowFixture, interactive bool, selections map[string]string) (*ownershipAuthoringBackend, string) {
 	t.Helper()
 
 	repo := ownershipAuthoringRepo()
@@ -306,6 +306,12 @@ func setupOwnershipAgentImplementation(t *testing.T, fixture *workflowFixture, i
 	})
 	setupOwnershipAuthoringWorkflow(t, fixture, repo, backend)
 	writeOwnershipAgentProfileConfig(t, fixture, "recorder", true)
+	if len(selections) != 0 {
+		_, err := workstate.NewStore(fixture.paths).Save(workmodel.State{
+			RepositoryID: "alpha", TaskID: "op-1", Workflows: []workmodel.Workflow{{Experiments: selections}},
+		}, 0)
+		require.NoError(t, err)
+	}
 	_, err = workfixture.NewStore(fixture.paths).SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: worktree, TaskBranch: "orpheus/op-1", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
 		Agent:       "recorder",
 		Interactive: interactive,
@@ -320,41 +326,7 @@ func setupOwnershipAgentImplementation(t *testing.T, fixture *workflowFixture, i
 	setWorkflowEnvironment(t, fixture, "ORPHEUS_TASK_ID", "op-1")
 	setWorkflowEnvironment(t, fixture, "ORPHEUS_WORKTREE", worktree)
 	setWorkflowEnvironment(t, fixture, "ORPHEUS_BRANCH", "orpheus/op-1")
-	return backend, repo.Path, worktree, cwd
-}
-
-func setupOwnershipAgentRepoRoot(t *testing.T, fixture *workflowFixture) (*ownershipAuthoringBackend, string) {
-	t.Helper()
-
-	repo := ownershipAuthoringRepo()
-	backend := newOwnershipAuthoringBackend(taskmodel.Task{
-		ID:        "op-root",
-		Title:     "Render repo-root context",
-		Status:    taskmodel.StatusInProgress,
-		Priority:  2,
-		IssueType: taskmodel.IssueTypeTask,
-		Metadata: taskmodel.Metadata{
-			taskmodel.MetadataBranch:   "orpheus/op-root",
-			taskmodel.MetadataWorktree: repo.Path,
-		},
-	})
-	setupOwnershipAuthoringWorkflow(t, fixture, repo, backend)
-	writeOwnershipAgentProfileConfig(t, fixture, "recorder", true)
-	_, err := workfixture.NewStore(fixture.paths).SeedImplementation("alpha", "op-root", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repo.Path, TaskBranch: "orpheus/op-root", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Agent:       "recorder",
-		Interactive: true,
-		Branch:      "orpheus/op-root",
-		Worktree:    repo.Path,
-	})
-	require.NoError(t, err)
-	fixture.options.AgentWorkingDirectory = repo.Path
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_WORKFLOW", "0")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_PHASE", "1")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_REPO_ID", "alpha")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_TASK_ID", "op-root")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_WORKTREE", repo.Path)
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_BRANCH", "orpheus/op-root")
-	return backend, repo.Path
+	return backend, worktree
 }
 
 func setupOwnershipActiveReview(t *testing.T, fixture *workflowFixture, taskID string) (*ownershipAuthoringBackend, string, taskstate.ReviewAttempt) {

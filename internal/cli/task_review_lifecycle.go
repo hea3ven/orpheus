@@ -290,9 +290,17 @@ func newTaskWorkflowController(
 		FinalizationBackendFactory: func(source taskmodel.RepositorySource) (finalization.Backend, error) {
 			return invocationTaskBackend[finalization.Backend](deps, source)
 		},
-		CleanupGit: deps.cleanupGit,
-		CaptureExperiments: func() (map[string]string, error) {
-			return experimentcatalog.Capture(deps.environmentValue)
-		},
+		CleanupGit:         deps.cleanupGit,
+		CaptureExperiments: workflowExperimentCapture(deps, root.commandOptions.Dependencies),
+	}
+}
+
+func workflowExperimentCapture(deps *invocationDependencies, overrides Dependencies) func() (map[string]string, error) {
+	capture := overrides.CaptureExperiments
+	if capture == nil {
+		capture = experimentcatalog.Capture
+	}
+	return func() (map[string]string, error) {
+		return capture(deps.environmentValue)
 	}
 }

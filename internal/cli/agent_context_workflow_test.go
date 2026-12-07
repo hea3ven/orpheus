@@ -23,87 +23,50 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowAgentContextRendersValidatedWorktreeContext(t *testing.T) {
-	for _, rootTarget := range []bool{false, true} {
-		t.Run(fmt.Sprintf("repo_root_%t", rootTarget), func(t *testing.T) {
-			fixture := newCommandWorkflow(t)
-			is := assert.New(t)
-			var backend *ownershipAuthoringBackend
-			var repoPath, worktreePath, cwd string
-			taskID := "op-1"
-			if rootTarget {
-				backend, repoPath = setupOwnershipAgentRepoRoot(t, fixture)
-				worktreePath, cwd, taskID = repoPath, repoPath, "op-root"
-			} else {
-				backend, repoPath, worktreePath, cwd = setupOwnershipAgentImplementation(t, fixture, true)
-			}
-
-			fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
-			store := workfixture.NewStore(fixture.paths)
-			before, err := store.Load("alpha", taskID)
+func TestIntegrationWorkflowAgentContextIsCompactRegardlessOfRecordedSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		selections map[string]string
+	}{
+		{"no selection", nil},
+		{"recorded control", map[string]string{"agent_context": "control"}},
+		{"recorded progressive", map[string]string{"agent_context": "progressive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t)
+			backend, _ := setupOwnershipAgentImplementation(t, f, true, tc.selections)
+			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
+			store := workfixture.NewStore(f.paths)
+			before, err := store.Load("alpha", "op-1")
 			require.NoError(t, err)
+			require.Equal(t, tc.selections, before.Work.ActiveWorkflow().Experiments)
 
-			stdout, stderr := fixture.mustExecute("agent", "context")
+			stdout, stderr := f.mustExecute("agent", "context")
 
-			is.Empty(stderr)
-			var wants []string
-			if rootTarget {
-				wants = []string{
-					"- Current branch: orpheus/op-root",
-					"- Work Directory: " + repoPath,
-					"registered repository root on the task branch",
-					"orpheus agent done",
-					"Do not create Git commits yourself. Leave completed changes uncommitted; Orpheus owns commit creation at the appropriate workflow stage.",
-					"PR-ready completion data for feature-branch publication",
-					"The human operator will later run `orpheus task run op-root` to review and publish the feature branch as a pull request",
-				}
-			} else {
-				wants = []string{
-					"# Orpheus Agent Context",
-					"- ID: op-1",
-					"- Title: Render context",
-					"Move detailed task instructions to agent context.",
-					"Only the latest running attempt can render context.",
-					"- ID: alpha",
-					"- Name: Alpha Repo",
-					"- Registered root: " + repoPath,
-					"- Registered default branch: main",
-					"- Current branch: orpheus/op-1",
-					"- Work Directory: " + worktreePath,
-					"- Current directory: " + cwd,
-					"- Run attempt: 1",
-					"- Agent: recorder",
-					"orpheus agent done",
-					"Do not create Git commits yourself. Leave completed changes uncommitted; Orpheus owns commit creation at the appropriate workflow stage.",
-					"one-time completion handoff for this Orpheus run attempt",
-					"not once per reusable harness session",
-					"call it exactly once after finishing the current attempt's work",
-					"whether this harness session is fresh or resumed",
-					"successful `orpheus agent done` visible in resumed session history belongs to an earlier",
-					"does not satisfy the current attempt",
-					"do not run `orpheus agent done` again",
-					"repeated same-attempt calls are no-ops",
-					"PR-ready completion data for feature-branch publication",
-					"The human operator will later run `orpheus task run op-1` to review and publish the feature branch as a pull request",
-					"Interaction guidance:",
-					"attached interactive implementation session",
-					"may ask the human operator for clarification or decisions",
-					"Minimize interruptions",
-					"ask only for critical ambiguity or major product/architecture decisions",
-					"Make low-risk, low-level implementation decisions independently",
-				}
-			}
-			for _, want := range wants {
-				is.Contains(stdout, want)
-			}
-			is.NotContains(stdout, "Beads")
-			is.NotContains(stdout, "bd")
-			is.Equal([]string{taskID}, backend.getCalls)
-			is.Zero(backend.listCalls)
-			is.Zero(backend.mutationCount())
-			after, err := store.Load("alpha", taskID)
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "- **Task:** `op-1` | Render context")
+			assert.Contains(t, stdout, "orpheus task show op-1 --json")
+			assert.Contains(t, stdout, "- **Interaction:** interactive")
+			assert.Contains(t, stdout, "may ask the human operator for clarification or decisions")
+			assert.NotContains(t, stdout, "Move detailed task instructions to agent context.")
+			assert.Equal(t, []string{"op-1"}, backend.getCalls)
+			assert.Zero(t, backend.listCalls)
+			assert.Zero(t, backend.mutationCount())
+			after, err := store.Load("alpha", "op-1")
 			require.NoError(t, err)
-			is.Equal(before.Work, after.Work, "context does not enroll unassigned workflows")
+			assert.Equal(t, before.Work, after.Work, "context leaves recorded selections unchanged")
+			expected := map[string]any{}
+			for name, variant := range tc.selections {
+				expected[name] = variant
+			}
+			inspection := readWorkflowInspection(t, f, "op-1")
+			assert.Equal(t, expected, inspection["experiments"])
+			shown, _ := f.mustExecute("task", "show", "workflow", "op-1")
+			if variant := tc.selections["agent_context"]; variant != "" {
+				assert.Contains(t, shown, "Experiment: agent_context="+variant)
+			} else {
+				assert.Contains(t, shown, "Experiments: (none recorded)")
+			}
 		})
 	}
 }
@@ -113,7 +76,7 @@ func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidanceAfterPro
 		t.Run(fmt.Sprintf("omitted_interactivity_%t", omitted), func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
 			is := assert.New(t)
-			_, _, worktree, _ := setupOwnershipAgentImplementation(t, fixture, false)
+			_, worktree := setupOwnershipAgentImplementation(t, fixture, false, nil)
 			if omitted {
 				seedOwnershipNoninteractiveAttempt(t, fixture, "op-1", "orpheus/op-1", worktree)
 			}
@@ -123,7 +86,7 @@ func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidanceAfterPro
 
 			is.Empty(stderr)
 			for _, want := range []string{
-				"Interaction guidance:",
+				"- **Interaction:** non-interactive",
 				"non-interactive implementation session",
 				"do not ask the human operator for clarification or decisions",
 				"Decide independently when a reasonable, low-risk path exists",
@@ -138,118 +101,55 @@ func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidanceAfterPro
 	}
 }
 
-func TestIntegrationWorkflowAgentContextRendersReviewContext(t *testing.T) {
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
-	id := fixture.createOpenTask("An open task", "--design", "Filter before paginating.\nPreserve result ordering.")
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial\n") })
-	checkout := fixture.captureImplementationBeforeReview(id, repo)
-	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
-	fixture.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "ai-review"}})
-	fixture.reviewers(semanticAgentOutcome{captureContext: true})
-
-	fixture.run("", "task", "run", id)
-
-	require.Len(t, fixture.agent.contexts, 2)
-	stdout := fixture.agent.contexts[1]
-	is := assert.New(t)
-	for _, want := range []string{
-		"# Orpheus Review Agent Context",
-		"- ID: " + id,
-		"- Title: An open task",
-		"- Registered root: " + taskWorkflowRepoRoot,
-		"- Review attempt: 1",
-		"- Review step: ai-review",
-		"Latest completion:",
-		"- Local commit subject: " + aCompletion().CommitSubject,
-		"- Local commit body: " + aCompletion().CommitBody,
-		"- Technical explanation: " + aCompletion().TechnicalExplanation,
-		"- Commit: " + checkout.head,
-		"Design:\n  Filter before paginating.\n  Preserve result ordering.",
-		"strict read-only review step",
-		"git status --short",
-		"orpheus agent review add",
-		"--type blocking",
-		"--type separate-task",
-		"Blocking findings require `--suggested-action`",
-		"Do not call `orpheus agent done`",
-	} {
-		is.Contains(stdout, want)
-	}
-	is.NotContains(stdout, "Interaction guidance:")
-	is.NotContains(stdout, "attached interactive implementation session")
-	is.NotContains(stdout, "Repair-delta input:")
-	is.NotContains(stdout, "Repair-delta output:")
-}
-
 func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t *testing.T) {
-	for _, variant := range []string{"control", "progressive"} {
-		t.Run(variant, func(t *testing.T) {
-			f := newCommandWorkflow(t).withTaskRunner()
-			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = variant
-			id := f.withOpenTask()
-			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			original, repair := aCompletion(), aRepairCompletion()
-			repair.PRDescription = "Follow-up detailed PR body."
-			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "implementation\n") })
-			checkout := f.captureImplementationBeforeReview(id, repo)
-			initial := checkout.head
-			f.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "correctness"}})
-			f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{aBlockingFinding()}})
-			f.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
-			f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
-			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
+	f := newCommandWorkflow(t).withTaskRunner()
+	id := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	original, repair := aCompletion(), aRepairCompletion()
+	repair.PRDescription = "Follow-up detailed PR body."
+	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "implementation\n") })
+	checkout := f.captureImplementationBeforeReview(id, repo)
+	initial := checkout.head
+	f.configureReviewPipeline("standard", []reviewphase.Step{{Kind: reviewphase.KindAgentReview, Name: "correctness"}})
+	f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{aBlockingFinding()}})
+	f.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
 
-			f.run("", "task", "run", id)
+	f.run("", "task", "run", id)
 
-			require.Len(t, f.agent.contexts, 3)
-			output := f.agent.contexts[2]
-			for _, want := range []string{
-				"Original completion:", "- Local commit subject: " + original.CommitSubject,
-				"- Local commit body: " + original.CommitBody, "- Technical explanation: " + original.TechnicalExplanation,
-				"- Commit: " + initial,
-				"Latest fix completion:", "- Local commit subject: " + repair.CommitSubject,
-				"- Local commit body: " + repair.CommitBody, "- Technical explanation: " + repair.TechnicalExplanation,
-				"- Commit: " + checkout.head,
-			} {
-				assert.Contains(t, output, want)
-			}
-			assert.NotContains(t, output, "Latest completion:")
-			scopeArgs := []string{"task", "show", "review", id, "2", "--workflow", "1", "--json"}
-			if variant == "progressive" {
-				scopeArgs = progressiveScopeRead(t, output, scopeArgs)
-				assertProgressiveReviewRole(t, output, id)
-				assert.Contains(t, output, "- **Task:** `"+id+"` | An open task")
-				assert.Contains(t, output, "- **Repository:** `alpha`")
-				assert.Contains(t, output, "- **Purpose:** review\n- **Workflow:** 1\n- **Review attempt:** 2\n- **Step occurrence:** 1 (`correctness`)")
-				assert.NotContains(t, output, repair.PRDescription)
-				assert.NotContains(t, output, aBlockingFinding().Title)
-				assert.NotContains(t, output, "Repair-delta input:")
-				finding := readReviewInspectionJSON(t, f.workflowFixture, id, "1", "1", "--workflow", "1")
-				assert.Equal(t, aBlockingFinding().Description, finding["description"])
-			} else {
-				for _, want := range []string{
-					"Workflow publication content:", repair.PRDescription, "Prior authoritative findings:", aBlockingFinding().Title,
-					"- Full-task baseline: " + checkout.initial, "- Reviewed output: " + checkout.head,
-					"- Repair-delta input: " + initial, "- Repair-delta output: " + checkout.head,
-					"- Captured task requirements:\n  Title: An open task\n  \n  Description:\n  Make the requested change.\n  \n  Acceptance criteria:\n  The change is ready for review.",
-				} {
-					assert.Contains(t, output, want)
-				}
-			}
-			scopeOutput, _ := f.mustExecute(scopeArgs...)
-			scope := reviewScopeJSON(t, scopeOutput)
-			assert.Equal(t, "Title: An open task\n\nDescription:\nMake the requested change.\n\nAcceptance criteria:\nThe change is ready for review.", scope["requirements"])
-			assert.Equal(t, checkout.initial, scope["baseline"].(map[string]any)["commit"])
-			assert.Equal(t, checkout.head, scope["revision"].(map[string]any)["commit"])
-			assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
-			t.Logf("context: %d bytes, %d words; exact scope read: %d bytes, %d words", len(output), len(strings.Fields(output)), len(scopeOutput), len(strings.Fields(scopeOutput)))
-		})
+	require.Len(t, f.agent.contexts, 3)
+	output := f.agent.contexts[2]
+	for _, want := range []string{
+		"Original completion:", "- Local commit subject: " + original.CommitSubject,
+		"- Local commit body: " + original.CommitBody, "- Technical explanation: " + original.TechnicalExplanation,
+		"- Commit: " + initial,
+		"Latest fix completion:", "- Local commit subject: " + repair.CommitSubject,
+		"- Local commit body: " + repair.CommitBody, "- Technical explanation: " + repair.TechnicalExplanation,
+		"- Commit: " + checkout.head,
+	} {
+		assert.Contains(t, output, want)
 	}
+	assert.NotContains(t, output, "Latest completion:")
+	scopeArgs := []string{"task", "show", "review", id, "2", "--workflow", "1", "--json"}
+	scopeArgs = reviewScopeRead(t, output, scopeArgs)
+	assertReviewAgentContract(t, output, id)
+	assert.Contains(t, output, "- **Task:** `"+id+"` | An open task")
+	assert.Contains(t, output, "- **Repository:** `alpha`")
+	assert.Contains(t, output, "- **Purpose:** review\n- **Workflow:** 1\n- **Review attempt:** 2\n- **Step occurrence:** 1 (`correctness`)")
+	assert.NotContains(t, output, repair.PRDescription)
+	assert.NotContains(t, output, aBlockingFinding().Title)
+	assert.NotContains(t, output, "Repair-delta input:")
+	finding := readReviewInspectionJSON(t, f.workflowFixture, id, "1", "1", "--workflow", "1")
+	assert.Equal(t, aBlockingFinding().Description, finding["description"])
+	scopeOutput, _ := f.mustExecute(scopeArgs...)
+	scope := reviewScopeJSON(t, scopeOutput)
+	assert.Equal(t, "Title: An open task\n\nDescription:\nMake the requested change.\n\nAcceptance criteria:\nThe change is ready for review.", scope["requirements"])
+	assert.Equal(t, checkout.initial, scope["baseline"].(map[string]any)["commit"])
+	assert.Equal(t, checkout.head, scope["revision"].(map[string]any)["commit"])
+	assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
 }
 
-func assertProgressiveReviewRole(t *testing.T, output, id string) {
+func assertReviewAgentContract(t *testing.T, output, id string) {
 	t.Helper()
 	for _, want := range []string{
 		"Strictly read-only", "do not edit files, stage changes, commit", "Preserve your configured reviewer focus and supplemental instructions",
@@ -274,7 +174,7 @@ func assertProgressiveReviewRole(t *testing.T, output, id string) {
 	}
 }
 
-func progressiveScopeRead(t *testing.T, output string, expected []string) []string {
+func reviewScopeRead(t *testing.T, output string, expected []string) []string {
 	t.Helper()
 	_, section, ok := strings.Cut(output, "## Read before reviewing\n\n~~~sh\n")
 	require.True(t, ok, "mandatory scope read section")
@@ -444,5 +344,5 @@ func TestIntegrationWorkflowAgentContextFailsBeforeRenderingWhenRunIsStale(t *te
 	is.Empty(stderr)
 	is.Contains(err.Error(), "agent context:")
 	is.Contains(err.Error(), "attempt does not own the active last work")
-	is.NotContains(err.Error(), "# Orpheus Agent Context")
+	is.NotContains(err.Error(), "# Orpheus agent context")
 }

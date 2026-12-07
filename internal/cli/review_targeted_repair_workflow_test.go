@@ -67,8 +67,10 @@ func TestIntegrationWorkflowTaskRunBlockingReviewDispatchesTargetedRepair(t *tes
 	commit := loaded.Runs[1].Completion.Commit
 	is.Equal(baselineReview, checkout.commits[commit].parent)
 	is.Equal("fix: handle missing repositories\n\nReturn an empty result for unknown repositories.", checkout.commits[commit].message)
-	is.Contains(fixture.agent.contexts[1], "Users can limit results to one repository.")
-	is.Contains(fixture.agent.contexts[1], implementation.CommitBody)
+	require.Len(t, fixture.agent.contexts, 2)
+	is.Contains(fixture.agent.contexts[1], "orpheus task show "+taskID+" --json")
+	is.Contains(fixture.agent.contexts[1], "orpheus task show review "+taskID+" 1 1 --workflow 1 --json")
+	is.NotContains(fixture.agent.contexts[1], implementation.CommitBody)
 	is.Equal(4244, loaded.Runs[1].Execution.ChildPID, "repair child PID")
 	followUp := loaded.Runs[1].ReviewFollowUp
 	require.NotNil(t, followUp)

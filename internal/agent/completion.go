@@ -219,7 +219,7 @@ func (s CompletionService) existingCompletionResult(
 	activeContext ActiveContext,
 	opts taskstate.CompleteRunOptions,
 ) (CompleteResult, bool, error) {
-	if activeContext.Run.Completion == nil {
+	if !activeContext.Run.HandoffRecorded {
 		return CompleteResult{}, false, nil
 	}
 

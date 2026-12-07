@@ -48,18 +48,14 @@ func TestActiveContextResolverResolvesWorktreeTarget(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newActiveContextFixture(t, "op-1")
-	fixture.repo.SummaryGuidance = "Use sentence-case summaries without a type prefix."
 	worktree := fixture.expectedWorktree(t, "op-1")
 	cwd := filepath.Join(worktree, "internal", "agent")
 	must.NoError(testMkdirAll(cwd))
 
 	taskItem := taskmodel.Task{
-		ID:                 "op-1",
-		Title:              "Resolve context",
-		ExternalRef:        "TREX-1234",
-		Description:        "Render active context.",
-		AcceptanceCriteria: "Only active runs render.",
-		Status:             taskmodel.StatusInProgress,
+		ID:     "op-1",
+		Title:  "Resolve context",
+		Status: taskmodel.StatusInProgress,
 		Metadata: taskmodel.Metadata{
 			taskmodel.MetadataBranch:   "orpheus/op-1",
 			taskmodel.MetadataWorktree: worktree,
@@ -84,19 +80,12 @@ func TestActiveContextResolverResolvesWorktreeTarget(t *testing.T) {
 	must.NoError(err)
 	is.Equal("alpha", got.Repository.ID)
 	is.Equal("Alpha Repo", got.Repository.Name)
-	is.Equal(fixture.repoPath, got.Repository.Root)
-	is.Equal("main", got.Repository.DefaultBranch)
-	is.Equal(fixture.repo.SummaryGuidance, got.Repository.SummaryGuidance)
-	is.Equal(registry.SummaryGuidanceStyleTyped, got.Repository.SummaryGuidanceStyle)
 	is.Equal("op-1", got.Task.ID)
 	is.Equal("Resolve context", got.Task.Title)
-	is.Equal("TREX-1234", got.Task.ExternalRef)
 	is.Equal(1, got.Run.Attempt)
-	is.Equal("recorder", got.Run.Agent)
 	is.Equal(agent.ExecutionTargetWorktree, got.Target.Kind)
 	is.Equal("orpheus/op-1", got.Target.Branch)
 	is.Equal(worktree, got.Target.Path)
-	is.Equal(cwd, got.Target.CurrentDirectory)
 	is.Equal(workmodel.AttemptRef{RepositoryID: "alpha", TaskID: "op-1", Phase: 1}, got.Run.Address)
 	before, err := fixture.store.Load("alpha", "op-1")
 	must.NoError(err)
@@ -118,51 +107,6 @@ func TestActiveContextResolverResolvesWorktreeTarget(t *testing.T) {
 			assert.Equal(t, before, after)
 		})
 	}
-}
-
-func TestActiveContextResolverUsesGlobalPublicationPolicy(t *testing.T) {
-	must := require.New(t)
-	fixture := newActiveContextFixture(t, "op-global-policy")
-	must.NoError(testutil.WriteConfigYAML(fixture.paths, "config.yaml", map[string]any{
-		"publication": map[string]any{
-			"summary_guidance":       "Write a concise release note.",
-			"summary_guidance_style": registry.SummaryGuidanceStyleCapitalized,
-			"title_template":         "[GLOBAL] {{summary}}",
-		},
-	}))
-	worktree := fixture.expectedWorktree(t, "op-global-policy")
-	must.NoError(testMkdirAll(worktree))
-	_, err := fixture.store.SeedImplementation("alpha", "op-global-policy", implementation.Reservation{Context: &workmodel.WorkContext{Directory: worktree, TaskBranch: "orpheus/op-global-policy", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Agent:    "recorder",
-		Branch:   "orpheus/op-global-policy",
-		Worktree: worktree,
-	})
-	must.NoError(err)
-
-	resolver := fixture.resolver(fixture.worktreeTask("op-global-policy", worktree), map[string]string{
-		"ORPHEUS_REPO_ID":  "alpha",
-		"ORPHEUS_TASK_ID":  "op-global-policy",
-		"ORPHEUS_WORKTREE": worktree,
-		"ORPHEUS_BRANCH":   "orpheus/op-global-policy",
-	}, worktree)
-	got, err := resolver.Resolve(context.Background())
-
-	must.NoError(err)
-	must.Equal("Write a concise release note.", got.Repository.SummaryGuidance)
-	must.Equal(registry.SummaryGuidanceStyleCapitalized, got.Repository.SummaryGuidanceStyle)
-	prompt := agent.RenderActiveContext(got)
-	must.Contains(prompt, "Write `--commit-subject` following this repository guidance")
-	must.Contains(prompt, "Write a concise release note.")
-	must.NotContains(prompt, "Use one capitalized plain-English summary line")
-	before, err := fixture.store.Load("alpha", "op-global-policy")
-	must.NoError(err)
-	must.NoError(testutil.WriteConfigYAML(fixture.paths, "config.yaml", map[string]any{"publication": map[string]any{"summary_guidance": "Current guidance, not a launch snapshot."}}))
-	current, err := resolver.Resolve(context.Background())
-	must.NoError(err)
-	must.Equal("Current guidance, not a launch snapshot.", current.Repository.SummaryGuidance)
-	after, err := fixture.store.Load("alpha", "op-global-policy")
-	must.NoError(err)
-	must.Equal(before, after, "reading changed configuration does not invalidate workflow state")
 }
 
 func TestActiveContextResolverResolvesRepoRootTargets(t *testing.T) {
@@ -223,7 +167,6 @@ func TestActiveContextResolverResolvesRepoRootTargets(t *testing.T) {
 			is.Equal(tt.targetKind, got.Target.Kind)
 			is.Equal(tt.branch, got.Target.Branch)
 			is.Equal(fixture.repoPath, got.Target.Path)
-			is.Equal(cwd, got.Target.CurrentDirectory)
 		})
 	}
 }
@@ -448,165 +391,79 @@ func TestActiveContextResolverWrapsBackendErrors(t *testing.T) {
 	is.ErrorIs(err, cause)
 }
 
-func TestRenderReviewContextRendersCompactPriorAuthoritativeFindings(t *testing.T) {
-	context := reviewContextRenderFixture()
-	context.Review.Attempt = 3
-	context.Review.PriorFindings = []agent.ContextPriorReviewFinding{
-		{Attempt: 1, Number: 1, Step: "ai-review", Type: taskstate.FindingTypeBlocking, Disposition: "waived", Title: "Known limitation"},
-		{Attempt: 2, Number: 2, Step: "checks", Type: taskstate.FindingTypeSeparateTask, Disposition: "created task op-42", Title: "Extract helper"},
-	}
+func TestRenderReviewContextUsesCompactPresentationForBothProcedures(t *testing.T) {
+	t.Setenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE", "0")
+	standard := agent.RenderReviewContext(reviewContextRenderFixture())
+	t.Setenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE", "1")
+	exhaustive := agent.RenderReviewContext(reviewContextRenderFixture())
 
-	got := agent.RenderReviewContext(context)
-	for _, want := range []string{
-		"Prior authoritative findings:",
-		"`1/1` · ai-review · blocking · waived · Known limitation",
-		"`2/2` · checks · separate_task · created task op-42 · Extract helper",
-		"`orpheus task show review op-1 <review-attempt> <finding-number> --workflow 1`",
-		"do not repeat an unchanged accepted disposition",
-		"newly applicable or its material circumstances changed",
+	for _, output := range []string{standard, exhaustive} {
+		assert.Contains(t, output, "orpheus task show review op-1 1 --workflow 1 --json")
+		assert.Contains(t, output, "Cover the complete change set within that focus, even if you find a defect early")
+		assert.Contains(t, output, "- Technical explanation: Explains the implementation rationale for review.")
+		assert.Contains(t, output, "orpheus agent review add --help")
+		assert.NotContains(t, output, "Finding examples:")
+	}
+	assert.NotContains(t, standard, "Exhaustive procedure:")
+	for _, stage := range []string{
+		"Exhaustive procedure: inventory the changed surface and acceptance criteria in scope",
+		"inspect relevant changes, tests, callers, error paths, and cross-cutting effects",
+		"Collect candidates privately, then sweep the inventory for omissions and duplicates",
+		"Do not report before both inspection and the final sweep are complete",
 	} {
-		assert.Contains(t, got, want)
+		assert.Contains(t, exhaustive, stage)
 	}
-	assert.NotContains(t, got, "waiver reason")
-}
-
-func TestRenderReviewContextCollapsesMultilinePriorFindingFields(t *testing.T) {
-	context := reviewContextRenderFixture()
-	context.Review.PriorFindings = []agent.ContextPriorReviewFinding{{
-		Attempt:     1,
-		Number:      1,
-		Step:        "ai-review\nspoofed-step",
-		Type:        taskstate.FindingType("blocking\nspoofed-type"),
-		Disposition: "waived\nspoofed-disposition",
-		Title:       "Known limitation\n- spoofed finding",
-	}}
-
-	got := agent.RenderReviewContext(context)
-	assert.Contains(t, got, "`1/1` · ai-review spoofed-step · blocking spoofed-type · waived spoofed-disposition · Known limitation - spoofed finding")
-	assert.NotContains(t, got, "\n- spoofed finding")
-}
-
-func TestRenderReviewContextLegacyModesRetainCompleteReviewInstructions(t *testing.T) {
-	for _, toggle := range []string{"", "0"} {
-		t.Run("toggle="+toggle, func(t *testing.T) {
-			is := assert.New(t)
-			t.Setenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT", toggle)
-
-			got := agent.RenderReviewContext(reviewContextRenderFixture())
-
-			for _, want := range []string{
-				"Review the complete change set before exiting, even if you find an issue early.",
-				"Do not stop after the first issue; continue reviewing for additional distinct findings.",
-				"- Technical explanation: Explains the implementation rationale for review.",
-				"Record each distinct finding with its own `orpheus agent review add` call",
-				"When multiple findings exist, run `orpheus agent review add` multiple times, once per finding.",
-			} {
-				is.Contains(got, want)
-			}
-			is.NotContains(got, "Follow this staged procedure before exiting:")
-			is.NotContains(got, "Calling `orpheus agent review add` before completing the initial inspection")
-
-			is.NotContains(got, "Exhaustive coverage is required within your assigned reviewer scope.")
-		})
+	for _, line := range strings.Split(exhaustive, "\n") {
+		if strings.HasPrefix(line, "- Exhaustive procedure:") {
+			assert.Equal(t, standard, strings.Replace(exhaustive, line+"\n", "", 1))
+			break
+		}
 	}
 }
 
-func TestRenderReviewContextUsesStagedExhaustiveReviewWhenToggleEnabled(t *testing.T) {
-	is := assert.New(t)
-	t.Setenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT", "1")
-
-	got := agent.RenderReviewContext(reviewContextRenderFixture())
+func TestAgentReviewAddHelpSafelyTransportsFindingText(t *testing.T) {
+	output := agent.AgentReviewAddHelp()
 
 	for _, want := range []string{
-		"Exhaustive coverage is required within your assigned reviewer scope.",
-		"architecture reviewers must review the full relevant architectural change set without broadening into general code review",
-		"1. Inventory the complete changed surface and the task acceptance criteria in scope.",
-		"2. Inspect the relevant changes, tests, callers, error paths, and cross-cutting effects for that scope.",
-		"3. Accumulate candidate findings privately. Do not call `orpheus agent review add` during this initial inspection.",
-		"4. Perform a final coverage sweep against the inventory",
-		"5. Only after the initial inspection and final coverage sweep are complete, record findings with `orpheus agent review add`.",
-		"Calling `orpheus agent review add` before completing the initial inspection and final coverage sweep is prohibited.",
-		"Record every collected distinct finding before exit, with a separate `orpheus agent review add` call for each finding.",
-		"- Technical explanation: Explains the implementation rationale for review.",
+		"Never place generated prose inside a double-quoted shell argument.",
+		"JSON string escaping is not Bash quoting",
+		"backticks and `$()` command substitutions",
+		"Always use `--description-file` for a generated finding description.",
+		"`--task-description-file` and `--task-acceptance-criteria-file`",
+		"outside the candidate worktree",
+		"Do not place arbitrary raw text in a fixed-delimiter heredoc",
+		"base64-encode generated file contents",
+		"`'O'\\''Brien'`",
+		"printf '%s' '",
+		"| base64 --decode >\"$report_dir/finding.md\"",
+		"--title 'Missing validation for O'\\''Brien IDs'",
+		"--suggested-action 'Validate O'\\''Brien IDs before saving'",
+		"--task-title 'Extract O'\\''Brien validation helper'",
+		"Verify every reporting command succeeded before exiting or retrying it.",
+		"do not blindly retry a finding",
 	} {
-		is.Contains(got, want)
+		assert.Contains(t, output, want)
 	}
-	is.NotContains(got, "Review the complete change set before exiting, even if you find an issue early.")
-
-	ctx := reviewContextRenderFixture()
-	ctx.Progressive = true
-	occurrence := 2
-	ctx.Review.Address.Step = &occurrence
-	progressive := agent.RenderReviewContext(ctx)
-	is.Contains(progressive, "Exhaustive procedure: inventory the changed surface and acceptance criteria in scope")
-	is.Contains(progressive, "inspect relevant changes, tests, callers, error paths, and cross-cutting effects")
-	is.Contains(progressive, "Collect candidates privately, then sweep the inventory for omissions and duplicates")
-	is.Contains(progressive, "Do not report before both inspection and the final sweep are complete")
-	is.NotContains(progressive, "Finding examples:")
-
-	t.Setenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT", "0")
-	legacy := agent.RenderReviewContext(ctx)
-	is.NotContains(legacy, "Exhaustive procedure:")
-	is.Contains(legacy, "Cover the complete change set within that focus, even if you find a defect early")
-}
-
-func TestRenderReviewContextsSafelyTransportFindingText(t *testing.T) {
-	for _, name := range []string{"control legacy", "control exhaustive", "standalone help"} {
-		t.Run(name, func(t *testing.T) {
-			var output string
-			switch name {
-			case "standalone help":
-				output = agent.AgentReviewAddHelp()
-			case "control exhaustive":
-				t.Setenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT", "1")
-				output = agent.RenderReviewContext(reviewContextRenderFixture())
-			default:
-				t.Setenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT", "0")
-				output = agent.RenderReviewContext(reviewContextRenderFixture())
-			}
-
-			for _, want := range []string{
-				"Never place generated prose inside a double-quoted shell argument.",
-				"JSON string escaping is not Bash quoting",
-				"backticks and `$()` command substitutions",
-				"Always use `--description-file` for a generated finding description.",
-				"`--task-description-file` and `--task-acceptance-criteria-file`",
-				"outside the candidate worktree",
-				"Do not place arbitrary raw text in a fixed-delimiter heredoc",
-				"base64-encode generated file contents",
-				"`'O'\\''Brien'`",
-				"printf '%s' '",
-				"| base64 --decode >\"$report_dir/finding.md\"",
-				"--title 'Missing validation for O'\\''Brien IDs'",
-				"--suggested-action 'Validate O'\\''Brien IDs before saving'",
-				"--task-title 'Extract O'\\''Brien validation helper'",
-				"Verify every reporting command succeeded before exiting or retrying it.",
-				"do not blindly retry a finding",
-			} {
-				assert.Contains(t, output, want)
-			}
-			for _, unsafe := range []string{
-				"--title \"",
-				"--suggested-action \"",
-				"--task-title \"",
-			} {
-				assert.NotContains(t, output, unsafe)
-			}
-
-			separateTaskExample := renderedSeparateTaskExample(t, output)
-			for _, want := range []string{
-				"report_dir=$(mktemp -d /tmp/orpheus-review.XXXXXX)", // orpheus:allow-absolute-tmp-path -- verifies the operator-visible completion command, not a fixture path.
-				"printf '%s' '",
-				"| base64 --decode >\"$report_dir/finding.md\"",
-				"| base64 --decode >\"$report_dir/task-description.md\"",
-				"| base64 --decode >\"$report_dir/acceptance.md\"",
-				"--description-file \"$report_dir/finding.md\"",
-			} {
-				assert.Contains(t, separateTaskExample, want)
-			}
-			assertBase64PayloadCarriesStandaloneDelimiterLine(t, separateTaskExample, "VGhlIHZhbGlkYXRpb24gaGVscGVyIGR1cGxpY2F0ZXMgYGV4aXN0aW5nIGJlaGF2aW9yYCBmb3IgTydCcmllbiB2YWx1ZXMuCkVPRgpUaGUgcmVwb3J0IHN0aWxsIHJlbWFpbnMgbGl0ZXJhbC4K")
-		})
+	for _, unsafe := range []string{
+		"--title \"",
+		"--suggested-action \"",
+		"--task-title \"",
+	} {
+		assert.NotContains(t, output, unsafe)
 	}
+
+	separateTaskExample := renderedSeparateTaskExample(t, output)
+	for _, want := range []string{
+		"report_dir=$(mktemp -d /tmp/orpheus-review.XXXXXX)", // orpheus:allow-absolute-tmp-path -- verifies the operator-visible completion command, not a fixture path.
+		"printf '%s' '",
+		"| base64 --decode >\"$report_dir/finding.md\"",
+		"| base64 --decode >\"$report_dir/task-description.md\"",
+		"| base64 --decode >\"$report_dir/acceptance.md\"",
+		"--description-file \"$report_dir/finding.md\"",
+	} {
+		assert.Contains(t, separateTaskExample, want)
+	}
+	assertBase64PayloadCarriesStandaloneDelimiterLine(t, separateTaskExample, "VGhlIHZhbGlkYXRpb24gaGVscGVyIGR1cGxpY2F0ZXMgYGV4aXN0aW5nIGJlaGF2aW9yYCBmb3IgTydCcmllbiB2YWx1ZXMuCkVPRgpUaGUgcmVwb3J0IHN0aWxsIHJlbWFpbnMgbGl0ZXJhbC4K")
 }
 
 func renderedSeparateTaskExample(t *testing.T, output string) string {
@@ -623,24 +480,12 @@ func renderedSeparateTaskExample(t *testing.T, output string) string {
 }
 
 func reviewContextRenderFixture() agent.ReviewContext {
+	step := 0
 	return agent.ReviewContext{
-		Repository: agent.ContextRepository{
-			ID:            "alpha",
-			Name:          "Alpha Repo",
-			Root:          "/repo",
-			DefaultBranch: "main",
-		},
-		Task: agent.ContextTask{
-			ID:    "op-1",
-			Title: "Review context",
-		},
-		Target: agent.ContextTarget{
-			Kind:             agent.ExecutionTargetMain,
-			Branch:           "main",
-			Path:             "/repo",
-			CurrentDirectory: "/repo",
-		},
+		Repository: agent.ContextRepository{ID: "alpha", Name: "Alpha Repo"},
+		Task:       agent.ContextTask{ID: "op-1", Title: "Review context"},
 		Review: agent.ContextReview{
+			Address: workmodel.AttemptRef{Step: &step},
 			Attempt: 1,
 			Step:    "ai-review",
 			Completion: taskstate.Completion{
@@ -876,7 +721,6 @@ func TestActiveContextResolverSeparatesRequiredAndAdvisoryFollowUpFindings(t *te
 	history := contextFixtureHistory(directory)
 	archived := contextFixtureHistory(directory).Workflows[0]
 	w := &history.Workflows[0]
-	w.Experiments = map[string]string{"agent_context": "progressive"}
 	at := w.Phases[1].(*workmodel.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
 	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{
 		{Kind: workmodel.ReviewAgent, ConfigKey: "reviewer"}, {Kind: workmodel.ReviewManual, ConfigKey: "inspect"},
@@ -911,6 +755,9 @@ func TestActiveContextResolverSeparatesRequiredAndAdvisoryFollowUpFindings(t *te
 	rendered := agent.RenderActiveContext(resolved)
 	for _, want := range []string{
 		"- **Workflow:** 2", "- **Implementation attempt:** 2", "## Repair assignment",
+		"do not reimplement the original task. Fix every assigned required finding.",
+		"Optional work is best-effort: only address it when applicable, task-scoped, and safe.",
+		"A failed required read is a blocker; do not guess the assignment.",
 		"**Required, workflow 2, review attempt 1, finding 1:** Required repair",
 		"orpheus task show review op-1 1 1 --workflow 2 --json",
 		"**Optional, workflow 2, review attempt 1, finding 2:** Optional cleanup\n\n" +
@@ -923,11 +770,6 @@ func TestActiveContextResolverSeparatesRequiredAndAdvisoryFollowUpFindings(t *te
 	}
 	for _, absent := range []string{"Fix the regression.", "Extract a helper.", "Unassigned open blocker", "Do not include the unassigned audit details.", "This audit detail is available through the step read."} {
 		assert.NotContains(t, rendered, absent)
-	}
-	resolved.Progressive = false
-	control := agent.RenderActiveContext(resolved)
-	for _, want := range []string{"Required blocking findings:", "Advisory opportunities:", "Fix the regression.", "Extract a helper."} {
-		assert.Contains(t, control, want)
 	}
 }
 
@@ -948,101 +790,4 @@ func TestActiveContextResolverRejectsReviewContextWhenLatestRunHasNoCompletion(t
 	after, err := fixture.store.Load("alpha", "op-1")
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "context refusal cannot fabricate an approval or borrow an older handoff")
-}
-
-func TestActiveContextResolverProvidesEarlierAuthoritativeFindingsOnly(t *testing.T) {
-	fixture := newActiveContextFixture(t, "op-1")
-	directory := fixture.expectedWorktree(t, "op-1")
-	require.NoError(t, testMkdirAll(directory))
-	history := contextFixtureHistory(directory)
-	w := &history.Workflows[0]
-	at := w.Phases[1].(*workmodel.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
-	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewAgent, ConfigKey: "ai-review"}}}}
-	titles := []string{"Prior blocker", "Interrupted audit finding", "Current review finding"}
-	for i, title := range titles {
-		start := at.Add(time.Duration(i*10) * time.Second)
-		var process workmodel.ProcessResult = &workmodel.RunningProcess{}
-		if i == 0 {
-			process = &workmodel.ExitedProcess{At: start.Add(time.Second), Code: contextExit(0)}
-		}
-		if i == 1 {
-			process = &workmodel.InterruptedProcess{At: start.Add(time.Second), Reason: "supervisor disappeared", Trigger: "recovery"}
-		}
-		finding := workmodel.Finding{Classification: workmodel.FindingBlocking, Title: title, Description: "Reported defect."}
-		if i == 0 {
-			finding.Dispositions = []workmodel.FindingDisposition{&workmodel.WaivedFinding{Waiver: workmodel.Waiver{At: start.Add(2 * time.Second), Reason: "Accepted before the new review."}}}
-		}
-		w.Phases = append(w.Phases, &workmodel.ReviewPhase{Contract: 0, Scope: contextReviewScope(), StartedAt: start, Steps: []workmodel.ReviewStep{&workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: start, Process: process}, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{finding}}}}})
-	}
-	saveContextHistory(t, fixture, history)
-	resolver := fixture.resolver(fixture.worktreeTask("op-1", directory), map[string]string{"ORPHEUS_REPO_ID": "alpha", "ORPHEUS_TASK_ID": "op-1", "ORPHEUS_WORKTREE": directory, "ORPHEUS_BRANCH": "orpheus/op-1", "ORPHEUS_AGENT_PURPOSE": "review", "ORPHEUS_REVIEW_ATTEMPT": "3", "ORPHEUS_REVIEW_STEP": "ai-review"}, directory)
-
-	resolved, err := resolver.ResolveReview(context.Background())
-
-	require.NoError(t, err)
-	assert.Equal(t, []agent.ContextPriorReviewFinding{{Attempt: 1, Number: 1, Step: "ai-review", Type: taskstate.FindingTypeBlocking, Disposition: "waived", Title: "Prior blocker"}}, resolved.Review.PriorFindings)
-	rendered := agent.RenderReviewContext(resolved)
-	assert.NotContains(t, rendered, "Interrupted audit finding")
-	assert.NotContains(t, rendered, "Current review finding")
-
-	for _, variant := range []string{"control", "progressive"} {
-		t.Run("after reset/"+variant, func(t *testing.T) {
-			fixture := newActiveContextFixture(t, "op-1")
-			directory := fixture.expectedWorktree(t, "op-1")
-			require.NoError(t, testMkdirAll(directory))
-			history := contextFixtureHistory(directory)
-			old := history.Workflows[0]
-			old.Experiments = map[string]string{"agent_context": "control"}
-			original := old.Phases[1].(*workmodel.ImplementationPhase)
-			failed := *original
-			failed.Output, failed.Completion = nil, nil
-			failed.Input = &workmodel.OutputRef{Phase: 1}
-			failed.Execution.StartedAt = original.Execution.StartedAt.Add(time.Minute)
-			failed.Execution.Process = &workmodel.ExitedProcess{At: failed.Execution.StartedAt.Add(time.Second), Code: contextExit(1)}
-			old.Phases = append(old.Phases, &failed)
-			current := contextFixtureHistory(directory).Workflows[0]
-			current.Experiments = map[string]string{"agent_context": variant}
-			current.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewAgent, ConfigKey: "ai-review"}}}}
-			start := current.Phases[1].(*workmodel.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
-			prior := &workmodel.ReviewPhase{Contract: 0, Scope: contextReviewScope(), StartedAt: start, Steps: []workmodel.ReviewStep{
-				&workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: start, Process: &workmodel.ExitedProcess{At: start.Add(time.Second), Code: contextExit(0)}}, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{{Classification: workmodel.FindingBlocking, Title: "Current workflow blocker", Description: "Repair this defect."}}}},
-			}}
-			repair := *current.Phases[1].(*workmodel.ImplementationPhase)
-			completion := *repair.Completion
-			completion.CommitSubject = "fix: current work"
-			completion.CompletedAt = start.Add(11 * time.Second)
-			repair.Completion = &completion
-			repair.Input = &workmodel.OutputRef{Phase: 1}
-			repair.TargetFindings = []workmodel.FindingRef{{Phase: 2, Step: 0, Finding: 0}}
-			repair.Execution.StartedAt = start.Add(10 * time.Second)
-			repair.Execution.Process = &workmodel.ExitedProcess{At: start.Add(12 * time.Second), Code: contextExit(0)}
-			repair.Output = &workmodel.CodeOutput{CodeIdentity: workmodel.CodeIdentity{Commit: "R2", Tree: "T2"}, RetainedRef: "refs/orpheus/current-repair"}
-			scope := contextReviewScope()
-			scope.Output, scope.DeltaFrom = workmodel.OutputRef{Phase: 3}, &workmodel.OutputRef{Phase: 1}
-			current.Phases = append(current.Phases, prior, &repair, &workmodel.ReviewPhase{Contract: 0, Scope: scope, StartedAt: start.Add(20 * time.Second), Steps: []workmodel.ReviewStep{&workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: start.Add(20 * time.Second), Process: &workmodel.RunningProcess{}}}}})
-			history.Workflows = []workmodel.Workflow{old, current}
-			saveContextHistory(t, fixture, history)
-			resolver := fixture.resolver(fixture.worktreeTask("op-1", directory), map[string]string{"ORPHEUS_REPO_ID": "alpha", "ORPHEUS_TASK_ID": "op-1", "ORPHEUS_WORKTREE": directory, "ORPHEUS_BRANCH": "orpheus/op-1", "ORPHEUS_AGENT_PURPOSE": "review", "ORPHEUS_REVIEW_ATTEMPT": "2", "ORPHEUS_REVIEW_STEP": "ai-review"}, directory)
-
-			resolved, err := resolver.ResolveReview(context.Background())
-
-			require.NoError(t, err)
-			if variant == "progressive" {
-				assert.True(t, resolved.Progressive)
-				assert.Empty(t, resolved.Review.PriorFindings)
-				output := agent.RenderReviewContext(resolved)
-				assert.Contains(t, output, "orpheus task show review op-1 2 --workflow 2 --json")
-				assert.Contains(t, output, "orpheus task show review op-1 --workflow 2 --json")
-				assert.Contains(t, output, "orpheus task show review op-1 <attempt> <finding-number> --workflow 2 --json")
-				assert.Contains(t, output, "orpheus task show review op-1 <attempt> --step <step-id> --workflow 2 --json")
-				assert.NotContains(t, output, "Current workflow blocker")
-			} else {
-				assert.Equal(t, []agent.ContextPriorReviewFinding{{Attempt: 1, Number: 1, Step: "ai-review", Type: taskstate.FindingTypeBlocking, Disposition: "follow-up run 2 succeeded", Title: "Current workflow blocker"}}, resolved.Review.PriorFindings)
-			}
-			require.NotNil(t, resolved.Review.OriginalCompletion)
-			assert.Equal(t, "Complete work", resolved.Review.OriginalCompletion.CommitSubject)
-			require.NotNil(t, resolved.Review.LatestFixCompletion)
-			assert.Equal(t, "fix: current work", resolved.Review.LatestFixCompletion.CommitSubject)
-		})
-	}
 }

@@ -64,7 +64,7 @@ func TestIntegrationWorkflowGigRegistrationToCompletionAndSyncInMixedWorkspace(t
 	stdout, _ = f.run("", "task", "run", id)
 	assert.Contains(t, stdout, "Recorded completion for "+id)
 	require.Len(t, f.agent.contexts, 1)
-	assert.Contains(t, f.agent.contexts[0], "- Title: Implement in Gig")
+	assert.Contains(t, f.agent.contexts[0], "- **Task:** `"+id+"` | Implement in Gig")
 	state, item := f.loadFinalTask(id)
 	assertWaitingForManualReview(t, state)
 	assert.Equal(t, taskmodel.StatusInProgress, item.Status)

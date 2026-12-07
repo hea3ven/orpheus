@@ -18,6 +18,7 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	const title = "Add search filters"
 	taskID := fixture.createOpenTask(title)
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 	fixture.options.Environment["XDG_CONFIG_HOME"] = "/fixture/ignored-config"
 	fixture.options.Environment["XDG_DATA_HOME"] = "/fixture/ignored-data"
 	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("filters.conf", "alpha\n") })
@@ -53,11 +54,11 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	is.Equal("/fixture/ignored-data", fixture.options.Environment["XDG_DATA_HOME"], "caller environment is unchanged")
 	assertBootstrapPromptOmitsTaskDetails(t, launch.command.Args[5], title)
 	require.Len(t, fixture.agent.contexts, 1)
-	is.Contains(fixture.agent.contexts[0], "- ID: "+taskID+"\n")
-	is.Contains(fixture.agent.contexts[0], "- Title: "+title+"\n")
-	fixture.assertAgentContextTarget(branch, worktree)
+	is.Contains(fixture.agent.contexts[0], "- **Task:** `"+taskID+"` | "+title)
+	is.Contains(fixture.agent.contexts[0], "Work in the checkout and branch where Orpheus launched you.")
+	is.NotContains(fixture.agent.contexts[0], worktree)
 	finalState, finalTask := fixture.loadFinalTask(taskID)
-	is.Equal(map[string]string{"agent_context": "control"}, finalState.Work.Workflows[0].Experiments)
+	is.Empty(finalState.Work.ActiveWorkflow().Experiments)
 	assertPersistedTaskTarget(t, finalState, finalTask, branch, worktree)
 
 	require.Len(t, finalState.Runs, 1)

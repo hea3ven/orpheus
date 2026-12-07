@@ -16,8 +16,11 @@ type Definition struct {
 }
 
 // Resolve captures all named selections or returns an error without partial results.
-// The lookup returns an empty string for an unset value.
+// With no definitions it returns nil. The lookup returns an empty string for an unset value.
 func Resolve(lookup func(string) string, definitions ...Definition) (map[string]string, error) {
+	if len(definitions) == 0 {
+		return nil, nil
+	}
 	selected := make(map[string]string, len(definitions))
 	for _, definition := range definitions {
 		if _, exists := selected[definition.Name]; exists {

@@ -114,7 +114,6 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		},
 	})
 	fixture.budget(4)
-	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "pi-impl"}, map[string]agent.Profile{
 		"pi-impl": {Harness: "pi", Model: "gpt-5"},
 	})
@@ -162,7 +161,6 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	runStdout, runStderr := fixture.run("", "task", "run", "--repo-root", "--agent", "pi-impl", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID+"")
 	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
-	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)
 
 	is.Contains(reviewStdout, "Review passed for "+taskID+"")

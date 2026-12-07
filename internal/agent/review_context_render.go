@@ -10,89 +10,55 @@ import (
 
 // RenderReviewContext renders backend-neutral instructions for the active review agent.
 func RenderReviewContext(ctx ReviewContext) string {
-	exhaustive := exhaustiveReviewContextEnabled()
-	if ctx.Progressive {
-		return renderProgressiveReviewContext(ctx, exhaustive)
-	}
-
 	var builder strings.Builder
-
+	review := ctx.Review
+	workflow := review.Address.Workflow + 1
+	// The active review resolver requires an owned, recorded step occurrence.
+	step := *review.Address.Step + 1
+	taskID := contextShellArg(ctx.Task.ID)
 	builder.WriteString("# Orpheus Review Agent Context\n\n")
-	appendReviewTaskContext(&builder, ctx)
-	appendRepositoryContext(&builder, ctx.Repository)
-	appendReviewTargetContext(&builder, ctx)
-	appendCommittedReviewScope(&builder, ctx.Review)
-	appendReviewCompletionContext(&builder, ctx.Review, "")
-	appendPublicationContext(&builder, ctx.Publication, ctx.PublicationLocked)
-	appendPriorReviewFindings(&builder, ctx.Task.ID, ctx.Review.Address.Workflow+1, ctx.Review.PriorFindings)
-	if exhaustive {
-		appendExhaustiveReviewContract(&builder)
-	} else {
-		appendLegacyReviewContract(&builder)
+	fmt.Fprintf(&builder, "- **Task:** %s | %s\n- **Repository:** %s", contextCode(ctx.Task.ID), compactContextText(ctx.Task.Title), contextCode(ctx.Repository.Name))
+	if ctx.Repository.Name != ctx.Repository.ID {
+		fmt.Fprintf(&builder, " (%s)", contextCode(ctx.Repository.ID))
 	}
+	builder.WriteString("\n")
+	fmt.Fprintf(&builder, "- **Purpose:** review\n- **Workflow:** %d\n- **Review attempt:** %d\n- **Step occurrence:** %d (%s)\n", workflow, review.Attempt, step, contextCode(review.Step))
 
+	builder.WriteString("\n## Read before reviewing\n\n")
+	fmt.Fprintf(&builder, "~~~sh\norpheus task show review %s %d --workflow %d --json\n~~~\n", taskID, review.Attempt, workflow)
+	builder.WriteString("\nThis read is required. Use its captured requirements and compare the recorded full-task baseline to the reviewed output (`git diff <baseline> <reviewed-output>`). Any repair delta is additional context, not a substitute. Do not review a moving HEAD or uncommitted changes. If the read fails, stop with an operational failure; do not guess the scope.\n")
+
+	if review.OriginalCompletion != nil {
+		appendReviewCompletionBlock(&builder, "Original completion", *review.OriginalCompletion)
+		appendReviewCompletionBlock(&builder, "Latest fix completion", review.Completion)
+	} else {
+		appendReviewCompletionBlock(&builder, "Latest completion", review.Completion)
+	}
+	appendReviewContract(&builder, strings.TrimSpace(os.Getenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE")) == "1")
+	appendReviewReads(&builder, taskID, workflow)
 	return builder.String()
 }
 
-func appendReviewTaskContext(builder *strings.Builder, ctx ReviewContext) {
-	builder.WriteString("Task:\n")
-	appendPromptLine(builder, "- ID", ctx.Task.ID)
-	appendPromptLine(builder, "- Title", ctx.Task.Title)
-	appendPromptLine(builder, "- External reference", ctx.Task.ExternalRef)
-	appendPromptBlock(builder, "- Description", ctx.Task.Description)
-	appendPromptBlock(builder, "- Acceptance criteria", ctx.Task.AcceptanceCriteria)
+func appendReviewContract(builder *strings.Builder, exhaustive bool) {
+	builder.WriteString("\n## Review contract\n\n")
+	builder.WriteString("- Strictly read-only: do not edit files, stage changes, commit, run write-mode formatters, or otherwise mutate the candidate worktree.\n")
+	builder.WriteString("- Preserve your configured reviewer focus and supplemental instructions. Cover the complete change set within that focus, even if you find a defect early.\n")
+	if exhaustive {
+		builder.WriteString("- Exhaustive procedure: inventory the changed surface and acceptance criteria in scope; inspect relevant changes, tests, callers, error paths, and cross-cutting effects. Collect candidates privately, then sweep the inventory for omissions and duplicates. Do not report before both inspection and the final sweep are complete.\n")
+	}
+	builder.WriteString("- Before reporting, read `orpheus agent review add --help`. Use one call per distinct finding. Use file flags for generated Markdown, keep report files outside the candidate worktree, and check each call succeeded before retrying or exiting.\n")
+	builder.WriteString("- Exit 0 after a completed review, including when you report blocking findings; exit nonzero only for an operational review failure. Do not run `orpheus agent done`, advance the workflow, or publish; advancement and publication belong to the operator.\n")
 }
 
-func appendReviewTargetContext(builder *strings.Builder, ctx ReviewContext) {
-	builder.WriteString("\nReview target:\n")
-	appendPromptLine(builder, "- Work Directory", ctx.Target.Path)
-	appendPromptLine(builder, "- Current branch", ctx.Target.Branch)
-	appendPromptLine(builder, "- Task baseline", ctx.Target.BaselineCommit)
-	appendPromptLine(builder, "- Current directory", ctx.Target.CurrentDirectory)
-	appendPromptLine(builder, "- Review attempt", fmt.Sprintf("%d", ctx.Review.Attempt))
-	appendPromptLine(builder, "- Review step", ctx.Review.Step)
-	if strings.TrimSpace(ctx.Review.EnvStep) != "" && ctx.Review.EnvStep != ctx.Review.Step {
-		appendPromptLine(builder, "- Informational env review step", ctx.Review.EnvStep)
-	}
-}
-
-func appendReviewCompletionContext(builder *strings.Builder, review ContextReview, headingPrefix string) {
-	if review.OriginalCompletion != nil && review.LatestFixCompletion != nil {
-		appendReviewCompletionBlock(builder, headingPrefix+"Original completion", *review.OriginalCompletion)
-		appendReviewCompletionBlock(builder, headingPrefix+"Latest fix completion", *review.LatestFixCompletion)
-		return
-	}
-	appendReviewCompletionBlock(builder, headingPrefix+"Latest completion", review.Completion)
-}
-
-func appendPriorReviewFindings(builder *strings.Builder, taskID string, workflow int, findings []ContextPriorReviewFinding) {
-	if len(findings) == 0 {
-		return
-	}
-
-	builder.WriteString("\nPrior authoritative findings:\n")
-	for _, finding := range findings {
-		step := compactReviewText(finding.Step)
-		if step == "" {
-			step = "(unspecified)"
-		}
-		fmt.Fprintf(
-			builder,
-			"- `%d/%d` · %s · %s · %s · %s\n",
-			finding.Attempt,
-			finding.Number,
-			step,
-			compactReviewText(string(finding.Type)),
-			compactReviewText(finding.Disposition),
-			compactReviewText(finding.Title),
-		)
-	}
-	fmt.Fprintf(builder, "Inspect a finding with `orpheus task show review %s <review-attempt> <finding-number> --workflow %d`; for example, `orpheus task show review %s %d %d --workflow %d`.\n", contextShellArg(taskID), workflow, contextShellArg(taskID), findings[0].Attempt, findings[0].Number, workflow)
-	builder.WriteString("Prior decisions are context, not a prohibition: do not repeat an unchanged accepted disposition, but report a defect if it is newly applicable or its material circumstances changed.\n")
+func appendReviewReads(builder *strings.Builder, taskID string, workflow int) {
+	builder.WriteString("\n## Supporting reads (only when relevant)\n\n")
+	fmt.Fprintf(builder, "- Prior decisions and authoritative finding numbers: `orpheus task show review %s --workflow %d --json`. Do not repeat unchanged accepted dispositions; report newly applicable defects or materially changed circumstances.\n", taskID, workflow)
+	fmt.Fprintf(builder, "- For finding details or disposition reasons: `orpheus task show review %s <attempt> <finding-number> --workflow %d --json`. Audit-only reports have no authoritative finding number; read their step with `orpheus task show review %s <attempt> --step <step-id> --workflow %d --json`. Use the referenced workflow number for archived attempts after a reset.\n", taskID, workflow, taskID, workflow)
+	fmt.Fprintf(builder, "- For supporting current task facts or relationships, read `orpheus task show %s --json`. Current task text is not part of an older captured scope.\n", taskID)
 }
 
 func appendReviewCompletionBlock(builder *strings.Builder, label string, completion taskstate.Completion) {
-	builder.WriteString("\n")
+	builder.WriteString("\n## ")
 	builder.WriteString(label)
 	builder.WriteString(":\n")
 	appendPromptLine(builder, "- Local commit subject", completion.CommitSubject)
@@ -101,57 +67,4 @@ func appendReviewCompletionBlock(builder *strings.Builder, label string, complet
 	if strings.TrimSpace(completion.Commit) != "" {
 		appendPromptLine(builder, "- Commit", completion.Commit)
 	}
-}
-
-func exhaustiveReviewContextEnabled() bool {
-	return strings.TrimSpace(os.Getenv(envExhaustiveReviewContext)) == "1"
-}
-
-func appendLegacyReviewContract(builder *strings.Builder) {
-	builder.WriteString("\nReview contract:\n")
-	builder.WriteString("- You are reviewing the committed task changes in the scope above.\n")
-	builder.WriteString("- Use Git commands such as `git status --short`, `git diff`, and `git log` as needed.\n")
-	builder.WriteString("- Review the complete change set before exiting, even if you find an issue early.\n")
-	builder.WriteString("- Do not stop after the first issue; continue reviewing for additional distinct findings.\n")
-	builder.WriteString("- This is a strict read-only review step. Do not edit files, stage changes, commit, run formatters that write files, or otherwise mutate the worktree.\n")
-	builder.WriteString("- Record each distinct finding with its own `orpheus agent review add` call; there is no `orpheus agent review done` command.\n")
-	builder.WriteString("- When multiple findings exist, run `orpheus agent review add` multiple times, once per finding.\n")
-	builder.WriteString("- Exit 0 after recording all findings. Exit non-zero only for an operational review failure.\n")
-
-	appendReviewFindingInstructions(builder)
-}
-
-func appendExhaustiveReviewContract(builder *strings.Builder) {
-	builder.WriteString("\nReview contract:\n")
-	builder.WriteString("- You are reviewing the committed task changes in the scope above.\n")
-	builder.WriteString("- This is a strict read-only review step. Do not edit files, stage changes, commit, run formatters that write files, or otherwise mutate the worktree.\n")
-	builder.WriteString("- Exhaustive coverage is required within your assigned reviewer scope. Preserve any profile or supplemental review focus; for example, architecture reviewers must review the full relevant architectural change set without broadening into general code review.\n")
-	builder.WriteString("- Follow this staged procedure before exiting:\n")
-	builder.WriteString("  1. Inventory the complete changed surface and the task acceptance criteria in scope.\n")
-	builder.WriteString("  2. Inspect the relevant changes, tests, callers, error paths, and cross-cutting effects for that scope.\n")
-	builder.WriteString("  3. Accumulate candidate findings privately. Do not call `orpheus agent review add` during this initial inspection.\n")
-	builder.WriteString("  4. Perform a final coverage sweep against the inventory to look for missed files, missed criteria, and duplicate or overlapping findings.\n")
-	builder.WriteString("  5. Only after the initial inspection and final coverage sweep are complete, record findings with `orpheus agent review add`.\n")
-	builder.WriteString("- Calling `orpheus agent review add` before completing the initial inspection and final coverage sweep is prohibited.\n")
-	builder.WriteString("- Record every collected distinct finding before exit, with a separate `orpheus agent review add` call for each finding.\n")
-	builder.WriteString("- Exit 0 after recording all findings. Exit non-zero only for an operational review failure.\n")
-
-	appendReviewFindingInstructions(builder)
-}
-
-func appendCommittedReviewScope(builder *strings.Builder, review ContextReview) {
-	builder.WriteString("\nCommitted review scope:\n")
-	scope := review.Scope
-	appendPromptLine(builder, "- Full-task baseline", scope.Baseline.Commit)
-	appendPromptLine(builder, "- Reviewed output", scope.Revision.Commit)
-	appendPromptLine(builder, "- Reviewed tree", scope.Revision.Tree)
-	if scope.DeltaFrom != nil {
-		appendPromptLine(builder, "- Repair-delta input", scope.DeltaFrom.Commit)
-		appendPromptLine(builder, "- Repair-delta output", scope.Revision.Commit)
-	}
-	appendPromptBlock(builder, "- Captured task requirements", scope.Requirements)
-	if destination := scope.Destination; destination.Remote != "" {
-		appendPromptLine(builder, "- Automated review destination", destination.Remote+"/"+destination.Branch+" at "+destination.Commit)
-	}
-	builder.WriteString("Review the complete task from the full-task baseline to the reviewed output; use the repair delta as additional context, not a replacement for full-task coverage. Do not review a moving HEAD or uncommitted changes.\n")
 }

@@ -82,6 +82,8 @@ type Dependencies struct {
 	CaptureUsage func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 	// InspectResumeSession observes a prior session before preparing an implementation repair.
 	InspectResumeSession agent.ResumeSessionInspector
+	// CaptureExperiments resolves registered selections from the invocation's environment.
+	CaptureExperiments func(lookup func(string) string) (map[string]string, error)
 }
 
 func (o CommandOptions) resolvePaths() (state.Paths, error) {

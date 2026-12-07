@@ -33,7 +33,7 @@ func newAgentContextCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "context",
 		Short: "Render the active agent execution context",
-		Long:  "Render the active agent execution context. For implementation, repair, and review, the owning workflow's recorded agent_context choice selects full context or compact Markdown with focused reads.",
+		Long:  "Render the active agent execution context. Implementation, repair, and review use compact Markdown with focused reads.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			return runAgentContext(command, opts)
@@ -183,15 +183,7 @@ func runAgentContext(command *cobra.Command, opts *rootOptions) error {
 	if err != nil {
 		return fmt.Errorf("agent context: %w", err)
 	}
-	interactionMode := agent.AgentInteractionModeNonInteractive
-	if activeContext.Run.Execution.Interactive {
-		interactionMode = agent.AgentInteractionModeInteractive
-	}
-
-	_, err = fmt.Fprint(command.OutOrStdout(), agent.RenderActiveContextWithOptions(
-		activeContext,
-		agent.ActiveContextRenderOptions{InteractionMode: interactionMode},
-	))
+	_, err = fmt.Fprint(command.OutOrStdout(), agent.RenderActiveContext(activeContext))
 	return err
 }
 

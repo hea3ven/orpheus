@@ -28,7 +28,7 @@ func configureCompletions(root *cobra.Command, opts *rootOptions) {
 
 	evalReviewContext := commandAt(commandAt(root, "eval"), "review-context")
 	registerCompletion(evalReviewContext, "harness", commaSeparatedFixedCompletion(revieweval.HarnessPi, revieweval.HarnessCodex, "all"))
-	registerCompletion(evalReviewContext, "variant", commaSeparatedFixedCompletion(revieweval.VariantLegacy, revieweval.VariantExhaustive, "all"))
+	registerCompletion(evalReviewContext, "procedure", commaSeparatedFixedCompletion(revieweval.ProcedureStandard, revieweval.ProcedureExhaustive, "all"))
 	registerCompletion(evalReviewContext, "scenario", commaSeparatedFixedCompletion(revieweval.ScenarioGeneral, revieweval.ScenarioArchitecture, "all"))
 }
 

@@ -6,49 +6,27 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
 // ReviewContext is the backend-neutral execution contract rendered for review agents.
 type ReviewContext struct {
-	Progressive       bool
-	Publication       *work.PublicationContent
-	PublicationLocked bool
-	Repository        ContextRepository
-	Task              ContextTask
-	Run               ContextRun
-	Target            ContextTarget
-	Review            ContextReview
+	Repository ContextRepository
+	Task       ContextTask
+	Review     ContextReview
 }
 
 // ContextReview describes the active review attempt and step.
 type ContextReview struct {
-	Scope               work.ResolvedReviewScope
-	Address             work.AttemptRef
-	Attempt             int
-	Step                string
-	EnvStep             string
-	Completion          taskstate.Completion
-	OriginalCompletion  *taskstate.Completion
-	LatestFixCompletion *taskstate.Completion
-	PriorFindings       []ContextPriorReviewFinding
-}
-
-// ContextPriorReviewFinding is a compact authoritative finding from an earlier review attempt.
-type ContextPriorReviewFinding struct {
-	Attempt     int
-	Number      int
-	Step        string
-	Type        taskstate.FindingType
-	Disposition string
-	Title       string
+	Address            work.AttemptRef
+	Attempt            int
+	Step               string
+	Completion         taskstate.Completion
+	OriginalCompletion *taskstate.Completion
 }
 
 // ResolveReview validates the active Orpheus review-agent context.
-//
-//nolint:funlen // Validation order mirrors the active review lifecycle.
 func (r ActiveContextResolver) ResolveReview(ctx context.Context) (ReviewContext, error) {
 	env, err := r.resolveEnvironment()
 	if err != nil {
@@ -66,170 +44,55 @@ func (r ActiveContextResolver) ResolveReview(ctx context.Context) (ReviewContext
 	if err != nil {
 		return ReviewContext{}, err
 	}
-	completions, taskTarget, err := r.resolveReviewCompletionRuns(repo.ID, env.TaskID)
+	snapshot, err := r.RunStore.Load(repo.ID, env.TaskID)
+	if err != nil {
+		return ReviewContext{}, fmt.Errorf("load review history for task %s/%s: %w", repo.ID, env.TaskID, err)
+	}
+	completions, taskTarget, err := r.resolveReviewCompletionRuns(snapshot, repo.ID, env.TaskID)
 	if err != nil {
 		return ReviewContext{}, err
 	}
-	targets, candidate, err := r.resolveContextTarget(source, taskItem, env.TaskID, taskTarget)
+	candidate, err := r.resolveContextTarget(source, taskItem, env.TaskID, taskTarget)
 	if err != nil {
 		return ReviewContext{}, err
 	}
 	if err := validateEnvironmentMatchesTarget(env, candidate); err != nil {
 		return ReviewContext{}, err
 	}
-	cwd, err := r.resolveTargetCWD(candidate)
-	if err != nil {
+	if _, err := r.resolveTargetCWD(candidate); err != nil {
 		return ReviewContext{}, err
 	}
 
-	review, err := r.resolveRunningAgentReview(repo.ID, env.TaskID, reviewAttempt)
+	step, err := r.resolveRunningReviewStep(snapshot, repo.ID, env.TaskID, reviewAttempt)
 	if err != nil {
 		return ReviewContext{}, err
 	}
-	state, err := r.RunStore.Load(repo.ID, env.TaskID)
-	if err != nil {
-		return ReviewContext{}, fmt.Errorf("load review history for task %s/%s: %w", repo.ID, env.TaskID, err)
-	}
-	publicationPolicy, err := r.resolvePublicationPolicy(repo)
-	if err != nil {
-		return ReviewContext{}, err
-	}
-	activeContext, err := newActiveContext(repo, publicationPolicy, targets, taskItem, completions.Latest, candidate, cwd)
-	if err != nil {
-		return ReviewContext{}, err
-	}
-
-	scope, err := state.Work.ResolveReviewScope(review.Address)
-	if err != nil {
-		return ReviewContext{}, err
-	}
-	activeContext.Target.BaselineCommit = scope.Baseline.Commit
-	completion := reviewCompletionContext(completions)
-	owner := &state.Work.Workflows[review.Address.Workflow]
-	progressive := owner.Experiments[experimentcatalog.AgentContext] == experimentcatalog.Progressive
-	var prior []ContextPriorReviewFinding
-	var publication *work.PublicationContent
-	var locked bool
-	if !progressive {
-		prior = priorReviewFindings(state, review.Attempt)
-		publication, locked = workflowPublicationContext(owner)
-	}
-	step := latestReviewStep(review)
-	return ReviewContext{Progressive: progressive, Publication: publication, PublicationLocked: locked,
-		Repository: activeContext.Repository,
-		Task:       activeContext.Task,
-		Run:        activeContext.Run,
-		Target:     activeContext.Target,
+	return ReviewContext{
+		Repository: ContextRepository{ID: repo.ID, Name: repo.Name},
+		Task:       ContextTask{ID: taskItem.ID, Title: taskItem.Title},
 		Review: ContextReview{
-			Scope:               scope,
-			Address:             step.Address,
-			Attempt:             review.Attempt,
-			Step:                step.Name,
-			EnvStep:             strings.TrimSpace(r.envValue(envReviewStep)),
-			Completion:          completion.latest,
-			OriginalCompletion:  completion.original,
-			LatestFixCompletion: completion.latestFix,
-			PriorFindings:       prior,
+			Address:            step.Address,
+			Attempt:            reviewAttempt,
+			Step:               step.Name,
+			Completion:         *completions.Latest.Completion,
+			OriginalCompletion: originalReviewCompletion(completions),
 		},
 	}, nil
 }
 
-func priorReviewFindings(state taskstate.TaskState, activeAttempt int) []ContextPriorReviewFinding {
-	prior := make([]ContextPriorReviewFinding, 0)
-	for _, review := range state.Reviews {
-		if review.Address.Workflow != state.CurrentWorkflow || review.Attempt >= activeAttempt {
-			continue
-		}
-		authoritativeNumber := 0
-		for _, finding := range review.Findings {
-			if taskstate.AuditOnlyReviewFinding(review, finding) {
-				continue
-			}
-			authoritativeNumber++
-			prior = append(prior, ContextPriorReviewFinding{
-				Attempt:     review.Attempt,
-				Number:      authoritativeNumber,
-				Step:        compactReviewText(finding.Step),
-				Type:        finding.Type,
-				Disposition: compactReviewText(priorFindingDisposition(state, finding)),
-				Title:       compactReviewText(finding.Title),
-			})
-		}
-	}
-	return prior
-}
-
-func compactReviewText(value string) string {
-	return strings.Join(strings.Fields(value), " ")
-}
-
-func priorFindingDisposition(state taskstate.TaskState, finding taskstate.ReviewFinding) string {
-	resolution := taskstate.ResolveReviewFindingInState(state, finding)
-	switch resolution {
-	case taskstate.ReviewFindingResolutionAddressedManually:
-		return "addressed manually"
-	case taskstate.ReviewFindingResolutionWaived:
-		return "waived"
-	case taskstate.ReviewFindingResolutionDowngraded:
-		return "downgraded to advisory"
-	case taskstate.ReviewFindingResolutionCreatedTask:
-		return "created task " + strings.TrimSpace(finding.CreatedTaskID)
-	case taskstate.ReviewFindingResolutionTargetedByRun:
-		return followUpRunDisposition(state, finding.TargetedByRunAttempt)
-	case taskstate.ReviewFindingResolutionOpen:
-		if finding.TargetedByRunAttempt > 0 {
-			return followUpRunDisposition(state, finding.TargetedByRunAttempt)
-		}
-		return "open"
-	case taskstate.ReviewFindingResolutionSeparateTask:
-		return "separate-task proposal"
-	default:
-		return "advisory"
-	}
-}
-
-func followUpRunDisposition(state taskstate.TaskState, attempt int) string {
-	for _, run := range state.Runs {
-		if run.Address.Workflow == state.CurrentWorkflow && run.Attempt == attempt {
-			return fmt.Sprintf("follow-up run %d %s", attempt, run.Status)
-		}
-	}
-	return fmt.Sprintf("follow-up run %d", attempt)
-}
-
-type reviewCompletionSelection struct {
-	latest    taskstate.Completion
-	original  *taskstate.Completion
-	latestFix *taskstate.Completion
-}
-
-func reviewCompletionContext(history taskstate.CompletionRunHistory) reviewCompletionSelection {
-	latest := *history.Latest.Completion
+func originalReviewCompletion(history taskstate.CompletionRunHistory) *taskstate.Completion {
 	if history.Latest.Address.Equal(history.Original.Address) {
-		return reviewCompletionSelection{latest: latest}
+		return nil
 	}
 	original := *history.Original.Completion
-	latestFix := latest
-	return reviewCompletionSelection{
-		latest:    latest,
-		original:  &original,
-		latestFix: &latestFix,
-	}
+	return &original
 }
 
 func (r ActiveContextResolver) resolveReviewCompletionRuns(
+	state taskstate.TaskState,
 	repoID string,
 	taskID string,
 ) (taskstate.CompletionRunHistory, taskstate.GitFacts, error) {
-	state, err := r.RunStore.Load(repoID, taskID)
-	if err != nil {
-		return taskstate.CompletionRunHistory{}, taskstate.GitFacts{}, fmt.Errorf(
-			"load latest Orpheus run for task %s/%s: %w",
-			repoID,
-			taskID,
-			err,
-		)
-	}
 	history, historyErr := taskstate.CompletionRunsForReview(state)
 	if historyErr != nil {
 		return taskstate.CompletionRunHistory{}, taskstate.GitFacts{}, fmt.Errorf(
@@ -262,27 +125,23 @@ func (r ActiveContextResolver) requiredReviewAttempt() (int, error) {
 	return attempt, nil
 }
 
-func (r ActiveContextResolver) resolveRunningAgentReview(repoID string, taskID string, attempt int) (taskstate.ReviewAttempt, error) {
-	state, err := r.RunStore.Load(repoID, taskID)
-	if err != nil {
-		return taskstate.ReviewAttempt{}, fmt.Errorf("load latest review attempt for task %s/%s: %w", repoID, taskID, err)
-	}
+func (r ActiveContextResolver) resolveRunningReviewStep(state taskstate.TaskState, repoID, taskID string, attempt int) (taskstate.ReviewStep, error) {
 	ref, err := r.ownerReference(repoID, taskID)
 	if err != nil {
-		return taskstate.ReviewAttempt{}, err
+		return taskstate.ReviewStep{}, err
 	}
 	if state.Work == nil || ref.Step == nil || ref.BranchSync != nil {
-		return taskstate.ReviewAttempt{}, fmt.Errorf("review context requires its workflow-owned step address")
+		return taskstate.ReviewStep{}, fmt.Errorf("review context requires its workflow-owned step address")
 	}
 	if err := state.Work.CheckActiveAttempt(ref); err != nil {
-		return taskstate.ReviewAttempt{}, err
+		return taskstate.ReviewStep{}, err
 	}
 	review, ok := taskstate.LatestReview(state)
 	if !ok {
-		return taskstate.ReviewAttempt{}, fmt.Errorf("task %s/%s has no review attempts", repoID, taskID)
+		return taskstate.ReviewStep{}, fmt.Errorf("task %s/%s has no review attempts", repoID, taskID)
 	}
 	if review.Address.Workflow != ref.Workflow || review.Address.Phase != ref.Phase || review.Attempt != attempt {
-		return taskstate.ReviewAttempt{}, fmt.Errorf(
+		return taskstate.ReviewStep{}, fmt.Errorf(
 			"latest review attempt for task %s/%s is %d, expected %d from %s",
 			repoID,
 			taskID,
@@ -292,7 +151,7 @@ func (r ActiveContextResolver) resolveRunningAgentReview(repoID string, taskID s
 		)
 	}
 	if review.Status != taskstate.ReviewStatusRunning {
-		return taskstate.ReviewAttempt{}, fmt.Errorf(
+		return taskstate.ReviewStep{}, fmt.Errorf(
 			"review attempt %d for task %s/%s is %q, expected %q",
 			attempt,
 			repoID,
@@ -303,7 +162,7 @@ func (r ActiveContextResolver) resolveRunningAgentReview(repoID string, taskID s
 	}
 	step := latestReviewStep(review)
 	if step.Address.Step == nil || *step.Address.Step != *ref.Step || step.Name != strings.TrimSpace(r.envValue(envReviewStep)) || step.Kind != "agent_review" {
-		return taskstate.ReviewAttempt{}, fmt.Errorf(
+		return taskstate.ReviewStep{}, fmt.Errorf(
 			"current_step.kind for review step %q on task %s/%s is %q, expected %q",
 			step.Name,
 			repoID,
@@ -312,7 +171,7 @@ func (r ActiveContextResolver) resolveRunningAgentReview(repoID string, taskID s
 			"agent_review",
 		)
 	}
-	return review, nil
+	return step, nil
 }
 
 func latestReviewStep(review taskstate.ReviewAttempt) taskstate.ReviewStep {

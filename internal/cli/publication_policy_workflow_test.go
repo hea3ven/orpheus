@@ -44,15 +44,16 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			assert.Contains(t, stderr, "Review for "+taskID+" is waiting for manual step \"local-review\"")
 			assert.Contains(t, stdout, "Recorded completion for "+taskID)
 			require.Len(t, f.agent.contexts, 1)
-			assert.Contains(t, f.agent.contexts[0], "- External reference: TREX-1234")
+			assert.Contains(t, f.agent.contexts[0], "orpheus repo config get alpha summary-guidance --json")
+			guidance := f.readRepoConfigJSON("summary-guidance")["summary-guidance"]
+			effective := workflowJSONObject(t, guidance["effective"])
 			if global {
-				assert.Contains(t, f.agent.contexts[0], "Write a concise global release note.")
-				assert.NotContains(t, f.agent.contexts[0], "Use one capitalized plain-English summary line")
+				assert.Equal(t, summaryInstructions("custom", "Write a concise global release note."), effective)
+				assert.Equal(t, "global", guidance["origin"])
 			} else {
-				assert.Contains(t, f.agent.contexts[0], "Use one capitalized plain-English summary line")
-			}
-			if !global {
-				assert.Contains(t, f.agent.contexts[0], "Replaced the config for abc")
+				assert.Equal(t, "capitalized", effective["style"])
+				assert.Contains(t, effective["instructions"], "Replaced the config for abc")
+				assert.Equal(t, "repository", guidance["origin"])
 			}
 			state, _ := f.loadFinalTask(taskID)
 			assertCompletionRecorded(t, completion, state.Runs[0].Completion)

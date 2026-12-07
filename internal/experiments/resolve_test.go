@@ -37,4 +37,13 @@ func TestResolveCapturesNamedDefaultsAndExplicitSelectionsAtomically(t *testing.
 	}, definitions...)
 	require.ErrorContains(t, err, `invalid TEST_LAYOUT=" row " for experiment layout; expected one of: rows, columns`)
 	assert.Nil(t, selection, "an invalid later choice must not return a partial assignment")
+
+	t.Run("empty catalog", func(t *testing.T) {
+		selection, err := experiments.Resolve(func(key string) string {
+			t.Fatalf("empty catalog must not read %s", key)
+			return ""
+		})
+		require.NoError(t, err)
+		assert.Nil(t, selection)
+	})
 }

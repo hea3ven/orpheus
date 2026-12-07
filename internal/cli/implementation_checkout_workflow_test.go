@@ -33,7 +33,6 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 				args = append(args, "--repo-root")
 			}
 			fixture.withAgentExitingWithoutCompletion(1)
-			fixture.agent.outcomes[0].captureContext = true
 
 			fixture.mustExecute(args...)
 
@@ -56,8 +55,6 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			assert.Equal(t, "alpha", launch.environment["ORPHEUS_REPO_ID"])
 			assert.Equal(t, taskID, launch.environment["ORPHEUS_TASK_ID"])
 			assertBootstrapPromptOmitsTaskDetails(t, launch.environment["ORPHEUS_AGENT_PROMPT"], "Task "+taskID)
-			require.Len(t, fixture.agent.contexts, 1)
-			assert.Contains(t, fixture.agent.contexts[0], "- Task baseline: "+baseline)
 			inspection, _ := fixture.mustExecute("task", "show", taskID)
 			assert.Contains(t, inspection, baseline)
 			assert.Contains(t, inspection, branch)

@@ -38,7 +38,7 @@ func TestIntegrationWorkflowCompletionProtocolCompletesCommaSeparatedEvalSelecti
 	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", "pi,"}, []string{"pi,all", "pi,codex", "pi,pi"})
 	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", "pi,c"}, []string{"pi,codex"})
 	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", "pi,codex,"}, []string{"pi,codex,all", "pi,codex,codex", "pi,codex,pi"})
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--variant", "legacy,"}, []string{"legacy,all", "legacy,exhaustive", "legacy,legacy"})
+	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--procedure", "standard,"}, []string{"standard,all", "standard,exhaustive", "standard,standard"})
 	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--scenario", "general,a"}, []string{"general,all", "general,architecture"})
 }
 

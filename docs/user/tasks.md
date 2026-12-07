@@ -357,8 +357,8 @@ the selected [agent profile](agents.md). Use `--agent <profile>` to override the
 implementer. Use `--repo-root` on first dispatch to work in the registered
 repository checkout instead. Both modes prepare the selected task branch from
 `origin/<default-branch>` before launching the agent and record its starting commit
-as the task baseline. `agent context` and text `task show` display that baseline;
-it does not change when a different integration destination is selected.
+as the task baseline. Inspect it with text `orpheus task show <task-id>`.
+The baseline does not change when a different integration destination is selected.
 If prior runs exist without a recorded baseline, dispatch stops before preparation.
 Preserve the checkout and explicitly repair the baseline using verified starting
 context; Orpheus does not guess it from current HEAD or the default branch.
