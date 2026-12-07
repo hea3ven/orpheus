@@ -40,6 +40,7 @@ type PhaseOptions struct {
 type Phase struct {
 	opts              PhaseOptions
 	initial           bool
+	initialReview     taskstate.ReviewAttempt
 	recovery          *ExecutionRecovery
 	attempt           AdmittedReview
 	admission         *Admission
@@ -100,7 +101,7 @@ func (s *Phase) Next(ctx context.Context, current work.State) (PhaseSelection, e
 		return s.nextFollowUps(ctx, current)
 	}
 	if s.recovery != nil {
-		if selected, handled, err := s.reconcile(current); err != nil || handled {
+		if selected, handled, err := s.reconcile(ctx, current); err != nil || handled {
 			return selected, err
 		}
 	}
@@ -111,6 +112,9 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 	latest, next, err := NextProgress(current, s.completed)
 	if err != nil {
 		return PhaseSelection{}, err
+	}
+	if s.initial && s.initialReview.Address.RepositoryID == "" {
+		s.initialReview = latest
 	}
 	switch next {
 	case ReviewActive:
@@ -139,6 +143,8 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		if s.initial && s.continueMode == nil {
 			return run(s.continuation(latest.Address)), nil
 		}
+		// A forward contract can finish review without running another step.
+		s.reportReviewOutcome(ctx, latest)
 		return s.startFollowUps(ctx, current, latest)
 	case ReviewBlocked:
 		return finish(Stopped{}), nil
@@ -205,10 +211,13 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 		status := taskstate.ReviewStatusBlocked
 		if outcome.Interrupted {
 			status = taskstate.ReviewStatusAborted
+		} else {
+			s.logAdmissionBlocked(ctx, current)
 		}
 		s.opts.Finished(AdmittedReview{Target: outcome.Target, Pipeline: outcome.Pipeline}, status)
 		return finish(Stopped{}), nil
 	case AdmittedReview:
+		s.logImplementationHandoff(ctx, current, outcome.Review)
 		return s.startPipeline(ctx, current, outcome)
 	default:
 		return PhaseSelection{}, errors.New("review admission returned no outcome")
@@ -266,6 +275,7 @@ func (s *Phase) pipelineFinished(ctx context.Context, current work.State, outcom
 	s.finishDiagnostics = nil
 	s.pipeline = nil
 	s.completed = true
+	s.logReviewOutcome(ctx, current, s.attempt.Review.Address)
 	s.opts.Finished(s.attempt, outcome.Status)
 	if outcome.Status == taskstate.ReviewStatusPassed || outcome.Status == taskstate.ReviewStatusBlocked {
 		return s.progress(ctx, current)
@@ -285,8 +295,13 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 		s.failure.verificationErr = err
 		return saved, nil
 	}
+	version := current.Version
 	saved, err := s.opts.Runner.Execute(ctx, current, op)
 	if err == nil {
+		if s.admission != nil && s.intent.Mode == AdmissionReplacePausedCheck && saved.Version != version {
+			// The prior abort commits before any disposition prompt or new review.
+			s.logReviewOutcome(ctx, saved, s.intent.Owner)
+		}
 		return saved, nil
 	}
 	switch {
@@ -305,6 +320,10 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	case s.followUps != nil:
 		err = s.recordFailure(ctx, saved, err)
 	case s.admission != nil:
+		// Resume admission can commit a checkout refusal and still return an error.
+		if s.intent.Mode == AdmissionResume && saved.Version > version {
+			s.logReviewOutcome(ctx, saved, s.intent.Owner)
+		}
 		err = fmt.Errorf("task run %s: admit review attempt: %w", s.opts.Task.ID, err)
 	}
 	return saved, err
@@ -321,10 +340,23 @@ func (s *Phase) recordFailure(ctx context.Context, current work.State, cause err
 	if phaseexec.IsSaveError(cause) || current.RepositoryID == "" {
 		return cause
 	}
-	if !errors.Is(cause, ErrInteractionRequired) && !errors.Is(cause, ErrInvalidExecution) && !errors.Is(cause, ErrPresentationUnavailable) && !s.opts.PreserveFailure(cause) {
-		if _, saveErr := s.opts.Runner.Commit(context.WithoutCancel(ctx), FailureChange(s.attempt.Review.Address, cause)); saveErr != nil {
-			return errors.Join(cause, fmt.Errorf("task run %s: record failed review: %w", s.opts.Task.ID, saveErr))
-		}
+	owner := s.attempt.Review.Address
+	switch {
+	case errors.Is(cause, ErrInteractionRequired), errors.Is(cause, ErrPresentationUnavailable):
+		s.logReviewOutcome(ctx, current, owner)
+		return cause
+	case errors.Is(cause, ErrInvalidExecution):
+		return cause
+	case s.opts.PreserveFailure(cause):
+		s.logReviewOutcome(ctx, current, owner)
+		return cause
+	}
+	saved, saveErr := s.opts.Runner.Commit(context.WithoutCancel(ctx), FailureChange(owner, cause))
+	if saveErr != nil {
+		return errors.Join(cause, fmt.Errorf("task run %s: record failed review: %w", s.opts.Task.ID, saveErr))
+	}
+	if ctx.Err() == nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
+		s.logReviewOutcome(ctx, saved, owner)
 	}
 	return cause
 }

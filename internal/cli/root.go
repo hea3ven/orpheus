@@ -58,6 +58,10 @@ control.`,
 			if err := opts.configureLogging(command); err != nil {
 				return err
 			}
+			opts.log().InfoContext(command.Context(), "Orpheus command started",
+				slog.String("component", "cli"),
+				slog.String("command", command.CommandPath()),
+			)
 			if skipsInvocation(command) {
 				return nil
 			}

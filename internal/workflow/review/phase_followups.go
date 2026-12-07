@@ -44,6 +44,7 @@ func (s *Phase) nextFollowUps(ctx context.Context, current work.State) (PhaseSel
 	}
 	outcome, _ := selected.Outcome()
 	if outcome.Aborted {
+		s.logReviewOutcome(ctx, current, s.attempt.Review.Address)
 		s.opts.Finished(s.attempt, taskstate.ReviewStatusAborted)
 		return finish(Stopped{}), nil
 	}

@@ -13,7 +13,7 @@ func (s SyncService) finalizeTask(ctx context.Context, target syncTarget, snapsh
 		return s.skip(target, taskstate.RunAttempt{}, "task is closed"), nil
 	}
 	result := s.skip(target, taskstate.RunAttempt{}, "")
-	phase := finalization.Service{Paths: s.Paths, Repository: target.source.Repository, Task: target.task, Backend: target.backend, Git: s.CleanupGit,
+	phase := finalization.Service{Paths: s.Paths, Repository: target.source.Repository, Task: target.task, Backend: target.backend, Git: s.CleanupGit, Logger: s.Logger,
 		Progress: func(work.State) error { return s.notify(target, "") }}
 	_, outcome, err := phase.Run(ctx, snapshot, s.syncRunner(target).ExecuteHeld)
 	if err != nil {

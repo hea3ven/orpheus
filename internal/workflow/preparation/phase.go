@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type Service struct {
 	Git         Git
 	Backend     task.DispatchBackend
 	Experiments map[string]string
+	Logger      *slog.Logger
 	setup       *gitmeta.TaskWorktreeSetupResult
 	activated   bool
 }
@@ -128,6 +130,15 @@ func (s *Service) activationOperation() phaseexec.Operation {
 				if err := s.Backend.MarkInProgress(ctx, s.Task.ID, setup.Branch, setup.WorktreePath); err != nil {
 					return phaseexec.Result{Err: fmt.Errorf("mark task in progress: %w", err)}
 				}
+			}
+			if observed.Status == task.StatusOpen && s.Logger != nil {
+				s.Logger.InfoContext(ctx, "task activated",
+					slog.String("component", "workflow"),
+					slog.String("operation", "activate_task"),
+					slog.String("repo_id", s.Repository.ID),
+					slog.String("task_id", s.Task.ID),
+					slog.String("branch", setup.Branch),
+				)
 			}
 			s.activated = true
 			return phaseexec.Result{}
