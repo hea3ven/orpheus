@@ -21,10 +21,6 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 			f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
 			const design = "Split parsing from the review effect."
 			taskID := f.createOpenTask("An open task", "--design", design)
-			progressive := mode == "worktree"
-			if progressive {
-				f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
-			}
 			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			const localBody = "Created a candidate for local review.\n\nKeep commit details distinct.\n"
 			const publicationBody = "Cumulative public change rationale.\n"
@@ -48,9 +44,8 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 				require.NoError(t, err)
 				checkout.write("review.txt", "local review output\n")
 				before, item := f.loadFinalTask(taskID)
-				if progressive {
-					assertProgressiveFirstHandoff(t, options, taskID, design)
-					assert.Equal(t, map[string]string{"agent_context": "progressive"}, before.Work.Workflows[0].Experiments, "already durable while the agent runs")
+				if mode == "worktree" {
+					assertFirstHandoffContext(t, options, taskID, design)
 				}
 
 				stdout, stderr, err := executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
@@ -81,24 +76,15 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 				inspection, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "task", "show", "workflow", taskID)
 				require.NoError(t, err)
 				assert.Contains(t, inspection, "◆ IMPLEMENTATION", "workflow inspection uses the invocation terminal")
-				renderedOutputs := []string{inspection}
-				if progressive {
-					assert.Contains(t, context, "- **Handoff for this attempt:** recorded")
-					assert.Contains(t, context, "- **Publication content:** initialized and editable")
-					assert.Contains(t, context, "orpheus task show workflow "+taskID+" --json")
-					assert.NotContains(t, context, wantSubject)
-					assert.NotContains(t, context, strings.TrimSpace(wantBody))
-					assert.NotContains(t, context, "## PR body")
-				} else {
-					renderedOutputs = append(renderedOutputs, context)
-				}
-				for _, rendered := range renderedOutputs {
-					assert.Contains(t, rendered, wantSubject)
-					for _, field := range []string{wantBody, body} {
-						for _, line := range strings.Split(field, "\n") {
-							if strings.TrimSpace(line) != "" {
-								assert.Contains(t, rendered, line)
-							}
+				assert.Contains(t, context, "- **Handoff for this attempt:** recorded")
+				assert.Contains(t, context, "Do not submit another one")
+				assert.Contains(t, context, "- **Publication content:** initialized and editable")
+				assert.Contains(t, context, "orpheus task show workflow "+taskID+" --json")
+				for _, field := range []string{wantSubject, wantBody, body} {
+					for _, line := range strings.Split(field, "\n") {
+						if strings.TrimSpace(line) != "" {
+							assert.Contains(t, inspection, line)
+							assert.NotContains(t, context, line)
 						}
 					}
 				}
@@ -112,9 +98,8 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 	}
 }
 
-func assertProgressiveFirstHandoff(t *testing.T, options cli.CommandOptions, taskID, design string) {
+func assertFirstHandoffContext(t *testing.T, options cli.CommandOptions, taskID, design string) {
 	t.Helper()
-	options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid-child-value"
 	output, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "context")
 	require.NoError(t, err)
 	for _, text := range []string{

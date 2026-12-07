@@ -1,4 +1,4 @@
-// Package revieweval runs manually invoked live evaluations for review context.
+// Package revieweval runs manually invoked live evaluations of review procedures.
 package revieweval
 
 import (
@@ -32,8 +32,8 @@ const (
 	HarnessCodex = "codex"
 	HarnessPi    = "pi"
 
-	VariantLegacy     = "legacy"
-	VariantExhaustive = "exhaustive"
+	ProcedureStandard   = "standard"
+	ProcedureExhaustive = "exhaustive"
 
 	ScenarioGeneral      = "general"
 	ScenarioArchitecture = "architecture"
@@ -44,10 +44,10 @@ const (
 	noAgentExecutionRecordedReason = "agent_execution_not_recorded"
 )
 
-// Options configures one live review-context evaluation invocation.
+// Options configures one live review-procedure evaluation.
 type Options struct {
 	Harnesses   []string
-	Variants    []string
+	Procedures  []string
 	Scenarios   []string
 	Repetitions int
 	Complete    bool
@@ -71,11 +71,11 @@ type Report struct {
 	PiAcceptanceCheck PiAcceptanceGate `json:"pi_acceptance_check"`
 }
 
-// RunResult records one harness/context/scenario repetition.
+// RunResult records one harness/procedure/scenario repetition.
 type RunResult struct {
 	Harness    string `json:"harness"`
 	Model      string `json:"model"`
-	Variant    string `json:"context_variant"`
+	Procedure  string `json:"review_procedure"`
 	Scenario   string `json:"scenario"`
 	Repetition int    `json:"repetition"`
 
@@ -142,7 +142,7 @@ type CostTotal struct {
 type Aggregate struct {
 	Harness             string         `json:"harness"`
 	Model               string         `json:"model"`
-	Variant             string         `json:"context_variant"`
+	Procedure           string         `json:"review_procedure"`
 	Scenario            string         `json:"scenario"`
 	Runs                int            `json:"runs"`
 	OperationalErrors   int            `json:"operational_errors"`
@@ -164,17 +164,17 @@ type Aggregate struct {
 
 // PiAcceptanceGate reports the Pi-specific rollout gate when applicable.
 type PiAcceptanceGate struct {
-	Applicable                            bool `json:"applicable"`
-	ExhaustiveCompletesTwoOfThreeGeneral  bool `json:"exhaustive_completes_two_of_three_general"`
-	ExhaustiveCompletesTwoOfThreeArch     bool `json:"exhaustive_completes_two_of_three_architecture"`
-	ExhaustiveRecallNotBelowLegacyGeneral bool `json:"exhaustive_recall_not_below_legacy_general"`
-	ExhaustiveRecallNotBelowLegacyArch    bool `json:"exhaustive_recall_not_below_legacy_architecture"`
-	Passed                                bool `json:"passed"`
+	Applicable                              bool `json:"applicable"`
+	ExhaustiveCompletesTwoOfThreeGeneral    bool `json:"exhaustive_completes_two_of_three_general"`
+	ExhaustiveCompletesTwoOfThreeArch       bool `json:"exhaustive_completes_two_of_three_architecture"`
+	ExhaustiveRecallNotBelowStandardGeneral bool `json:"exhaustive_recall_not_below_standard_general"`
+	ExhaustiveRecallNotBelowStandardArch    bool `json:"exhaustive_recall_not_below_standard_architecture"`
+	Passed                                  bool `json:"passed"`
 }
 
 type runSpec struct {
 	Harness    string
-	Variant    string
+	Procedure  string
 	Scenario   string
 	Repetition int
 }
@@ -258,7 +258,7 @@ type Environment struct {
 	ConfigBase string
 	DataBase   string
 	Harness    string
-	Variant    string
+	Procedure  string
 	Scenario   string
 	Repetition int
 }
@@ -313,7 +313,7 @@ func runWithExecutorAndRoots(ctx context.Context, opts Options, stdout io.Writer
 			stderr,
 			"running %s/%s/%s repetition %d\n",
 			spec.Harness,
-			spec.Variant,
+			spec.Procedure,
 			spec.Scenario,
 			spec.Repetition,
 		)
@@ -345,11 +345,11 @@ func cleanupRunRoot(root string, spec runSpec, keepWorkdirs bool, remove func(st
 func normalizeOptions(opts Options) (Options, error) {
 	if opts.Complete {
 		opts.Harnesses = []string{HarnessPi, HarnessCodex}
-		opts.Variants = []string{VariantLegacy, VariantExhaustive}
+		opts.Procedures = []string{ProcedureStandard, ProcedureExhaustive}
 		opts.Scenarios = []string{ScenarioGeneral, ScenarioArchitecture}
 	}
 	opts.Harnesses = normalizeSelection(opts.Harnesses, []string{HarnessPi, HarnessCodex})
-	opts.Variants = normalizeSelection(opts.Variants, []string{VariantLegacy, VariantExhaustive})
+	opts.Procedures = normalizeSelection(opts.Procedures, []string{ProcedureStandard, ProcedureExhaustive})
 	opts.Scenarios = normalizeSelection(opts.Scenarios, []string{ScenarioGeneral, ScenarioArchitecture})
 	if opts.Repetitions <= 0 {
 		return Options{}, fmt.Errorf("repetitions must be positive, got %d", opts.Repetitions)
@@ -363,7 +363,7 @@ func normalizeOptions(opts Options) (Options, error) {
 	if err := validateSelections("harness", opts.Harnesses, []string{HarnessPi, HarnessCodex}); err != nil {
 		return Options{}, err
 	}
-	if err := validateSelections("variant", opts.Variants, []string{VariantLegacy, VariantExhaustive}); err != nil {
+	if err := validateSelections("procedure", opts.Procedures, []string{ProcedureStandard, ProcedureExhaustive}); err != nil {
 		return Options{}, err
 	}
 	if err := validateSelections("scenario", opts.Scenarios, []string{ScenarioGeneral, ScenarioArchitecture}); err != nil {
@@ -413,12 +413,12 @@ func validateSelections(label string, values []string, allowed []string) error {
 }
 
 func evaluationSpecs(opts Options) []runSpec {
-	specs := make([]runSpec, 0, len(opts.Harnesses)*len(opts.Variants)*len(opts.Scenarios)*opts.Repetitions)
+	specs := make([]runSpec, 0, len(opts.Harnesses)*len(opts.Procedures)*len(opts.Scenarios)*opts.Repetitions)
 	for _, harness := range opts.Harnesses {
-		for _, variant := range opts.Variants {
+		for _, procedure := range opts.Procedures {
 			for _, scenarioName := range opts.Scenarios {
 				for repetition := 1; repetition <= opts.Repetitions; repetition++ {
-					specs = append(specs, runSpec{Harness: harness, Variant: variant, Scenario: scenarioName, Repetition: repetition})
+					specs = append(specs, runSpec{Harness: harness, Procedure: procedure, Scenario: scenarioName, Repetition: repetition})
 				}
 			}
 		}
@@ -451,7 +451,7 @@ func evaluatorDepsFromEffects(effects Effects) evaluatorDeps {
 				ConfigBase: setup.configBase,
 				DataBase:   setup.dataBase,
 				Harness:    spec.Harness,
-				Variant:    spec.Variant,
+				Procedure:  spec.Procedure,
 				Scenario:   spec.Scenario,
 				Repetition: spec.Repetition,
 			}, run)
@@ -546,7 +546,7 @@ func newRunResult(opts Options, spec runSpec, scenarioDef scenario) RunResult {
 	return RunResult{
 		Harness:    spec.Harness,
 		Model:      modelForHarness(opts, spec.Harness),
-		Variant:    spec.Variant,
+		Procedure:  spec.Procedure,
 		Scenario:   scenarioDef.name,
 		Repetition: spec.Repetition,
 	}
@@ -588,7 +588,7 @@ func prepareRunWithDeps(ctx context.Context, root string, scenarioDef scenario, 
 	scope.Requirements = review.CaptureRequirements(taskmodel.Task{Title: scenarioDef.title, Description: scenarioDef.description, AcceptanceCriteria: scenarioDef.acceptanceCriteria})
 
 	runner := phaseexec.Runner{Store: workstate.NewStore(paths), Paths: paths, RepositoryID: "review-eval", TaskID: taskID}
-	current, err := runner.Commit(ctx, review.ReserveChange(review.Reservation{Pipeline: "review-context-eval", Contract: work.ReviewContract{PipelineKey: "review-context-eval", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "ai-review"}}}, Scope: scope}))
+	current, err := runner.Commit(ctx, review.ReserveChange(review.Reservation{Pipeline: "review-procedure-eval", Contract: work.ReviewContract{PipelineKey: "review-procedure-eval", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "ai-review"}}}, Scope: scope}))
 	if err != nil {
 		return runSetup{}, fmt.Errorf("start isolated review attempt: %w", err)
 	}
@@ -632,7 +632,7 @@ func (deps prepareRunDeps) withDefaults() prepareRunDeps {
 }
 
 func runDirectoryName(spec runSpec) string {
-	return fmt.Sprintf("%s-%s-%s-%02d", spec.Harness, spec.Variant, spec.Scenario, spec.Repetition)
+	return fmt.Sprintf("%s-%s-%s-%02d", spec.Harness, spec.Procedure, spec.Scenario, spec.Repetition)
 }
 
 func isolatedRepo(repoPath string) registry.Repo {
@@ -750,14 +750,14 @@ func withRunEnvironment(setup runSetup, spec runSpec, run func() error) error {
 	}
 
 	env := map[string]string{
-		"XDG_CONFIG_HOME":                   setup.configBase,
-		"XDG_DATA_HOME":                     setup.dataBase,
-		"PATH":                              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME":                              filepath.Join(setup.root, "home"),
-		"CODEX_HOME":                        codexHome,
-		"PI_CODING_AGENT_DIR":               piDir,
-		"PI_CODING_AGENT_SESSION_DIR":       piSessionDir,
-		"ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT": exhaustiveFlag(spec.Variant),
+		"XDG_CONFIG_HOME":                setup.configBase,
+		"XDG_DATA_HOME":                  setup.dataBase,
+		"PATH":                           binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME":                           filepath.Join(setup.root, "home"),
+		"CODEX_HOME":                     codexHome,
+		"PI_CODING_AGENT_DIR":            piDir,
+		"PI_CODING_AGENT_SESSION_DIR":    piSessionDir,
+		"ORPHEUS_REVIEW_EVAL_EXHAUSTIVE": exhaustiveProcedureFlag(spec.Procedure),
 	}
 	return withEnv(env, run)
 }
@@ -918,8 +918,8 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
-func exhaustiveFlag(variant string) string {
-	if variant == VariantExhaustive {
+func exhaustiveProcedureFlag(procedure string) string {
+	if procedure == ProcedureExhaustive {
 		return "1"
 	}
 	return "0"
@@ -1032,7 +1032,7 @@ func finishReview(setup runSetup, status taskstate.ReviewStatus) error {
 
 func evaluationPipeline() review.Pipeline {
 	return review.Pipeline{
-		Name: "review-context-eval",
+		Name: "review-procedure-eval",
 		Steps: []review.Step{{
 			Kind:  review.KindAgentReview,
 			Name:  "ai-review",
@@ -1212,13 +1212,13 @@ func costReport(execution taskstate.AgentExecution) CostReport {
 func aggregateResults(runs []RunResult) []Aggregate {
 	groups := map[string]*Aggregate{}
 	for _, run := range runs {
-		key := strings.Join([]string{run.Harness, run.Model, run.Variant, run.Scenario}, "\x00")
+		key := strings.Join([]string{run.Harness, run.Model, run.Procedure, run.Scenario}, "\x00")
 		aggregate := groups[key]
 		if aggregate == nil {
 			aggregate = &Aggregate{
 				Harness:        run.Harness,
 				Model:          run.Model,
-				Variant:        run.Variant,
+				Procedure:      run.Procedure,
 				Scenario:       run.Scenario,
 				MissedBySeedID: map[string]int{},
 			}
@@ -1287,7 +1287,7 @@ func incrementStringCount(counts *map[string]int, value string) {
 }
 
 func aggregateSortKey(aggregate Aggregate) string {
-	return strings.Join([]string{aggregate.Harness, aggregate.Variant, aggregate.Scenario}, "\x00")
+	return strings.Join([]string{aggregate.Harness, aggregate.Procedure, aggregate.Scenario}, "\x00")
 }
 
 func totalCost(runs []RunResult) CostTotal {
@@ -1307,27 +1307,27 @@ func totalCost(runs []RunResult) CostTotal {
 
 func piAcceptanceGate(aggregates []Aggregate) PiAcceptanceGate {
 	gate := PiAcceptanceGate{Applicable: true}
-	legacyGeneral, okLegacyGeneral := aggregateFor(aggregates, HarnessPi, VariantLegacy, ScenarioGeneral)
-	exhaustiveGeneral, okExhaustiveGeneral := aggregateFor(aggregates, HarnessPi, VariantExhaustive, ScenarioGeneral)
-	legacyArch, okLegacyArch := aggregateFor(aggregates, HarnessPi, VariantLegacy, ScenarioArchitecture)
-	exhaustiveArch, okExhaustiveArch := aggregateFor(aggregates, HarnessPi, VariantExhaustive, ScenarioArchitecture)
-	if !okLegacyGeneral || !okExhaustiveGeneral || !okLegacyArch || !okExhaustiveArch {
+	standardGeneral, okStandardGeneral := aggregateFor(aggregates, HarnessPi, ProcedureStandard, ScenarioGeneral)
+	exhaustiveGeneral, okExhaustiveGeneral := aggregateFor(aggregates, HarnessPi, ProcedureExhaustive, ScenarioGeneral)
+	standardArch, okStandardArch := aggregateFor(aggregates, HarnessPi, ProcedureStandard, ScenarioArchitecture)
+	exhaustiveArch, okExhaustiveArch := aggregateFor(aggregates, HarnessPi, ProcedureExhaustive, ScenarioArchitecture)
+	if !okStandardGeneral || !okExhaustiveGeneral || !okStandardArch || !okExhaustiveArch {
 		return PiAcceptanceGate{}
 	}
 	gate.ExhaustiveCompletesTwoOfThreeGeneral = exhaustiveGeneral.Runs >= 3 && exhaustiveGeneral.CompleteSessions >= 2
 	gate.ExhaustiveCompletesTwoOfThreeArch = exhaustiveArch.Runs >= 3 && exhaustiveArch.CompleteSessions >= 2
-	gate.ExhaustiveRecallNotBelowLegacyGeneral = exhaustiveGeneral.MeanRecall >= legacyGeneral.MeanRecall
-	gate.ExhaustiveRecallNotBelowLegacyArch = exhaustiveArch.MeanRecall >= legacyArch.MeanRecall
+	gate.ExhaustiveRecallNotBelowStandardGeneral = exhaustiveGeneral.MeanRecall >= standardGeneral.MeanRecall
+	gate.ExhaustiveRecallNotBelowStandardArch = exhaustiveArch.MeanRecall >= standardArch.MeanRecall
 	gate.Passed = gate.ExhaustiveCompletesTwoOfThreeGeneral &&
 		gate.ExhaustiveCompletesTwoOfThreeArch &&
-		gate.ExhaustiveRecallNotBelowLegacyGeneral &&
-		gate.ExhaustiveRecallNotBelowLegacyArch
+		gate.ExhaustiveRecallNotBelowStandardGeneral &&
+		gate.ExhaustiveRecallNotBelowStandardArch
 	return gate
 }
 
-func aggregateFor(aggregates []Aggregate, harness string, variant string, scenarioName string) (Aggregate, bool) {
+func aggregateFor(aggregates []Aggregate, harness string, procedure string, scenarioName string) (Aggregate, bool) {
 	for _, aggregate := range aggregates {
-		if aggregate.Harness == harness && aggregate.Variant == variant && aggregate.Scenario == scenarioName {
+		if aggregate.Harness == harness && aggregate.Procedure == procedure && aggregate.Scenario == scenarioName {
 			return aggregate, true
 		}
 	}

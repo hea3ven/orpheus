@@ -34,11 +34,13 @@ func resolveFollowUpContext(snapshot taskstate.TaskState, owner *work.Workflow, 
 			if f.Address == nil {
 				continue
 			}
-			assigned[*f.Address] = ContextReviewFinding{
-				Index: i, ReviewAttempt: review.Attempt, Number: identity.Number, Step: f.Address.Step + 1,
-				Title: f.Title, Description: f.Description, SuggestedAction: f.SuggestedAction,
-				ExactStepRead: identity.Number == 0 && auditTitles[auditTitle{step: f.Address.Step, title: compactContextText(f.Title)}] == 1,
+			entry := ContextReviewFinding{
+				ReviewAttempt: review.Attempt, Number: identity.Number, Step: f.Address.Step + 1, Title: f.Title,
 			}
+			if entry.Number == 0 && auditTitles[auditTitle{step: f.Address.Step, title: compactContextText(f.Title)}] != 1 {
+				entry.Description, entry.SuggestedAction = f.Description, f.SuggestedAction
+			}
+			assigned[*f.Address] = entry
 		}
 	}
 	required, err := contextAssignedFindings(assigned, effort.TargetFindings)

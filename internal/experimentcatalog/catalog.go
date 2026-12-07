@@ -3,17 +3,10 @@ package experimentcatalog
 
 import "github.com/hea3ven/orpheus/internal/experiments"
 
-const (
-	// AgentContext is the saved selection controlling agent context presentation.
-	AgentContext = "agent_context"
-	// Progressive selects compact context with focused reads instead of inline detail.
-	Progressive = "progressive"
-)
+// definitions is the catalog of active workflow experiments.
+var definitions []experiments.Definition
 
 // Capture selects the registered experiments for a new workflow.
 func Capture(lookup func(string) string) (map[string]string, error) {
-	return experiments.Resolve(lookup, experiments.Definition{
-		Name: AgentContext, Env: "ORPHEUS_EXPERIMENT_AGENT_CONTEXT",
-		Variants: []string{"control", Progressive}, Default: "control",
-	})
+	return experiments.Resolve(lookup, definitions...)
 }

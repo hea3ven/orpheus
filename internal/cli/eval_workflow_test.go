@@ -65,7 +65,7 @@ func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironm
 	f := newCommandWorkflow(t)
 	launcher := &recordingEvalLauncher{}
 	provisionErr := errors.New("provision Codex auth/config: CODEX_HOME must be absolute")
-	var observed revieweval.Environment
+	var observed []revieweval.Environment
 
 	effects := revieweval.Effects{
 		CreateRoot:      func() (string, error) { return f.dataRoot + "/eval", nil },
@@ -76,9 +76,8 @@ func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironm
 		SeedRepo:        func(context.Context, string, string) error { return nil },
 		ProvisionTask:   func(context.Context, string, string) (string, error) { return "op-eval", nil },
 		RunEnvironment: func(env revieweval.Environment, _ func() error) error {
-			observed = env
+			observed = append(observed, env)
 			is.Equal(revieweval.HarnessCodex, env.Harness)
-			is.Equal(revieweval.VariantExhaustive, env.Variant)
 			is.Equal(revieweval.ScenarioGeneral, env.Scenario)
 			return provisionErr
 		},
@@ -89,7 +88,7 @@ func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironm
 	stdout, stderr, err := f.execute(
 		"eval", "review-context",
 		"--harness", "codex",
-		"--variant", "exhaustive",
+		"--procedure", "standard,exhaustive",
 		"--scenario", "general",
 		"--repetitions", "1",
 		"--codex-model", "test-codex",
@@ -100,14 +99,36 @@ func TestIntegrationWorkflowEvalReviewContextReportsUnknownExecutionWhenEnvironm
 
 	var report revieweval.Report
 	must.NoError(json.Unmarshal([]byte(stdout), &report))
-	must.Len(report.Runs, 1)
-	run := report.Runs[0]
-	is.Contains(run.OperationalErr, "provision Codex auth/config")
-	is.Contains(run.OperationalErr, "CODEX_HOME must be absolute")
-	assertNoExecutionUsageAndCost(t, run)
-	is.Equal(observed.RepoPath, run.RepoPath)
-	is.Equal(filepath.Join(observed.ConfigBase, state.AppName), run.ConfigRoot)
-	is.Equal(filepath.Join(observed.DataBase, state.AppName), run.DataRoot)
+	must.Len(report.Runs, 2)
+	must.Len(observed, 2)
+	for i, procedure := range []string{"standard", "exhaustive"} {
+		run, env := report.Runs[i], observed[i]
+		is.Equal(procedure, env.Procedure)
+		is.Equal(procedure, run.Procedure)
+		is.Contains(run.OperationalErr, "provision Codex auth/config")
+		is.Contains(run.OperationalErr, "CODEX_HOME must be absolute")
+		assertNoExecutionUsageAndCost(t, run)
+		is.Equal(env.RepoPath, run.RepoPath)
+		is.Equal(filepath.Join(env.ConfigBase, state.AppName), run.ConfigRoot)
+		is.Equal(filepath.Join(env.DataBase, state.AppName), run.DataRoot)
+	}
+
+	var exported struct {
+		Runs              []map[string]any
+		Aggregates        []map[string]any
+		PiAcceptanceCheck map[string]any `json:"pi_acceptance_check"`
+	}
+	must.NoError(json.Unmarshal([]byte(stdout), &exported))
+	must.Len(exported.Runs, 2)
+	must.Len(exported.Aggregates, 2, "procedures must not collapse into one aggregate")
+	is.Equal("standard", exported.Runs[0]["review_procedure"])
+	is.Equal("exhaustive", exported.Runs[1]["review_procedure"])
+	is.ElementsMatch([]any{"standard", "exhaustive"}, []any{exported.Aggregates[0]["review_procedure"], exported.Aggregates[1]["review_procedure"]})
+	for _, row := range append(exported.Runs, exported.Aggregates...) {
+		is.NotContains(row, "context_variant")
+	}
+	is.Contains(exported.PiAcceptanceCheck, "exhaustive_recall_not_below_standard_general")
+	is.Contains(exported.PiAcceptanceCheck, "exhaustive_recall_not_below_standard_architecture")
 }
 
 func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *testing.T) {
@@ -174,7 +195,7 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 	stdout, stderr, err := f.execute(
 		"eval", "review-context",
 		"--harness", "codex",
-		"--variant", "exhaustive",
+		"--procedure", "exhaustive",
 		"--scenario", "architecture",
 		"--repetitions", "1",
 		"--codex-model", "fixture-codex",
@@ -206,7 +227,7 @@ func TestIntegrationWorkflowEvalReviewContextRunsPipelineWithSafeBoundaries(t *t
 	run := report.Runs[0]
 	is.Equal(revieweval.HarnessCodex, run.Harness)
 	is.Equal("fixture-codex", run.Model)
-	is.Equal(revieweval.VariantExhaustive, run.Variant)
+	is.Equal(revieweval.ProcedureExhaustive, run.Procedure)
 	is.Equal(revieweval.ScenarioArchitecture, run.Scenario)
 	is.Equal("passed", run.ReviewStatus)
 	execution := loadEvalReviewExecution(t, stored, "op-eval")

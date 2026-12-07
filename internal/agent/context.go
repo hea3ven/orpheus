@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/experimentcatalog"
-	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -27,8 +25,6 @@ const (
 	envConflictFiles = "ORPHEUS_CONFLICT_FILES"
 	envReviewAttempt = "ORPHEUS_REVIEW_ATTEMPT"
 	envReviewStep    = "ORPHEUS_REVIEW_STEP"
-
-	envExhaustiveReviewContext = "ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT"
 )
 
 // ExecutionTarget identifies the validated workflow target for an active agent run.
@@ -72,14 +68,13 @@ type ActiveContextResolver struct {
 
 // ActiveContext is the backend-neutral execution contract rendered for agents.
 type ActiveContext struct {
-	Progressive       bool
-	Publication       *work.PublicationContent
-	PublicationLocked bool
-	Repository        ContextRepository
-	Task              ContextTask
-	Run               ContextRun
-	Target            ContextTarget
-	FollowUp          *ContextFollowUp
+	PublicationInitialized bool
+	PublicationLocked      bool
+	Repository             ContextRepository
+	Task                   ContextTask
+	Run                    ContextRun
+	Target                 ContextTarget
+	FollowUp               *ContextFollowUp
 }
 
 // ConflictResolutionContext is the agent-facing contract for sync conflict repair.
@@ -97,12 +92,10 @@ type ConflictResolutionContext struct {
 
 // ContextRepository describes the registered repository for an active context.
 type ContextRepository struct {
-	ID                   string
-	Name                 string
-	Root                 string
-	DefaultBranch        string
-	SummaryGuidance      string
-	SummaryGuidanceStyle string
+	ID            string
+	Name          string
+	Root          string
+	DefaultBranch string
 }
 
 // ContextTask describes the backend-neutral task details agents need.
@@ -116,11 +109,10 @@ type ContextTask struct {
 
 // ContextRun describes the active Orpheus run attempt.
 type ContextRun struct {
-	Address    work.AttemptRef
-	Attempt    int
-	Agent      string
-	Execution  taskstate.AgentExecution
-	Completion *taskstate.Completion
+	Address         work.AttemptRef
+	Attempt         int
+	Interactive     bool
+	HandoffRecorded bool
 }
 
 // ContextFollowUp describes required blockers and best-effort advisory work
@@ -132,13 +124,11 @@ type ContextFollowUp struct {
 
 // ContextReviewFinding describes one review finding targeted by this run.
 type ContextReviewFinding struct {
-	Index           int // Position in the full review projection, for control output.
 	ReviewAttempt   int
-	Number          int  // Public finding number; zero for audit-only evidence.
-	Step            int  // Public reporting step number.
-	ExactStepRead   bool // The title uniquely identifies an audit report within its step.
+	Number          int // Public finding number; zero for audit-only evidence.
+	Step            int // Public reporting step number.
 	Title           string
-	Description     string
+	Description     string // Inline fallback when a read does not uniquely identify the report.
 	SuggestedAction string
 }
 
@@ -148,7 +138,6 @@ type ContextTarget struct {
 	Branch           string
 	Path             string
 	CurrentDirectory string
-	BaselineCommit   string
 }
 
 type agentEnvironment struct {
@@ -173,7 +162,7 @@ func (r ActiveContextResolver) Resolve(ctx context.Context) (ActiveContext, erro
 	if err != nil {
 		return ActiveContext{}, err
 	}
-	targets, candidate, err := r.resolveContextTarget(source, taskItem, env.TaskID, taskTarget)
+	candidate, err := r.resolveContextTarget(source, taskItem, env.TaskID, taskTarget)
 	if err != nil {
 		return ActiveContext{}, err
 	}
@@ -181,8 +170,7 @@ func (r ActiveContextResolver) Resolve(ctx context.Context) (ActiveContext, erro
 		return ActiveContext{}, err
 	}
 
-	cwd, err := r.resolveTargetCWD(candidate)
-	if err != nil {
+	if _, err := r.resolveTargetCWD(candidate); err != nil {
 		return ActiveContext{}, err
 	}
 
@@ -191,20 +179,18 @@ func (r ActiveContextResolver) Resolve(ctx context.Context) (ActiveContext, erro
 	if err != nil {
 		return ActiveContext{}, err
 	}
-
-	publicationPolicy, err := r.resolvePublicationPolicy(repo)
-	if err != nil {
-		return ActiveContext{}, err
-	}
-	activeContext, err := newActiveContext(repo, publicationPolicy, targets, taskItem, run, candidate, cwd)
-	if err != nil {
-		return ActiveContext{}, err
-	}
-	activeContext.Target.BaselineCommit = snapshot.BaselineCommit
-	activeContext.FollowUp = followUp
-	activeContext.Publication, activeContext.PublicationLocked = workflowPublicationContext(owner)
-	activeContext.Progressive = owner.Experiments[experimentcatalog.AgentContext] == experimentcatalog.Progressive
-	return activeContext, nil
+	return ActiveContext{
+		PublicationInitialized: owner.Publication != nil,
+		PublicationLocked:      owner.PublicationLocked(),
+		Repository:             ContextRepository{ID: repo.ID, Name: repo.Name},
+		Task:                   ContextTask{ID: taskItem.ID, Title: taskItem.Title},
+		Run: ContextRun{
+			Address: run.Address, Attempt: run.Attempt,
+			Interactive: run.Execution.Interactive, HandoffRecorded: run.Completion != nil,
+		},
+		Target:   ContextTarget{Kind: candidate.Kind, Branch: candidate.Branch, Path: candidate.Worktree},
+		FollowUp: followUp,
+	}, nil
 }
 
 // ResolveConflictResolution validates the active sync conflict-repair context.
@@ -435,14 +421,14 @@ func (r ActiveContextResolver) resolveContextTarget(
 	taskItem taskmodel.Task,
 	taskID string,
 	taskTarget taskstate.GitFacts,
-) (tasktarget.ExpectedTargets, tasktarget.Target, error) {
+) (tasktarget.Target, error) {
 	targets, err := tasktarget.ExpectedTargetsForTaskOrRecordedBranch(source.Repository, taskItem, taskTarget.Branch, r.Paths)
 	if err != nil {
-		return tasktarget.ExpectedTargets{}, tasktarget.Target{}, err
+		return tasktarget.Target{}, err
 	}
 	target, err := tasktarget.ClassifyGitFacts(taskTarget, targets)
 	if err != nil {
-		return tasktarget.ExpectedTargets{}, tasktarget.Target{}, fmt.Errorf(
+		return tasktarget.Target{}, fmt.Errorf(
 			"task %s has inconsistent taskstate target: %w",
 			taskID,
 			err,
@@ -450,14 +436,14 @@ func (r ActiveContextResolver) resolveContextTarget(
 	}
 	metadataTarget, err := tasktarget.ClassifyMetadataTarget(taskItem.OrpheusMetadata(), targets)
 	if err != nil {
-		return tasktarget.ExpectedTargets{}, tasktarget.Target{}, fmt.Errorf(
+		return tasktarget.Target{}, fmt.Errorf(
 			"task %s has inconsistent Orpheus metadata: %w",
 			taskID,
 			err,
 		)
 	}
 	if metadataTarget.Branch != target.Branch || metadataTarget.Worktree != target.Worktree {
-		return tasktarget.ExpectedTargets{}, tasktarget.Target{}, fmt.Errorf(
+		return tasktarget.Target{}, fmt.Errorf(
 			"task %s metadata target %q/%q does not match taskstate target %q/%q",
 			taskID,
 			metadataTarget.Branch,
@@ -466,7 +452,7 @@ func (r ActiveContextResolver) resolveContextTarget(
 			target.Worktree,
 		)
 	}
-	return targets, target, nil
+	return target, nil
 }
 
 func (r ActiveContextResolver) resolveConflictResolutionTarget(
@@ -517,59 +503,6 @@ func (r ActiveContextResolver) resolveTargetCWD(candidate tasktarget.Target) (st
 	return cwd, nil
 }
 
-func (r ActiveContextResolver) resolvePublicationPolicy(repo registry.Repo) (registry.PublicationPolicy, error) {
-	config, err := publication.LoadConfig(r.Paths)
-	if err != nil {
-		return registry.PublicationPolicy{}, err
-	}
-	return repo.ResolvePublicationPolicy(config), nil
-}
-
-func newActiveContext(
-	repo registry.Repo,
-	publicationPolicy registry.PublicationPolicy,
-	targets tasktarget.ExpectedTargets,
-	taskItem taskmodel.Task,
-	run taskstate.RunAttempt,
-	candidate tasktarget.Target,
-	cwd string,
-) (ActiveContext, error) {
-	if err := registry.ValidateSummaryGuidanceStyle(publicationPolicy.SummaryGuidanceStyle); err != nil {
-		return ActiveContext{}, err
-	}
-
-	return ActiveContext{
-		Repository: ContextRepository{
-			ID:                   repo.ID,
-			Name:                 repo.Name,
-			Root:                 targets.MainSolo.Worktree,
-			DefaultBranch:        targets.MainSolo.Branch,
-			SummaryGuidance:      publicationPolicy.SummaryGuidance,
-			SummaryGuidanceStyle: publicationPolicy.SummaryGuidanceStyle,
-		},
-		Task: ContextTask{
-			ID:                 taskItem.ID,
-			Title:              taskItem.Title,
-			ExternalRef:        taskItem.ExternalRef,
-			Description:        taskItem.Description,
-			AcceptanceCriteria: taskItem.AcceptanceCriteria,
-		},
-		Run: ContextRun{
-			Address:    run.Address,
-			Attempt:    run.Attempt,
-			Agent:      run.Execution.Agent,
-			Execution:  run.Execution,
-			Completion: cloneCompletion(run.Completion),
-		},
-		Target: ContextTarget{
-			Kind:             candidate.Kind,
-			Branch:           candidate.Branch,
-			Path:             candidate.Worktree,
-			CurrentDirectory: cwd,
-		},
-	}, nil
-}
-
 func newConflictResolutionContext(
 	repo registry.Repo,
 	targets tasktarget.ExpectedTargets,
@@ -609,14 +542,6 @@ func encodeConflictFiles(files []string) string {
 		quoted[i] = strconv.Quote(file)
 	}
 	return strings.Join(quoted, "\n")
-}
-
-func cloneCompletion(completion *taskstate.Completion) *taskstate.Completion {
-	if completion == nil {
-		return nil
-	}
-	clone := *completion
-	return &clone
 }
 
 func (r ActiveContextResolver) resolveEnvironment() (agentEnvironment, error) {

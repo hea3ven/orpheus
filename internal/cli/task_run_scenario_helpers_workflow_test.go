@@ -133,17 +133,6 @@ func assertEventTypes(t *testing.T, events []taskstate.Event, want ...taskstate.
 	assert.Equal(t, want, got, "event order")
 }
 
-func (f *taskWorkflowFixture) assertAgentContextTarget(branch, worktree string) {
-	f.t.Helper()
-	require.Len(f.t, f.agent.contexts, 1, "agent contexts")
-	context := f.agent.contexts[0]
-	assert.Contains(f.t, context, "# Orpheus Agent Context")
-	assert.Contains(f.t, context, "- Current branch: "+branch+"\n")
-	assert.Contains(f.t, context, "- Work Directory: "+worktree+"\n")
-	assert.Contains(f.t, context, "- Current directory: "+worktree+"\n")
-	assert.Contains(f.t, context, "deterministic task worktree and task branch")
-}
-
 func assertPersistedTaskTarget(t *testing.T, localState taskstate.TaskState, item taskmodel.Task, branch, worktree string) {
 	t.Helper()
 	assert.Equal(t, branch, localState.GitFacts.Branch)

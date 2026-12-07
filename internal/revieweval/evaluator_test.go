@@ -40,7 +40,7 @@ func TestRunCleansUpCompletedRunRootBeforeNextRun(t *testing.T) {
 		context.Background(),
 		Options{
 			Harnesses:   []string{HarnessCodex},
-			Variants:    []string{VariantLegacy},
+			Procedures:  []string{ProcedureStandard},
 			Scenarios:   []string{ScenarioGeneral},
 			Repetitions: 2,
 			CodexModel:  "test-codex",
@@ -81,7 +81,7 @@ func TestRunKeepsCompletedRunRootWhenRequested(t *testing.T) {
 		context.Background(),
 		Options{
 			Harnesses:    []string{HarnessCodex},
-			Variants:     []string{VariantLegacy},
+			Procedures:   []string{ProcedureStandard},
 			Scenarios:    []string{ScenarioGeneral},
 			Repetitions:  1,
 			CodexModel:   "test-codex",
@@ -116,7 +116,7 @@ func TestExecuteRunReportsUsageAndCostUnknownWhenSetupFailsBeforeExecution(t *te
 		context.Background(),
 		rootFile,
 		Options{CodexModel: "test-codex", PiModel: "test-pi"},
-		runSpec{Harness: HarnessCodex, Variant: VariantLegacy, Scenario: ScenarioGeneral, Repetition: 1},
+		runSpec{Harness: HarnessCodex, Procedure: ProcedureStandard, Scenario: ScenarioGeneral, Repetition: 1},
 	)
 
 	is.NotEmpty(result.OperationalErr)
@@ -164,7 +164,7 @@ func TestAggregateResultsReportsUsageTotals(t *testing.T) {
 	})
 
 	must.Len(aggregates, 2)
-	general, ok := aggregateFor(aggregates, HarnessCodex, VariantLegacy, ScenarioGeneral)
+	general, ok := aggregateFor(aggregates, HarnessCodex, ProcedureStandard, ScenarioGeneral)
 	must.True(ok)
 	is.Equal(3, general.Runs)
 	is.Equal(2, general.UsageAvailableRuns)
@@ -179,7 +179,7 @@ func TestAggregateResultsReportsUsageTotals(t *testing.T) {
 		"usage_not_recorded": 1,
 	}, general.UnknownUsageReasons)
 
-	architecture, ok := aggregateFor(aggregates, HarnessCodex, VariantLegacy, ScenarioArchitecture)
+	architecture, ok := aggregateFor(aggregates, HarnessCodex, ProcedureStandard, ScenarioArchitecture)
 	must.True(ok)
 	is.Equal(0, architecture.UsageAvailableRuns)
 	is.Empty(architecture.UsageTokens)
@@ -202,7 +202,7 @@ func TestAggregateResultsReportsCostSourcesAndUnknownReasons(t *testing.T) {
 	})
 
 	must.Len(aggregates, 2)
-	general, ok := aggregateFor(aggregates, HarnessCodex, VariantLegacy, ScenarioGeneral)
+	general, ok := aggregateFor(aggregates, HarnessCodex, ProcedureStandard, ScenarioGeneral)
 	must.True(ok)
 	is.Equal(int64(2500), general.KnownCostMicroUSD)
 	is.Equal("$0.002500", general.KnownCostUSD)
@@ -221,7 +221,7 @@ func TestAggregateResultsReportsCostSourcesAndUnknownReasons(t *testing.T) {
 		"unknown":                       1,
 	}, general.UnknownCostReasons)
 
-	architecture, ok := aggregateFor(aggregates, HarnessCodex, VariantLegacy, ScenarioArchitecture)
+	architecture, ok := aggregateFor(aggregates, HarnessCodex, ProcedureStandard, ScenarioArchitecture)
 	must.True(ok)
 	is.Equal(map[string]int{"unknown": 1}, architecture.KnownCostSources)
 	is.Equal(map[string]int{"unknown": 1}, architecture.KnownCostKinds)
@@ -283,19 +283,19 @@ func TestPiAcceptanceGateRequiresSuccessfulCompleteSessions(t *testing.T) {
 	runs := []RunResult{}
 	for repetition := 1; repetition <= 3; repetition++ {
 		runs = append(runs,
-			aggregateCompletionRun(HarnessPi, VariantLegacy, ScenarioGeneral, taskstate.ReviewStatusBlocked, "", false, 0.5),
-			aggregateCompletionRun(HarnessPi, VariantLegacy, ScenarioArchitecture, taskstate.ReviewStatusBlocked, "", false, 0.5),
-			aggregateCompletionRun(HarnessPi, VariantExhaustive, ScenarioArchitecture, taskstate.ReviewStatusBlocked, "", true, 1),
+			aggregateCompletionRun(HarnessPi, ProcedureStandard, ScenarioGeneral, taskstate.ReviewStatusBlocked, "", false, 0.5),
+			aggregateCompletionRun(HarnessPi, ProcedureStandard, ScenarioArchitecture, taskstate.ReviewStatusBlocked, "", false, 0.5),
+			aggregateCompletionRun(HarnessPi, ProcedureExhaustive, ScenarioArchitecture, taskstate.ReviewStatusBlocked, "", true, 1),
 		)
 	}
 	runs = append(runs,
-		aggregateCompletionRun(HarnessPi, VariantExhaustive, ScenarioGeneral, taskstate.ReviewStatusBlocked, "", true, 1),
-		aggregateCompletionRun(HarnessPi, VariantExhaustive, ScenarioGeneral, taskstate.ReviewStatusFailed, "", true, 1),
-		aggregateCompletionRun(HarnessPi, VariantExhaustive, ScenarioGeneral, taskstate.ReviewStatusBlocked, "usage capture failed", true, 1),
+		aggregateCompletionRun(HarnessPi, ProcedureExhaustive, ScenarioGeneral, taskstate.ReviewStatusBlocked, "", true, 1),
+		aggregateCompletionRun(HarnessPi, ProcedureExhaustive, ScenarioGeneral, taskstate.ReviewStatusFailed, "", true, 1),
+		aggregateCompletionRun(HarnessPi, ProcedureExhaustive, ScenarioGeneral, taskstate.ReviewStatusBlocked, "usage capture failed", true, 1),
 	)
 
 	aggregates := aggregateResults(runs)
-	exhaustiveGeneral, ok := aggregateFor(aggregates, HarnessPi, VariantExhaustive, ScenarioGeneral)
+	exhaustiveGeneral, ok := aggregateFor(aggregates, HarnessPi, ProcedureExhaustive, ScenarioGeneral)
 	must.True(ok)
 	is.Equal(3, exhaustiveGeneral.Runs)
 	is.Equal(1, exhaustiveGeneral.OperationalErrors)
@@ -305,8 +305,8 @@ func TestPiAcceptanceGateRequiresSuccessfulCompleteSessions(t *testing.T) {
 	is.True(gate.Applicable)
 	is.False(gate.ExhaustiveCompletesTwoOfThreeGeneral)
 	is.True(gate.ExhaustiveCompletesTwoOfThreeArch)
-	is.True(gate.ExhaustiveRecallNotBelowLegacyGeneral)
-	is.True(gate.ExhaustiveRecallNotBelowLegacyArch)
+	is.True(gate.ExhaustiveRecallNotBelowStandardGeneral)
+	is.True(gate.ExhaustiveRecallNotBelowStandardArch)
 	is.False(gate.Passed)
 }
 
@@ -323,7 +323,7 @@ func aggregateUnknownUsageRun(scenarioName string, recall float64, reason string
 	return RunResult{
 		Harness:       HarnessCodex,
 		Model:         "test-model",
-		Variant:       VariantLegacy,
+		Procedure:     ProcedureStandard,
 		Scenario:      scenarioName,
 		FindingRecall: recall,
 		Usage: UsageReport{
@@ -353,7 +353,7 @@ func aggregateUnknownCostRun(scenarioName string, reason string) RunResult {
 
 func aggregateCompletionRun(
 	harness string,
-	variant string,
+	procedure string,
 	scenarioName string,
 	reviewStatus taskstate.ReviewStatus,
 	operationalErr string,
@@ -363,7 +363,7 @@ func aggregateCompletionRun(
 	return RunResult{
 		Harness:         harness,
 		Model:           "test-model",
-		Variant:         variant,
+		Procedure:       procedure,
 		Scenario:        scenarioName,
 		ReviewStatus:    string(reviewStatus),
 		OperationalErr:  operationalErr,
@@ -393,11 +393,11 @@ func TestWithRunEnvironmentProvisionsCodexConfigAndIsolatesSessions(t *testing.T
 	t.Setenv("PI_CODING_AGENT_DIR", "relative-pi-dir")
 
 	setup := testRunSetup(t)
-	err := withRunEnvironment(setup, runSpec{Harness: HarnessCodex, Variant: VariantExhaustive}, func() error {
+	err := withRunEnvironment(setup, runSpec{Harness: HarnessCodex, Procedure: ProcedureExhaustive}, func() error {
 		codexHome := os.Getenv("CODEX_HOME")
 
 		is.NotEqual(sourceCodex, codexHome)
-		is.Equal("1", os.Getenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT"))
+		is.Equal("1", os.Getenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE"))
 		is.FileExists(filepath.Join(codexHome, "auth.json"))
 		is.FileExists(filepath.Join(codexHome, "config.toml"))
 		is.NoFileExists(filepath.Join(codexHome, "sessions", "old.jsonl"))
@@ -480,13 +480,13 @@ func TestWithRunEnvironmentProvisionsPiConfigAndIsolatesSessions(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_SESSION_DIR", oldPiSessionDir)
 
 	setup := testRunSetup(t)
-	err := withRunEnvironment(setup, runSpec{Harness: HarnessPi, Variant: VariantExhaustive}, func() error {
+	err := withRunEnvironment(setup, runSpec{Harness: HarnessPi, Procedure: ProcedureExhaustive}, func() error {
 		piDir := os.Getenv("PI_CODING_AGENT_DIR")
 		piSessionDir := os.Getenv("PI_CODING_AGENT_SESSION_DIR")
 
 		is.NotEqual(sourcePi, piDir)
 		is.Equal(filepath.Join(setup.root, "pi-sessions"), piSessionDir)
-		is.Equal("1", os.Getenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT"))
+		is.Equal("1", os.Getenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE"))
 		is.FileExists(filepath.Join(piDir, "auth.json"))
 		is.FileExists(filepath.Join(piDir, "settings.json"))
 		is.NoFileExists(filepath.Join(piDir, "sessions", "old.jsonl"))
@@ -504,15 +504,17 @@ func TestWithRunEnvironmentAllowsMissingHarnessConfigDirs(t *testing.T) {
 	missing := filepath.Join(testutil.CanonicalTempDir(t), "missing")
 	t.Setenv("CODEX_HOME", filepath.Join(missing, "codex"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(missing, "pi"))
+	t.Setenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE", "1")
 
 	setup := testRunSetup(t)
-	err := withRunEnvironment(setup, runSpec{Harness: HarnessCodex, Variant: VariantLegacy}, func() error {
+	err := withRunEnvironment(setup, runSpec{Harness: HarnessCodex, Procedure: ProcedureStandard}, func() error {
 		assert.DirExists(t, os.Getenv("CODEX_HOME"))
 		assert.DirExists(t, os.Getenv("PI_CODING_AGENT_DIR"))
-		assert.Equal(t, "0", os.Getenv("ORPHEUS_EXHAUSTIVE_REVIEW_CONTEXT"))
+		assert.Equal(t, "0", os.Getenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE"))
 		return nil
 	})
 	must.NoError(err)
+	assert.Equal(t, "1", os.Getenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE"))
 }
 
 func testRunSetup(t *testing.T) runSetup {

@@ -23,15 +23,13 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout := fixture.withCapturedImplementation()
-	fixture.reviewers(semanticAgentOutcome{captureContext: true})
+	fixture.reviewers(semanticAgentOutcome{})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 	stdout, stderr, err := fixture.runError("p\n", "task", "run", taskID)
 	must.ErrorIs(err, review.ErrInteractionRequired)
 
 	is.Contains(stdout, "Review passed for "+taskID)
-	must.Len(fixture.agent.contexts, 2)
-	is.Contains(fixture.agent.contexts[1], "- Task baseline: "+checkout.initial)
 	must.Len(fixture.agent.launches, 2)
 	launch := fixture.agent.launches[1]
 	is.Equal(checkout.dir, launch.dir)
@@ -255,7 +253,6 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
-			fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 			taskID, _ := fixture.withCapturedImplementation()
 			fixture.reviewers(tt.outcome)
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}}})

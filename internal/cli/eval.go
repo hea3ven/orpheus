@@ -7,7 +7,7 @@ import (
 
 type reviewContextEvalOptions struct {
 	harnesses   []string
-	variants    []string
+	procedures  []string
 	scenarios   []string
 	repetitions int
 	complete    bool
@@ -37,8 +37,8 @@ func newReviewContextEvalCommand(opts *rootOptions) *cobra.Command {
 	var evalOpts reviewContextEvalOptions
 	cmd := &cobra.Command{
 		Use:   "review-context",
-		Short: "Evaluate legacy and exhaustive review-agent context",
-		Long: "Evaluate review-agent context variants against seeded multi-defect scenarios. " +
+		Short: "Evaluate standard and exhaustive review procedures",
+		Long: "Evaluate review procedures against seeded multi-defect scenarios. Both use the same compact agent context. " +
 			"This command launches live Pi or Codex sessions and can incur model costs.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
@@ -52,10 +52,10 @@ func newReviewContextEvalCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&evalOpts.harnesses, "harness", nil, "harness selection: pi, codex, all, or comma-separated values")
-	cmd.Flags().StringSliceVar(&evalOpts.variants, "variant", nil, "context variant: legacy, exhaustive, all, or comma-separated values")
+	cmd.Flags().StringSliceVar(&evalOpts.procedures, "procedure", nil, "review procedure: standard, exhaustive, all, or comma-separated values")
 	cmd.Flags().StringSliceVar(&evalOpts.scenarios, "scenario", nil, "scenario selection: general, architecture, all, or comma-separated values")
 	cmd.Flags().IntVar(&evalOpts.repetitions, "repetitions", 1, "number of repetitions for each selected combination")
-	cmd.Flags().BoolVar(&evalOpts.complete, "complete", false, "run the full pi/codex x legacy/exhaustive x general/architecture matrix")
+	cmd.Flags().BoolVar(&evalOpts.complete, "complete", false, "run the full pi/codex x standard/exhaustive x general/architecture matrix")
 	cmd.Flags().StringVar(&evalOpts.codexModel, "codex-model", "", "Codex model for codex harness runs")
 	cmd.Flags().StringVar(&evalOpts.piModel, "pi-model", "", "Pi model for pi harness runs")
 	cmd.Flags().StringVar(&evalOpts.thinking, "thinking", "", "optional thinking level passed to structured harness profiles")
@@ -66,7 +66,7 @@ func newReviewContextEvalCommand(opts *rootOptions) *cobra.Command {
 func (o reviewContextEvalOptions) toReviewEvalOptions() revieweval.Options {
 	return revieweval.Options{
 		Harnesses:    o.harnesses,
-		Variants:     o.variants,
+		Procedures:   o.procedures,
 		Scenarios:    o.scenarios,
 		Repetitions:  o.repetitions,
 		Complete:     o.complete,

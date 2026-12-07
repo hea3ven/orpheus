@@ -261,11 +261,9 @@ publication commit subject and body. Neither the PR description, technical
 explanations, nor generated review sections are automatically copied into it.
 The PR title derives from the publication subject through title policy; PR
 creation uses the cumulative description. Inspect authored content with
-`orpheus agent context` during an active agent effort or
-`orpheus task show workflow <task-id>` at any phase (`--json` is also available).
-Fresh and resumed agents see the same current content. `agent context` reads
-current configuration every time; no configuration snapshot, freezing, change
-detection, or configuration-triggered invalidation is involved.
+`orpheus task show workflow <task-id>` (or `--json`). Implementation and repair
+context shows the publication state, not the authored text. For current
+commit-subject guidance, use `orpheus repo config get <repo> summary-guidance --json`.
 
 ## PR description and review-process section
 

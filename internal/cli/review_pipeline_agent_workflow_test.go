@@ -15,7 +15,6 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
-	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "progressive"
 	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
 	taskID := fixture.createOpenTask("An open task", "--design", "Review the scope at the parser boundary.")
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
@@ -40,17 +39,19 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 		{"kind": "agent_review", "name": "ai-review", "agent": "reviewer"},
 	}})
 	fixture.run("q\n", "task", "run", taskID)
-	fixture.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "control"
 
 	stdout, _ := fixture.run("a\n", "task", "run", taskID)
 
 	is.Contains(stdout, "Review passed for "+taskID)
 	must.Len(fixture.agent.contexts, 2)
 	is.Contains(fixture.agent.contexts[1], "- **Step occurrence:** 2 (`ai-review`)")
+	is.Contains(fixture.agent.contexts[1], "## Latest completion:")
+	is.Contains(fixture.agent.contexts[1], aCompletion().TechnicalExplanation)
+	is.Contains(fixture.agent.contexts[1], "- Commit: "+checkout.head)
 	is.Contains(fixture.agent.contexts[1], "Preserve your configured reviewer focus and supplemental instructions")
 	is.NotContains(fixture.agent.contexts[1], "Finding validation rules:")
 	is.NotContains(fixture.agent.contexts[1], "Review the scope at the parser boundary.")
-	scopeArgs := progressiveScopeRead(t, fixture.agent.contexts[1], []string{"task", "show", "review", taskID, "1", "--workflow", "1", "--json"})
+	scopeArgs := reviewScopeRead(t, fixture.agent.contexts[1], []string{"task", "show", "review", taskID, "1", "--workflow", "1", "--json"})
 	scopeOutput, _ := fixture.mustExecute(scopeArgs...)
 	scope := reviewScopeJSON(t, scopeOutput)
 	is.Equal("Title: An open task\n\nDescription:\nMake the requested change.\n\nDesign:\nReview the scope at the parser boundary.\n\nAcceptance criteria:\nThe change is ready for review.", scope["requirements"])

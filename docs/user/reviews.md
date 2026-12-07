@@ -63,7 +63,9 @@ untracked changes. Git's configured line-ending and file-mode behavior applies;
 ignored build output is allowed.
 Every review step, resumed assessment, and confirmed checkout rollback uses
 that retained revision, not a moving HEAD. Any requested repair starts from that
-revision. Reviewer context includes the full-task baseline and repair-delta endpoints.
+revision. Use the exact `orpheus task show review` command in the reviewer context
+to read the captured requirements, full-task comparison endpoints, and any repair
+delta. The repair delta supplements the full-task comparison.
 Publication separately permits explicitly accepted clean operator commits after
 review, without claiming they passed it; see [publication](publication.md). This
 does not relax review admission or read-only checks. The operator decides when
@@ -353,10 +355,11 @@ repair assignment, successful repair execution, and a later passing review do
 not. Inspection works for terminal tasks without an attached agent and never
 advances work or grants approval. See the [JSON read contract](../developer/task-json.md#review-inspection).
 
-Fresh reviewers receive the technical explanation and a compact history of prior
-authoritative findings. Earlier waivers supply context, not permission to ignore
-a newly applicable or materially changed defect. The latest attempt governs the
-workflow; older attempts remain audit history.
+Reviewer context keeps the implementation and latest repair explanations inline.
+Use its supporting review reads for prior authoritative findings when relevant.
+Earlier waivers supply context, not permission to ignore a newly applicable or
+materially changed defect. The latest attempt governs the workflow; older
+attempts remain audit history.
 
 ## Follow-up session resumption
 
@@ -396,9 +399,12 @@ For inline text, use single-quoted literals and escape apostrophes as in
 ## Live review evaluation
 
 `orpheus eval review-context` deliberately runs live Pi or Codex agents and may
-incur model costs. It is never routine validation. It uses isolated repositories
-and state, provisions isolated harness config from existing operator auth/config,
-and reports findings, recall, usage, and cost as JSON. It removes run directories
+incur model costs. It is never routine validation. It compares standard
+(`--procedure standard`) and exhaustive (`--procedure exhaustive`) review
+procedures using the same compact context presentation. It uses isolated
+repositories and state, provisions isolated harness config from existing operator
+auth/config, and reports findings, recall, usage, and cost as JSON. Runs and
+aggregates identify the procedure in `review_procedure`. It removes run directories
 unless `--keep-workdirs` is set. Use `--help` for selectors, or
 `--complete --repetitions 3` for the full comparison only when intentionally
 running a live evaluation.
