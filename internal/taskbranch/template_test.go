@@ -10,26 +10,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/testutil"
 )
 
-func TestResolveTemplatePrecedence(t *testing.T) {
-	tests := []struct {
-		name       string
-		repository string
-		global     string
-		want       string
-	}{
-		{name: "repository overrides global", repository: "repo/{{task_id}}", global: "global/{{task_id}}", want: "repo/{{task_id}}"},
-		{name: "global applies when repository is unset", global: "global/{{task_id}}", want: "global/{{task_id}}"},
-		{name: "compatibility default", want: taskbranch.DefaultTemplate},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := taskbranch.ResolveTemplate(tt.repository, tt.global); got != tt.want {
-				t.Fatalf("ResolveTemplate() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestRenderNormalizesSupportedValues(t *testing.T) {
 	got, err := taskbranch.Render("feature/{{external_ref}}/{{task_title}}-{{task_id}}", taskbranch.Values{
 		TaskID:      "OPS-42",

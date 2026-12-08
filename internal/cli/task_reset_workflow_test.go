@@ -8,8 +8,10 @@ import (
 	"io"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
@@ -23,6 +25,17 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			taskID := f.withOpenTask()
 			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
+			// A reset starts a new implementation, even when the previous agent left a usable session.
+			profile := agent.Profile{Harness: "pi", Model: "gpt-5", Interactive: true}
+			f.configureImplementer("recorder", profile)
+			session := &taskstate.AgentSession{ID: "previous-effort", LogPath: "/fixture/sessions/previous.jsonl"}
+			f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				return taskstate.RecordRunUsageOptions{Session: session, Usage: &taskstate.AgentUsage{TotalTokens: 10}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured}}
+			}
+			f.options.Dependencies.InspectResumeSession = func(string, *taskstate.AgentSession, string, map[string]string) (agent.ResumeSessionSnapshot, error) {
+				t.Fatal("an ordinary implementation must not consult repair-session history")
+				return agent.ResumeSessionSnapshot{}, nil
+			}
 			var options []string
 			if repoRoot {
 				options = []string{"--repo-root"}
@@ -34,8 +47,9 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			before, _ := f.loadFinalTask(taskID)
 			require.NotEmpty(t, before.Reviews)
 			old := before.Work.Workflows[0]
+			require.Equal(t, session, before.Runs[0].Execution.Session)
 			oldRef := before.Runs[0].Address
-			dir := old.Context().Directory
+			dir := checkout.dir
 			head := checkout.head
 			checkout.write("reviewed.txt", "staged before reset\n")
 			checkout.stageWorkingFiles()
@@ -55,18 +69,9 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			stdout, warning, err := f.executeWithInput("y\n", "task", "reset", taskID)
 			require.NoError(t, err)
 			assert.Contains(t, stdout, "Restart scheduled")
-			for _, fact := range []string{taskID, dir, old.Context().TaskBranch, "A  reviewed.txt", "including any edits made before that run", "Ignored files may be overwritten or", "removed when needed to restore the baseline", "Other ignored files and recorded", "No backup", "latest remote default branch", "Nothing in the checkout will change now"} {
+			for _, fact := range []string{taskID, dir, checkout.branch, "A  reviewed.txt", "including any edits made before that run", "Ignored files may be overwritten or", "removed when needed to restore the baseline", "Other ignored files and recorded", "No backup", "latest remote default branch", "Nothing in the checkout will change now"} {
 				assert.Contains(t, warning, fact)
 			}
-			scheduled, _ := f.loadFinalTask(taskID)
-			require.Len(t, scheduled.Work.Workflows, 2)
-			assert.Equal(t, old, scheduled.Work.Workflows[0])
-			assert.Empty(t, scheduled.Work.Workflows[1].Experiments)
-			fresh := scheduled.Work.ActiveWorkflow()
-			require.NotNil(t, fresh.ResetRequestedAt)
-			assert.Empty(t, fresh.Phases)
-			assert.Nil(t, fresh.Publication)
-			assert.Empty(t, fresh.ReviewContracts)
 			assert.Equal(t, head, checkout.head)
 			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
 			assert.Empty(t, git.resolutions)
@@ -94,52 +99,79 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			git.fetchError = fetchFailure
 			_, _, err = f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, fetchFailure)
-			failed, _ := f.loadFinalTask(taskID)
-			assert.NotNil(t, failed.Work.ActiveWorkflow().ResetRequestedAt)
-			assert.Empty(t, failed.Work.ActiveWorkflow().Experiments)
-			assert.Empty(t, failed.Work.ActiveWorkflow().Phases)
+			assert.Equal(t, workflowJSON, readWorkflowInspection(t, f.workflowFixture, taskID), "failed fetch leaves the restart pending")
 			assert.Equal(t, head, checkout.head)
 			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
 			assert.Empty(t, git.applies)
 
 			// Preparation, not the reset request, selects this later default-branch tip.
 			git.fetchError = nil
+			fault := errors.New("reset target write failed")
+			// No destructive reset is allowed until the selected tip is durable.
+			f.rejectWorkWrite(taskID, fault, func(w *work.Workflow) bool {
+				p, ok := w.LastPhase().(*work.PreparationPhase)
+				return ok && p.ResetTarget != nil
+			})
+			_, _, err = f.execute("task", "run", taskID)
+			require.ErrorIs(t, err, fault)
+			assert.Empty(t, git.applies)
+			assert.Equal(t, head, checkout.head)
+			assert.Equal(t, "staged before reset\n", checkout.index["reviewed.txt"])
+			assert.Equal(t, workflowJSON, readWorkflowInspection(t, f.workflowFixture, taskID))
+			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 			advanced := repo.advanceOriginMain("new default branch")
 			partial := errors.New("cleanup interrupted")
 			git.applyError = partial
-			git.beforeApply = func(req gitmeta.WorkflowResetRequest) {
-				recorded, _ := f.loadFinalTask(taskID)
-				p := recorded.Work.ActiveWorkflow().Phases[0].(*work.PreparationPhase)
-				require.NotNil(t, p.ResetTarget)
-				assert.Equal(t, req.Target.Commit, p.ResetTarget.Baseline.Commit)
-				assert.Nil(t, p.EstablishedAt)
-				assert.NotNil(t, recorded.Work.ActiveWorkflow().ResetRequestedAt)
-			}
 			_, _, err = f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, partial)
-			partialState, _ := f.loadFinalTask(taskID)
-			assert.Nil(t, partialState.Work.ActiveWorkflow().Context())
+			partialView := readWorkflowInspection(t, f.workflowFixture, taskID)
+			assert.Nil(t, partialView["work"])
+			assert.Equal(t, true, partialView["reset_pending"])
 			assert.Equal(t, advanced, checkout.head)
 			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
 			assert.Len(t, f.agent.launches, 1)
 
 			repo.advanceOriginMain("even newer default branch")
 			git.applyError = nil
+			fault = errors.New("establishment write failed")
+			f.rejectWorkWrite(taskID, fault, func(w *work.Workflow) bool { return w.ResetRequestedAt == nil && w.Context() != nil })
+			_, _, err = f.execute("task", "run", taskID)
+			require.ErrorIs(t, err, fault)
+			assert.Equal(t, checkout.filesAt(advanced), checkout.files)
+			assert.Equal(t, partialView, readWorkflowInspection(t, f.workflowFixture, taskID))
+			assert.Len(t, f.agent.launches, 1)
+			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+			// A task reopened at its source must be reactivated after reset.
+			reopened := f.backend.tasks[taskID]
+			reopened.Status = task.StatusOpen
+			f.backend.tasks[taskID] = reopened
+			f.backend.markError = errors.New("activation unavailable")
+			_, _, err = f.execute("task", "run", taskID)
+			require.ErrorIs(t, err, f.backend.markError)
+			saved, _ := f.loadFinalTask(taskID)
+			assert.Nil(t, saved.Work.ActiveWorkflow().ResetRequestedAt)
+			assert.Equal(t, advanced, saved.BaselineCommit)
+			assert.Len(t, f.agent.launches, 1)
+			f.backend.markError = nil
 			f.withAgentExitingWithoutCompletion(1)
+			f.configureImplementer("recorder", profile)
 			f.agent.outcomes[0].captureContext = true
 			_, stderr, err := f.execute("task", "run", taskID)
 			require.NoError(t, err, stderr)
 			established, _ := f.loadFinalTask(taskID)
-			assert.Nil(t, established.Work.ActiveWorkflow().ResetRequestedAt)
+			current := readWorkflowInspection(t, f.workflowFixture, taskID)
+			assert.Equal(t, false, current["reset_pending"])
 			assert.Equal(t, advanced, established.BaselineCommit)
 			assert.Equal(t, old, established.Work.Workflows[0])
-			assert.Len(t, git.resolutions, 2, "failed fetch and successful selection, no fetch on partial retry")
-			assert.Len(t, git.applies, 2)
+			assert.Len(t, git.resolutions, 3, "failed fetch and target write then one durable selection; retries never fetch another tip")
+			assert.Len(t, git.applies, 3)
 			assert.Equal(t, checkout.filesAt(checkout.head), checkout.files)
-			assert.Nil(t, established.Work.ActiveWorkflow().Publication)
-			assert.Empty(t, established.Work.ActiveWorkflow().ReviewContracts)
-			assert.Empty(t, established.Work.Workflows[1].Phases[1].(*work.ImplementationPhase).TargetFindings)
+			assert.Nil(t, current["publication"])
+			assert.Empty(t, current["findings"])
+			require.Len(t, f.agent.launches, 2)
 			assert.Equal(t, dir, f.agent.launches[1].dir)
+			assert.NotContains(t, f.agent.launches[1].command.Args, "--session")
+			assert.Nil(t, established.Runs[len(established.Runs)-1].Execution.Launch)
 			require.Len(t, f.agent.contexts, 2)
 			assert.Contains(t, f.agent.contexts[1], "- **Workflow:** 2")
 			assert.Contains(t, f.agent.contexts[1], "- **Implementation attempt:** 1")
@@ -151,9 +183,9 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			require.NoError(t, err, stderr)
 			continued, _ := f.loadFinalTask(taskID)
 			assert.Equal(t, advanced, continued.BaselineCommit)
-			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
-			assert.Len(t, git.resolutions, 2)
-			assert.Len(t, git.applies, 2)
+			assert.Equal(t, "operator edit after reset\n", checkout.files["continue.txt"])
+			assert.Len(t, git.resolutions, 3)
+			assert.Len(t, git.applies, 3)
 		})
 	}
 }

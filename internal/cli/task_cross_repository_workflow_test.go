@@ -58,9 +58,11 @@ func TestIntegrationWorkflowCrossRepositoryAuthoringAndEpicActivation(t *testing
 		return owner, nil
 	}
 
-	fixture.mustExecute("task", "create", "--repo", "alpha", "--type", "epic", "--title", "Consumer", "--description", "Plan", "--acceptance", "Done", "--blocked-by", "be-1")
+	fixture.mustExecute("task", "create", "--repo", "alpha", "--type", "epic", "--title", "Consumer", "--description", "Plan", "--acceptance", "Done", "--blocked-by", "be-1", "--blocked-by", "be-1", "--blocked-by", "be-2")
 	require.Len(t, consumer.creates, 1)
-	assert.Equal(t, []string{"be-1"}, consumer.creates[0].CrossRepositoryBlockingIDs)
+	assert.Equal(t, []string{"be-1", "be-2"}, consumer.creates[0].CrossRepositoryBlockingIDs)
+	assert.Equal(t, []string{"be-1", "be-2"}, consumer.task("op-9").Relations.DependencyIDs)
+	fixture.mustExecute("task", "edit", "op-9", "--remove-block", "be-2")
 	fixture.mustExecute("task", "edit", "op-9", "--add-block", "be-1")
 	assert.Equal(t, []string{"be-1"}, consumer.task("op-9").Relations.DependencyIDs)
 	fixture.mustExecute("task", "edit", "op-9", "--add-block", "be-2")
@@ -76,9 +78,12 @@ func TestIntegrationWorkflowCrossRepositoryAuthoringAndEpicActivation(t *testing
 	assert.Zero(t, owner.mutationCount(), "activation and authoring only mutate the consumer")
 
 	fixture.withRegisteredRepos(ownershipAuthoringRepo())
-	for range 2 {
-		fixture.mustExecute("task", "edit", "op-9", "--remove-block", "be-1", "--remove-block", "be-2")
-	}
+	fixture.mustExecute("task", "edit", "op-9", "--add-block", "be-1")
+	assert.Equal(t, []string{"be-1", "be-2"}, consumer.task("op-9").Relations.DependencyIDs, "repeating a known reference needs no remote owner")
+	fixture.mustExecute("task", "edit", "op-9", "--remove-block", "be-1", "--remove-block", "be-2", "--remove-block", "be-absent")
+	require.NotEmpty(t, consumer.updates)
+	assert.Equal(t, []string{"be-1", "be-2"}, consumer.updates[len(consumer.updates)-1].RemoveBlockingIDs, "do not ask the backend to remove a nonexistent relation")
+	fixture.mustExecute("task", "edit", "op-9", "--remove-block", "be-1", "--remove-block", "be-2")
 	assert.Empty(t, consumer.task("op-9").Relations.DependencyIDs)
 }
 

@@ -66,7 +66,9 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			require.NotNil(t, view.Next.Recovery)
 			condition := map[agentexec.ProcessLiveness]string{agentexec.ProcessAbsent: "recoverable", agentexec.ProcessLive: "live", agentexec.ProcessUnknown: "unverifiable"}[test.liveness]
 			assert.Equal(t, condition, view.Next.Recovery.Condition)
-			assert.NotEmpty(t, view.Next.Recovery.Reason)
+			if test.liveness == agentexec.ProcessLive {
+				assert.Equal(t, "supervisor_pid_live", view.Next.Recovery.Reason)
+			}
 			assert.Equal(t, "review_active", view.Next.Action)
 			if condition == "unverifiable" {
 				assert.Contains(t, view.Next.Advice, "is unverifiable")
@@ -90,6 +92,9 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			require.Len(t, loaded.Reviews, 1)
 			latest := loaded.Reviews[0]
 			assert.Equal(t, test.wantStatus, latest.Status)
+			if test.liveness != agentexec.ProcessAbsent {
+				assert.Equal(t, before, loaded, "a live or unverifiable reviewer must remain untouched")
+			}
 			require.Len(t, latest.Findings, 1)
 			assert.Equal(t, "Unfinished finding", latest.Findings[0].Title)
 			assert.Zero(t, latest.Findings[0].TargetedByRunAttempt)
@@ -101,12 +106,19 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 				assert.Equal(t, "start_review", failed.Next.Action)
 				assert.Nil(t, failed.Next.Recovery, "unsuccessful but no longer running")
 				assert.Nil(t, failed.Pending)
+				history, _ := fixture.run("", "task", "show", "review", taskID)
+				assert.Contains(t, history, "0 authoritative finding(s)")
+				assert.NotContains(t, history, "Unfinished finding")
 				stdout, _ := fixture.run("", "task", "show", "review", taskID, "1", "--step", "1")
 				assert.Contains(t, stdout, "Audit-only: interrupted reviewer")
 				assert.Contains(t, stdout, "Unfinished finding")
 				execution := latest.Steps[0].Execution
 				interrupted, ok := execution.Process.(*work.InterruptedProcess)
 				require.True(t, ok)
+				assert.Contains(t, stdout, "Observed: "+interrupted.At.UTC().Format(time.RFC3339))
+				for _, field := range []string{"Finished:", "Duration:", "Exit code:"} {
+					assert.NotContains(t, stdout, field)
+				}
 				step := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--step", "1")
 				result, ok := step["result"].(map[string]any)
 				require.True(t, ok)
@@ -235,7 +247,7 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 	command := cli.NewRootCommandWithOptions(fixture.options)
 	command.SetIn(strings.NewReader("b\nManual blocker\nRepair before approval.\nFix it.\nf\n"))
 	command.SetOut(io.Discard)
-	command.SetErr(failingReviewHeaderWriter{})
+	command.SetErr(failingReviewHeaderWriter{"repair-findings", errors.New("agent header output unavailable")})
 	command.SetArgs([]string{"task", "run", taskID})
 	err := command.Execute()
 	must.Error(err)
@@ -261,11 +273,64 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 	is.Equal([]int{0}, indexes)
 }
 
-type failingReviewHeaderWriter struct{}
+func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessment(t *testing.T) {
+	for _, kind := range []string{review.KindManual, review.KindCheck, review.KindAgentReview} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, _ := f.withCapturedImplementation()
+			step := review.Step{Kind: kind, Name: "inspect"}
+			if kind == review.KindCheck {
+				step.Command = "lint"
+			} else if kind == review.KindAgentReview {
+				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "inspector", Reviewer: "inspector"}, map[string]agent.Profile{"inspector": {Command: "reviewer"}})
+			}
+			f.configureReviewPipeline("standard", []review.Step{step})
+			if kind == review.KindManual {
+				f.run("q\n", "task", "run", id)
+			}
+			before, item := f.loadFinalTask(id)
+			f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+				t.Fatal("check ran despite the failed review header")
+				return nil, nil
+			}
+			failure := errors.New("review terminal disconnected")
+			err := f.runWithWriters("a\n", io.Discard, failingReviewHeaderWriter{"inspect", failure}, "task", "run", id)
+			require.ErrorIs(t, err, failure)
+			after, got := f.loadFinalTask(id)
+			assert.Equal(t, item, got)
+			assert.Len(t, f.agent.launches, 1, "only the completed implementer was launched")
+			if kind == review.KindManual {
+				assert.Equal(t, before, after, "the unanswered assessment remains available to the next invocation")
+				f.run("a\n", "task", "run", id)
+				assert.Equal(t, taskstate.ReviewStatusPassed, loadLatestReview(t, f, id).Status)
+				return
+			}
+			phase := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+			assert.Nil(t, phase.ExecutionFailure)
+			require.Len(t, phase.Steps, 1)
+			if kind == review.KindCheck {
+				check := phase.Steps[0].(*work.CheckStep)
+				require.NotNil(t, check.StartFailure)
+				assert.Contains(t, check.StartFailure.Reason, failure.Error())
+				assert.Nil(t, check.Result)
+			} else {
+				execution := phase.Steps[0].(*work.AgentReviewStep).Execution
+				require.IsType(t, &work.StartFailedProcess{}, execution.Process)
+				assert.Contains(t, execution.Process.(*work.StartFailedProcess).Reason, failure.Error())
+			}
+			assert.Equal(t, taskstate.ReviewStatusFailed, loadLatestReview(t, f, id).Status)
+		})
+	}
+}
 
-func (failingReviewHeaderWriter) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), "-- STEP: repair-findings (agent)") {
-		return 0, errors.New("agent header output unavailable")
+type failingReviewHeaderWriter struct {
+	step string
+	err  error
+}
+
+func (w failingReviewHeaderWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "-- STEP: "+w.step+" (") {
+		return 0, w.err
 	}
 	return len(p), nil
 }

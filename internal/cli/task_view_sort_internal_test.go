@@ -7,75 +7,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/status"
 	"github.com/hea3ven/orpheus/internal/task"
-	"github.com/spf13/cobra"
 )
-
-func TestTaskViewCommandsDocumentDefaultsAndRejectUnknownSort(t *testing.T) {
-	tests := []struct {
-		name        string
-		command     *cobra.Command
-		wantDefault string
-	}{
-		{name: "status", command: newStatusCommand(&rootOptions{}), wantDefault: "status"},
-		{name: "task list", command: newTaskListCommand(&rootOptions{}), wantDefault: "created"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotDefault, err := tt.command.Flags().GetString("sort")
-			if err != nil {
-				t.Fatalf("get --sort default: %v", err)
-			}
-			if gotDefault != tt.wantDefault {
-				t.Fatalf("--sort default = %q, want %q", gotDefault, tt.wantDefault)
-			}
-
-			tt.command.SetArgs([]string{"--sort", "priority"})
-			err = tt.command.Execute()
-			if err == nil || err.Error() != `invalid --sort "priority"; expected status, created, or updated` {
-				t.Fatalf("command error = %v, want invalid --sort guidance", err)
-			}
-		})
-	}
-}
-
-func TestStatusDisplayRowsSortTimestampsGloballyAndDeterministically(t *testing.T) {
-	projection := taskViewSortProjection(
-		statusGroup(status.GroupReadyToRun,
-			taskViewSortEntry("beta", "b-tie", task.IssueTypeTask, 1, timeAt(2026, 1, 2), timeAt(2026, 2, 1), ""),
-			taskViewSortEntry("alpha", "a-missing", task.IssueTypeTask, 1, nil, nil, ""),
-			taskViewSortEntry("alpha", "a-tie-z", task.IssueTypeTask, 1, timeAt(2026, 1, 2), timeAt(2026, 2, 1), ""),
-			taskViewSortEntry("alpha", "a-tie", task.IssueTypeTask, 1, timeAt(2026, 1, 2), timeAt(2026, 2, 1), ""),
-		),
-		statusGroup(status.GroupNeedsAttention,
-			taskViewSortEntry("alpha", "a-new", task.IssueTypeTask, 3, timeAt(2026, 1, 3), timeAt(2026, 1, 4), ""),
-			taskViewSortEntry("beta", "b-updated", task.IssueTypeTask, 0, timeAt(2026, 1, 1), timeAt(2026, 2, 2), ""),
-		),
-	)
-
-	tests := []struct {
-		name string
-		sort taskViewSort
-		want []string
-	}{
-		{
-			name: "created",
-			sort: taskViewSortCreated,
-			want: []string{"a-new", "a-tie", "a-tie-z", "b-tie", "b-updated", "a-missing"},
-		},
-		{
-			name: "updated",
-			sort: taskViewSortUpdated,
-			want: []string{"b-updated", "a-tie", "a-tie-z", "b-tie", "a-new", "a-missing"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rows := statusDisplayRowsForSort(projection.Groups, tt.sort)
-			assertTaskViewSortIDs(t, rows, tt.want)
-		})
-	}
-}
 
 func TestStatusDisplayRowsKeepSortedEpicSubtreesContiguous(t *testing.T) {
 	projection := taskViewSortProjection(

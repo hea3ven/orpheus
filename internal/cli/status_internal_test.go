@@ -256,60 +256,6 @@ func TestRenderStatusAdaptsColumnsAndDetailsToAvailableWidth(t *testing.T) {
 	}
 }
 
-func TestRenderStatusNarrowSymbolModePreservesTreeTitleContext(t *testing.T) {
-	projection := narrowTreeStatusProjection()
-
-	tests := []struct {
-		name        string
-		width       int
-		symbolMode  bool
-		rootPrefix  string
-		childPrefix string
-	}{
-		{
-			name:        "forty columns",
-			width:       40,
-			symbolMode:  true,
-			rootPrefix:  "Root title co",
-			childPrefix: "Child title c",
-		},
-		{
-			name:        "forty eight columns",
-			width:       48,
-			symbolMode:  true,
-			rootPrefix:  "Root title cont",
-			childPrefix: "Child title con",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var output bytes.Buffer
-			err := renderStatus(&output, projection, false, statusRenderOptions{MaxWidth: tt.width})
-			if err != nil {
-				t.Fatalf("render status: %v", err)
-			}
-
-			assertNarrowTreeStatusOutput(t, output.String(), tt.width, tt.symbolMode, tt.rootPrefix, tt.childPrefix)
-		})
-	}
-}
-
-func TestRenderStatusNarrowCancelledRowHasItsOwnSymbol(t *testing.T) {
-	projection := status.Projection{Groups: []status.Group{{
-		ID: status.GroupCancelled, Title: "Cancelled", Entries: []status.Entry{{
-			Task: task.Task{ID: "op-retired", Title: "Retired"},
-		}},
-	}}}
-	var output bytes.Buffer
-	if err := renderStatus(&output, projection, true, statusRenderOptions{MaxWidth: 24}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "op-retired  ⊘") || !strings.Contains(output.String(), "⊘ cancelled") {
-		t.Fatalf("cancelled row and legend must use the cancellation symbol:\n%s", output.String())
-	}
-}
-
 func TestRenderStatusNarrowPanePreservesReadableTreeTitles(t *testing.T) {
 	for _, test := range []struct {
 		width   int
@@ -383,54 +329,6 @@ func renderedStatusTaskLine(t *testing.T, output, taskID string) string {
 	}
 	t.Fatalf("task %s is missing from rendered status:\n%s", taskID, output)
 	return ""
-}
-
-func TestRenderStatusProjectedInProgressEpicUsesProgressInsteadOfNoRun(t *testing.T) {
-	epic := projectedStatusTask("op-epic", task.StatusInProgress)
-	epic.IssueType = task.IssueTypeEpic
-	epic.Relations.ChildCount = 32
-	tasks := []task.Task{epic}
-	for childNumber := 1; childNumber <= 27; childNumber++ {
-		child := projectedStatusTask(fmt.Sprintf("op-epic.%d", childNumber), task.StatusClosed)
-		child.Relations.ParentID = epic.ID
-		tasks = append(tasks, child)
-	}
-
-	projection := status.Project(projectedStatusSnapshot(tasks...))
-	entry := projectedStatusEntry(t, projection, status.GroupIdle, epic.ID)
-	assertProjectedStatusDetail(t, entry.SemanticDetail, status.Detail{Kind: status.DetailNoRun})
-	assertProjectedStatusDetail(t, entry.EpicProgress, status.Detail{
-		Kind: status.DetailEpicProgress, Completed: 27, Total: 32,
-	})
-
-	tests := []struct {
-		name    string
-		options statusRenderOptions
-		want    string
-	}{
-		{name: "compact", options: statusRenderOptions{MaxWidth: 88}, want: "27/32"},
-		{name: "wide", want: "27/32 done"},
-		{name: "no truncate", options: statusRenderOptions{MaxWidth: 48, NoTruncate: true}, want: "27/32 done"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var output bytes.Buffer
-			if err := renderStatus(&output, projection, true, tt.options); err != nil {
-				t.Fatalf("render status: %v", err)
-			}
-
-			got := output.String()
-			if !strings.Contains(got, tt.want) {
-				t.Fatalf("output missing %q:\n%s", tt.want, got)
-			}
-			if strings.Contains(got, "no attached run recorded") {
-				t.Fatalf("output retained no-run detail:\n%s", got)
-			}
-			if tt.name == "compact" && strings.Contains(got, "27/32 done") {
-				t.Fatalf("compact output retained full progress wording:\n%s", got)
-			}
-		})
-	}
 }
 
 func TestRenderStatusProjectionSemanticDetailsAcrossBoundary(t *testing.T) {
@@ -1082,36 +980,6 @@ func statusTokenDisplayColumn(line string, token string) int {
 	return -1
 }
 
-func narrowTreeStatusProjection() status.Projection {
-	repository := task.Repository{ID: "alpha", Name: "Alpha", TaskIDPrefix: "op"}
-	return status.Projection{Groups: []status.Group{
-		{
-			ID:    status.GroupIdle,
-			Title: "Idle",
-			Entries: []status.Entry{{
-				Repository:     repository,
-				Task:           narrowTreeTask("op-epic", "Root title context remains visible", task.StatusInProgress, ""),
-				Detail:         "no attached run recorded",
-				SemanticDetail: status.Detail{Kind: status.DetailNoRun},
-				EpicProgress:   status.Detail{Kind: status.DetailEpicProgress, Completed: 0, Total: 1},
-			}},
-		},
-		{
-			ID:    status.GroupReadyToRun,
-			Title: "Ready to run",
-			Entries: []status.Entry{{
-				Repository: repository,
-				Task:       narrowTreeTask("op-child", "Child title context remains visible", task.StatusOpen, "op-epic"),
-				Detail:     "-",
-			}, {
-				Repository: repository,
-				Task:       narrowTreeTask("op-grandchild", "Grandchild title can spend nested ID space", task.StatusOpen, "op-child"),
-				Detail:     "-",
-			}},
-		},
-	}}
-}
-
 func crowdedTreeStatusProjection() status.Projection {
 	repository := task.Repository{ID: "orpheus", Name: "Orpheus", TaskIDPrefix: "op"}
 	return status.Projection{Groups: []status.Group{
@@ -1227,57 +1095,6 @@ func epicActionTask(id string, title string) task.Task {
 	}
 }
 
-func narrowTreeTask(id string, title string, taskStatus task.Status, parentID string) task.Task {
-	taskItem := task.Task{
-		ID:        id,
-		Priority:  1,
-		Title:     title,
-		Status:    taskStatus,
-		IssueType: task.IssueTypeTask,
-		Relations: task.RelationSummary{ParentID: parentID},
-	}
-	if parentID == "" {
-		taskItem.IssueType = task.IssueTypeEpic
-		taskItem.Relations.ChildCount = 1
-	} else if id == "op-child" {
-		taskItem.IssueType = task.IssueTypeEpic
-		taskItem.Relations.ChildCount = 1
-	}
-	return taskItem
-}
-
-func assertNarrowTreeStatusOutput(
-	t *testing.T,
-	got string,
-	width int,
-	symbolMode bool,
-	rootPrefix string,
-	childPrefix string,
-) {
-	t.Helper()
-
-	for _, want := range []string{"TASK_ID", "TITLE", "DETAIL"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("narrow output missing %q:\n%s", want, got)
-		}
-	}
-	if symbolMode {
-		assertNarrowTreeSymbolLegend(t, got)
-	} else if strings.Contains(got, "Legend:") {
-		t.Fatalf("symbol legend rendered even though descriptive labels fit:\n%s", got)
-	}
-	if !strings.Contains(got, rootPrefix) || !strings.Contains(got, childPrefix) {
-		t.Fatalf("narrow output did not preserve title prefixes:\n%s", got)
-	}
-	if !strings.Contains(got, "└─ op-child") {
-		t.Fatalf("narrow output did not preserve first-level tree row:\n%s", got)
-	}
-	if !strings.Contains(got, "  └─ op-grandchild") {
-		t.Fatalf("narrow output did not preserve nested tree row:\n%s", got)
-	}
-	assertStatusLinesWithinWidth(t, got, width)
-}
-
 func assertNarrowTreeSymbolLegend(t *testing.T, got string) {
 	t.Helper()
 
@@ -1319,48 +1136,6 @@ func manualReviewStatusProjection(detail string) status.Projection {
 	}}}
 }
 
-func TestRenderStatusNoTruncatePreservesUnboundedOutput(t *testing.T) {
-	projection := status.Projection{Groups: []status.Group{{
-		ID:    status.GroupInReview,
-		Title: "Reviewing",
-		Entries: []status.Entry{{
-			Repository: task.Repository{
-				ID:           "alpha",
-				Name:         "Very Long Repository Name",
-				TaskIDPrefix: "op",
-			},
-			Task: task.Task{
-				ID:       "op-123456",
-				Priority: 2,
-				Title:    "Implement an extremely long operator status title that cannot fit",
-			},
-			Detail:         "https://github.test/org/alpha/pull/123456",
-			SemanticDetail: status.Detail{Kind: status.DetailPullRequest, URL: "https://github.test/org/alpha/pull/123456"},
-		}},
-	}}}
-
-	var output bytes.Buffer
-	err := renderStatus(&output, projection, true, statusRenderOptions{MaxWidth: 48, NoTruncate: true})
-	if err != nil {
-		t.Fatalf("render status: %v", err)
-	}
-
-	got := output.String()
-	for _, want := range []string{
-		"REPO",
-		"Very Long Repository Name",
-		"Implement an extremely long operator status title that cannot fit",
-		"https://github.test/org/alpha/pull/123456",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("unbounded output missing %q:\n%s", want, got)
-		}
-	}
-	if !hasStatusLineWiderThan(got, 48) {
-		t.Fatalf("unbounded output unexpectedly fit 48 columns:\n%s", got)
-	}
-}
-
 func assertStatusLinesWithinWidth(t *testing.T, output string, width int) {
 	t.Helper()
 
@@ -1369,13 +1144,4 @@ func assertStatusLinesWithinWidth(t *testing.T, output string, width int) {
 			t.Fatalf("line width = %d, want <= %d:\n%s", displayWidth(line), width, output)
 		}
 	}
-}
-
-func hasStatusLineWiderThan(output string, width int) bool {
-	for _, line := range strings.Split(strings.TrimRight(output, "\n"), "\n") {
-		if displayWidth(line) > width {
-			return true
-		}
-	}
-	return false
 }

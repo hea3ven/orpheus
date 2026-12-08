@@ -59,10 +59,15 @@ func doctorCapturedUsage(harness, session string, total int) taskstate.RecordRun
 	if harness == "pi" {
 		result.Model = "openai-codex/gpt-5.5"
 		result.Usage = &taskstate.AgentUsage{InputTokens: 150, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: total}
-		result.UsageCost = agentUsageCost(1240)
+		result.UsageCost = piReportedCost(1240)
 		result.UsageCapture.Reason = "matched_pi_session"
 	}
 	return result
+}
+
+func piReportedCost(amount int64) *taskstate.AgentUsageCost {
+	cost := agent.PiReportedUsageCost(amount)
+	return &cost
 }
 
 func doctorPiSessionLogPath(sessionRoot, cwd, sessionID string) string {

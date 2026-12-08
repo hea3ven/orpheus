@@ -1,13 +1,11 @@
 package cli
 
 import (
-	"bytes"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/logging"
-	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -65,50 +63,6 @@ func TestInvocationSnapshotPreservesExplicitUsageRoots(t *testing.T) {
 	for key, value := range want {
 		if snapshot[key] != value {
 			t.Fatalf("snapshot[%q] = %q, want %q", key, snapshot[key], value)
-		}
-	}
-}
-
-func TestInvocationScopedRepoListsRemainIsolatedDuringConcurrentExecution(t *testing.T) {
-	type result struct {
-		id, output string
-		err        error
-	}
-	start := make(chan struct{})
-	results := make(chan result, 2)
-	for _, repoID := range []string{"alpha", "beta"} {
-		root := testutil.CanonicalTempDir(t)
-		paths, err := state.NewPaths(filepath.Join(root, "config", state.AppName), filepath.Join(root, "data", state.AppName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		deps := newInvocationDependenciesWithPaths(paths, logging.Discard(), map[string]string{}, Dependencies{})
-		if err := deps.registryStore.Save(registry.Registry{Repos: []registry.Repo{{ID: repoID, Name: repoID, Path: filepath.Join(root, "repo"), DefaultBranch: "main", BeadsMode: registry.BeadsModeLocal, BeadsPrefix: "op"}}}); err != nil {
-			t.Fatal(err)
-		}
-		command := newRootCommand(&rootOptions{logger: logging.Discard(), invocationDeps: deps})
-		var output bytes.Buffer
-		command.SetOut(&output)
-		command.SetErr(new(bytes.Buffer))
-		command.SetArgs([]string{"repo", "list"})
-		go func() {
-			<-start
-			err := command.Execute()
-			results <- result{id: repoID, output: output.String(), err: err}
-		}()
-	}
-	close(start)
-	for range 2 {
-		got := <-results
-		if got.err != nil {
-			t.Fatalf("repo %s: %v", got.id, got.err)
-		}
-		other := "alpha"
-		if got.id == other {
-			other = "beta"
-		}
-		if !strings.Contains(got.output, got.id) || strings.Contains(got.output, other) {
-			t.Fatalf("repo %s output = %q, want own repository without %s", got.id, got.output, other)
 		}
 	}
 }

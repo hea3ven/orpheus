@@ -1,5 +1,4 @@
-//nolint:testpackage // Keeps assertions concise beside the lifecycle API.
-package workflow
+package workflow_test
 
 import (
 	"context"
@@ -9,23 +8,18 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/workflow"
 )
 
 type fakeEpicLifecycleBackend struct {
-	items    map[string]task.Task
-	gets     []string
-	getErr   error
-	started  []string
-	closed   []string
-	startErr error
-	closeErr error
+	items   map[string]task.Task
+	gets    []string
+	started []string
+	closed  []string
 }
 
 func (b *fakeEpicLifecycleBackend) Get(_ context.Context, id string) (task.Task, error) {
 	b.gets = append(b.gets, id)
-	if b.getErr != nil {
-		return task.Task{}, b.getErr
-	}
 	item, ok := b.items[id]
 	if !ok {
 		return task.Task{}, task.ErrNotFound
@@ -34,37 +28,18 @@ func (b *fakeEpicLifecycleBackend) Get(_ context.Context, id string) (task.Task,
 }
 
 func (b *fakeEpicLifecycleBackend) StartEpic(_ context.Context, id string) error {
-	if b.startErr != nil {
-		return b.startErr
-	}
 	b.started = append(b.started, id)
 	return nil
 }
 
 func (b *fakeEpicLifecycleBackend) Close(_ context.Context, id string) error {
-	if b.closeErr != nil {
-		return b.closeErr
-	}
 	b.closed = append(b.closed, id)
 	return nil
 }
 
-func lifecycleBackend(items ...task.Task) *fakeEpicLifecycleBackend {
-	index := make(map[string]task.Task, len(items))
-	for _, item := range items {
-		index[item.ID] = item
-	}
-	for id, parent := range index {
-		parent.Relations.Complete = true
-		for _, child := range items {
-			if child.Relations.ParentID == id {
-				parent.Relations.ChildIDs = append(parent.Relations.ChildIDs, child.ID)
-				parent.RelatedItems = append(parent.RelatedItems, child)
-			}
-		}
-		index[id] = parent
-	}
-	return &fakeEpicLifecycleBackend{items: index}
+func lifecycleBackend(item task.Task) *fakeEpicLifecycleBackend {
+	item.Relations.Complete = true
+	return &fakeEpicLifecycleBackend{items: map[string]task.Task{item.ID: item}}
 }
 
 func epic(id string, status task.Status, parentID string, dependencies []string, blockedByCount int, childCount int) task.Task {
@@ -82,9 +57,9 @@ func TestEpicLifecycleStartReusesSuppliedParentAndBlockingState(t *testing.T) {
 	}
 	backend := lifecycleBackend(item)
 
-	result, err := (EpicLifecycleService{}).Start(context.Background(), backend, item.ID)
+	result, err := (workflow.EpicLifecycleService{}).Start(context.Background(), backend, item.ID)
 
-	if err != nil || !result.Changed {
+	if err != nil || !result.Changed || len(backend.started) != 1 || backend.started[0] != item.ID {
 		t.Fatalf("Start() = %#v, %v", result, err)
 	}
 	if strings.Join(backend.gets, ",") != "op-epic" {
@@ -103,9 +78,9 @@ func TestEpicLifecycleCloseReadsOnlyMissingChildStateAndRefusesUnavailableChild(
 				backend.items["op-missing"] = task.Task{ID: "op-missing", Status: task.StatusClosed, IssueType: task.IssueTypeTask}
 			}
 
-			result, err := (EpicLifecycleService{}).Close(context.Background(), backend, item.ID)
+			result, err := (workflow.EpicLifecycleService{}).Close(context.Background(), backend, item.ID)
 
-			if available && (err != nil || !result.Changed) {
+			if available && (err != nil || !result.Changed || len(backend.closed) != 1 || backend.closed[0] != item.ID) {
 				t.Fatalf("Close() = %#v, %v", result, err)
 			}
 			if !available && (!errors.Is(err, task.ErrNotFound) || len(backend.closed) != 0) {

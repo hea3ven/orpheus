@@ -68,7 +68,7 @@ func TestImplementationPolicyKeepsLiveHandoffSeparateFromObservedExitAndRefusesS
 	assert.Equal(t, before, after)
 	_, err = recordPolicyChange(runner, implementation.ChildPIDChange(run.Address, 456))
 	require.NoError(t, err)
-	handoff := taskstate.CompleteRunOptions{CommitSubject: "feat: original intent", CommitBody: "Requested behavior", PRDescription: "Original PR content", TechnicalExplanation: "Why"}
+	handoff := taskstate.CompleteRunOptions{CommitSubject: "feat: original intent", CommitBody: "Requested behavior", PRDescription: "Original PR content", TechnicalExplanation: "Why", Commit: "agent-provided-sha"}
 	live, err := (implementation.CompletionRecorder{Store: raw, Paths: runner.Paths}).CompleteImplementation(run.Address, handoff)
 	require.NoError(t, err)
 	assert.Equal(t, taskstate.RunStatusRunning, live.Status)

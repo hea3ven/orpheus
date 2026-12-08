@@ -124,13 +124,11 @@ type executionRef struct {
 	activity              string
 	attempt               int
 	step                  string
-	reviewAttempt         int
 	execution             taskstate.AgentExecution
 	executionDirs         []string
 	executionDirGroups    [][]string
 	resumeBoundary        *agent.ResumedUsageBoundary
 	resumeBoundaryFailure string
-	event                 taskstate.Event
 }
 
 // Run executes doctor diagnostics across registered repositories and local task state.
@@ -704,7 +702,6 @@ func diagnoseReviewExecutions(
 				activity:      "review-agent",
 				attempt:       reviewAttempt.Attempt,
 				step:          step.Name,
-				reviewAttempt: reviewAttempt.Attempt,
 				execution:     *step.Execution,
 				executionDirs: executionDirs,
 			}
@@ -737,7 +734,6 @@ func diagnoseSyncConflictExecutions(
 			step:               "-",
 			execution:          *event.Execution,
 			executionDirGroups: syncConflictExecutionDirGroups(paths, repo, taskState, event),
-			event:              event,
 		}
 		if err := appendDiagnosticRow(result, store, usage, ref, fix); err != nil {
 			return err
@@ -753,192 +749,48 @@ func appendDiagnosticRow(
 	ref executionRef,
 	fix bool,
 ) error {
-	row, err := diagnoseExecution(store, usage, ref, fix)
-	if err != nil {
-		return err
+	diagnosis := diagnoseExecution(usage, ref)
+	if diagnosis == nil {
+		return nil
+	}
+	row := diagnosis.Row
+	row.RepoID, row.TaskID, row.Activity, row.Attempt, row.Step = ref.repoID, ref.taskID, ref.activity, ref.attempt, ref.step
+	if fix && diagnosis.Supplement != nil {
+		if err := store.RecordExecutionUsage(ref.execution.Address, *diagnosis.Supplement); err != nil {
+			return fmt.Errorf("doctor recover %s usage for %s/%s: %w", ref.activity, ref.repoID, ref.taskID, err)
+		}
+		if row.Outcome == OutcomeWouldRecover {
+			row.Outcome = OutcomeRecovered
+		}
 	}
 	appendRow(result, row)
 	return nil
 }
 
-func diagnoseExecution(
-	store taskstate.Store,
-	usage usageReader,
-	ref executionRef,
-	fix bool,
-) (*Row, error) {
-	unverifiedZero := agent.UnverifiedZeroUsageReason(ref.execution)
-	// Pi may still have an independently recoverable reported estimate.
-	if unverifiedZero != "" && (strings.TrimSpace(ref.execution.Harness) != "pi" || ref.execution.UsageCost != nil) {
-		return unknownRow(ref, unverifiedZero), nil
-	}
-	if !needsUsageDiagnostic(ref.execution) {
-		return nil, nil
-	}
-	if row, handled, err := diagnoseStoredCodexCostEstimate(store, ref, fix); handled || err != nil {
-		return row, err
-	}
-	if len(executionDirGroups(ref)) == 0 {
-		return unknownRow(ref, "missing_task_execution_directory"), nil
-	}
-	if ref.execution.StartedAt.IsZero() {
-		return unknownRow(ref, "missing_execution_started_at"), nil
-	}
-	if ref.resumeBoundaryFailure != "" {
-		return unknownRow(ref, ref.resumeBoundaryFailure), nil
-	}
-	usageOpts := captureUsageWithDirectoryPriority(usage, ref)
-	harness := strings.TrimSpace(ref.execution.Harness)
-	if harness == "pi" {
-		return diagnosePiRecovery(store, usage, ref, usageOpts, unverifiedZero, fix)
-	}
-	if harness == "codex" && usageOpts.Session != nil &&
-		!usage.agreesWithStoredSession(ref.execution.Session, usageOpts.Session) {
-		return unknownRow(ref, "codex_session_recovery_conflicts_with_recorded_session"), nil
-	}
-	return diagnoseMatchedUsage(store, ref, usageOpts, fix)
-}
-
-func diagnosePiRecovery(store taskstate.Store, usage usageReader, ref executionRef, observation taskstate.RecordRunUsageOptions, unverifiedZero string, fix bool) (*Row, error) {
-	if row, err := diagnosePiSessionAmbiguity(store, ref, observation, fix); row != nil || err != nil {
-		return row, err
-	}
-	missingCostOnly := missingPiCostOnly(ref.execution)
-	costOnly := missingCostOnly || unverifiedZero != "" || observation.UsageCapture.Status != taskstate.UsageCaptureCaptured
-	canRecoverCost := canRecoverPiCostOnly(ref.execution, observation)
-	if costOnly && !canRecoverCost && unverifiedZero != "" {
-		return unknownRow(ref, unverifiedZero), nil
-	}
-	// A resumed reader can return the proposed source even when it could not
-	// validate the log or its baseline. A session alone is not a match.
-	matchedWithoutCost := missingCostOnly && observation.Session != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured
-	if (!costOnly || canRecoverCost || matchedWithoutCost) && !usage.agreesWithStoredSession(ref.execution.Session, observation.Session) {
-		return unknownRow(ref, "pi_session_recovery_conflicts_with_recorded_session"), nil
-	}
-	switch {
-	case !costOnly:
-		return diagnoseMatchedUsage(store, ref, observation, fix)
-	case canRecoverCost:
-		return recoverPiCostOnly(store, ref, observation, fix)
-	case matchedWithoutCost && observation.UsageCost == nil:
-		observation.UsageCapture.Reason = "matching_pi_session_has_no_reported_cost"
-	}
-	return unresolvedRow(ref, observation.UsageCapture, observation.Candidates), nil
-}
-
-func diagnoseMatchedUsage(store taskstate.Store, ref executionRef, usageOpts taskstate.RecordRunUsageOptions, fix bool) (*Row, error) {
-	codex := strings.TrimSpace(ref.execution.Harness) == "codex"
-	if codex && codexRecoveryModelConflicts(ref.execution, usageOpts.Model) {
-		return unknownRow(ref, "codex_session_recovery_conflicts_with_recorded_model"), nil
-	}
-	usageOpts = preserveStoredExecutionFacts(ref.execution, usageOpts)
-	if usageOpts.UsageCapture.Status != taskstate.UsageCaptureCaptured ||
-		usageOpts.Session == nil ||
-		usageOpts.Usage == nil {
-		return unresolvedRow(ref, usageOpts.UsageCapture, usageOpts.Candidates), nil
-	}
-	if needsPiCost(ref.execution) && usageOpts.UsageCost == nil && !hasRecoverableUsageDetails(ref.execution) {
-		return unresolvedRow(ref, taskstate.AgentUsageCapture{
-			Status:         taskstate.UsageCaptureUnknown,
-			Reason:         "matching_pi_session_has_no_reported_cost",
-			CandidateCount: usageOpts.UsageCapture.CandidateCount,
-		}, usageOpts.Candidates), nil
-	}
-
-	if codex && ref.execution.UsageCost == nil {
-		// Price the same facts that recovery will persist.
-		execution := ref.execution
-		execution.Usage, execution.UsageCapture = usageOpts.Usage, usageOpts.UsageCapture
-		if usageOpts.Model != "" {
-			execution.Model = usageOpts.Model
-		}
-		usageOpts.UsageCost, _ = agent.EstimateMissingExecutionUsageCost(execution)
-	}
-	return recoverMeasurements(store, ref, usageOpts, fix)
-}
-
-func codexRecoveryModelConflicts(execution taskstate.AgentExecution, observed string) bool {
-	recorded := execution.Model
-	if execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed {
-		// A resumed log describes the source model, not the repair selection.
-		// Keep verified deltas but let pricing check the model independently.
-		recorded = execution.ObservedModel
-	}
-	recorded, observed = strings.TrimSpace(recorded), strings.TrimSpace(observed)
-	return recorded != "" && observed != "" && recorded != observed
-}
-
-func canRecoverPiCostOnly(execution taskstate.AgentExecution, observation taskstate.RecordRunUsageOptions) bool {
-	if execution.UsageCost != nil || observation.Session == nil || observation.UsageCost == nil {
-		return false
-	}
-	if observation.UsageCapture.Status != taskstate.UsageCaptureCaptured &&
-		(observation.UsageCapture.Status != taskstate.UsageCaptureUnknown || observation.Usage != nil) {
-		return false
-	}
-	cost, ok := agent.UsageCostFromStored(*observation.UsageCost)
-	return ok && cost.Kind == agent.UsageCostKindPiReportedEstimated
-}
-
-func recoverPiCostOnly(store taskstate.Store, ref executionRef, observation taskstate.RecordRunUsageOptions, fix bool) (*Row, error) {
-	// Use the match to attribute the estimate, but don't add token or session
-	// facts in a cost-only repair.
-	observation.Usage = agent.ReportableUsage(ref.execution)
-	if reason := agent.UnverifiedZeroUsageReason(ref.execution); reason != "" {
-		observation.UsageCapture.Reason = reason
-	}
-	row := recoveredRow(ref, observation, fix)
-	if fix {
-		if err := persistRecovery(store, ref, taskstate.RecordRunUsageOptions{UsageCost: observation.UsageCost}); err != nil {
-			return nil, err
-		}
-	}
-	return &row, nil
-}
-
-func recoverMeasurements(store taskstate.Store, ref executionRef, usageOpts taskstate.RecordRunUsageOptions, fix bool) (*Row, error) {
-	row := recoveredRow(ref, usageOpts, fix)
-	if fix {
-		if err := persistRecovery(store, ref, usageOpts); err != nil {
-			return nil, err
-		}
-	}
-	return &row, nil
-}
-
-// diagnosePiSessionAmbiguity retains observed ambiguity without attaching session
-// facts. Later log retention cannot make the remaining candidate authoritative.
-func diagnosePiSessionAmbiguity(
-	store taskstate.Store, ref executionRef, result taskstate.RecordRunUsageOptions, fix bool,
-) (*Row, error) {
-	prior := ref.execution.UsageCapture
-	if result.UsageCapture.Status == taskstate.UsageCaptureAmbiguous {
-		if fix {
-			if err := recordNewPiAmbiguity(store, ref, result.UsageCapture); err != nil {
-				return nil, err
-			}
-		}
-		return unresolvedRow(ref, result.UsageCapture, result.Candidates), nil
-	}
-	if ref.execution.HasAmbiguousFreshSession() {
-		prior.Status = taskstate.UsageCaptureAmbiguous
-		prior.Reason = "prior_pi_session_ambiguity_unresolved"
-		prior.CandidateCount = max(prior.CandidateCount, ref.execution.SessionAmbiguityCount)
-		return unresolvedRow(ref, prior, nil), nil
-	}
-	return nil, nil
-}
-
-func recordNewPiAmbiguity(store taskstate.Store, ref executionRef, capture taskstate.AgentUsageCapture) error {
+func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
 	execution := ref.execution
-	if execution.HasAmbiguousFreshSession() || (execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed) {
+	// Pi may still have an independently recoverable reported estimate.
+	if reason := agent.UnverifiedZeroUsageReason(execution); reason != "" && (strings.TrimSpace(execution.Harness) != "pi" || execution.UsageCost != nil) {
+		return unknownUsage(execution, reason)
+	}
+	if !needsUsageDiagnostic(execution) {
 		return nil
 	}
-	if execution.UsageCapture.Status == taskstate.UsageCaptureCaptured {
-		// Keep the original capture diagnostics alongside the new observation.
-		return persistRecovery(store, ref, taskstate.RecordRunUsageOptions{SessionAmbiguityCount: capture.CandidateCount})
+	if missingCodexCostEstimate(execution) {
+		return diagnoseStoredCodexCostEstimate(execution)
 	}
-	return persistRecovery(store, ref, taskstate.RecordRunUsageOptions{UsageCapture: capture})
+	if len(executionDirGroups(ref)) == 0 {
+		return unknownUsage(execution, "missing_task_execution_directory")
+	}
+	if execution.StartedAt.IsZero() {
+		return unknownUsage(execution, "missing_execution_started_at")
+	}
+	if ref.resumeBoundaryFailure != "" {
+		return unknownUsage(execution, ref.resumeBoundaryFailure)
+	}
+	observation := captureUsageWithDirectoryPriority(usage, ref)
+	agrees := usage.agreesWithStoredSession(execution.Session, observation.Session)
+	return AssessObservedUsage(execution, observation, agrees)
 }
 
 // agreesWithStoredSession only checks agreement after correlation; stored
@@ -977,97 +829,6 @@ func missingCodexCostEstimate(execution taskstate.AgentExecution) bool {
 	return strings.TrimSpace(execution.Harness) == "codex" &&
 		execution.Usage != nil &&
 		execution.UsageCost == nil && *execution.Usage != (taskstate.AgentUsage{})
-}
-
-// diagnoseStoredCodexCostEstimate repairs a missing Codex estimate directly
-// from recorded launch facts and execution-attributed usage. It must
-// not re-correlate session logs because historical logs may no longer exist.
-func diagnoseStoredCodexCostEstimate(
-	store taskstate.Store,
-	ref executionRef,
-	fix bool,
-) (*Row, bool, error) {
-	if !missingCodexCostEstimate(ref.execution) {
-		return nil, false, nil
-	}
-	cost, reason := agent.EstimateMissingExecutionUsageCost(ref.execution)
-	if cost == nil {
-		return unknownRow(ref, reason), true, nil
-	}
-	usageOpts := taskstate.RecordRunUsageOptions{
-		Session:      ref.execution.Session,
-		Usage:        ref.execution.Usage,
-		UsageCost:    cost,
-		UsageCapture: ref.execution.UsageCapture,
-		Model:        ref.execution.Model,
-	}
-	row := recoveredRow(ref, usageOpts, fix)
-	if !fix {
-		return &row, true, nil
-	}
-	if err := persistRecovery(store, ref, taskstate.RecordRunUsageOptions{UsageCost: cost}); err != nil {
-		return nil, true, err
-	}
-	return &row, true, nil
-}
-
-func preserveStoredExecutionFacts(execution taskstate.AgentExecution, usageOpts taskstate.RecordRunUsageOptions) taskstate.RecordRunUsageOptions {
-	if execution.Usage != nil {
-		usageOpts.Usage = execution.Usage
-	}
-	if execution.UsageCost != nil {
-		usageOpts.UsageCost = execution.UsageCost
-	}
-	if execution.ObservedModel != "" {
-		usageOpts.Model = execution.ObservedModel
-	}
-	modelConflict := usageOpts.UsageCapture.ModelConflict || execution.UsageCapture.ModelConflict
-	if execution.UsageCapture.Status == taskstate.UsageCaptureCaptured {
-		usageOpts.UsageCapture = execution.UsageCapture
-	}
-	usageOpts.UsageCapture.ModelConflict = modelConflict
-	if execution.Session != nil {
-		session := taskstate.AgentSession{}
-		if usageOpts.Session != nil {
-			session = *usageOpts.Session
-		}
-		if execution.Session.ID != "" {
-			session.ID = execution.Session.ID
-		}
-		if execution.Session.LogPath != "" {
-			session.LogPath = execution.Session.LogPath
-		}
-		usageOpts.Session = &session
-	}
-	return usageOpts
-}
-
-func missingPiCostOnly(execution taskstate.AgentExecution) bool {
-	return needsPiCost(execution) && agent.ReportableUsage(execution) != nil && !hasRecoverableUsageDetails(execution) &&
-		strings.TrimSpace(execution.Session.ID) != "" && strings.TrimSpace(execution.Session.LogPath) != ""
-}
-
-func needsPiCost(execution taskstate.AgentExecution) bool {
-	return strings.TrimSpace(execution.Harness) == "pi" && execution.UsageCost == nil
-}
-
-func usageDiagnosticGap(execution taskstate.AgentExecution) string {
-	switch {
-	case agent.ReportableUsage(execution) == nil:
-		return "usage_missing"
-	case missingPiCostOnly(execution) || missingCodexCostEstimate(execution):
-		return "cost_only"
-	default:
-		return "usage_details_missing"
-	}
-}
-
-func hasRecoverableUsageDetails(execution taskstate.AgentExecution) bool {
-	if execution.Usage == nil || execution.Session == nil {
-		return true
-	}
-	return (strings.TrimSpace(execution.Session.ID) == "" && strings.TrimSpace(execution.Session.LogPath) == "") ||
-		strings.TrimSpace(execution.Model) == "" || execution.UsageCapture.Status != taskstate.UsageCaptureCaptured
 }
 
 func taskExecutionDirs(paths state.Paths, repo registry.Repo, taskState taskstate.TaskState) []string {
@@ -1210,96 +971,8 @@ func usageCaptureHasCandidate(usageOpts taskstate.RecordRunUsageOptions) bool {
 		len(usageOpts.Candidates) > 0
 }
 
-func unresolvedRow(
-	ref executionRef,
-	capture taskstate.AgentUsageCapture,
-	candidates []taskstate.UsageCaptureCandidate,
-) *Row {
-	outcome := OutcomeUnknown
-	if capture.Status == taskstate.UsageCaptureAmbiguous {
-		outcome = OutcomeAmbiguous
-	}
-	reason := strings.TrimSpace(capture.Reason)
-	if reason == "" {
-		reason = "usage_not_recorded"
-	}
-	row := &Row{
-		RepoID:         ref.repoID,
-		TaskID:         ref.taskID,
-		Activity:       ref.activity,
-		Attempt:        ref.attempt,
-		Step:           ref.step,
-		Gap:            usageDiagnosticGap(ref.execution),
-		Outcome:        outcome,
-		Reason:         reason,
-		CandidateCount: capture.CandidateCount,
-		Candidates:     candidates,
-	}
-	row.setMeasurements(agent.ReportableUsage(ref.execution), ref.execution.UsageCost)
-	return row
-}
-
-func unknownRow(ref executionRef, reason string) *Row {
-	return unresolvedRow(ref, taskstate.AgentUsageCapture{
-		Status: taskstate.UsageCaptureUnknown,
-		Reason: reason,
-	}, nil)
-}
-
-func recoveredRow(ref executionRef, usageOpts taskstate.RecordRunUsageOptions, fix bool) Row {
-	outcome := OutcomeWouldRecover
-	if fix {
-		outcome = OutcomeRecovered
-	}
-	row := Row{
-		RepoID:         ref.repoID,
-		TaskID:         ref.taskID,
-		Activity:       ref.activity,
-		Attempt:        ref.attempt,
-		Step:           ref.step,
-		Gap:            usageDiagnosticGap(ref.execution),
-		Outcome:        outcome,
-		Reason:         usageOpts.UsageCapture.Reason,
-		CandidateCount: usageOpts.UsageCapture.CandidateCount,
-		Model:          usageOpts.Model,
-	}
-	if usageOpts.Session != nil {
-		row.SessionID = usageOpts.Session.ID
-		row.LogPath = usageOpts.Session.LogPath
-	}
-	row.setMeasurements(usageOpts.Usage, usageOpts.UsageCost)
-	return row
-}
-
-func (row *Row) setMeasurements(usage *taskstate.AgentUsage, cost *taskstate.AgentUsageCost) {
-	if usage != nil {
-		total := usage.TotalTokens
-		row.TotalTokens = &total
-	}
-	if cost == nil {
-		return
-	}
-	if known, ok := agent.UsageCostFromStored(*cost); ok {
-		row.CostMicroUSD = &known.AmountMicroUSD
-	}
-}
-
-func persistRecovery(
-	store taskstate.Store,
-	ref executionRef,
-	usageOpts taskstate.RecordRunUsageOptions,
-) error {
-	if err := store.RecordExecutionUsage(ref.execution.Address, usageOpts); err != nil {
-		return fmt.Errorf("doctor recover %s usage for %s/%s: %w", ref.activity, ref.repoID, ref.taskID, err)
-	}
-	return nil
-}
-
-func appendRow(result *Result, row *Row) {
-	if row == nil {
-		return
-	}
-	result.Rows = append(result.Rows, *row)
+func appendRow(result *Result, row Row) {
+	result.Rows = append(result.Rows, row)
 	result.Summary.Checked++
 	switch row.Outcome {
 	case OutcomeWouldRecover:

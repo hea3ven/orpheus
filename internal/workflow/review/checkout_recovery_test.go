@@ -1,10 +1,8 @@
 package review_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/work"
@@ -14,76 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestCheckoutRecoveryCancellationNeverImpliesConsent(t *testing.T) {
-	for _, duringPrompt := range []bool{false, true} {
-		t.Run(map[bool]string{false: "before prompt", true: "while prompting"}[duringPrompt], func(t *testing.T) {
-			runner, original, owner := checkoutRecoveryFixture(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if !duringPrompt {
-				cancel()
-			}
-			var output bytes.Buffer
-			restored, prompted := false, false
-			err := review.ResolveCheckoutRecovery(review.CheckoutRecoveryOptions{
-				Context: ctx, Runner: runner, Owner: owner, Output: &output,
-				Prompt: func(v review.CheckoutViolation) (bool, error) {
-					prompted = true
-					assert.Contains(t, output.String(), "fixture-output")
-					assert.Contains(t, output.String(), "staged, unstaged, and non-ignored untracked")
-					assert.Equal(t, "/fixture/work", v.Workdir)
-					cancel()
-					return true, nil
-				},
-				Restore: func(context.Context, string, review.CommittedCandidate) error { restored = true; return nil },
-			})
-			require.ErrorIs(t, err, context.Canceled)
-			assert.Equal(t, duringPrompt, prompted)
-			assert.False(t, restored)
-			persisted, err := runner.Load(context.Background())
-			require.NoError(t, err)
-			assert.Equal(t, original, persisted, "cancellation preserves unanswered assessment, findings and failed-step evidence")
-		})
-	}
-}
-
-func TestCheckoutRecoveryRetainsFailedOrInterruptedRestoration(t *testing.T) {
-	for _, failure := range []error{io.ErrUnexpectedEOF, context.Canceled} {
-		t.Run(failure.Error(), func(t *testing.T) {
-			runner, original, owner := checkoutRecoveryFixture(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var output bytes.Buffer
-			err := review.ResolveCheckoutRecovery(review.CheckoutRecoveryOptions{
-				Context: ctx, Runner: runner, Owner: owner, Output: &output,
-				Prompt: func(review.CheckoutViolation) (bool, error) { return true, nil },
-				Restore: func(_ context.Context, dir string, candidate review.CommittedCandidate) error {
-					assert.Equal(t, "/fixture/work", dir)
-					assert.Equal(t, "refs/heads/task-branch", candidate.Identity.Ref)
-					assert.Equal(t, "fixture-output", candidate.Identity.Commit)
-					assert.Equal(t, "fixture-tree", candidate.Revision.Tree)
-					if errors.Is(failure, context.Canceled) {
-						cancel()
-					}
-					return failure
-				},
-			})
-			require.ErrorIs(t, err, failure)
-			assert.ErrorContains(t, err, "rollback failed or incomplete")
-			assert.ErrorContains(t, err, "fixture-output")
-			assert.NotContains(t, output.String(), "Checkout restored.")
-			persisted, err := runner.Load(context.Background())
-			require.NoError(t, err)
-			phase := persisted.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
-			require.Len(t, phase.CheckoutRecovery.Failures, 1)
-			assert.Equal(t, failure.Error(), phase.CheckoutRecovery.Failures[0].Reason)
-			assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
-			assert.Equal(t, original.Version+1, persisted.Version)
-			assert.Equal(t, original.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps, phase.Steps)
-		})
-	}
-}
 
 func TestCheckoutRecoveryReceiptFailureStopsWithoutLosingThePendingTarget(t *testing.T) {
 	runner, current, owner := checkoutRecoveryFixture(t)

@@ -2,7 +2,6 @@ package review_test
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReviewerExitAtomicallyRetainsCheckoutRecoveryUntilSuccessfulRestoration(t *testing.T) {
+func TestReviewerExitAndCheckoutViolationCommitAtomically(t *testing.T) {
 	root := testutil.CanonicalTempDir(t)
 	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
 	require.NoError(t, err)
@@ -62,25 +61,4 @@ func TestReviewerExitAtomicallyRetainsCheckoutRecoveryUntilSuccessfulRestoration
 	require.Len(t, loaded.Reviews[0].Findings, 1)
 	assert.Equal(t, "Retained finding", loaded.Reviews[0].Findings[0].Title)
 
-	parent := owner
-	parent.Step = nil
-	for _, failure := range []error{errors.New("index locked"), nil} {
-		err := review.ResolveCheckoutRecovery(review.CheckoutRecoveryOptions{
-			Context: context.Background(), Runner: runner, Owner: parent,
-			Prompt:  func(review.CheckoutViolation) (bool, error) { return true, nil },
-			Restore: func(context.Context, string, review.CommittedCandidate) error { return failure },
-		})
-		require.ErrorContains(t, err, "review remains failed")
-		if failure != nil {
-			require.ErrorIs(t, err, failure)
-		}
-	}
-	loaded, err = store.Load("repo", "task")
-	require.NoError(t, err)
-	phase = loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
-	require.NotNil(t, phase.CheckoutRecovery.RestoredAt)
-	require.Len(t, phase.CheckoutRecovery.Failures, 1)
-	assert.Equal(t, "index locked", phase.CheckoutRecovery.Failures[0].Reason)
-	assert.Equal(t, []work.ReadOnlyFailure{failure}, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures)
-	assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
 }

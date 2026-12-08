@@ -100,6 +100,32 @@ func TestReviewFailedCheckCanBeAcceptedThroughFindingWaiverNotManualApproval(t *
 	require.Equal(t, work.ReviewPending, outcome)
 }
 
+// Approval speaks for the findings as they stood at the decision time.
+func TestLaterPromotionChangesTheOutcomeWithoutRewritingApproval(t *testing.T) {
+	s := reviewingState(t)
+	w := s.ActiveWorkflow()
+	step := w.LastPhase().(*work.ReviewPhase).Steps[2].(*work.ManualReviewStep)
+	step.Findings = []work.Finding{{Title: "Note", Description: "Initially optional", Classification: work.FindingAdvisory}}
+	finding := &step.Findings[0]
+	outcome := func(want work.ReviewOutcome) {
+		t.Helper()
+		require.NoError(t, s.Validate())
+		got, err := w.ReviewOutcome(work.ReviewRef{Phase: 2})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	outcome(work.ReviewPassed)
+	promotion := &work.PromotedFinding{At: at(23)} // approval was at 24
+	finding.Dispositions = []work.FindingDisposition{promotion}
+	require.Error(t, s.Validate(), "backdating would approve an open blocker")
+	promotion.At = at(25)
+	outcome(work.ReviewChangesRequired)
+	finding.Dispositions = append(finding.Dispositions, &work.WaivedFinding{Waiver: work.Waiver{At: at(26), Reason: "Explicitly accept the concern"}})
+	outcome(work.ReviewPassedWithWaivers)
+	require.Equal(t, work.FindingAdvisory, finding.Classification)
+	require.Equal(t, &work.ApprovedReview{At: at(24)}, step.Decision)
+}
+
 func TestManualCommandInterruptionsRequireObservedExitAndAssessmentOrdering(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

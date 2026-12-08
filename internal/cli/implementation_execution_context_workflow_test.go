@@ -25,7 +25,7 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "selected"}, map[string]agent.Profile{
 		"decoy": {Command: "must-not-run", Interactive: false},
 		"selected": {
-			Command: "unused-agent", Interactive: true,
+			Command: "unused-agent", Interactive: true, PromptAppend: " \n\t ",
 			Args: []string{"--literal", "keep this argument", "--name", "{{session_name}}", "--prompt", "{{prompt}}"},
 		},
 	})

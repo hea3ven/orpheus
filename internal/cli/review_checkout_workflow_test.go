@@ -305,12 +305,63 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 	assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
 	assert.Equal(t, "canceled mutation\n", checkout.files["filters.conf"])
 	assertTaskNotPublished(t, loaded, item)
+	for _, when := range []string{"while choosing", "during restoration"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var stderr bytes.Buffer
+		options := fixture.options
+		input := io.Reader(strings.NewReader("r\n"))
+		if when == "while choosing" {
+			input = cancelingAnswer{Reader: input, cancel: cancel}
+		} else {
+			options.Dependencies.ReviewEffects.RestoreCandidate = func(_ context.Context, dir string, candidate review.CommittedCandidate) error {
+				assert.Equal(t, checkout.dir, dir)
+				assert.Equal(t, checkout.head, candidate.Identity.Commit)
+				assert.Equal(t, "refs/heads/"+checkout.branch, candidate.Identity.Ref)
+				cancel()
+				return context.Canceled
+			}
+		}
+		command := cli.NewRootCommandWithOptions(options)
+		command.SetContext(ctx)
+		command.SetOut(io.Discard)
+		command.SetErr(&stderr)
+		command.SetArgs([]string{"task", "run", taskID})
+		command.SetIn(input)
+		err := command.Execute()
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NotContains(t, stderr.String(), "Checkout restored.")
+		after, _ := fixture.loadFinalTask(taskID)
+		candidate := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, candidate.CheckoutRecovery)
+		assert.Nil(t, candidate.CheckoutRecovery.RestoredAt)
+		assert.Equal(t, phase.Steps, candidate.Steps)
+		assert.Equal(t, "canceled mutation\n", checkout.files["filters.conf"])
+		if when == "during restoration" {
+			require.Len(t, candidate.CheckoutRecovery.Failures, 1)
+			assert.Equal(t, context.Canceled.Error(), candidate.CheckoutRecovery.Failures[0].Reason)
+		} else {
+			assert.Equal(t, loaded, after)
+		}
+	}
 	_, stderr, err := fixture.runError("r\n", "task", "run", taskID)
 	require.ErrorContains(t, err, "review remains failed")
 	assert.Contains(t, stderr, "Checkout restored.")
 	assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
 	assert.Equal(t, checkout.files, checkout.index)
 	assert.Equal(t, taskstate.ReviewStatusFailed, loadLatestReview(t, fixture, taskID).Status)
+}
+
+// Model cancellation as a complete affirmative answer is returned by the terminal.
+type cancelingAnswer struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelingAnswer) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.cancel()
+	return n, err
 }
 
 func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFailed(t *testing.T) {
@@ -396,6 +447,7 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 					require.Len(t, phase.CheckoutRecovery.Failures, 1)
 					assert.Contains(t, phase.CheckoutRecovery.Failures[0].Reason, "checkout locked")
 				}
+				stepsBeforeRetry := phase.Steps
 				// Continuation resolves the durable choice before another agent or check.
 				checkout.restoreError = nil
 				fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
@@ -407,6 +459,7 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 				require.Len(t, loaded.Reviews, 1)
 				assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
 				phase = loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+				assert.Equal(t, stepsBeforeRetry, phase.Steps, "restoration preserves findings and read-only violations")
 				require.NotNil(t, phase.CheckoutRecovery.RestoredAt)
 				assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 2, "independent process safety and final step safety retain their separate receipts")
 			}

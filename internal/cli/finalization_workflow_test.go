@@ -327,8 +327,11 @@ func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshCo
 				direct.syncEdit = edit
 			}
 			if conflict {
-				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "resolver", SyncConflictResolver: "resolver"}, map[string]agent.Profile{"resolver": {Harness: "codex", Model: "resolver-model"}})
-				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, exitWithoutCompletion: true, editWorktree: editFixtureCheckout(direct.repo, func(w *memoryWorktree) {
+				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "resolver"}, map[string]agent.Profile{
+					"implementer": {Command: "unused-implementer"},
+					"resolver":    {Harness: "pi", Model: "openai-codex/gpt-5.4-mini", PromptAppend: "Resolve only conflict markers.\nKeep unrelated task work unchanged."},
+				})
+				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, runCommands: checkConflictContextOwnership(t), exitWithoutCompletion: true, editWorktree: editFixtureCheckout(direct.repo, func(w *memoryWorktree) {
 					snapshot, _ := f.loadFinalTask(id)
 					p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 					require.NotNil(t, p.DirectSync.Execution)
@@ -367,7 +370,15 @@ func TestIntegrationWorkflowDirectSyncDisclosesUnreviewedPublicHeadBeforeFreshCo
 				assert.Contains(t, f.agent.contexts[1], "local sync after you exit")
 				require.NotNil(t, source.Execution)
 				assert.Equal(t, "resolver", source.Execution.Profile)
-				assert.Equal(t, "resolver-model", source.Execution.Model)
+				assert.Equal(t, "openai-codex/gpt-5.4-mini", source.Execution.Model)
+				launch := f.agent.launches[len(f.agent.launches)-1]
+				assert.Equal(t, "pi", launch.command.Command)
+				prompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
+				assert.Contains(t, prompt, "Run `orpheus agent context` now")
+				assert.Contains(t, prompt, "Supplemental instructions:\nResolve only conflict markers.\nKeep unrelated task work unchanged.")
+				require.NotEmpty(t, launch.command.Args)
+				assert.Equal(t, prompt, launch.command.Args[len(launch.command.Args)-1])
+				assert.Equal(t, launch.command.Args, source.Execution.Args)
 				assert.IsType(t, &work.ExitedProcess{}, source.Execution.Process)
 				assert.NotEmpty(t, source.Execution.UsageCapture.Status, "actual usage outcome is retained, even when unknown")
 			}

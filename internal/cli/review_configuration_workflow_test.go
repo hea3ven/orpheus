@@ -3,7 +3,9 @@
 package cli_test
 
 import (
+	"errors"
 	"fmt"
+	"github.com/hea3ven/orpheus/internal/state"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -64,6 +66,15 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 					pending, {"kind": "check", "name": "later", "command": later},
 				},
 			})
+			if kind == "manual" && !boundary.answered {
+				fault := errors.New("cannot save revised pipeline")
+				f.rejectWorkWrite(taskID, fault, func(w *work.Workflow) bool { return len(w.ReviewContracts) > 1 })
+				_, _, err := f.runError(answer, "task", "run", taskID)
+				require.ErrorIs(t, err, fault)
+				unchanged, _ := f.loadFinalTask(taskID)
+				assert.Equal(t, paused, unchanged, "failed continuation must preserve both the started contract and the unanswered assessment")
+				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+			}
 			if kind == "check" {
 				_, _, err := f.runError("", "task", "run", taskID, "--pipeline", "other")
 				require.ErrorContains(t, err, "--pipeline cannot affect")
@@ -89,7 +100,10 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 			assert.Equal(t, "later", current.Steps[2].Name)
 			assert.Equal(t, wantChecks, script.checkCalls)
 			assert.Len(t, f.agent.launches, 1)
-			assert.Equal(t, oldContract, final.Work.Workflows[0].ReviewContracts[0], "the original contract stays immutable history")
+			contracts := final.Work.Workflows[0].ReviewContracts
+			require.Len(t, contracts, 2)
+			assert.Equal(t, oldContract, contracts[0], "the original contract stays immutable history")
+			assert.Equal(t, []work.ReviewSlot{oldContract.Slots[0], oldContract.Slots[1], {Kind: work.ReviewCheck, ConfigKey: "later"}}, contracts[1].Slots)
 			assert.Empty(t, item.OrpheusMetadata().PRURL)
 			assertUnconsentedPublication(t, final)
 		})
@@ -142,34 +156,37 @@ func TestIntegrationWorkflowReviewContinuationRefusesMissingNamedPositionWithout
 }
 
 func TestIntegrationWorkflowTaskReviewPipelineOverridePrecedence(t *testing.T) {
-	for _, selection := range []string{"cli", "quick"} {
-		t.Run(selection, func(t *testing.T) {
-			is := assert.New(t)
-			must := require.New(t)
-			fixture := newCommandWorkflow(t).withTaskRunner()
-			taskID, _ := fixture.withCapturedImplementation()
-			fail := "must-not-run"
-			pass := fixture.withReviewCommands().check("cli", checkResult{stdout: "cli pipeline\n"})
-			fixture.pipelines("global", map[string][]map[string]any{
-				"global": []map[string]any{{"kind": "check", "name": "global", "command": fail}},
-				"repo":   []map[string]any{{"kind": "check", "name": "repo", "command": fail}},
-				"cli":    []map[string]any{{"kind": "check", "name": "cli", "command": pass}},
+	for _, tc := range []struct{ name, flag, want string }{
+		{"repository overrides global", "", "repo"},
+		{"explicit pipeline", "cli", "cli"},
+		{"repository alias", "quick", "cli"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, _ := f.withCapturedImplementation()
+			commands := f.withReviewCommands()
+			commands.check(tc.want, checkResult{stdout: tc.want + " pipeline\n"})
+			f.pipelines("global", map[string][]map[string]any{
+				"global": {{"kind": "check", "name": "global", "command": "must-not-run"}},
+				"repo":   {{"kind": "check", "name": "repo", "command": "repo"}},
+				"cli":    {{"kind": "check", "name": "cli", "command": "cli"}},
 			})
+			f.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "repo")
+			f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "cli")
+			args := []string{"task", "run", id}
+			if tc.flag != "" {
+				args = append(args, "--pipeline", tc.flag)
+			}
 
-			fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "repo")
-			fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "cli")
-			stdout, stderr := fixture.run("", "task", "run", "--pipeline", selection, taskID)
+			stdout, stderr := f.run("", args...)
 
-			is.Contains(stdout, "cli pipeline")
-			is.NotContains(stdout, "wrong pipeline")
-			is.Contains(stdout, "Review passed for "+taskID)
-			is.Contains(stderr, "-- STEP: cli (check) --")
-
-			state, _ := fixture.loadFinalTask(taskID)
-			latest, ok := taskstate.LatestReview(state)
-			must.True(ok)
-			is.Equal("cli", latest.Pipeline)
-			is.Equal(taskstate.ReviewStatusPassed, latest.Status)
+			assert.Equal(t, []string{tc.want}, commands.checkCalls)
+			assert.Contains(t, stdout, tc.want+" pipeline")
+			assert.Contains(t, stdout, "Review passed for "+id)
+			assert.Contains(t, stderr, "-- STEP: "+tc.want+" (check) --")
+			latest := loadLatestReview(t, f, id)
+			assert.Equal(t, tc.want, latest.Pipeline)
+			assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 		})
 	}
 }

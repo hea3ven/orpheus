@@ -4,34 +4,46 @@ package cli_test
 
 import (
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationAdapterContractRootCommandCopiesExplicitStatePaths(t *testing.T) {
-	t.Parallel()
-	paths, err := state.NewMemoryPaths("/fixture/config", "/fixture/data")
+func TestIntegrationWorkflowConcurrentInvocationsKeepTheirSelectedRepositories(t *testing.T) {
+	first, err := state.NewMemoryPaths("/fixture/config", "/fixture/data")
 	require.NoError(t, err)
-	seedRegisteredRepo(t, paths, "alpha")
-	command := cli.NewRootCommandWithOptions(cli.CommandOptions{Paths: &paths, Environment: map[string]string{}})
-	paths, err = state.NewMemoryPaths("/fixture/other-config", "/fixture/other-data")
+	second, err := state.NewMemoryPaths("/fixture/other-config", "/fixture/other-data")
 	require.NoError(t, err)
-	seedRegisteredRepo(t, paths, "beta")
+	seedRegisteredRepo(t, first, "alpha")
+	seedRegisteredRepo(t, second, "beta")
+	opts := cli.CommandOptions{Paths: &first, Environment: map[string]string{}}
+	alpha := cli.NewRootCommandWithOptions(opts)
+	first = second // constructing beta must not retarget alpha
+	beta := cli.NewRootCommandWithOptions(opts)
 
-	stdout, stderr, err := executeRootCommand(command, "repo", "list")
-
-	require.NoError(t, err, "stderr: %s", stderr)
-	assert.Contains(t, stdout, "alpha")
-	assert.NotContains(t, stdout, "beta")
+	var concurrent sync.WaitGroup
+	for _, tc := range []struct {
+		cmd            *cobra.Command
+		want, excluded string
+	}{{alpha, "alpha", "beta"}, {beta, "beta", "alpha"}} {
+		concurrent.Go(func() {
+			stdout, stderr, err := executeRootCommand(tc.cmd, "repo", "list")
+			assert.NoError(t, err, "stderr: %s", stderr)
+			assert.Contains(t, stdout, tc.want)
+			assert.NotContains(t, stdout, tc.excluded)
+		})
+	}
+	concurrent.Wait()
 }
 
-func TestIntegrationAdapterContractRootCommandCopiesExplicitEnvironmentForPathResolution(t *testing.T) {
+func TestIntegrationWorkflowRootCommandCopiesExplicitEnvironmentForPathResolution(t *testing.T) {
 	t.Parallel()
 	root := testutil.CanonicalTempDir(t)
 	environment := map[string]string{
@@ -51,7 +63,7 @@ func TestIntegrationAdapterContractRootCommandCopiesExplicitEnvironmentForPathRe
 	assert.Contains(t, stdout, "alpha")
 }
 
-func TestIntegrationAdapterContractRootCommandUsesProcessEnvironmentOnlyWhenNotSupplied(t *testing.T) {
+func TestIntegrationWorkflowRootCommandUsesProcessEnvironmentOnlyWhenNotSupplied(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "invalid-process-root")
 
 	_, _, defaultErr := executeRootCommand(cli.NewRootCommand(), "repo", "list")

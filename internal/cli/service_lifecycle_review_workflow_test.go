@@ -115,12 +115,14 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	})
 	fixture.budget(4)
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "pi-impl"}, map[string]agent.Profile{
-		"pi-impl": {Harness: "pi", Model: "gpt-5"},
+		"pi-impl": {Harness: "pi", Model: "gpt-5", Interactive: true},
 	})
 	session := taskstate.AgentSession{ID: "session-1", LogPath: "/fixture/pi/session-1.jsonl"}
 	var sessionStartedAt time.Time
-	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, _ map[string]string) (agent.ResumeSessionSnapshot, error) {
+	fixture.options.Environment["PI_CODING_AGENT_DIR"] = "/fixture/private-pi"
+	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, env map[string]string) (agent.ResumeSessionSnapshot, error) {
 		must.Equal("pi", harness)
+		must.Equal("/fixture/private-pi", env["PI_CODING_AGENT_DIR"])
 		must.Equal(&session, recorded)
 		must.Equal(taskWorkflowRepoRoot, dir)
 		return agent.ResumeSessionSnapshot{
@@ -195,6 +197,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Equal(implementation.CommitSubject, state.Runs[0].Completion.CommitSubject)
 	must.NotNil(state.Runs[1].Completion)
 	is.Equal(repair.CommitSubject, state.Runs[1].Completion.CommitSubject)
+	is.True(state.Runs[1].Execution.Interactive, "the resumed session retains its launch mode")
 	launch := state.Runs[1].Execution.Launch
 	must.NotNil(launch)
 	is.Equal(taskstate.AgentLaunchResumed, launch.Mode)
@@ -204,6 +207,11 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Equal(session, *launch.SourceSession)
 	must.NotNil(launch.UsageBaseline)
 	is.Equal(18, launch.UsageBaseline.TotalTokens, "resume uses the inspected total, not prior usage capture")
+	stats, _ := fixture.mustExecute("task", "stats", taskID)
+	for _, column := range []string{"LAUNCH_MODE", "RESUME_SOURCE", "RESUME_FALLBACK"} {
+		is.Contains(stats, column)
+	}
+	is.Regexp(`resumed\s+run 1 / session session-1`, stats)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
