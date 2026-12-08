@@ -71,7 +71,7 @@ func (s Controller) preparationDriver(current work.State, inv *advanceInvocation
 		}
 	}
 	base := inv.base
-	phase := preparation.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: requested.Task, Git: s.DispatchGit, Backend: requested.Backend, Experiments: selections}
+	phase := preparation.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: requested.Task, Git: s.DispatchGit, Backend: requested.Backend, Experiments: selections, Logger: s.Logger}
 	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
 		selected, err := phase.Next(current, requested.Intent)
 		if err != nil {

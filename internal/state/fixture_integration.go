@@ -14,7 +14,7 @@ func SeedMemoryConfigYAML(paths Paths, rel string, value any) error {
 	if _, ok := paths.backend.(*memoryBackend); !ok {
 		return errors.New("config fixture requires memory-backed paths")
 	}
-	path, err := paths.configPath(rel)
+	path, err := paths.ConfigPath(rel)
 	if err != nil {
 		return err
 	}

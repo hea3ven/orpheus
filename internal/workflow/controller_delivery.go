@@ -18,7 +18,7 @@ func (s DeliveryService) runner(repoID, taskID string) phaseexec.Runner {
 }
 
 func (s DeliveryService) deliveryPhase(base ReviewContext, backend delivery.Backend, runner phaseexec.Runner) *delivery.Service {
-	return &delivery.Service{Paths: runner.Paths, Source: base.Source, Task: base.Task, Backend: backend, Git: s.Git, DirectGit: s.DirectGit, ConflictResolver: s.ConflictResolver, ProcessProbe: s.ProcessProbe, PRProvider: s.PRProvider, Commit: runner.Commit}
+	return &delivery.Service{Paths: runner.Paths, Source: base.Source, Task: base.Task, Backend: backend, Git: s.Git, DirectGit: s.DirectGit, ConflictResolver: s.ConflictResolver, ProcessProbe: s.ProcessProbe, PRProvider: s.PRProvider, Commit: runner.Commit, Logger: s.Logger}
 }
 
 type publicationDelivered struct{ Outcome delivery.Outcome }
@@ -41,11 +41,14 @@ func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	return publicationDriver(phase, nil), nil
+	return s.publicationPhaseDriver(base, phase, nil), nil
 }
 
-func publicationDriver(phase *delivery.Service, pending func()) phaseDriver {
-	return phaseDriver{next: func(_ context.Context, snapshot work.State) (phaseSelection, error) {
+func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.Service, pending func()) phaseDriver {
+	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	return phaseDriver{execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
+		return phase.Execute(ctx, current, op, runner.Execute)
+	}, next: func(_ context.Context, snapshot work.State) (phaseSelection, error) {
 		selected, err := phase.Next(snapshot)
 		if err != nil {
 			return phaseSelection{}, err
@@ -70,7 +73,7 @@ func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (ph
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	phase := finalization.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Backend: backend, Git: s.CleanupGit,
+	phase := finalization.Service{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Backend: backend, Git: s.CleanupGit, Logger: s.Logger,
 		Progress: func(snapshot work.State) error { return s.Delivery.reportSnapshot(base.Task, snapshot, resumed) }}
 	runner := s.reviewRunner(base.RepoID(), base.TaskID())
 	return phaseDriver{
@@ -121,7 +124,7 @@ func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemp
 		return phaseDriver{}, err
 	}
 	phase.StartAfter(passed.Review.Address)
-	return publicationDriver(phase, func() {
+	return s.publicationPhaseDriver(inv.base, phase, func() {
 		inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePublicationPending, Context: passed}
 	}), nil
 }

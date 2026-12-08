@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -47,12 +48,6 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 		return err
 	}
 
-	logger := opts.log().With(
-		slog.String("component", "cli"),
-		slog.String("operation", "status"),
-	)
-	logger.DebugContext(command.Context(), "loading registered repos for status projection")
-
 	deps, err := opts.invocation(command)
 	if err != nil {
 		return err
@@ -61,21 +56,13 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 	if err != nil {
 		return err
 	}
-	logger.DebugContext(command.Context(), "querying local task snapshots", slog.Int("repo_count", len(taskCtx.Sources)))
 
-	snapshot := taskCtx.Aggregator.Snapshot(command.Context())
+	ctx := command.Context()
+	snapshot := taskCtx.Aggregator.Snapshot(ctx)
 	runStates, runStateFailures := taskRunStateIndex(deps, snapshot)
-	if len(runStateFailures) > 0 {
-		snapshot.Failures = append(snapshot.Failures, runStateFailures...)
-	}
+	logLocalTaskStateSummary(ctx, deps.logger, runStates, runStateFailures)
+	snapshot.Failures = append(snapshot.Failures, runStateFailures...)
 	projection := status.ProjectWithLocalTaskStates(deps.paths, snapshot, runStates)
-	logger.DebugContext(
-		command.Context(),
-		"projected local status",
-		slog.Int("repo_count", len(snapshot.Repositories)),
-		slog.Int("failure_count", len(snapshot.Failures)),
-		slog.Int("run_state_count", len(runStates)),
-	)
 
 	output := command.OutOrStdout()
 	if jsonOutput {
@@ -93,6 +80,15 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 		return partialRepoFailureError{operation: "status", failures: snapshot.Failures}
 	}
 	return nil
+}
+
+func logLocalTaskStateSummary(ctx context.Context, logger *slog.Logger, states status.LocalTaskStateIndex, failures []taskmodel.RepoFailure) {
+	logger.InfoContext(ctx, "Local task state consulted for status projection",
+		slog.String("component", "task_state"),
+		slog.String("operation", "summary"),
+		slog.Int("projected_count", len(states)),
+		slog.Int("failure_count", len(failures)),
+	)
 }
 
 type taskStateReader interface {

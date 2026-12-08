@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/publication"
@@ -38,6 +39,7 @@ type Service struct {
 	ProcessProbe     phaseexec.ProcessProbe
 	Commit           func(context.Context, phaseexec.Change) (work.State, error)
 	Progress         func(work.State) error
+	Logger           *slog.Logger
 	reported         bool
 	entry            *work.AttemptRef
 
@@ -133,6 +135,38 @@ func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome
 		}
 	}
 	return s.delivered(current, selected)
+}
+
+// Execute reports delivery when its independently verified receipt is first committed.
+func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
+	before, _ := lastWorkflow(&current).LastPhase().(*work.PublicationPhase)
+	delivered := before != nil && before.Delivery != nil
+	saved, err := execute(ctx, current, op)
+	if err == nil && !delivered && s.Logger != nil {
+		s.logDelivery(ctx, saved)
+	}
+	return saved, err
+}
+
+func (s *Service) logDelivery(ctx context.Context, saved work.State) {
+	p, ok := lastWorkflow(&saved).LastPhase().(*work.PublicationPhase)
+	if !ok || p.Delivery == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("component", "workflow"),
+		slog.String("operation", "publish_task"),
+		slog.String("repo_id", saved.RepositoryID),
+		slog.String("task_id", saved.TaskID),
+		slog.String("destination", p.Destination.Branch),
+	}
+	switch receipt := p.Delivery.(type) {
+	case *work.PullRequestDelivery:
+		attrs = append(attrs, slog.String("flow", string(publication.IntegrationFlowPullRequest)), slog.String("pr_url", receipt.PullRequest.URL))
+	case *work.DirectDelivery:
+		attrs = append(attrs, slog.String("flow", string(publication.IntegrationFlowDirectMerge)))
+	}
+	s.Logger.LogAttrs(ctx, slog.LevelInfo, "publication confirmed", attrs...)
 }
 
 // The initial plan is already refreshed once its reservation is committed.

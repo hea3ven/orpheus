@@ -28,9 +28,11 @@ always DEBUG, including their failure records.
 - **DEBUG:** subprocess calls, polling, path resolution, routine timings, and
   intermediate failures or retries. Leave Hunk note polls silent on both sinks
   so they do not disturb the live review screen.
-- **INFO:** decisions or milestones that add to normal output, such as the
-  selected review pipeline or whether implementation starts a fresh session or
-  resumes an earlier one. Do not repeat progress headings or step output.
+- **INFO:** the canonical command at startup, decisions such as pipeline and
+  session selection, sources consulted for reads, and meaningful milestones.
+  Report transitions after their state is committed or their external effect is
+  confirmed. Do not report a previously recorded outcome as a new transition
+  on resume.
 - **WARN:** one event at the point where work continues despite a consequential
   loss, such as leaving usage unknown when Pi or Codex sessions cannot be
   distinguished. Unsupported usage capture, expected absence, and recovered
@@ -41,11 +43,22 @@ always DEBUG, including their failure records.
   error at every layer. Findings, failed checks handled by the review workflow,
   deliberate pauses, and cancellation are not operational errors by themselves.
 
-Return actionable errors so the CLI can display them once even when diagnostics
-are off. Do not log the same text on the way up or add a diagnostic that merely
-repeats a result, warning, or prompt already shown to the operator. During a
-rolling review tail, the CLI holds terminal diagnostics until the tail is
-cleared or retained; file records are written as they occur.
+Cobra emits one INFO start record per executing Orpheus command, using its
+canonical command path, not its arguments. Child Orpheus commands, including
+those run by agents, report their own startup; parents do not report it for
+them. Do not attach the command field to later records or add a correlation
+ID. File records already include a PID. Other executables retain DEBUG
+subprocess tracing, not INFO start records.
+
+Normal output and diagnostics may report the same fact for different
+audiences. Keep INFO useful on its own without copying headings, prompts,
+step output, or transcripts. Emit a diagnostic at the layer that knows what
+happened, not again at its callers. Return actionable errors so the CLI can
+display them even when diagnostics are off. Use existing read outcomes to
+report source provenance; do not probe for logging alone. Summarize local state
+for bulk reads rather than emitting a record per file. During a rolling review
+tail, the CLI holds terminal diagnostics until the tail is cleared or retained;
+file records are written as they occur.
 
 Use structured context such as component, operation, task, and attempt. Never
 log whole environments, secrets, tokens, or credentials. Keep raw command

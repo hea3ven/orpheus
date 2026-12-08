@@ -55,7 +55,12 @@ func (c *fileLoggingConfig) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-func (o *rootOptions) configureLogging(command *cobra.Command) error {
+type configSource struct {
+	path  string
+	found bool
+}
+
+func (o *rootOptions) configureLogging(command *cobra.Command) (configSource, error) {
 	var config logging.Config
 	switch {
 	case o.debug:
@@ -73,13 +78,17 @@ func (o *rootOptions) configureLogging(command *cobra.Command) error {
 		paths, err = o.commandOptions.resolvePaths()
 	}
 	if err != nil {
-		return err
+		return configSource{}, err
 	}
 	o.commandOptions.Paths = &paths
+	const configFile = "config.yaml"
 	file := fileLoggingConfig{Level: slog.LevelDebug}
-	if err := paths.ReadConfigYAML("config.yaml", &file); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("load logging configuration: %w", err)
+	err = paths.ReadConfigYAML(configFile, &file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return configSource{}, fmt.Errorf("load logging configuration: %w", err)
 	}
+	path, _ := paths.ConfigPath(configFile)
+	source := configSource{path: path, found: err == nil}
 	config.FileLevel = file.Level
 	if file.Enabled {
 		root, err := o.loggingStateRoot()
@@ -90,7 +99,7 @@ func (o *rootOptions) configureLogging(command *cobra.Command) error {
 		}
 	}
 	o.logger = logging.New(o.diagnostics, config)
-	return nil
+	return source, nil
 }
 
 // terminalDiagnostics holds stderr diagnostics while a review tail owns the

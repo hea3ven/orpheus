@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,17 +18,30 @@ const databaseName = "tasks.db"
 
 // Backend holds only a location, not an open database. Each operation closes its
 // connections, including on cancellation and failed initialization.
-type Backend struct{ path, prefix string }
+type Backend struct {
+	path, prefix, repoID string
+	logger               *slog.Logger
+}
 
 // New constructs a managed source without creating storage.
 func New(source task.RepositorySource) (Backend, error) {
+	return NewWithLogger(source, nil)
+}
+
+// NewWithLogger constructs a managed source with diagnostics.
+func NewWithLogger(source task.RepositorySource, logger *slog.Logger) (Backend, error) {
 	if !source.MaintenanceOwned {
 		return Backend{}, errors.New("gig supports only managed storage")
 	}
 	if !filepath.IsAbs(source.BackendDir) || strings.ContainsAny(source.BackendDir, "%?#") || strings.TrimSpace(source.Repository.TaskIDPrefix) == "" {
 		return Backend{}, errors.New("gig requires an absolute storage directory without %, ?, or # and task prefix")
 	}
-	return Backend{path: filepath.Join(source.BackendDir, databaseName), prefix: source.Repository.TaskIDPrefix}, nil
+	return Backend{
+		path:   filepath.Join(source.BackendDir, databaseName),
+		prefix: source.Repository.TaskIDPrefix,
+		repoID: source.Repository.ID,
+		logger: logger,
+	}, nil
 }
 
 // Initialize creates a new owned store. Existing directories are never adopted

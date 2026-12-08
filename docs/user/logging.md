@@ -6,6 +6,21 @@ diagnostic log records go to stderr. `--verbose` / `-v` shows INFO, WARN, and
 ERROR; `--debug` shows DEBUG and above and takes precedence if both flags are
 set. Normal output, JSON, prompts, and actionable command errors are unchanged.
 
+INFO identifies the Orpheus command by its canonical name, without logging its
+arguments. For task runs it also records decisions such as the review pipeline
+and fresh or resumed execution, and milestones such as activation, handoff to
+review, review outcomes, confirmed publication, and task closure.
+
+For `status`, `task list`, and `task show`, INFO identifies the global
+configuration file or defaults, the repository registry, and the task-source
+workspaces queried. `status` and `task list` summarize the saved local state
+used in projection. `task show`, `task show review`, and `task show workflow`
+report whether the requested task has saved local state. The epic detail view
+also summarizes local state used for child statuses.
+Configuration values and task contents are not logged. For example,
+`orpheus task show <task-id> --json -v` writes JSON to stdout and diagnostics
+to stderr.
+
 ## File logging
 
 File logging is disabled by default. To enable it, add this section to
