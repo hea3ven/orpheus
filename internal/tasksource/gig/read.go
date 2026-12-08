@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"path/filepath"
 	"sort"
 
 	sdk "github.com/NeerajG03/gig"
@@ -52,6 +54,7 @@ func readTask(ctx context.Context, store *sdk.Store, id string) (storedTask, err
 }
 
 func (b Backend) Get(ctx context.Context, id string) (task.Task, error) {
+	b.logRead(ctx, "get", id)
 	var item task.Task
 	err := b.withStore(ctx, func(store *sdk.Store) error {
 		stored, err := readTask(ctx, store, id)
@@ -103,6 +106,7 @@ func (b Backend) ListFiltered(ctx context.Context, filter task.ListFilter) ([]ta
 	if err != nil {
 		return nil, err
 	}
+	b.logRead(ctx, "list", "")
 	params := sdk.ListParams{}
 	// Parent filtering follows metadata projection so remote membership is included.
 	if len(filter.IssueTypes) == 1 {
@@ -141,6 +145,22 @@ func (b Backend) ListFiltered(ctx context.Context, filter task.ListFilter) ([]ta
 		return nil, err
 	}
 	return items, nil
+}
+
+func (b Backend) logRead(ctx context.Context, operation, taskID string) {
+	if b.logger == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("component", "gig"),
+		slog.String("operation", operation),
+		slog.String("repo_id", b.repoID),
+		slog.String("workspace", filepath.Dir(b.path)),
+	}
+	if taskID != "" {
+		attrs = append(attrs, slog.String("task_id", taskID))
+	}
+	b.logger.LogAttrs(ctx, slog.LevelInfo, "Querying task source", attrs...)
 }
 
 func readRelations(ctx context.Context, store *sdk.Store, item *task.Task) error {

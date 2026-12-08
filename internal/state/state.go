@@ -138,6 +138,11 @@ func (p Paths) CanonicalPath(path string) (string, error) {
 	return p.backend.canonicalPath(path)
 }
 
+// ConfigPath returns an absolute path under the Orpheus config root.
+func (p Paths) ConfigPath(rel string) (string, error) {
+	return p.join("config", p.configRoot, rel)
+}
+
 // DataPath returns an absolute path under the Orpheus data root.
 func (p Paths) DataPath(rel string) (string, error) {
 	return p.join("data", p.dataRoot, rel)
@@ -145,7 +150,7 @@ func (p Paths) DataPath(rel string) (string, error) {
 
 // ReadConfigYAML reads a YAML file under the Orpheus config root into out.
 func (p Paths) ReadConfigYAML(rel string, out any) error {
-	path, err := p.configPath(rel)
+	path, err := p.ConfigPath(rel)
 	if err != nil {
 		return err
 	}
@@ -202,10 +207,6 @@ func xdgBase(opts ResolveOptions, envKey, fallbackRel string) (string, error) {
 	}
 
 	return filepath.Join(filepath.Clean(opts.HomeDir), fallbackRel), nil
-}
-
-func (p Paths) configPath(rel string) (string, error) {
-	return p.join("config", p.configRoot, rel)
 }
 
 func (p Paths) join(kind, root, rel string) (string, error) {

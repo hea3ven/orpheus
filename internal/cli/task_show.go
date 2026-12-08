@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -54,7 +56,7 @@ func runTaskShow(command *cobra.Command, opts *rootOptions, taskID string, jsonO
 	if err := checkTaskShowSnapshot(command, snapshot); err != nil {
 		return err
 	}
-	state, err := loadTaskShowState(deps, candidate)
+	state, err := loadTaskShowState(command.Context(), deps, "task show", candidate.Repository.ID, item.ID)
 	if err != nil {
 		return err
 	}
@@ -97,10 +99,22 @@ func checkTaskShowSnapshot(command *cobra.Command, snapshot task.SnapshotResult)
 	return partialRepoFailureError{operation: "task show", failures: snapshot.Failures}
 }
 
-func loadTaskShowState(deps *invocationDependencies, candidate task.RepoTask) (taskstate.TaskState, error) {
-	state, err := deps.taskStateStore.Load(candidate.Repository.ID, candidate.Task.ID)
+func loadTaskShowState(ctx context.Context, deps *invocationDependencies, operation, repoID, taskID string) (taskstate.TaskState, error) {
+	state, err := deps.taskStateStore.Load(repoID, taskID)
 	if err != nil {
-		return taskstate.TaskState{}, fmt.Errorf("task show %s: load local task-state for repo %s: %w", candidate.Task.ID, candidate.Repository.ID, err)
+		return taskstate.TaskState{}, fmt.Errorf("%s %s: load local task-state for repo %s: %w", operation, taskID, repoID, err)
+	}
+	if deps.logger.Enabled(ctx, slog.LevelInfo) {
+		path, _ := deps.workStore.Path(repoID, taskID)
+		// Missing workflow documents load at version zero.
+		deps.logger.InfoContext(ctx, "Local task state consulted",
+			slog.String("component", "task_state"),
+			slog.String("operation", "load"),
+			slog.String("repo_id", repoID),
+			slog.String("task_id", taskID),
+			slog.String("path", path),
+			slog.Bool("found", state.Version != 0),
+		)
 	}
 	return state, nil
 }
@@ -139,6 +153,7 @@ func taskShowStatusDetail(entry status.Entry) string {
 
 type taskShowChild struct {
 	ID, Status, Type, Title string
+	hasLocalState           bool
 }
 
 func taskShowChildren(command *cobra.Command, deps *invocationDependencies, taskCtx taskContext, parent task.Task, snapshot task.RepositorySnapshot) ([]taskShowChild, error) {
@@ -155,6 +170,7 @@ func taskShowChildren(command *cobra.Command, deps *invocationDependencies, task
 	}
 	ids := sortedTaskRelationshipIDs(parent.Relations.ChildIDs)
 	children := make([]taskShowChild, 0, len(ids))
+	projectedCount := 0
 	for _, id := range ids {
 		item, ok := members[id]
 		if !ok {
@@ -166,6 +182,17 @@ func taskShowChildren(command *cobra.Command, deps *invocationDependencies, task
 			return nil, fmt.Errorf("inspect child %s of %s: %w", id, parent.ID, err)
 		}
 		children = append(children, child)
+		if child.hasLocalState {
+			projectedCount++
+		}
+	}
+	if len(children) > 0 {
+		deps.logger.InfoContext(command.Context(), "Local task state used in epic child statuses",
+			slog.String("component", "task_state"),
+			slog.String("operation", "summary"),
+			slog.String("task_id", parent.ID),
+			slog.Int("projected_count", projectedCount),
+		)
 	}
 	return children, nil
 }
@@ -187,8 +214,9 @@ func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, 
 		return taskShowChild{}, err
 	}
 	var local status.LocalTaskState
+	var hasLocalState bool
 	if status.LocalTaskStateCandidates(snapshot.Repositories[0])[item.ID] {
-		local, _, err = loadLocalTaskState(deps.paths, deps.taskStateStore, candidate.Repository, item)
+		local, hasLocalState, err = loadLocalTaskState(deps.paths, deps.taskStateStore, candidate.Repository, item)
 		if err != nil {
 			return taskShowChild{}, fmt.Errorf("load local task-state: %w", err)
 		}
@@ -197,7 +225,10 @@ func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, 
 	if err != nil {
 		return taskShowChild{}, err
 	}
-	return taskShowChild{ID: item.ID, Status: taskViewJSONStatus(row.GroupID), Type: string(item.IssueType), Title: item.Title}, nil
+	return taskShowChild{
+		ID: item.ID, Status: taskViewJSONStatus(row.GroupID), Type: string(item.IssueType), Title: item.Title,
+		hasLocalState: hasLocalState,
+	}, nil
 }
 
 func renderTaskDetails(output io.Writer, record taskViewJSONTask, statusDetail string, children []taskShowChild, restartPending bool) error {

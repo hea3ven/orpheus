@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"strconv"
 	"strings"
 
@@ -102,17 +101,16 @@ func runTaskShowReview(command *cobra.Command, opts *rootOptions, taskID string,
 	if err != nil {
 		return err
 	}
-	resolved, err := resolveTaskContextWithScope(command, deps, "task show review", taskID, false)
+	const operation = "task show review"
+	resolved, err := resolveTaskContextWithScope(command, deps, operation, taskID, false)
 	if err != nil {
 		return err
 	}
 	repo := resolved.Resolved.Source.Repository
-	state, err := deps.taskStateStore.Load(repo.ID, resolved.Resolved.TaskID)
+	state, err := loadTaskShowState(command.Context(), deps, operation, repo.ID, resolved.Resolved.TaskID)
 	if err != nil {
-		return fmt.Errorf("task show review %s: load local task-state for repo %s: %w", resolved.Resolved.TaskID, repo.ID, err)
+		return err
 	}
-	opts.log().DebugContext(command.Context(), "loaded review state", slog.String("operation", "task_show_review"),
-		slog.String("repo_id", repo.ID), slog.String("task_id", resolved.Resolved.TaskID), slog.Int("review_count", len(state.Reviews)))
 	if jsonOutput {
 		view, err := selectReviewRead(reviewReadIdentity{TaskID: resolved.Task.ID, RepositoryName: repo.Name}, state, scope)
 		if err != nil {

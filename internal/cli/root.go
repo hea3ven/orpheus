@@ -54,19 +54,8 @@ control.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		PersistentPreRunE: func(command *cobra.Command, args []string) error {
-			if err := opts.configureLogging(command); err != nil {
-				return err
-			}
-			opts.log().InfoContext(command.Context(), "Orpheus command started",
-				slog.String("component", "cli"),
-				slog.String("command", command.CommandPath()),
-			)
-			if skipsInvocation(command) {
-				return nil
-			}
-			_, err := opts.invocation(command)
-			return err
+		PersistentPreRunE: func(command *cobra.Command, _ []string) error {
+			return opts.startInvocation(command)
 		},
 		RunE: func(command *cobra.Command, args []string) error {
 			opts.log().DebugContext(
@@ -104,6 +93,33 @@ control.`,
 	configureCompletions(cmd, opts)
 
 	return cmd
+}
+
+func (o *rootOptions) startInvocation(command *cobra.Command) error {
+	source, err := o.configureLogging(command)
+	if err != nil {
+		return err
+	}
+	ctx := command.Context()
+	o.log().InfoContext(ctx, "Orpheus command started",
+		slog.String("component", "cli"),
+		slog.String("command", command.CommandPath()),
+	)
+	if skipsInvocation(command) {
+		return nil
+	}
+	origin := "defaults"
+	if source.found {
+		origin = "file"
+	}
+	o.log().InfoContext(ctx, "Global configuration consulted",
+		slog.String("component", "cli"),
+		slog.String("operation", "load_config"),
+		slog.String("path", source.path),
+		slog.String("source", origin),
+	)
+	_, err = o.invocation(command)
+	return err
 }
 
 func skipsInvocation(command *cobra.Command) bool {

@@ -428,7 +428,7 @@ func assertSampleState(t *testing.T, got, want sampleState) {
 }
 
 func writeConfigYAML(paths Paths, rel string, value any) error {
-	path, err := paths.configPath(rel)
+	path, err := paths.ConfigPath(rel)
 	if err != nil {
 		return err
 	}

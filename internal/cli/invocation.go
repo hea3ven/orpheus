@@ -128,7 +128,7 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 	deps.taskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 		switch source.Kind {
 		case "gig":
-			return gig.New(source)
+			return gig.NewWithLogger(source, logger)
 		case "", "beads":
 			return beads.NewTaskBackendForSourceWithRunner(source, beads.CommandRunner{
 				Logger:          logger,

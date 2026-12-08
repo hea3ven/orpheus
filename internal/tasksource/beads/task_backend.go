@@ -39,6 +39,7 @@ var (
 // NewTaskBackend or NewTaskBackendWithRunner to construct a valid value.
 type TaskBackend struct {
 	dir              string
+	repoID           string
 	runner           Runner
 	maintenanceOwned bool
 	logger           *slog.Logger
@@ -56,42 +57,44 @@ func NewTaskBackend(dir string) (TaskBackend, error) {
 
 // NewTaskBackendWithLogger returns a Beads-backed task reader with diagnostics.
 func NewTaskBackendWithLogger(dir string, logger *slog.Logger) (TaskBackend, error) {
-	return newTaskBackendWithRunner(dir, false, CommandRunner{Logger: logger}, logger)
+	return newTaskBackendWithRunner(task.RepositorySource{BackendDir: dir}, CommandRunner{Logger: logger}, logger)
 }
 
 // NewTaskBackendWithRunner returns a Beads-backed task reader using runner.
 // It does not grant maintenance ownership; callers constructing a backend for
 // a registered source should use NewTaskBackendForSourceWithRunner.
 func NewTaskBackendWithRunner(dir string, runner Runner) (TaskBackend, error) {
-	return newTaskBackendWithRunner(dir, false, runner, nil)
+	return newTaskBackendWithRunner(task.RepositorySource{BackendDir: dir}, runner, nil)
 }
 
 // NewTaskBackendForSourceWithRunner returns a Beads backend for source.
 // Maintenance ownership comes only from source, never from its backend path.
 func NewTaskBackendForSourceWithRunner(source task.RepositorySource, runner Runner, logger *slog.Logger) (TaskBackend, error) {
-	return newTaskBackendWithRunner(source.BackendDir, source.MaintenanceOwned, runner, logger)
+	return newTaskBackendWithRunner(source, runner, logger)
 }
 
-func newTaskBackendWithRunner(dir string, maintenanceOwned bool, runner Runner, logger *slog.Logger) (TaskBackend, error) {
+func newTaskBackendWithRunner(source task.RepositorySource, runner Runner, logger *slog.Logger) (TaskBackend, error) {
 	if runner == nil {
 		return TaskBackend{}, errors.New("create Beads task backend: runner is required")
 	}
 
-	normalizedDir, err := normalizeTaskBackendDir(dir)
+	normalizedDir, err := normalizeTaskBackendDir(source.BackendDir)
 	if err != nil {
 		return TaskBackend{}, err
 	}
 
 	return TaskBackend{
 		dir:              normalizedDir,
+		repoID:           source.Repository.ID,
 		runner:           runner,
-		maintenanceOwned: maintenanceOwned,
+		maintenanceOwned: source.MaintenanceOwned,
 		logger:           logger,
 	}, nil
 }
 
 // Get fetches one Beads item by id.
 func (b TaskBackend) Get(ctx context.Context, id string) (task.Task, error) {
+	b.logRead(ctx, "get", strings.TrimSpace(id))
 	rawTask, err := b.getRawTask(ctx, id)
 	if err != nil {
 		return task.Task{}, err
@@ -163,6 +166,7 @@ func (b TaskBackend) ListFiltered(ctx context.Context, filter task.ListFilter) (
 		return nil, fmt.Errorf("list Beads tasks in %q: %w", b.dir, err)
 	}
 
+	b.logRead(ctx, "list", "")
 	issueTypes := filter.IssueTypes
 	if len(issueTypes) == 0 {
 		issueTypes = []task.IssueType{task.IssueTypeTask, task.IssueTypeEpic}
@@ -181,6 +185,22 @@ func (b TaskBackend) ListFiltered(ctx context.Context, filter task.ListFilter) (
 		}
 	}
 	return task.FilterTaskSourceItems(tasks), nil
+}
+
+func (b TaskBackend) logRead(ctx context.Context, operation, taskID string) {
+	if b.logger == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("component", "beads"),
+		slog.String("operation", operation),
+		slog.String("repo_id", b.repoID),
+		slog.String("workspace", b.dir),
+	}
+	if taskID != "" {
+		attrs = append(attrs, slog.String("task_id", taskID))
+	}
+	b.logger.LogAttrs(ctx, slog.LevelInfo, "Querying task source", attrs...)
 }
 
 func (b TaskBackend) listIssueType(ctx context.Context, issueType task.IssueType, filter task.ListFilter) ([]task.Task, error) {

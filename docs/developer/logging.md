@@ -29,9 +29,10 @@ always DEBUG, including their failure records.
   intermediate failures or retries. Leave Hunk note polls silent on both sinks
   so they do not disturb the live review screen.
 - **INFO:** the canonical command at startup, decisions such as pipeline and
-  session selection, and meaningful milestones. Report transitions after their
-  state is committed or their external effect is confirmed. Do not report a
-  previously recorded outcome as a new transition on resume.
+  session selection, sources consulted for reads, and meaningful milestones.
+  Report transitions after their state is committed or their external effect is
+  confirmed. Do not report a previously recorded outcome as a new transition
+  on resume.
 - **WARN:** one event at the point where work continues despite a consequential
   loss, such as leaving usage unknown when Pi or Codex sessions cannot be
   distinguished. Unsupported usage capture, expected absence, and recovered
@@ -53,8 +54,10 @@ Normal output and diagnostics may report the same fact for different
 audiences. Keep INFO useful on its own without copying headings, prompts,
 step output, or transcripts. Emit a diagnostic at the layer that knows what
 happened, not again at its callers. Return actionable errors so the CLI can
-display them even when diagnostics are off. During a rolling review tail,
-the CLI holds terminal diagnostics until the tail is cleared or retained;
+display them even when diagnostics are off. Use existing read outcomes to
+report source provenance; do not probe for logging alone. Summarize local state
+for bulk reads rather than emitting a record per file. During a rolling review
+tail, the CLI holds terminal diagnostics until the tail is cleared or retained;
 file records are written as they occur.
 
 Use structured context such as component, operation, task, and attempt. Never

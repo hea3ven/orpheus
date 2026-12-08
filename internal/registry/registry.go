@@ -184,6 +184,7 @@ func (s Store) Load() (Registry, error) {
 	if err := s.paths.ReadDataYAML(registryFile, &registry); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			span.Finish(context.Background(), logging.StatusExpectedAbsence, slog.Int("repo_count", 0))
+			s.logRead(path, false, 0)
 			return Registry{}, nil
 		}
 		err = fmt.Errorf("load repo registry: %w", err)
@@ -198,7 +199,21 @@ func (s Store) Load() (Registry, error) {
 		return Registry{}, err
 	}
 	span.Finish(context.Background(), logging.StatusSuccess, slog.Int("repo_count", len(normalizedRegistry.Repos)))
+	s.logRead(path, true, len(normalizedRegistry.Repos))
 	return normalizedRegistry, nil
+}
+
+func (s Store) logRead(path string, found bool, repoCount int) {
+	if s.logger == nil {
+		return
+	}
+	s.logger.Info("Repository registry consulted",
+		slog.String("component", "registry"),
+		slog.String("operation", "load"),
+		slog.String("path", path),
+		slog.Bool("found", found),
+		slog.Int("repo_count", repoCount),
+	)
 }
 
 // Save validates and writes the registry.
