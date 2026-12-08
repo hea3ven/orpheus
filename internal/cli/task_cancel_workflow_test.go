@@ -8,6 +8,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -77,6 +78,32 @@ func TestIntegrationWorkflowTaskCancelWithoutRecordedGitTargetRequiresManualClea
 	assert.NotContains(t, warning, "doctor --fix")
 	_, retired := fixture.loadFinalTask(taskID)
 	assert.Equal(t, taskmodel.StatusCancelled, retired.Status)
+}
+
+func TestIntegrationWorkflowTaskCancelPreservesCheckoutWhileOrphanedChildIsLive(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	checkout := f.seedUnresolvedImplementation(id, repo, false, nil)
+	checkout.write("draft.txt", "child's unfinished work")
+	before, item := f.loadFinalTask(id)
+	execution := before.Runs[0].Execution
+	f.options.Dependencies.ProcessProbe = func(pid int) (agentexec.ProcessLiveness, error) {
+		if pid == execution.ChildPID {
+			return agentexec.ProcessLive, nil
+		}
+		require.Equal(t, execution.SupervisorPID, pid)
+		return agentexec.ProcessAbsent, nil
+	}
+
+	_, _, err := f.runError("y\n", "task", "cancel", id)
+
+	require.ErrorContains(t, err, "implementation execution is live")
+	after, stillActive := f.loadFinalTask(id)
+	assert.Equal(t, item, stillActive)
+	assert.Equal(t, before, after)
+	retained := f.requireTaskWorktree(repo, id)
+	assert.Equal(t, "child's unfinished work", retained.files["draft.txt"])
 }
 
 func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.T) {

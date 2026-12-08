@@ -7,14 +7,11 @@ import (
 	"errors"
 	"fmt"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -135,6 +132,11 @@ func TestIntegrationWorkflowTaskListScopesOneRegisteredRepository(t *testing.T) 
 		is.Equal(filter.ids, ids, "%v", filter.flags)
 		is.Equal(filter.statuses, statuses, "%v", filter.flags)
 	}
+	for _, flags := range [][]string{{"--status", "open"}, {"--type", "bug"}, {"--created-after", "not-a-date"}, {"--created-after", "2026-06-05", "--created-before", "2026-06-04"}} {
+		out, _, err := fixture.execute(append([]string{"task", "list"}, flags...)...)
+		must.Error(err, "%v", flags)
+		is.Empty(out)
+	}
 	beforeUnknown := append([]string{}, reads.directories()...)
 	originalFactory := fixture.options.Dependencies.TaskBackendFactory
 	var created []string
@@ -162,6 +164,47 @@ func taskListScopeTasks() []taskmodel.Task {
 		taskWFTask("a-unrelated-ready", "unrelated ready task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
 		taskWFTask("a-blocked", "match but blocked", taskmodel.StatusBlocked, taskmodel.IssueTypeTask, taskWFCreated("2026-06-03T00:00:00Z"), taskWFUpdated("2026-06-03T00:00:00Z")),
 	}
+}
+
+// Filter the displayed tasks, not the relationship evidence used to classify them.
+func TestIntegrationWorkflowFilteredTaskListKeepsRelationshipContext(t *testing.T) {
+	f := newCommandWorkflow(t)
+	repo := registerWorkflowRepo(t, f, "alpha", "Alpha Repo", "a")
+	source := taskSourceResult{tasks: []taskmodel.Task{
+		taskWFTask("a-epic", "Selected epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+		taskWFTask("a-done", "Completed child", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("a-epic")),
+		taskWFTask("a-parent", "Idle epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+		taskWFTask("a-child", "Selected child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("a-parent")),
+		taskWFTask("a-waiting", "Selected dependent", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("a-dep")),
+		taskWFTask("a-dep", "Unfinished prerequisite", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+	}}
+	withWorkflowSources(t, f, map[string]taskSourceResult{repo: source})
+	out, _ := f.mustExecute("task", "list", "--query", "Selected", "--json")
+	var rows []taskViewJSONTaskEntry
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	byID := map[string]taskViewJSONTaskEntry{}
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	require.Len(t, rows, 3)
+	assert.Equal(t, &taskViewJSONEpicProgress{Completed: 1, Total: 1}, byID["a-epic"].EpicProgress)
+	assert.Equal(t, "parent_not_ready", byID["a-child"].Detail.Kind)
+	assert.Equal(t, "a-parent", byID["a-child"].Detail.ID)
+	assert.Equal(t, "blocked_dependency", byID["a-waiting"].Detail.Kind)
+	assert.Equal(t, "a-dep", byID["a-waiting"].Detail.ID)
+
+	// A failed lookup isn't evidence that the prerequisite doesn't exist.
+	source.tasks = source.tasks[:len(source.tasks)-1]
+	source.getErrors = map[string]error{"a-dep": errors.New("prerequisite read failed")}
+	withWorkflowSources(t, f, map[string]taskSourceResult{repo: source})
+	out, diagnostics, err := f.execute("task", "list", "--query", "a-waiting", "--json")
+	require.Error(t, err)
+	assert.Contains(t, diagnostics, "prerequisite read failed")
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 1)
+	assert.Equal(t, "a-waiting", rows[0].ID)
+	assert.Equal(t, "relationship_context_unavailable", rows[0].Detail.Kind)
+	assert.Equal(t, "a-dep", rows[0].Detail.ID)
 }
 
 func TestIntegrationWorkflowTaskListReportsSelectedRepositoryFailure(t *testing.T) {
@@ -294,7 +337,7 @@ func TestIntegrationWorkflowTaskShowEpicRendersSortedDirectChildrenWithProjected
 	}
 }
 
-func TestIntegrationWorkflowTaskStatsRendersImplementationExecutionUsage(t *testing.T) {
+func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
@@ -310,7 +353,8 @@ func TestIntegrationWorkflowTaskStatsRendersImplementationExecutionUsage(t *test
 	implementation.Usage = &workmodel.Usage{InputTokens: 123, CachedInputTokens: 45, OutputTokens: 67, ReasoningOutputTokens: 8, TotalTokens: 190}
 	implementation.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}
 	reviewer := &w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
-	reviewer.Args = []string{"exec", "--model", "gpt-5", "review"}
+	reviewer.Model = "review-model"
+	reviewer.Args = []string{"exec", "--model", "review-model", "review"}
 	reviewer.Session = &workmodel.Session{ID: "review-session-123", LogPath: "/fixture/codex-review.jsonl"}
 	reviewer.Usage = &workmodel.Usage{InputTokens: 20, CachedInputTokens: 5, OutputTokens: 30, ReasoningOutputTokens: 7, TotalTokens: 50}
 	reviewer.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}
@@ -327,98 +371,57 @@ func TestIntegrationWorkflowTaskStatsRendersImplementationExecutionUsage(t *test
 		is.Contains(stdout, want)
 	}
 	is.Regexp(`(?m)^sync-conflict-resolution\s+1\s+12m0s\s+165\s+120\s+10\s+45\s+5\s+\$0\.000589\s+0\s+0$`, stdout)
+
+	pairs, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "model-pair")
+	is.Contains(pairs, "Task stats model-pair comparison view")
+	is.Regexp(`(?m)^gpt-5 \(harness=codex, thinking=default\)/review-model \(harness=codex, thinking=default\)\s+1\s.*\s240\s+240\s`, pairs)
 }
 
-func TestIntegrationWorkflowTaskStatsKeepsTokenUsageWhenCostPricingIsUnknown(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	is := assert.New(t)
-	must := require.New(t)
-
-	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
-	stateStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(workflowTime("2026-07-07T10:00:00Z"), workflowTime("2026-07-07T10:01:00Z"), workflowTime("2026-07-07T10:02:00Z")))
-	run, err := stateStore.SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repo, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "codex-profile", Profile: "codex-profile", Harness: "codex", Model: "vendor-model", Command: "codex", Args: []string{"exec", "--model", "vendor-model"}, Branch: "main", Worktree: repo})
-	must.NoError(err)
-	_, err = seedFixtureUsage(stateStore, "alpha", "op-1", run.Attempt, taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session"}})
-	must.NoError(err)
-	_, err = stateStore.ObserveProcess(run.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:02:00Z")}, 0)
-	must.NoError(err)
-	stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
-	is.Empty(stderr)
-	for _, want := range []string{"total=150 input=100 cached_input=0 output=50 reasoning_output=0", "unknown: no public pricing metadata for model vendor-model", "implementation", "1", "2m0s", "150", "$0.000000"} {
-		is.Contains(stdout, want)
-	}
-}
-
-func TestIntegrationWorkflowTaskStatsUsesPiReportedEstimatedCost(t *testing.T) {
-	t.Parallel()
+func TestIntegrationWorkflowTaskStatsReportsKnownAndMissingMeasurementsIndependently(t *testing.T) {
+	start := workflowTime("2026-07-07T10:00:00Z")
+	const missing = "matching_pi_session_has_no_assistant_usage"
+	piCost := piReportedCost(1240)
+	piSession := &taskstate.AgentSession{ID: "pi-session", LogPath: "/fixture/pi.jsonl"}
 	for _, tc := range []struct {
-		name        string
-		usage       *taskstate.AgentUsage
-		status      taskstate.UsageCaptureStatus
-		reason      string
-		wantUsage   string
-		wantSummary string
+		name, harness, model string
+		facts                taskstate.RecordRunUsageOptions
+		usage, cost, totals  string
 	}{
-		{
-			name: "with tokens", usage: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 130},
-			status: taskstate.UsageCaptureCaptured, reason: "matched_pi_session",
-			wantUsage:   "total=130 input=100 cached_input=20 output=30 reasoning_output=5",
-			wantSummary: `(?m)^implementation\s+1\s+2m0s\s+130\s+100\s+20\s+30\s+5\s+\$0\.001240\s+0\s+0$`,
-		},
-		{
-			name: "cost only", status: taskstate.UsageCaptureUnknown, reason: "matching_pi_session_has_no_assistant_usage",
-			wantUsage:   "unknown: matching_pi_session_has_no_assistant_usage",
-			wantSummary: `(?m)^implementation\s+1\s+2m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.001240\s+1\s+0$`,
-		},
+		{"tokens without pricing", "codex", "vendor-model", taskstate.RecordRunUsageOptions{
+			Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session"},
+		}, "total=150 input=100 cached_input=0 output=50 reasoning_output=0", "unknown: no public pricing metadata for model vendor-model", `150\s+100\s+0\s+50\s+0\s+\$0\.000000\s+0\s+1`},
+		{"tokens and reported cost", "pi", "openai-codex/gpt-5.5", taskstate.RecordRunUsageOptions{
+			Session: piSession, Usage: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 130}, UsageCost: piCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session"},
+		}, "total=130 input=100 cached_input=20 output=30 reasoning_output=5", "Pi-reported estimated cost=$0.001240", `130\s+100\s+20\s+30\s+5\s+\$0\.001240\s+0\s+0`},
+		{"cost only", "pi", "openai-codex/gpt-5.5", taskstate.RecordRunUsageOptions{
+			Session: piSession, UsageCost: piCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: missing},
+		}, "unknown: " + missing, "Pi-reported estimated cost=$0.001240", `0\s+0\s+0\s+0\s+0\s+\$0\.001240\s+1\s+0`},
+		{"neither measured", "pi", "openai-codex/gpt-5.5", taskstate.RecordRunUsageOptions{
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: missing, CandidateCount: 1},
+		}, "unknown: " + missing + " (candidates=1)", "", `0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+1\s+1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := newCommandWorkflow(t)
-			is := assert.New(t)
-			must := require.New(t)
-
-			repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-			withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
-			stateStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(workflowTime("2026-07-07T10:00:00Z"), workflowTime("2026-07-07T10:01:00Z"), workflowTime("2026-07-07T10:02:00Z")))
-			run, err := stateStore.SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repo, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "pi-profile", Profile: "pi-profile", Harness: "pi", Model: "openai-codex/gpt-5.5", Command: "pi", Args: []string{"--model", "openai-codex/gpt-5.5"}, Branch: "main", Worktree: repo})
-			must.NoError(err)
-			_, err = seedFixtureUsage(stateStore, "alpha", "op-1", run.Attempt, taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: "pi-session", LogPath: "/fixture/pi.jsonl"}, Usage: tc.usage, UsageCost: &taskstate.AgentUsageCost{Kind: agent.UsageCostKindPiReportedEstimated, Currency: "USD", AmountMicroUSD: 1240, Source: "Pi usage.cost.total", Notes: "Pi-reported estimate only; not exact billed cost or invoice reconciliation."}, UsageCapture: taskstate.AgentUsageCapture{Status: tc.status, Reason: tc.reason}})
-			must.NoError(err)
-			_, err = stateStore.ObserveProcess(run.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:02:00Z")}, 0)
-			must.NoError(err)
-			stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
-			is.Empty(stderr)
-			for _, want := range []string{"Estimated cost uses harness-reported estimates", "pi-profile", "pi", "openai-codex/gpt-5.5", "pi-session", "Pi-reported estimated cost=$0.001240", "kind=pi_reported_estimated", "source=Pi usage.cost.total"} {
-				is.Contains(stdout, want)
+			f := newCommandWorkflow(t)
+			repo := registerWorkflowRepo(t, f, "alpha", "Alpha", "op")
+			withWorkflowSources(t, f, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{anInProgressTask("op-1")}}})
+			f.recordStatsRun(repo, "op-1", tc.harness, tc.model, start, start.Add(2*time.Minute), tc.facts)
+			out, stderr := f.mustExecute("task", "stats", "op-1")
+			assert.Empty(t, stderr)
+			assert.Contains(t, out, tc.harness+"-profile")
+			assert.Contains(t, out, tc.model)
+			assert.Contains(t, out, tc.usage)
+			if tc.cost == "" {
+				assert.NotContains(t, out, "Pi-reported estimated cost=")
+			} else {
+				assert.Contains(t, out, tc.cost)
 			}
-			is.Contains(stdout, tc.wantUsage)
-			is.Regexp(tc.wantSummary, stdout)
+			if tc.facts.UsageCost != nil {
+				assert.Contains(t, out, "pi-session")
+				assert.Contains(t, out, "kind=pi_reported_estimated")
+				assert.Contains(t, out, "source=Pi usage.cost.total")
+			}
+			assert.Regexp(t, `(?m)^implementation\s+1\s+2m0s\s+`+tc.totals+"$", out)
 		})
-	}
-}
-
-func TestIntegrationWorkflowTaskStatsCountsMissingPiUsageCostAsUnknown(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	is := assert.New(t)
-	must := require.New(t)
-
-	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
-	stateStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(workflowTime("2026-07-07T10:00:00Z"), workflowTime("2026-07-07T10:01:00Z"), workflowTime("2026-07-07T10:02:00Z")))
-	run, err := stateStore.SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repo, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "pi-profile", Profile: "pi-profile", Harness: "pi", Model: "openai-codex/gpt-5.5", Command: "pi", Args: []string{"--model", "openai-codex/gpt-5.5"}, Branch: "main", Worktree: repo})
-	must.NoError(err)
-	_, err = seedFixtureUsage(stateStore, "alpha", "op-1", run.Attempt, taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "matching_pi_session_has_no_assistant_usage", CandidateCount: 1}})
-	must.NoError(err)
-	_, err = stateStore.ObserveProcess(run.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:02:00Z")}, 0)
-	must.NoError(err)
-	stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
-	is.Empty(stderr)
-	is.Regexp(`(?m)^implementation\s+1\s+2m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+1\s+1$`, stdout)
-	is.NotContains(stdout, "Pi-reported estimated cost=")
-	for _, want := range []string{"pi-profile", "pi", "openai-codex/gpt-5.5", "unknown: matching_pi_session_has_no_assistant_usage (candidates=1)", "$0.000000"} {
-		is.Contains(stdout, want)
 	}
 }
 
@@ -429,11 +432,9 @@ func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByDay(t *testin
 
 	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "First", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-01T00:00:00Z"), taskWFClosed("2026-07-02T12:00:00Z")), taskWFTask("op-2", "Second", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-02T08:00:00Z"), taskWFClosed("2026-07-02T18:00:00Z")), taskWFTask("op-3", "Unknown usage", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-03T11:00:00Z")), taskWFTask("op-open", "Still open", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFCreated("2026-07-03T12:00:00Z"))}}})
-	now := time.Time{}
-	stateStore := workfixture.NewStoreWithClock(fixture.paths, func() time.Time { return now })
-	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-1", model: "gpt-5", startedAt: workflowTime("2026-07-02T10:00:00Z"), finishedAt: workflowTime("2026-07-02T10:30:00Z"), usage: &taskstate.AgentUsage{InputTokens: 1230, CachedInputTokens: 450, OutputTokens: 670, ReasoningOutputTokens: 80, TotalTokens: 1900}})
-	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-2", model: "vendor-model", startedAt: workflowTime("2026-07-02T16:00:00Z"), finishedAt: workflowTime("2026-07-02T16:20:00Z"), usage: &taskstate.AgentUsage{InputTokens: 1000, OutputTokens: 150, TotalTokens: 1150}})
-	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-3", model: "gpt-5", startedAt: workflowTime("2026-07-03T10:00:00Z"), finishedAt: workflowTime("2026-07-03T10:15:00Z")})
+	fixture.recordStatsRun(repo, "op-1", "codex", "gpt-5", workflowTime("2026-07-02T10:00:00Z"), workflowTime("2026-07-02T10:30:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 1230, CachedInputTokens: 450, OutputTokens: 670, ReasoningOutputTokens: 80, TotalTokens: 1900}})
+	fixture.recordStatsRun(repo, "op-2", "codex", "vendor-model", workflowTime("2026-07-02T16:00:00Z"), workflowTime("2026-07-02T16:20:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 1000, OutputTokens: 150, TotalTokens: 1150}})
+	fixture.recordStatsRun(repo, "op-3", "codex", "gpt-5", workflowTime("2026-07-03T10:00:00Z"), workflowTime("2026-07-03T10:15:00Z"), taskstate.RecordRunUsageOptions{})
 	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day")
 	is.Empty(stderr)
 	is.Contains(stdout, "Task stats throughput view grouped by day")
@@ -447,21 +448,6 @@ func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByDay(t *testin
 	is.Regexp(`(?m)^2026-07-02\s+2\s+2\s+3K\s+1\.5K\s+2/2\s+\$0\.007731\s+\$0\.007731\s+1/2$`, stdout)
 }
 
-func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByMonth(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	is := assert.New(t)
-
-	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "July", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-02T12:00:00Z")), taskWFTask("op-2", "August", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-08-03T00:00:00Z"))}}})
-	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "month")
-	is.Empty(stderr)
-	is.Contains(stdout, "Task stats throughput view grouped by month")
-	is.Contains(stdout, "Tasks without resolved timestamp: 0")
-	is.Regexp(`(?m)^2026-07\s+1\s+-\s+-\s+0/1$`, stdout)
-	is.Regexp(`(?m)^2026-08\s+1\s+-\s+-\s+0/1$`, stdout)
-}
-
 func TestIntegrationWorkflowTaskStatsAggregateRepoFilterSkipsUnselectedRepoFailures(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
@@ -469,38 +455,25 @@ func TestIntegrationWorkflowTaskStatsAggregateRepoFilterSkipsUnselectedRepoFailu
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha", "op"), taskWorkflowRepoSpec("beta", "Beta", "bt"))
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["alpha"]: {tasks: []taskmodel.Task{taskWFTask("op-1", "Selected", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-02T12:00:00Z"))}}, repos["beta"]: {err: errors.New("bd exploded")}})
-	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day", "--repo", "alpha")
+	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "month", "--repo", "alpha")
 	is.Empty(stderr)
-	is.Contains(stdout, "Task stats throughput view grouped by day")
+	is.Contains(stdout, "Task stats throughput view grouped by month")
+	is.Contains(stdout, "Tasks without resolved timestamp: 0")
 	is.Contains(stdout, "Filters: repo=alpha")
-	is.Regexp(`(?m)^2026-07-02\s+1\s+-\s+-\s+0/1$`, stdout)
+	is.Regexp(`(?m)^2026-07\s+1\s+-\s+-\s+0/1$`, stdout)
 	is.NotContains(reads.directories(), repos["beta"])
 }
 
-func TestIntegrationWorkflowTaskStatsAggregateReceivesOnlyTaskSourceItems(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	is := assert.New(t)
-
-	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-task", "Task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-02T12:00:00Z")), taskWFTask("op-epic-closed", "Closed epic", taskmodel.StatusClosed, taskmodel.IssueTypeEpic, taskWFClosed("2026-07-02T12:00:00Z")), taskWFTask("op-epic-open", "Open epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic)}}})
-	writeMismatchedTaskState(t, fixture, "alpha", "op-epic-closed")
-	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day")
-	is.Empty(stderr)
-	is.Contains(stdout, "Task stats throughput view grouped by day")
-	is.Regexp(`(?m)^2026-07-02\s+1\s+-\s+-\s+0/1$`, stdout)
-}
-
-func TestIntegrationWorkflowTaskStatsDirectEpicStatsRemainAvailable(t *testing.T) {
+func TestIntegrationWorkflowTaskStatsIncludesEpicOnlyWhenSelectedDirectly(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
 
 	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-epic", "Closed epic", taskmodel.StatusClosed, taskmodel.IssueTypeEpic, taskWFClosed("2026-07-02T12:00:00Z"))}}})
-	now := time.Time{}
-	stateStore := workfixture.NewStoreWithClock(fixture.paths, func() time.Time { return now })
-	recordWorkflowTaskStatsAggregateRun(t, stateStore, &now, repo, taskStatsWorkflowRunFixture{taskID: "op-epic", model: "gpt-5", startedAt: workflowTime("2026-07-02T10:00:00Z"), finishedAt: workflowTime("2026-07-02T10:05:00Z"), usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}})
+	fixture.recordStatsRun(repo, "op-epic", "codex", "gpt-5", workflowTime("2026-07-02T10:00:00Z"), workflowTime("2026-07-02T10:05:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}})
+	grouped, _ := fixture.mustExecute("task", "stats", "--group", "day")
+	is.NotRegexp(`(?m)^2026-07-02\s`, grouped, "aggregate excludes epics, even with recorded execution history")
 	stdout, stderr := fixture.mustExecute("task", "stats", "op-epic")
 	is.Empty(stderr)
 	is.Contains(stdout, "Executions")

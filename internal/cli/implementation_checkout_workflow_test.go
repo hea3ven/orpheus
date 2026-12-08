@@ -21,11 +21,13 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 		t.Run(mode, func(t *testing.T) {
 			const file = "filters.conf"
 			fixture := newCommandWorkflow(t).withTaskRunner()
-			taskID := fixture.withOpenTask()
+			fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+			const title = "Search filters"
+			taskID := fixture.createOpenTask(title, "--external-ref", "PROJ 7")
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{file: "all\n"})
 			_, dir := fixture.expectedTarget(taskID)
-			const branch = "feature/search-filters"
-			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", branch)
+			const branch = "feature/PROJ-7/Search-filters"
+			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "feature/{{external_ref}}/{{task_title}}")
 			baseline := repo.advanceOriginMain("Advance before task preparation")
 			args := []string{"task", "run", taskID}
 			if mode == "repo-root" {
@@ -54,7 +56,7 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			assert.Equal(t, dir, launch.environment["ORPHEUS_WORKTREE"])
 			assert.Equal(t, "alpha", launch.environment["ORPHEUS_REPO_ID"])
 			assert.Equal(t, taskID, launch.environment["ORPHEUS_TASK_ID"])
-			assertBootstrapPromptOmitsTaskDetails(t, launch.environment["ORPHEUS_AGENT_PROMPT"], "Task "+taskID)
+			assertBootstrapPromptOmitsTaskDetails(t, launch.environment["ORPHEUS_AGENT_PROMPT"], title)
 			inspection, _ := fixture.mustExecute("task", "show", taskID)
 			assert.Contains(t, inspection, baseline)
 			assert.Contains(t, inspection, branch)
@@ -133,7 +135,8 @@ func TestIntegrationWorkflowTaskRunBackendOwnedTargetWithoutLocalHistory(t *test
 				delete(repo.worktrees, dir)
 			}
 			delete(repo.originHeads, "main")
-			// The task source knows the target, but this Orpheus instance has no run history.
+			// A recorded target wins even if today's template would select another branch.
+			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "changed/{{task_title}}")
 			require.NoError(t, fixture.backend.MarkInProgress(t.Context(), taskID, branch, dir))
 			before, taskBefore := fixture.loadFinalTask(taskID)
 			require.Empty(t, before.Runs)
@@ -152,6 +155,20 @@ func TestIntegrationWorkflowTaskRunBackendOwnedTargetWithoutLocalHistory(t *test
 			assert.Equal(t, tip, checkout.head)
 			assert.Equal(t, "prior task output\n", checkout.files["owned.txt"])
 		})
+	}
+}
+
+func TestIntegrationWorkflowTaskRunRefusesRenderedDefaultBranchBeforeSetup(t *testing.T) {
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+	taskID := fixture.createOpenTask("main")
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "{{task_title}}")
+	before, item := fixture.loadFinalTask(taskID)
+	for _, options := range [][]string{nil, {"--repo-root"}} {
+		_, _, err := fixture.execute(append([]string{"task", "run", taskID}, options...)...)
+		require.ErrorContains(t, err, "matches registered default branch")
+		assertPreparationRefused(t, fixture, repo, taskID, before, item)
 	}
 }
 
@@ -177,12 +194,18 @@ func TestIntegrationWorkflowTaskRunOtherOwnerRefusesConflictingBranch(t *testing
 	for _, mode := range []string{"repo-root", "worktree"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
-			owner := fixture.withOpenTask()
-			taskID := fixture.createOpenTask("Use shared branch")
+			fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+			// Distinct imported IDs collide after normalization.
+			const owner, taskID = "alpha-1-2", "alpha-1.2"
+			for _, id := range []string{owner, taskID} {
+				item := anOpenTask(id)
+				item.Description, item.AcceptanceCriteria = "Use the shared branch.", "The change is ready for review."
+				fixture.backend.tasks[id] = item
+			}
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "feature/shared")
 			args := []string{"task", "run", taskID}
 			if mode == "repo-root" {
+				fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "feature/shared")
 				args = append(args, "--repo-root")
 			}
 			fixture.withAgentExitingWithoutCompletion(1)

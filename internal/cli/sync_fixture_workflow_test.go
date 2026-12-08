@@ -30,6 +30,11 @@ func newDeliveredSyncFixture(t *testing.T, options ...string) *syncWorkflowFixtu
 	t.Helper()
 	base := newCommandWorkflow(t).withTaskRunner()
 	id, checkout, pr := base.withDeliveredPR(options...)
+	return base.withSyncGit(id, checkout, pr)
+}
+
+func (base *taskWorkflowFixture) withSyncGit(id string, checkout *memoryWorktree, pr *memoryHostedPR) *syncWorkflowFixture {
+	base.t.Helper()
 	git := &memorySyncGit{checkout: checkout, repo: pr.repo}
 	base.options.Dependencies.SyncGit = git
 	base.withWorktreeCleanup(pr.repo)
@@ -90,7 +95,7 @@ func (g *memorySyncGit) result(opts gitmeta.TaskBranchSyncOptions, status gitmet
 	return gitmeta.TaskBranchSyncResult{Status: status, Branch: opts.Branch, DefaultBranch: opts.DefaultBranch, Head: g.checkout.head, ConflictFiles: slices.Clone(g.conflicts)}
 }
 func (g *memorySyncGit) validate(opts gitmeta.TaskBranchSyncOptions) error {
-	if opts.RepoPath != g.repo.root || opts.DefaultBranch != "main" || opts.Worktree != g.checkout.dir || opts.Branch != g.checkout.branch || g.repo.originHeads[opts.Branch] == "" {
+	if opts.RepoPath != g.repo.root || g.repo.originHeads[opts.DefaultBranch] == "" || opts.Worktree != g.checkout.dir || opts.Branch != g.checkout.branch || g.repo.originHeads[opts.Branch] == "" {
 		return fmt.Errorf("unknown sync target: %+v", opts)
 	}
 	return nil
@@ -114,7 +119,7 @@ func (g *memorySyncGit) BeginTaskBranchConflictResolution(_ context.Context, opt
 		return g.result(opts, gitmeta.TaskBranchSyncConflictFree), nil
 	}
 	if g.behind {
-		if err := g.commit(); err != nil {
+		if err := g.commit(opts.DefaultBranch); err != nil {
 			return gitmeta.TaskBranchSyncResult{}, err
 		}
 		g.behind = false
@@ -130,7 +135,7 @@ func (g *memorySyncGit) CommitTaskBranchConflictResolution(_ context.Context, op
 	if !g.mergeActive || !g.resolved || !slices.Equal(files, g.conflicts) {
 		return gitmeta.TaskBranchSyncResult{}, errors.New("unresolved conflict files")
 	}
-	if err := g.commit(); err != nil {
+	if err := g.commit(opts.DefaultBranch); err != nil {
 		return gitmeta.TaskBranchSyncResult{}, err
 	}
 	g.mergeActive, g.behind = false, false
@@ -152,7 +157,7 @@ func (g *memorySyncGit) InspectTaskBranchConflictCheckpoint(_ context.Context, o
 	if err := g.validate(opts); err != nil {
 		return gitmeta.TaskBranchConflictCheckpoint{}, err
 	}
-	return gitmeta.TaskBranchConflictCheckpoint{LocalHead: g.checkout.head, RemoteHead: g.repo.originHeads[opts.Branch], MergeSource: "default-head"}, nil
+	return gitmeta.TaskBranchConflictCheckpoint{LocalHead: g.checkout.head, RemoteHead: g.repo.originHeads[opts.Branch], MergeSource: g.repo.originHeads[opts.DefaultBranch]}, nil
 }
 func (g *memorySyncGit) InspectRemoteTaskBranchHead(_ context.Context, opts gitmeta.TaskBranchSyncOptions) (string, error) {
 	if err := g.validate(opts); err != nil {
@@ -193,10 +198,10 @@ func (g *memorySyncGit) VerifyTaskBranchConflictRollback(_ context.Context, opts
 	return nil
 }
 
-func (g *memorySyncGit) commit() error {
+func (g *memorySyncGit) commit(destination string) error {
 	g.checkout.write("default-update.txt", "merged default branch\n")
 	g.checkout.stageWorkingFiles()
-	err := g.checkout.commitIndex("Merge main", "sync")
+	err := g.checkout.commitIndex("Merge "+destination, "sync")
 	if err == nil {
 		g.commits++
 	}

@@ -315,10 +315,24 @@ func TestIntegrationWorkflowRepoRegistersAndListsLocalAndManagedRepositories(t *
 			if explicit {
 				args = append(args, "--prefix", "op")
 			}
-			wantLocal.SummaryGuidanceStyle, wantLocal.TitleTemplate = "capitalized", "[OPS] {{summary}}"
-			localOutput, stderr, err := fixture.executeWithInput("\n\ncapitalized\n[OPS] {{summary}}\n", args...)
+			// Reject an invalid answer without registering the repo; retry using
+			// either inherited defaults or an authored publication policy.
+			out, _, err := fixture.executeWithInput("\n\ninformal\n", args...)
+			require.ErrorContains(t, err, `summary_guidance_style "informal" is invalid`)
+			assert.Empty(t, out)
+			assert.Empty(t, fixture.loadFinalRegistry().Repos)
+			policyAnswers := "\n\n"
+			if explicit {
+				wantLocal.SummaryGuidance = "Use sentence-case summaries without a type prefix."
+				wantLocal.TitleTemplate = "[{{external_ref}}] {{summary}}"
+				policyAnswers = "custom\n" + wantLocal.SummaryGuidance + "\n" + wantLocal.TitleTemplate + "\n"
+			}
+			localOutput, stderr, err := fixture.executeWithInput("\n\n"+policyAnswers, args...)
 			require.NoError(t, err, "stderr: %s", stderr)
 			assert.NotContains(t, stderr, "Task prefix")
+			assert.Contains(t, stderr, "Summary guidance style")
+			assert.Contains(t, stderr, "Publication title template")
+			assert.Equal(t, explicit, strings.Contains(stderr, "Custom summary guidance:"))
 			fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 			managedOutput, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", managed.path)
 			require.NoError(t, err, "stderr: %s", stderr)

@@ -24,7 +24,14 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	store := taskstate.NewStore(paths)
 	git := &doctorWorktrees{states: map[string]gitmeta.ClosedTaskWorktreeInspection{}, failures: map[string]string{}}
 	opts.Dependencies.CleanupGit = git
-	opts.Dependencies.DoctorEffects.WorktreeExists = func(path string) bool { return git.states[path].Outcome != gitmeta.ClosedTaskWorktreeAbsent }
+	opts.Dependencies.DoctorEffects.WorktreeExists = func(path string) bool {
+		switch git.states[path].Outcome {
+		case gitmeta.ClosedTaskWorktreeAbsent, gitmeta.ClosedTaskWorktreeFailed:
+			return false
+		default:
+			return true
+		}
+	}
 	var tasks []taskmodel.Task
 	for _, id := range []string{"op-doctor-worktree", "op-doctor-locked"} {
 		path, err := paths.DataPath("repos/alpha/worktrees/" + id)
@@ -73,6 +80,16 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	assert.Equal(t, lockedBefore, lockedAfter)
 
 	delete(git.failures, worktree)
+	// The directory was removed manually, but Git still registers it.
+	git.states[worktree] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "Git still registers the absent worktree"}
+	output, _ = fixture.mustExecute("doctor")
+	assert.Contains(t, output, "failed")
+	assert.Contains(t, output, "Git still registers the absent worktree")
+	assert.Contains(t, output, worktree)
+	assert.Empty(t, git.removed)
+	assert.Equal(t, []string{worktree}, git.attempted)
+
+	git.states[worktree] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree}
 	output, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
 	assert.Contains(t, output, "removed")

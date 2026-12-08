@@ -14,34 +14,6 @@ import (
 	"time"
 )
 
-func TestBuildPublicationPullRequestContentUsesWorkflowContentAndValidatesTitlePolicy(t *testing.T) {
-	for _, tt := range []struct{ name, template, externalRef, title, wantError string }{
-		{name: "default title", title: "Ready for review"},
-		{name: "custom title", template: "[{{external_ref}}] {{summary}}", externalRef: "\n TREX-1234\t", title: "[TREX-1234] Ready for review"},
-		{name: "missing required reference", template: "[{{external_ref}}] {{summary}}", wantError: "requires a task external reference"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			item := task.Task{ID: "op-1", Title: "Create PR", Description: "Implement publication.", AcceptanceCriteria: "No duplicate PRs.", ExternalRef: tt.externalRef}
-			authored := &work.PublicationContent{CommitSubject: "Ready for review", CommitBody: "Public commit rationale", PRDescription: "Detailed PR body."}
-
-			content, err := delivery.BuildPublicationPullRequestContent(tt.template, item, authored)
-
-			if tt.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
-					t.Fatalf("build error = %v, want %q", err, tt.wantError)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if content.Title != tt.title || content.Body != "Detailed PR body." {
-				t.Fatalf("content = %#v, want title %q and exact completion body", content, tt.title)
-			}
-		})
-	}
-}
-
 func TestBuildPublicationPullRequestContentFromStateFormatsReviewProcess(t *testing.T) {
 	finishedAt := time.Date(2026, 6, 10, 11, 0, 0, 0, time.UTC)
 	snapshot := taskstate.TaskState{

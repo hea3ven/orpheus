@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"unicode"
@@ -116,27 +117,36 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 	}
 }
 
-func TestIntegrationWorkflowReviewPipelinePassingCheckClearsRollingTailThroughCLI(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, _ := fixture.withCapturedImplementation()
-	fixture.forceInteractiveReviewOutput(80)
-	check := fixture.withReviewCommands().check("check", checkResult{stdout: "passing stdout\n", stderr: "passing stderr\n"})
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}}})
-	var stdout bytes.Buffer
-	stderr := newCLIVisualTerminal(80)
+func TestIntegrationWorkflowReviewPipelinePassingCheckClearsOnlyAnInteractiveTail(t *testing.T) {
+	for _, redirected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redirected stdout=%t", redirected), func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			fixture.forceInteractiveReviewOutput(80)
+			var stdout bytes.Buffer
+			stderr := newCLIVisualTerminal(80)
+			fixture.options.Dependencies.Terminal.OutputIsTerminal = func(w io.Writer) bool { return w == stderr || (!redirected && w == &stdout) }
+			check := fixture.withReviewCommands().check("check", checkResult{stdout: "passing stdout\n", stderr: "passing stderr\n"})
+			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}}})
 
-	err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
+			err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
 
-	must.NoError(err)
-	is.NotContains(stdout.String(), "passing stdout")
-	is.Contains(stdout.String(), "Review passed for "+taskID)
-	visible := stderr.Visible()
-	is.Contains(visible, "STEP · unit (check)")
-	is.NotContains(visible, "passing stdout")
-	is.NotContains(visible, "passing stderr")
-	is.Contains(stderr.Raw(), "\x1b[31mpassing stderr\x1b[0m")
+			require.NoError(t, err)
+			assert.Contains(t, stdout.String(), "Review passed for "+taskID)
+			if redirected {
+				assert.Contains(t, stdout.String(), "passing stdout\n")
+				assert.Contains(t, stderr.Visible(), "passing stderr")
+				assert.NotContains(t, stdout.String(), "\x1b[")
+				return
+			}
+			assert.NotContains(t, stdout.String(), "passing stdout")
+			visible := stderr.Visible()
+			assert.Contains(t, visible, "STEP · unit (check)")
+			assert.NotContains(t, visible, "passing stdout")
+			assert.NotContains(t, visible, "passing stderr")
+			assert.Contains(t, stderr.Raw(), "\x1b[31mpassing stderr\x1b[0m")
+		})
+	}
 }
 
 func TestIntegrationWorkflowReviewPipelineBlockedCheckExpandsRollingTailThroughCLI(t *testing.T) {

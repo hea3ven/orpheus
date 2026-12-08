@@ -4,7 +4,6 @@ package cli_test
 
 import (
 	"context"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"path/filepath"
@@ -159,35 +158,23 @@ func writeMismatchedTaskState(t *testing.T, fixture *workflowFixture, repoID, ta
 	require.NoError(t, fixture.paths.WriteDataYAML(rel, taskstate.TaskState{Work: &work.State{RepositoryID: "wrong", TaskID: taskID}}))
 }
 
-type taskStatsWorkflowRunFixture struct {
-	taskID     string
-	model      string
-	startedAt  time.Time
-	finishedAt time.Time
-	usage      *taskstate.AgentUsage
-}
-
-func recordWorkflowTaskStatsAggregateRun(
-	t *testing.T,
-	stateStore workfixture.Store,
-	now *time.Time,
-	repoDir string,
-	fixture taskStatsWorkflowRunFixture,
-) {
-	t.Helper()
-	*now = fixture.startedAt
-	run, err := stateStore.SeedImplementation("alpha", fixture.taskID, implementation.Reservation{Context: &workmodel.WorkContext{Directory: repoDir, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Agent: "codex", Profile: "codex-profile", Harness: "codex", Model: fixture.model,
-		Command: "codex", Args: []string{"exec", "--model", fixture.model}, Branch: "main", Worktree: repoDir,
-	})
-	require.NoError(t, err)
-	if fixture.usage != nil {
-		_, err = seedFixtureUsage(stateStore, "alpha", fixture.taskID, run.Attempt, taskstate.RecordRunUsageOptions{Usage: fixture.usage})
-		require.NoError(t, err)
+// recordStatsRun supplies one historical execution to the stats reader. No live agent is needed.
+func (f *workflowFixture) recordStatsRun(repo, id, harness, model string, start, end time.Time, facts taskstate.RecordRunUsageOptions) {
+	f.t.Helper()
+	store := workfixture.NewStoreWithClock(f.paths, func() time.Time { return start })
+	args := []string{"--model", model}
+	if harness == "codex" {
+		args = append([]string{"exec"}, args...)
 	}
-	*now = fixture.finishedAt
-	_, err = stateStore.ObserveProcess(run.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: fixture.finishedAt}, 0)
-	require.NoError(t, err)
+	run, err := store.SeedImplementation("alpha", id, implementation.Reservation{
+		Context: &work.WorkContext{Directory: repo, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: work.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
+		Profile: harness + "-profile", Harness: harness, Model: model, Command: harness, Args: args, Branch: "main", Worktree: repo,
+	})
+	require.NoError(f.t, err)
+	_, err = store.SupplementUsage(run.Address, facts)
+	require.NoError(f.t, err)
+	_, err = store.ObserveProcess(run.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: end}, 0)
+	require.NoError(f.t, err)
 }
 
 func setupTaskShowReviewWorkflowRepo(t *testing.T, fixture *workflowFixture, taskID string, status taskmodel.Status) string {

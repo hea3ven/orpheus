@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -61,7 +63,17 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 	for _, batch := range []bool{false, true} {
 		t.Run(fmt.Sprintf("batch=%t", batch), func(t *testing.T) {
 			f := newDeliveredSyncFixture(t)
+			// Configuration can change after the PR was opened. Instructions still
+			// describe the destination captured for that PR, including the newer merge source.
+			registered := f.loadFinalRegistry()
+			registered.Repos[0].DefaultBranch = "release/other"
+			require.NoError(t, f.registryStore.Save(registered))
+			f.pr.repo.advanceOriginMain("upstream change")
 			f.resolvingAgent(nil)
+			f.agent.outcomes[0].captureContext = true
+			f.agent.outcomes[0].runCommands = checkConflictContextOwnership(t)
+			files := []string{"conflict.txt", " café\n.txt "}
+			f.syncGit.conflicts = files
 			const usageRoot = "/fixture/sync-usage/codex"
 			f.options.Environment["CODEX_HOME"] = usageRoot
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
@@ -122,7 +134,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.Equal(t, "main", finished.DefaultBranch)
 			assert.Equal(t, f.checkout.branch, finished.Branch)
 			assert.Equal(t, fixturePRURL, finished.PRURL)
-			assert.Equal(t, []string{"conflict.txt"}, finished.ConflictFiles)
+			assert.Equal(t, files, finished.ConflictFiles)
 			assert.Equal(t, taskstate.RunStatusSucceeded, finished.Execution.Status)
 			require.NotNil(t, finished.Execution.Session)
 			assert.Equal(t, "sync-session", finished.Execution.Session.ID)
@@ -136,7 +148,20 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			require.Len(t, f.agent.launches, 2)
 			launch := f.agent.launches[1]
 			assert.Equal(t, "conflict_resolution", launch.environment["ORPHEUS_AGENT_PURPOSE"])
-			assert.Equal(t, `"conflict.txt"`, launch.environment["ORPHEUS_CONFLICT_FILES"])
+			assert.Equal(t, `"conflict.txt"`+"\n"+`" café\n.txt "`, launch.environment["ORPHEUS_CONFLICT_FILES"])
+			require.NotEmpty(t, f.agent.contexts)
+			instructions := f.agent.contexts[len(f.agent.contexts)-1]
+			for _, fact := range []string{
+				"# Orpheus Sync Conflict Resolution Context", "- ID: " + f.taskID, "- Pull request: " + fixturePRURL,
+				"- Registered default branch: release/other", "- Integration destination: origin/main at " + f.pr.repo.originHeads["main"],
+				"- Current branch: " + f.checkout.branch, `  - "conflict.txt"`, `  - " café\n.txt "`,
+				"Resolve only the merge conflicts", "Do not implement unrelated task changes", "non-interactive sync conflict-resolution session",
+				"Do not run `orpheus agent done` or `orpheus task run`", "Do not create commits, push branches", "Leave the merge in progress", "Orpheus sync will commit and push after you exit",
+			} {
+				assert.Contains(t, instructions, fact)
+			}
+			assert.NotContains(t, instructions, "one-time completion handoff")
+			assert.NotContains(t, instructions, "PR-ready completion data")
 			assert.Equal(t, f.checkout.branch, launch.environment["ORPHEUS_BRANCH"])
 			f.run("", "task", "sync", f.taskID)
 			assert.Len(t, f.agent.launches, 2)
@@ -150,6 +175,34 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 		})
 	}
 }
+
+// Exercise the address the actual resolver received, then change one field
+// at a time. Neither an unowned file nor a stale sync may yield instructions.
+func checkConflictContextOwnership(t *testing.T) func(cli.CommandOptions) error {
+	t.Helper()
+	return func(child cli.CommandOptions) error {
+		dir := child.AgentWorkingDirectory
+		child.AgentWorkingDirectory = dir + "/internal"
+		out, _, err := executeRootCommand(cli.NewRootCommandWithOptions(child), "agent", "context")
+		require.NoError(t, err)
+		assert.Contains(t, out, "- Work Directory: "+dir+"\n")
+		assert.Contains(t, out, "- Current directory: "+dir+"/internal\n")
+		for _, tc := range []struct{ key, value, want string }{
+			{"ORPHEUS_CONFLICT_FILES", `"unowned.txt"`, "conflict files differ"},
+			{"ORPHEUS_BRANCH_SYNC_INDEX", "1", "active last work"},
+			{"ORPHEUS_PHASE", "2", "active last work"},
+		} {
+			invalid := child
+			invalid.Environment = maps.Clone(child.Environment)
+			invalid.Environment[tc.key] = tc.value
+			out, _, err := executeRootCommand(cli.NewRootCommandWithOptions(invalid), "agent", "context")
+			require.ErrorContains(t, err, tc.want)
+			assert.Empty(t, out)
+		}
+		return nil
+	}
+}
+
 func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR(t *testing.T) {
 	f := newDeliveredSyncFixture(t)
 	initial, item := f.loadFinalTask(f.taskID)

@@ -68,4 +68,13 @@ func TestReviewerChildPIDPreservesIndependentFinding(t *testing.T) {
 	assert.Equal(t, taskstate.ReviewTaskProposal{Title: "Follow-up", Description: "Later work", AcceptanceCriteria: "Required outcome"}, latest.Findings[0].TaskProposal)
 	require.NotNil(t, latest.Findings[0].Address)
 	assert.Equal(t, work.FindingRef{Phase: 2, Step: 0, Finding: 0}, *latest.Findings[0].Address)
+
+	// The same reporter loses write authority once recovery records the interruption.
+	interrupted, err := recorder.Commit(t.Context(), review.InterruptionChange(actor, "supervisor_and_child_pids_absent", "doctor_fix"))
+	require.NoError(t, err)
+	_, err = recorder.Commit(t.Context(), review.FindingChange(actor, review.FindingInput{Classification: work.FindingAdvisory, Title: "late callback", Description: "After recovery"}))
+	require.ErrorContains(t, err, "does not own the active last work")
+	after, err := recorder.Store.Load("review-eval", "eval-1")
+	require.NoError(t, err)
+	assert.Equal(t, interrupted, after)
 }

@@ -8,6 +8,8 @@ import (
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/mattn/go-runewidth"
+	"io"
 	"strings"
 	"testing"
 
@@ -298,6 +300,28 @@ func TestIntegrationWorkflowStatusRendersEpicChildrenAsIntegratedTreeRows(t *tes
 	is.Contains(fullStdout, "└─ ar-retired")
 	assertStatusGroupOrder(t, fullStdout, []string{"ar-epic", "├─ ar-nested", "│ ├─ ar-nested-child", "│ └─ ar-native", "├─ ar-ready", "├─ ar-blocked", "├─ ar-done", "└─ ar-retired", "ar-standalone"})
 	assertTaskListRendersActiveEpicTree(t, fixture)
+	fixture.options.Dependencies.Terminal.OutputWidth = func(io.Writer) (int, bool) { return 80, true }
+	compact, _ := fixture.mustExecute("status", "--full")
+	row := tableRowForTask(compact, "ar-epic")
+	is.Contains(row, "1/5 · 1 ⊘")
+	is.NotContains(row, "no run")
+	is.NotContains(row, "done")
+	fixture.options.Dependencies.Terminal.OutputWidth = func(io.Writer) (int, bool) { return 48, true }
+	narrow, _ := fixture.mustExecute("status", "--full")
+	is.Contains(narrow, "Legend:")
+	is.Contains(narrow, "⊘ cancelled")
+	is.Contains(tableRowForTask(narrow, "ar-retired"), "⊘")
+	is.Contains(narrow, "│ ├─ ar-nested-child")
+	is.Contains(tableRowForTask(narrow, "ar-epic"), "Active")
+	is.Contains(tableRowForTask(narrow, "ar-ready"), "Ready")
+	is.NotContains(narrow, "REPO")
+	is.NotContains(tableRowForTask(narrow, "ar-epic"), "no attached run")
+	for _, line := range strings.Split(narrow, "\n") {
+		is.LessOrEqual(runewidth.StringWidth(line), 48)
+	}
+	unbounded, _ := fixture.mustExecute("status", "--full", "--no-truncate")
+	is.Equal(fullStdout, unbounded)
+	is.Greater(runewidth.StringWidth(tableRowForTask(unbounded, "ar-epic")), 48)
 	for _, tt := range []struct {
 		args []string
 		want []string
@@ -325,6 +349,8 @@ func TestIntegrationWorkflowStatusRendersEpicChildrenAsIntegratedTreeRows(t *tes
 		}
 		is.Equal(tt.want, ids, "%v", tt.args)
 		require.NotEmpty(t, entries)
+		is.Equal("idle", entries[0].Status)
+		is.Equal(taskViewJSONDetail{Kind: "no_run"}, entries[0].Detail)
 		is.Equal(&taskViewJSONEpicProgress{Completed: 1, Cancelled: 1, Total: 5}, entries[0].EpicProgress)
 	}
 }
@@ -391,8 +417,11 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 		repos["beta"]: {tasks: []taskmodel.Task{
 			taskWFTask("b-review", "Review", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFCreated("2026-01-04T00:00:00Z"), taskWFUpdated("2026-01-01T00:00:00Z"), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
 			taskWFTask("b-ready", "Ready", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-01-03T00:00:00Z"), taskWFUpdated("2026-01-05T00:00:00Z")),
+			taskWFTask("b-undated", "No timestamps", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4)),
 		}},
 		repos["alpha"]: {tasks: []taskmodel.Task{
+			taskWFTask("a-tie-z", "Tied timestamp Z", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-01-03T00:00:00Z"), taskWFUpdated("2026-01-05T00:00:00Z")),
+			taskWFTask("a-tie", "Tied timestamp", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-01-03T00:00:00Z"), taskWFUpdated("2026-01-05T00:00:00Z")),
 			taskWFTask("a-ready-p2", "Lowest priority", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFCreated("2026-01-01T00:00:00Z"), taskWFUpdated("2026-01-03T00:00:00Z")),
 			taskWFTask("a-blocked", "Newest blocked task", taskmodel.StatusBlocked, taskmodel.IssueTypeTask, taskWFPriority(0), taskWFCreated("2026-01-06T00:00:00Z"), taskWFUpdated("2026-01-04T00:00:00Z")),
 			taskWFTask("a-ready-p0-old", "Older highest priority", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(0), taskWFCreated("2025-12-31T00:00:00Z"), taskWFUpdated("2025-12-31T00:00:00Z")),
@@ -400,11 +429,12 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 		}},
 	})
 
-	statusOrder := []string{"b-review", "a-ready-p0", "a-ready-p0-old", "b-ready", "a-ready-p2", "a-blocked"}
-	createdOrder := []string{"a-blocked", "b-review", "b-ready", "a-ready-p0", "a-ready-p2", "a-ready-p0-old"}
-	updatedOrder := []string{"b-ready", "a-blocked", "a-ready-p2", "a-ready-p0", "b-review", "a-ready-p0-old"}
+	statusOrder := []string{"b-review", "a-ready-p0", "a-ready-p0-old", "a-tie", "a-tie-z", "b-ready", "a-ready-p2", "b-undated", "a-blocked"}
+	createdOrder := []string{"a-blocked", "b-review", "a-tie", "a-tie-z", "b-ready", "a-ready-p0", "a-ready-p2", "a-ready-p0-old", "b-undated"}
+	updatedOrder := []string{"a-tie", "a-tie-z", "b-ready", "a-blocked", "a-ready-p2", "a-ready-p0", "b-review", "a-ready-p0-old", "b-undated"}
 	wantStatuses := map[string]string{
 		"a-blocked": "blocked", "b-review": "reviewing", "b-ready": "ready",
+		"a-tie": "ready", "a-tie-z": "ready", "b-undated": "ready",
 		"a-ready-p0": "ready", "a-ready-p0-old": "ready", "a-ready-p2": "ready",
 	}
 	for _, test := range []struct {
@@ -444,6 +474,11 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 			assert.Equal(t, wantStatuses[entry.ID], entry.Status, "%s status for %s", test.name, entry.ID)
 		}
 		assert.Equal(t, test.want, jsonIDs, "%s JSON entry order", test.name)
+	}
+	for _, command := range [][]string{{"status"}, {"task", "list"}} {
+		stdout, _, err := fixture.execute(append(command, "--sort", "priority")...)
+		require.EqualError(t, err, `invalid --sort "priority"; expected status, created, or updated`)
+		assert.Empty(t, stdout)
 	}
 }
 

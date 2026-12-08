@@ -3,15 +3,12 @@ package cli
 import (
 	"bytes"
 	"io"
-	"log/slog"
 	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -19,30 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"time"
 )
-
-func TestTaskReviewPipelinePresentationRequiresBothOutputStreamsTerminal(t *testing.T) {
-	stdout := new(bytes.Buffer)
-	stderr := new(bytes.Buffer)
-	command := &cobra.Command{}
-	command.SetOut(stdout)
-	command.SetErr(stderr)
-
-	opts := taskReviewExecutionOptions{terminal: TerminalCapabilities{
-		OutputIsTerminal: func(writer io.Writer) bool { return writer == stderr },
-	}}
-	reader := newPromptInput(bytes.NewReader(nil), opts.terminal)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	presentation := taskReviewPipelinePresentation(command, minimalTaskReviewStart(), reader, logger, opts)
-	if presentation.OpenOutput(true).Stdout != stdout {
-		t.Fatal("InteractiveOutput = true, want false when stdout is redirected")
-	}
-
-	opts.terminal.OutputIsTerminal = func(writer io.Writer) bool { return writer == stdout || writer == stderr }
-	presentation = taskReviewPipelinePresentation(command, minimalTaskReviewStart(), reader, logger, opts)
-	if presentation.OpenOutput(true).Stdout == stdout {
-		t.Fatal("InteractiveOutput = false, want true when stdout and stderr are terminals")
-	}
-}
 
 func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *testing.T) {
 	snapshot := testutil.ReviewableWork("alpha", "op-42", "/fixture/task", "orpheus/op-42")
@@ -143,26 +116,5 @@ func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *tes
 				cursor += offset + len(fact)
 			}
 		})
-	}
-}
-
-func minimalTaskReviewStart() taskReviewStart {
-	return taskReviewStart{
-		target: tasktarget.Target{Branch: "main"},
-		review: taskstate.ReviewAttempt{
-			Attempt:  1,
-			Pipeline: "standard",
-		},
-		pipeline: review.Pipeline{Name: "standard"},
-		resolvedCtx: resolvedTaskContext{
-			Resolved: taskmodel.ResolvedTaskSource{
-				TaskID: "op-1",
-				Source: taskmodel.RepositorySource{
-					Repository: taskmodel.Repository{ID: "alpha"},
-				},
-			},
-			Task:           taskmodel.Task{ID: "op-1", Title: "Review output"},
-			RegisteredRepo: registry.Repo{ID: "alpha"},
-		},
 	}
 }

@@ -147,6 +147,34 @@ func TestAggregateReportFromSnapshotExcludesEpicsBeforeStateLoading(t *testing.T
 	}
 }
 
+func TestAggregateGroupsResolutionsByUTCCalendarPeriod(t *testing.T) {
+	// Friday locally, but still Thursday in UTC; both belong to the previous ISO week-year.
+	first := time.Date(2021, 1, 1, 0, 30, 0, 0, time.FixedZone("UTC+1", 3600))
+	second := time.Date(2021, 1, 1, 0, 30, 0, 0, time.UTC)
+	snapshot := taskmodel.SnapshotResult{Repositories: []taskmodel.RepositorySnapshot{{
+		Repository: taskmodel.Repository{ID: "alpha"}, Tasks: []taskmodel.Task{{ID: "a", ClosedAt: &first}, {ID: "b", ClosedAt: &second}},
+	}}}
+	for _, tc := range []struct {
+		group    taskstats.Group
+		keys     []string
+		resolved []int
+	}{
+		{taskstats.GroupDay, []string{"2020-12-31", "2021-01-01"}, []int{1, 1}},
+		{taskstats.GroupMonth, []string{"2020-12", "2021-01"}, []int{1, 1}},
+		{taskstats.GroupWeek, []string{"2020-W53"}, []int{2}},
+	} {
+		t.Run(string(tc.group), func(t *testing.T) {
+			report, failures := taskstats.AggregateReportFromSnapshot(snapshot, fakeStateLoader{}, tc.group)
+			require.Empty(t, failures)
+			require.Len(t, report.Periods, len(tc.keys))
+			for i, period := range report.Periods {
+				assert.Equal(t, tc.keys[i], period.Key)
+				assert.Equal(t, tc.resolved[i], period.Resolved)
+			}
+		})
+	}
+}
+
 func TestAggregateConsumptionSeparatesKnownUsageCostAndUnknownSamples(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)

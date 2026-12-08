@@ -28,9 +28,11 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 			func(item *taskmodel.Task) { item.Relations.DependentIDs = []string{"op-blocked"} },
 			taskWFCreated("2026-07-01T12:00:00Z"), taskWFUpdated("2026-07-02T12:00:00Z")),
 		taskWFTask("op-blocked", "Blocked", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("op-ready")),
-		taskWFTask("op-native-blocked", "Native blocked", taskmodel.StatusBlocked, taskmodel.IssueTypeTask),
+		taskWFTask("op-native-blocked", "Native blocked", taskmodel.StatusBlocked, taskmodel.IssueTypeTask, taskWFMetadata(map[string]string{taskmodel.MetadataBranch: "retained-branch"})),
 		taskWFTask("op-missing", "Missing dependency", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("op-absent", "op-closed")),
 		taskWFTask("op-epic", "Epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
+		taskWFTask("op-empty", "Empty epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+		taskWFTask("op-waits", "Waits", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks("op-ready", "op-child"), taskWFParent("op-epic")),
 		taskWFTask("op-child", "Child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-closed", "Closed child", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
 		taskWFTask("op-retired", "Cancelled child", taskmodel.StatusCancelled, taskmodel.IssueTypeTask, taskWFParent("op-epic")),
@@ -58,9 +60,9 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	require.NoError(t, json.Unmarshal([]byte(terminal), &terminalSummaries))
 	wantStatuses := map[string]string{
 		"op-ready": "ready", "op-blocked": "blocked", "op-native-blocked": "blocked", "op-missing": "needs_attention",
-		"op-epic": "idle", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "reviewing", "op-working": "working", "op-delivered": "reviewing",
+		"op-epic": "idle", "op-empty": "ready", "op-waits": "blocked", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "reviewing", "op-working": "working", "op-delivered": "reviewing",
 	}
-	wantParents := map[string]string{"op-child": "op-epic", "op-closed": "op-epic", "op-retired": "op-epic"}
+	wantParents := map[string]string{"op-waits": "op-epic", "op-child": "op-epic", "op-closed": "op-epic", "op-retired": "op-epic"}
 	var activeIDs, terminalIDs []any
 	for _, summary := range activeSummaries {
 		activeIDs = append(activeIDs, summary["id"])
@@ -68,7 +70,7 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	for _, summary := range terminalSummaries {
 		terminalIDs = append(terminalIDs, summary["id"])
 	}
-	assert.ElementsMatch(t, []any{"op-ready", "op-blocked", "op-native-blocked", "op-missing", "op-epic", "op-child", "op-pr", "op-working", "op-delivered"}, activeIDs)
+	assert.ElementsMatch(t, []any{"op-ready", "op-blocked", "op-native-blocked", "op-missing", "op-epic", "op-child", "op-pr", "op-working", "op-delivered", "op-empty", "op-waits"}, activeIDs)
 	assert.Equal(t, []any{"op-closed", "op-retired"}, terminalIDs)
 	summaries := append(activeSummaries, terminalSummaries...)
 	for _, summary := range summaries {
@@ -102,11 +104,28 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 			if id == "op-missing" {
 				assert.Equal(t, map[string]any{"parent": nil, "children": []any{}, "dependencies": []any{"op-absent", "op-closed"}, "dependents": []any{}}, detail["relationships"])
 			}
+			if id == "op-empty" {
+				assert.Equal(t, map[string]any{"completed": float64(0), "total": float64(0)}, summary["epic_progress"])
+				assert.Nil(t, summary["created_at"])
+				assert.Nil(t, summary["updated_at"])
+			}
+			if id == "op-waits" {
+				assert.Equal(t, map[string]any{"kind": "blocked_dependencies", "ids": []any{"op-child", "op-ready"}, "count": float64(2)}, summary["detail"])
+			}
 			if id == "op-epic" {
-				assert.Equal(t, map[string]any{"completed": float64(1), "cancelled": float64(1), "total": float64(3)}, detail["epic_progress"])
-				assert.Equal(t, map[string]any{"parent": nil, "children": []any{"op-child", "op-closed", "op-retired"}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
+				assert.Equal(t, map[string]any{"completed": float64(1), "cancelled": float64(1), "total": float64(4)}, detail["epic_progress"])
+				assert.Equal(t, map[string]any{"parent": nil, "children": []any{"op-child", "op-closed", "op-retired", "op-waits"}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
 			}
 			if id == "op-native-blocked" {
+				assert.Equal(t, map[string]any{"parent": nil, "children": []any{}, "dependencies": []any{}, "dependents": []any{}}, detail["relationships"])
+				assert.Equal(t, []any{}, detail["labels"])
+				for _, key := range []string{"description", "design", "acceptance_criteria", "external_ref"} {
+					assert.Equal(t, "", detail[key], key)
+				}
+				withHistory, _ := fixture.mustExecute("task", "show", id, "--history", "--json")
+				var record map[string]any
+				require.NoError(t, json.Unmarshal([]byte(withHistory), &record))
+				assert.Equal(t, []any{}, record["history"])
 				assert.Equal(t, map[string]any{"kind": "none"}, detail["detail"])
 			}
 			if id == "op-blocked" {
@@ -134,6 +153,7 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 				assert.Equal(t, map[string]any{"action": action, "advice": advice, "attempt": nil, "step": nil, "pr_url": nil, "recovery": nil}, view["next"])
 			}
 			if id == "op-ready" {
+				assert.Equal(t, map[string]any{"repository_name": "Alpha", "id": id, "title": "Ready", "issue_type": "task", "priority": float64(0), "status": "ready", "detail": map[string]any{"kind": "none"}, "relationships": map[string]any{"parent": nil}, "created_at": "2026-07-01T12:00:00Z", "updated_at": "2026-07-02T12:00:00Z"}, summary)
 				assert.Equal(t, "Description\nwith newline", detail["description"])
 				assert.Equal(t, "Design", detail["design"])
 				assert.Equal(t, "Acceptance", detail["acceptance_criteria"])
@@ -145,6 +165,8 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	}
 	assert.Contains(t, reads.directories(), repos["other"], "epics discover remote children even when output is repository-filtered")
 	assert.Equal(t, 2, reads.count("list"), "show uses targeted membership queries, not full inventories")
+	empty, _ := fixture.mustExecute("task", "list", "--repo", "other", "--json")
+	assert.JSONEq(t, "[]", empty)
 
 	retained, err := workstate.NewStore(fixture.paths).Load("alpha", "op-delivered")
 	require.NoError(t, err)
@@ -157,6 +179,10 @@ func assertTaskShowWork(t *testing.T, id, repo string, detail map[string]any) {
 		require.Contains(t, detail, field)
 	}
 	switch id {
+	case "op-native-blocked":
+		assert.Equal(t, map[string]any{"branch": "retained-branch", "directory": nil, "baseline_commit": nil}, detail["work"])
+		assert.Nil(t, detail["next_action"])
+		assert.Nil(t, detail["pull_request"])
 	case "op-working":
 		assert.Equal(t, map[string]any{"directory": repo, "branch": "main", "baseline_commit": "initial-commit"}, detail["work"])
 		assert.Equal(t, map[string]any{"url": "https://example.test/pr/old"}, detail["pull_request"], "the PR is a recorded fact despite active implementation")

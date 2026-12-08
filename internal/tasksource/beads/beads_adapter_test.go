@@ -30,17 +30,16 @@ func TestIntegrationAdapterContractBeadsRelationshipContracts(t *testing.T) {
 	// Cases own disjoint task IDs and assert only their own graph. Map iteration
 	// varies their order; keep them serial to avoid concurrent database writers.
 	for name, run := range map[string]func(*testing.T, beadsRelationshipFixture){
-		"CancellationPreservesBlockingEdges":                           checkCancellationPreservesBlockingEdges,
-		"TaskBackendBlockingPreservesPlansAndRestoresLifecycle":        checkBlockingPreservesPlansAndRestoresLifecycle,
-		"TaskBackendPrioritiesPreserveActivePlans":                     checkPrioritiesPreserveActivePlans,
-		"TaskBackendCrossRepositoryParents":                            checkCrossRepositoryParents,
-		"TaskBackendCrossRepositoryReferences":                         checkCrossRepositoryReferences,
-		"TaskBackendReadsParentRelationship":                           checkParentRelationshipReadback,
-		"TaskBackendSupportsCrossTypeBlockingDependencies":             checkCrossTypeBlockingDependencies,
-		"TaskBackendDoesNotRemoveRelatedDependency":                    checkRelatedDependencyPreserved,
-		"TaskBackendRejectsNonBlockingDependencyBeforeContentMutation": checkRejectionBeforeContentMutation,
-		"TaskBackendCreateRecordsBlockingDependencies":                 checkCreateWithBlockingDependencies,
-		"TaskBackendRejectsIncompleteExternalDependencyRead":           checkIncompleteExternalDependencyRead,
+		"CancellationPreservesBlockingEdges":                    checkCancellationPreservesBlockingEdges,
+		"TaskBackendBlockingPreservesPlansAndRestoresLifecycle": checkBlockingPreservesPlansAndRestoresLifecycle,
+		"TaskBackendPrioritiesPreserveActivePlans":              checkPrioritiesPreserveActivePlans,
+		"TaskBackendCrossRepositoryParents":                     checkCrossRepositoryParents,
+		"TaskBackendCrossRepositoryReferences":                  checkCrossRepositoryReferences,
+		"TaskBackendReadsParentRelationship":                    checkParentRelationshipReadback,
+		"TaskBackendSupportsCrossTypeBlockingDependencies":      checkCrossTypeBlockingDependencies,
+		"TaskBackendPreservesRelatedEdgeAcrossBlockingEdits":    checkRelatedDependencyPreserved,
+		"TaskBackendCreateRecordsBlockingDependencies":          checkCreateWithBlockingDependencies,
+		"TaskBackendRejectsIncompleteExternalDependencyRead":    checkIncompleteExternalDependencyRead,
 	} {
 		t.Run(name, func(t *testing.T) { run(t, fixture) })
 	}
@@ -261,11 +260,16 @@ func checkRelatedDependencyPreserved(t *testing.T, fixture beadsRelationshipFixt
 		t.Fatalf("add related dependency: %v\n%s", err, result.Stderr)
 	}
 
-	if _, err := fixture.backend.Update(context.Background(), task.UpdateOptions{
-		ID: current.ID, RemoveBlockingIDs: []string{related.ID},
-	}); err != nil {
-		t.Fatalf("Update() error = %v", err)
-	}
+	updatedTitle := "Updated title"
+	_, err := fixture.backend.Update(t.Context(), task.UpdateOptions{ID: current.ID, Title: &updatedTitle, AddBlockingIDs: []string{related.ID}})
+	require.ErrorContains(t, err, `non-blocking type "related"`)
+	unchanged, err := fixture.backend.Get(t.Context(), current.ID)
+	require.NoError(t, err)
+	assert.Equal(t, current.Title, unchanged.Title, "reject before mutating content")
+
+	updated, err := fixture.backend.Update(t.Context(), task.UpdateOptions{ID: current.ID, RemoveBlockingIDs: []string{related.ID}})
+	require.NoError(t, err)
+	assert.Equal(t, current.ID, updated.ID)
 
 	result, err := fixture.runner.Run(fixture.dir, "dep", "list", current.ID, "--json")
 	if err != nil {
@@ -283,43 +287,6 @@ func checkRelatedDependencyPreserved(t *testing.T, fixture beadsRelationshipFixt
 		DependencyType string `json:"dependency_type"`
 	}{{ID: related.ID, DependencyType: "related"}}) {
 		t.Fatalf("dependencies = %#v, want related edge to %q", dependencies, related.ID)
-	}
-}
-
-func checkRejectionBeforeContentMutation(t *testing.T, fixture beadsRelationshipFixture) {
-	t.Helper()
-	create := func(title string) task.Task {
-		t.Helper()
-		created, err := fixture.backend.Create(context.Background(), task.CreateOptions{
-			Title: t.Name() + "/" + title, Description: title + " description.", AcceptanceCriteria: title + " exists.", IssueType: task.IssueTypeTask,
-		})
-		if err != nil {
-			t.Fatalf("create %s: %v", title, err)
-		}
-		return created
-	}
-	current := create("Related source")
-	related := create("Related target")
-	if result, err := fixture.runner.Run(fixture.dir, "dep", "add", current.ID, related.ID, "--type", "related"); err != nil {
-		t.Fatalf("add related dependency: %v\n%s", err, result.Stderr)
-	}
-
-	updatedTitle := "Updated title"
-	_, err := fixture.backend.Update(context.Background(), task.UpdateOptions{
-		ID:             current.ID,
-		Title:          &updatedTitle,
-		AddBlockingIDs: []string{related.ID},
-	})
-	if err == nil {
-		t.Fatal("Update() succeeded, want non-blocking relationship rejection")
-	}
-
-	unchanged, err := fixture.backend.Get(context.Background(), current.ID)
-	if err != nil {
-		t.Fatalf("inspect task after rejected update: %v", err)
-	}
-	if unchanged.Title != current.Title {
-		t.Fatalf("title = %q, want unchanged %q", unchanged.Title, current.Title)
 	}
 }
 

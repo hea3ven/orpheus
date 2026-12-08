@@ -41,6 +41,7 @@ func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptWithoutPublish
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
+	is.Equal("default", latest.Pipeline)
 	must.Len(latest.Steps, 1)
 	is.Equal("local-review", latest.Steps[0].Name)
 	is.Empty(latest.Findings)
@@ -145,10 +146,12 @@ func TestIntegrationWorkflowTaskReviewManualInterruptionDiscardsDraftAndPreserve
 			owner := current.Steps[len(current.Steps)-1].Address
 			// The CLI normally submits manual findings with the assessment. Supply
 			// a previously recorded note on an otherwise undecided assessment.
-			_, err := seedFixtureManualFinding(fixture.paths, owner, work.Finding{Classification: work.FindingAdvisory, Title: "Recorded note", Description: "Saved before this editing session"})
+			_, err := seedFixtureManualFinding(fixture.paths, owner, work.Finding{Classification: work.FindingAdvisory, Title: "Recorded note", Description: "Saved before this editing session", SuggestedAction: "Consider the boundary"})
 			require.NoError(t, err)
 			recorded, _ := fixture.loadFinalTask(taskID)
 			prior := recorded.Reviews[0].Findings[0]
+			assert.Equal(t, "Saved before this editing session", prior.Description)
+			assert.Equal(t, "Consider the boundary", prior.SuggestedAction)
 			input := "v\nUnsubmitted note\nDraft description\nConsider later\nb\nUnsubmitted blocker\nFix before submission\nAddress this\n"
 			if ending == "pause" {
 				input += "q\n"

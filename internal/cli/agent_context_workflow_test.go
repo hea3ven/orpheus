@@ -7,15 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/testutil"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	reviewphase "github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
@@ -147,6 +148,94 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 	assert.Equal(t, checkout.initial, scope["baseline"].(map[string]any)["commit"])
 	assert.Equal(t, checkout.head, scope["revision"].(map[string]any)["commit"])
 	assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
+}
+
+// After a reset, an assignment must point to the owning review, not the latest
+// review or an identically numbered archived one. Ambiguous audit reports
+// cannot be looked up by finding number; only the assigned text belongs inline.
+func TestIntegrationWorkflowRepairContextPointsToTheAssignedEvidence(t *testing.T) {
+	f := newCommandWorkflow(t)
+	dir := setupTaskShowReviewWorkflowRepo(t, f, "op-1", taskmodel.StatusInProgress)
+	history := repairAssignmentHistory(dir)
+	saveReaderHistory(t, f, history)
+	f.options.AgentWorkingDirectory = dir
+	maps.Copy(f.options.Environment, map[string]string{
+		"ORPHEUS_REPO_ID": "alpha", "ORPHEUS_TASK_ID": "op-1", "ORPHEUS_BRANCH": "main", "ORPHEUS_WORKTREE": dir,
+		"ORPHEUS_WORKFLOW": "1", "ORPHEUS_PHASE": "4",
+	})
+	rendered, _ := f.mustExecute("agent", "context")
+	for _, want := range []string{
+		"- **Workflow:** 2", "- **Implementation attempt:** 2", "## Repair assignment",
+		"do not reimplement the original task. Fix every assigned required finding.",
+		"Optional work is best-effort: only address it when applicable, task-scoped, and safe.",
+		"A failed required read is a blocker; do not guess the assignment.",
+		"Keep the assigned audit description inline.", "Retain the exception.",
+	} {
+		assert.Contains(t, rendered, want)
+	}
+	for _, absent := range []string{"Fix the regression.", "Extract a helper.", "Unassigned open blocker", "Do not include the unassigned audit details.", "This audit detail is available through the step read."} {
+		assert.NotContains(t, rendered, absent)
+	}
+	for _, tc := range []struct{ label, read, evidence string }{
+		{"Required, workflow 2, review attempt 1, finding 1:** Required repair", "1 1 --workflow 2", "Fix the regression."},
+		{"Optional, workflow 2, review attempt 1, finding 2:** Optional cleanup", "1 2 --workflow 2", "Simplify the path."},
+		{"Optional, workflow 2, review attempt 1, step 1 audit report:** Unique audit report", "1 --step 1 --workflow 2", "This audit detail is available through the step read."},
+	} {
+		_, section, ok := strings.Cut(rendered, "**"+tc.label+"\n\n  ~~~sh\n  ")
+		require.True(t, ok, "missing evidence link for %s", tc.label)
+		line, _, ok := strings.Cut(section, "\n  ~~~")
+		require.True(t, ok)
+		require.Equal(t, "orpheus task show review op-1 "+tc.read+" --json", line)
+		out, _ := f.mustExecute(strings.Fields(line)[1:]...)
+		assert.Contains(t, out, tc.evidence)
+	}
+	// The previous handoff does not authorize a reviewer while repair is active.
+	f.options.Environment["ORPHEUS_AGENT_PURPOSE"] = "review"
+	f.options.Environment["ORPHEUS_REVIEW_ATTEMPT"] = "1"
+	f.options.Environment["ORPHEUS_REVIEW_STEP"] = "reviewer"
+	f.options.Environment["ORPHEUS_STEP_INDEX"] = "0"
+	out, _, err := f.execute("agent", "context")
+	require.ErrorContains(t, err, "current implementation completion is required")
+	assert.Empty(t, out)
+	after, err := workstate.NewStore(f.paths).Load("alpha", "op-1")
+	require.NoError(t, err)
+	assert.Equal(t, history.Workflows, after.Workflows)
+}
+
+func repairAssignmentHistory(dir string) workmodel.State {
+	history := testutil.ReviewableWork("alpha", "op-1", dir, "main")
+	archived := testutil.ReviewableWork("alpha", "op-1", dir, "main").Workflows[0]
+	w := &history.Workflows[0]
+	at := w.Phases[1].(*workmodel.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
+	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{
+		{Kind: workmodel.ReviewAgent, ConfigKey: "reviewer"}, {Kind: workmodel.ReviewManual, ConfigKey: "inspect"},
+	}}}
+	audit := workmodel.Finding{Classification: workmodel.FindingBlocking, Title: "Repeated audit title", Description: "Keep the assigned audit description inline.", SuggestedAction: "Retain the exception."}
+	interrupted := &workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: at, Process: &workmodel.ExitedProcess{At: at.Add(time.Second), Code: fixtureExitCode(1)}}, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{
+		audit, {Classification: workmodel.FindingBlocking, Title: audit.Title, Description: "Do not include the unassigned audit details."},
+		{Classification: workmodel.FindingAdvisory, Title: "Unique audit report", Description: "This audit detail is available through the step read."},
+	}}}
+	passed := &workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: at.Add(2 * time.Second), Process: &workmodel.ExitedProcess{At: at.Add(3 * time.Second), Code: fixtureExitCode(0)}}}
+	manual := &workmodel.ManualReviewStep{Slot: 1, Findings: []workmodel.Finding{
+		{Classification: workmodel.FindingBlocking, Title: "Required repair", Description: "Fix the regression.", SuggestedAction: "Add the guard."},
+		{Classification: workmodel.FindingBlocking, Title: "Optional cleanup", Description: "Simplify the path.", SuggestedAction: "Extract a helper.",
+			Dispositions: []workmodel.FindingDisposition{&workmodel.DowngradedFinding{Waiver: workmodel.Waiver{At: at.Add(4 * time.Second), Reason: "Cleanup is useful but not required."}}},
+		},
+		{Classification: workmodel.FindingBlocking, Title: "Unassigned open blocker", Description: "Not part of this effort."},
+	}, Decision: &workmodel.RequestedChanges{At: at.Add(5 * time.Second)}}
+	scope := workmodel.ReviewScope{Requirements: "Retained requirements", Output: workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "destination"}}
+	review := &workmodel.ReviewPhase{Scope: scope, StartedAt: at, Steps: []workmodel.ReviewStep{interrupted, passed, manual}}
+	later := &workmodel.ReviewPhase{Scope: scope, StartedAt: at.Add(time.Minute)}
+	repair := &workmodel.ImplementationPhase{
+		TargetFindings:   []workmodel.FindingRef{{Phase: 2, Step: 2, Finding: 0}, {Phase: 2, Step: 0, Finding: 0}},
+		AdvisoryFindings: []workmodel.FindingRef{{Phase: 2, Step: 2, Finding: 1}, {Phase: 2, Step: 0, Finding: 2}},
+		Execution:        workmodel.AgentExecution{StartedAt: at.Add(2 * time.Minute), Process: &workmodel.RunningProcess{}},
+	}
+	w.Phases = append(w.Phases, review, later, repair)
+	archived.ReviewContracts = w.ReviewContracts
+	archived.Phases = append(archived.Phases, &workmodel.ReviewPhase{Scope: scope, StartedAt: at, Steps: []workmodel.ReviewStep{&workmodel.AgentReviewStep{Execution: passed.Execution, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{{Title: "Archived note", Description: "Not this assignment", Classification: workmodel.FindingAdvisory}}}}}})
+	history.Workflows = []workmodel.Workflow{archived, *w}
+	return history
 }
 
 func assertReviewAgentContract(t *testing.T, output, id string) {
@@ -305,44 +394,53 @@ func TestIntegrationWorkflowAgentReviewAddRejectsInvalidFindingWithoutWriting(t 
 	is.Empty(latest.Findings)
 }
 
-func TestIntegrationWorkflowAgentContextFailsBeforeRenderingWhenRunIsStale(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	is := assert.New(t)
-
-	repo := ownershipAuthoringRepo()
-	worktree, err := fixture.paths.DataPath("repos/alpha/worktrees/op-1")
-	require.NoError(t, err)
-	backend := newOwnershipAuthoringBackend(taskmodel.Task{
-		ID:        "op-1",
-		Title:     "Render context",
-		Status:    taskmodel.StatusInProgress,
-		Priority:  2,
-		IssueType: taskmodel.IssueTypeTask,
-		Metadata: taskmodel.Metadata{
-			taskmodel.MetadataBranch:   "orpheus/op-1",
-			taskmodel.MetadataWorktree: worktree,
-		},
-	})
-	setupOwnershipAuthoringWorkflow(t, fixture, repo, backend)
-	store := workfixture.NewStore(fixture.paths)
-	_, err = store.SeedImplementation("alpha", "op-1", implementation.Reservation{Context: &workmodel.WorkContext{Directory: worktree, TaskBranch: "orpheus/op-1", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Branch: "orpheus/op-1", Worktree: worktree})
-	require.NoError(t, err)
-	_, err = seedFixtureExit(store, "alpha", "op-1", 1, 0)
-	require.NoError(t, err)
-	fixture.options.AgentWorkingDirectory = worktree
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_WORKFLOW", "0")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_PHASE", "1")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_REPO_ID", "alpha")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_TASK_ID", "op-1")
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_WORKTREE", worktree)
-	setWorkflowEnvironment(t, fixture, "ORPHEUS_BRANCH", "orpheus/op-1")
-
-	stdout, stderr, err := fixture.execute("agent", "context")
-
-	require.Error(t, err)
-	is.Empty(stdout)
-	is.Empty(stderr)
-	is.Contains(err.Error(), "agent context:")
-	is.Contains(err.Error(), "attempt does not own the active last work")
-	is.NotContains(err.Error(), "# Orpheus agent context")
+// Context must not disclose instructions to a stale or misdirected child.
+func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *testing.T) {
+	for _, tc := range []struct{ field, value, want string }{
+		{"ORPHEUS_WORKFLOW", "", "ORPHEUS_WORKFLOW"}, {"ORPHEUS_WORKFLOW", "null", "ORPHEUS_WORKFLOW"}, {"ORPHEUS_WORKFLOW", "-1", "ORPHEUS_WORKFLOW"},
+		{"ORPHEUS_WORKFLOW", "1", "active last work"}, {"ORPHEUS_PHASE", "", "ORPHEUS_PHASE"}, {"ORPHEUS_PHASE", "0", "active last work"},
+		{"ORPHEUS_STEP_INDEX", "0", "workflow-owned address"}, {"ORPHEUS_BRANCH_SYNC_INDEX", "0", "workflow-owned address"}, {"ORPHEUS_WORKTREE", "/another", "ORPHEUS_WORKTREE"},
+		{"cwd", "/outside", "outside the worktree"}, {"closed", "", "task op-1 is closed"}, {"metadata", "other", "inconsistent Orpheus metadata"},
+		{"metadata", "main", "does not match taskstate target"}, {"exited", "", "active last work"}, {"absent", "", "load task op-1 in repo alpha"},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			f := newCommandWorkflow(t)
+			backend, _ := setupOwnershipAgentImplementation(t, f, true, nil)
+			store := workfixture.NewStore(f.paths)
+			item := backend.task("op-1")
+			switch tc.field {
+			case "cwd":
+				f.options.AgentWorkingDirectory = tc.value
+			case "closed":
+				item.Status = taskmodel.StatusClosed
+				backend.tasks[item.ID] = item
+			case "metadata":
+				item.Metadata[taskmodel.MetadataBranch] = tc.value
+				if tc.value == "main" {
+					item.Metadata[taskmodel.MetadataWorktree] = ownershipAuthoringRepo().Path
+				}
+				backend.tasks[item.ID] = item
+			case "exited":
+				_, err := seedFixtureExit(store, "alpha", item.ID, 1, 0)
+				require.NoError(t, err)
+			case "absent":
+				delete(backend.tasks, item.ID)
+			default:
+				f.options.Environment[tc.field] = tc.value
+			}
+			before, err := store.Load("alpha", item.ID)
+			require.NoError(t, err)
+			stdout, stderr, err := f.execute("agent", "context")
+			require.ErrorContains(t, err, tc.want)
+			if tc.field == "absent" {
+				assert.ErrorIs(t, err, taskmodel.ErrNotFound)
+			}
+			assert.Empty(t, stdout)
+			assert.Empty(t, stderr)
+			after, err := store.Load("alpha", item.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			assert.Zero(t, backend.mutationCount())
+		})
+	}
 }

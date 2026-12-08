@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestTaskShowReviewScopesHistoryAttemptAndFinding(t *testing.T) {
@@ -145,41 +143,6 @@ func TestTaskShowReviewRejectsUnknownAttemptAndFinding(t *testing.T) {
 			t.Errorf("renderTaskShowReview(scope=%+v) error = %v, want %q", test.scope, err, test.want)
 		}
 	}
-}
-
-func TestTaskReviewHistoryExcludesInterruptedReviewAuditFindings(t *testing.T) {
-	observed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	state := taskstate.TaskState{Reviews: []taskstate.ReviewAttempt{
-		{
-			Attempt:  1,
-			Steps:    []taskstate.ReviewStep{{Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review", Execution: &taskstate.AgentExecution{Purpose: taskstate.AgentExecutionPurposeReview, Status: taskstate.RunStatusInterrupted, StartedAt: observed.Add(-time.Hour), FinishedAt: &observed, Process: &work.InterruptedProcess{At: observed, Reason: "supervisor disappeared"}, InterruptionReason: "supervisor disappeared"}}},
-			Findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Step: "ai-review", Title: "Interrupted audit finding", Description: "Retained for audit only."}},
-		},
-		{Attempt: 2, Findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: "Authoritative finding", Description: "Valid prior finding."}}},
-	}}
-
-	var history bytes.Buffer
-	if err := renderTaskShowReview(&history, "alpha", task.Task{ID: "op-audit", Status: task.StatusInProgress}, state, reviewShowScope{}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(history.String(), "Interrupted audit finding") {
-		t.Fatalf("history included audit-only finding:\n%s", history.String())
-	}
-	for _, want := range []string{"Attempt 1: - (0 authoritative finding(s))", "2/1 · blocking · open · Authoritative finding"} {
-		if !strings.Contains(history.String(), want) {
-			t.Fatalf("history missing %q:\n%s", want, history.String())
-		}
-	}
-
-	var detail bytes.Buffer
-	err := renderTaskShowReview(&detail, "alpha", task.Task{ID: "op-audit", Status: task.StatusInProgress}, state, reviewShowScope{reviewAttempt: 1, stepNumber: 1})
-	require.NoError(t, err)
-	assert.Contains(t, detail.String(), "Observed: 2026-01-02T03:04:05Z")
-	assert.NotContains(t, detail.String(), "Finished:")
-	assert.NotContains(t, detail.String(), "Duration:", "the observation time is not a child exit")
-	assert.NotContains(t, detail.String(), "Exit code:")
-	assert.Contains(t, detail.String(), "Interrupted audit finding")
-	assert.Contains(t, detail.String(), "Audit-only: interrupted reviewer")
 }
 
 func TestTaskReviewHistoryCollapsesMultilineFindingFields(t *testing.T) {

@@ -244,41 +244,6 @@ func TestLoadConfigStepNamesAreUniqueWithinEachPipeline(t *testing.T) {
 	}
 }
 
-func TestResolvePipelinePrecedenceAndBuiltinFallback(t *testing.T) {
-	config := review.Config{
-		DefaultPipeline: "global",
-		Pipelines: map[string]review.Pipeline{
-			"global": {Steps: []review.Step{{Kind: review.KindManual, Name: "global-step"}}},
-			"repo":   {Steps: []review.Step{{Kind: review.KindManual, Name: "repo-step"}}},
-			"cli":    {Steps: []review.Step{{Kind: review.KindManual, Name: "cli-step"}}},
-		},
-	}
-
-	pipeline, err := review.ResolvePipeline(config, "cli", "repo")
-	if err != nil {
-		t.Fatalf("resolve CLI pipeline: %v", err)
-	}
-	if pipeline.Name != "cli" {
-		t.Fatalf("pipeline = %q, want cli", pipeline.Name)
-	}
-
-	pipeline, err = review.ResolvePipeline(config, "", "repo")
-	if err != nil {
-		t.Fatalf("resolve repo pipeline: %v", err)
-	}
-	if pipeline.Name != "repo" {
-		t.Fatalf("pipeline = %q, want repo", pipeline.Name)
-	}
-
-	pipeline, err = review.ResolvePipeline(review.Config{}, "", "")
-	if err != nil {
-		t.Fatalf("resolve built-in pipeline: %v", err)
-	}
-	if pipeline.Name != "default" || pipeline.Steps[0].Name != "local-review" {
-		t.Fatalf("pipeline = %#v, want built-in manual", pipeline)
-	}
-}
-
 func newTestPaths(t *testing.T) state.Paths {
 	t.Helper()
 

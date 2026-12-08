@@ -15,37 +15,33 @@ Orpheus separates tests by behavioral scope, not by speed or whether a test writ
 
 ## Test value and ownership
 
-Prefer coherent journeys through public application behavior. Keep focused unit
-and adapter tests for distinct contracts such as parsing, calculations, ownership,
-failure recovery, and persistence. Do not mirror each production function or
-branch with a test, or repeat a successful workflow at several layers.
+**Start with what must be true. What could go wrong, and which assertion would catch it?**
+Choose the simplest test that can distinguish the right outcome from that failure:
 
-Before adding a test or table case, identify:
+| If the question is about… | Test it by… |
+|---|---|
+| A rule, calculation, parser, or projection | Calling the owning package with inputs that distinguish the cases. For an interrupted reviewer, pass recorded history to the projection rather than launching a reviewer. |
+| What happens when an operator runs a command | Running the in-process CLI. Check what it reports, what persisted, or what happens on the next invocation. |
+| Behavior that depends on a filesystem, Git, Beads, or a child process | Calling the concrete adapter. To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
+| Compilation, startup, exit handling, or recursive CLI calls | Running the binary. Otherwise use the in-process command. |
 
-1. The observable contract it protects, including relevant state and external effects.
-2. A plausible incorrect implementation that its assertions would reject.
-3. The existing test that owns that behavior, and whether extending it is sufficient.
-4. Any distinct contract that justifies a separate test or a different layer.
+Extend the existing test when it owns the same behavior. Use a table for inputs
+that share an operation and assertions; keep separate tests for distinct rules
+or journeys. When requesting another test, name the regression the existing
+assertions would miss. When consolidating, name the test that retains each
+consequential assertion in the change summary.
 
-Extend the existing owner when the case protects the same contract. Group related
-inputs in a table when they share an operation and assertions, with each outcome
-named clearly. Keep consequential setup and expected values visible. Do not merge
-unrelated behaviors into a large test or fixture just to reduce test counts.
+Two tests can run the same code and catch different bugs. An unchanged task
+does not show whether Orpheus asked the backend to remove a nonexistent blocker;
+the request must exclude that ID. Coverage can point to a case worth inspecting,
+but neither overlap nor test counts determine which tests to keep. Coverage
+floors still apply: investigate missing protection and explain any intentional
+trade-off before an [explicit policy update](#updating-coverage-policy).
 
-Compare assertions and failure modes, not executed lines or test counts. Before
-removing a duplicate, identify the test retaining each consequential assertion;
-keep any distinct protection that has no replacement. Reviewers should consider
-extension, consolidation, and removal as well as additions. Every request for an
-additional test must name the missing regression and explain why existing tests
-would miss it. Put relevant reasoning in the change or review summary, without
-requiring justification comments on every test.
-
-Coverage is a diagnostic and a blocking safety floor, not a reason for a test to
-exist. When a floor fails, first look for missing behavioral protection. If a
-deliberate removal changes coverage without losing a meaningful contract, explain
-that trade-off and follow the [explicit policy update](#updating-coverage-policy)
-process. Do not pad the suite, retain dead APIs for coverage, or lower floors
-automatically.
+Test the [supported operating model](../../AGENTS.md#operator-responsibility-and-supported-workflows):
+interruptions, retries, and concurrency Orpheus initiates, such as a reviewer
+reporting a finding while its parent records the child PID. Two controllers
+mutating the same task at once are not a supported workflow.
 
 ## Behavioral assertions
 
@@ -81,27 +77,25 @@ Fakes replace external effects, not the production decision under test. A fake
 that returns a terminal workflow outcome cannot prove that workflow, and a no-op
 collaborator cannot prove a concrete filesystem or process isolation boundary.
 
-Do not test logging. Do not add logging-only scenarios or assert log messages,
-levels, structured fields, correlation identifiers, timing fields, or log
-redaction. When removing logging checks from a mixed scenario, retain its
-functional assertions about returned errors, operator-facing command output,
-state changes, and external effects. Persisted task audit events and usage
-records are application data, not logs, and remain part of the test contract.
+Assert operator-facing output, returned errors, persisted audit events, and usage
+records when they are part of the contract. Do not test diagnostic logging,
+including messages, levels, structured fields, correlation IDs, timing, or redaction.
 
 ## Unit lane
 
-A unit test exercises package-owned logic with injected collaborators or fakes. It requires only Go and may use isolated temporary files. It must not require or start Git, Beads, gh, Codex, Pi, or any other child executable.
+Units exercise package-owned logic, injecting collaborators as needed. They require
+only Go and may use isolated temporary files. They must not start Git, Beads,
+gh, Codex, Pi, or any other child executable.
 
 ## Canonical temporary directories
 
-All per-test temporary directories must come from
-`testutil.CanonicalTempDir(t)`. It returns a clean absolute path after resolving
+Use `testutil.CanonicalTempDir(t)` for per-test directories. It returns a clean
+absolute path after resolving
 all existing symlink components, so a path created through macOS `/tmp` compares
 consistently with paths reported through `/private/tmp`.
 
-Do not call `t.TempDir()` directly. GolangCI-Lint and the repository AST
-validator enforce this invariant during `make check`. The helper is the sole
-boundary permitted to call `testing.TB.TempDir`.
+GolangCI-Lint and the repository AST validator check direct calls to `t.TempDir()`
+during `make check`.
 
 Use stable non-temporary fixture roots such as `/fixture/...` for fake paths.
 An absolute `/tmp/...` path token anywhere in a test fixture string needs a
@@ -121,87 +115,47 @@ _ = t.TempDir() //nolint:forbidigo // Path identity is intentionally irrelevant 
 
 ## Integration lane
 
-An integration test verifies a cross-package workflow or an isolated local process contract. This includes real Git and Beads behavior, compiled CLI behavior, and child-process contracts. It may use temporary directories, local bare Git remotes, and fake executables, but it remains network-free and credential-free.
-
-`make test-integration` requires `git` and `bd` on `PATH`. Tests that need `dolt` skip when it is unavailable. The lint adapter contracts use `golangci-lint` and Go 1.26.3, found on `PATH` or in the module cache. The import-boundary contract also uses `make` to run the real lint target against an acyclic fixture. These contracts disable module and toolchain downloads. No lane may read operator data, use live networks or credentials, or run a real model agent.
+Integration tests run cross-package workflows or exercise concrete adapters or
+binaries. Both lanes are network-free, credential-free, isolated from operator
+data, and must not run a real model agent. The integration lane requires
+`git` and `bd` on `PATH`; some schema tests skip without `dolt`. The lint
+contracts also need `golangci-lint` and the Go 1.26.3 toolchain; the
+import-boundary contract uses `make`. These contracts do not download modules
+or toolchains.
 
 ## Integration review categories
 
-The integration lane has three human-reviewed categories. They do not change test selection, quality policy, timing, coverage, or CI reporting.
+These three categories share one measured lane. Their prefixes let you select a
+family with `-run`; the build tag determines [lane membership](#structural-membership).
 
 ### Workflow integration
 
-A workflow integration test is a fast, almost-E2E user journey through the in-process CLI. It lives in `internal/cli`, uses `package cli_test`, and reuses the shared workflow fixtures. Names begin `TestIntegrationWorkflow` and files end in `*_workflow_test.go`. Real command routing, services, review pipelines, and memory-backed stores compose the application; semantic collaborators replace external effects. Do not add a second service-level workflow layer. Focused owner logic belongs in unit tests, and concrete boundaries belong in owner-local adapter contracts.
-
-`TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview` is the reference example. It registers a repository and creates a task through real CLI commands, then runs the workflow with semantic task-source, Git, and agent collaborators.
+Use `TestIntegrationWorkflow…` in `internal/cli/*_workflow_test.go`,
+`package cli_test`. Exercise real routing, services, review decisions, and
+memory-backed stores. Replace external effects, not the decision under test.
+Keep the journey in one place rather than replaying it at the service layer.
+For an example, see [retaining an agent’s edits for manual review](../../internal/cli/implementation_capture_workflow_test.go).
+See [CLI test isolation](../../internal/cli/TESTING.md) for setup and fixture choices.
 
 ### Adapter contract
 
-An adapter contract proves translation or behavior at one concrete boundary by calling its owning package directly. Do not call a CLI command or a higher-level service to prove a downstream adapter. Such scenarios must separate workflow decisions from the owner-local contract. Supporting imports and domain types are allowed; ownership concerns the behavior under test, not the number of packages imported. Real Git repositories, Beads databases, fake executable processes, filesystem permissions, environment propagation, streams, cancellation, PIDs, and exit statuses belong here when the assertion depends on them. Names begin `TestIntegrationAdapterContract` and scenario files end in `*_adapter_test.go`. Helper-only files do not need this suffix.
-
-Examples include `TestIntegrationAdapterContractPublicationCommitAndPushPreserveMessageAndRemoteRef`, which checks real local Git refs and commits, and `TestIntegrationAdapterContractAttachedLauncherStreamsBeforeExitAndReapsCanceledChild`, which checks OS process streaming and reaping.
-
-The review package owns its committed-checkout boundary and Hunk-command adapters. Their direct contracts remain in review even though confirmed rollback uses Git underneath. The taskbranch package owns rendered branch names and checks their compatibility against Git's grammar. Neither case requires moving the test into the Git package.
+Use `TestIntegrationAdapterContract…` in `*_adapter_test.go` in the owning
+package. Ask which assertion would stop proving its claim if the real boundary
+were replaced by a fake. A recording runner can prove command translation; it
+cannot prove that Git preserved a staged edit or that a canceled child was reaped.
+Call the adapter directly, not the CLI or a higher-level service. For example,
+test linked checkout creation and refusal against real Git; test which checkout
+Orpheus chooses through the CLI. Keep multi-step safety guarantees together at
+the boundary that owns them, rather than asserting an internal command sequence.
+The [attached launcher contract](../../internal/agentexec/launcher_cancellation_adapter_test.go)
+illustrates this for process streaming and reaping.
 
 ### Binary E2E
 
-A binary E2E test compiles and starts a binary because compilation, startup, packaging, exit handling, or recursive process behavior is part of the contract. Names begin `TestIntegrationBinaryE2E`. Keep this category small. Do not use a compiled binary to retest workflow branches already covered through application composition.
-
-`TestIntegrationBinaryE2ETaskRunUsesSeparateTaskProposalSelection` compiles `cmd/orpheus` because controlled implementer and reviewer children call back into that binary. `TestIntegrationBinaryE2ECustomNamedTestBinaryRetainsSafetyGate` compiles a custom-named Go test binary, and `TestIntegrationBinaryE2EProductionBinaryNamedTestDoesNotEnableTestMode` compiles a production probe. Both check startup-time test-process detection.
-
-### Review checklist
-
-First name the production operation and its owning package. For every real filesystem or executable dependency, ask which assertion would become invalid with a semantic fake. Keep the boundary only when the answer names filesystem identity, persistence, permissions, command translation, process lifecycle, or compiled-binary behavior. Otherwise move the scenario to workflow composition or a unit test. A temporary directory, a fixture script, or an existing helper is not enough justification.
-
-A controlled executable is not sufficient justification for an adapter label. In workflows, observe semantic requests and effects; keep argv, protocol decoding, environment, streams, and process-lifecycle assertions at the concrete adapter. Preserve an exact old-to-new assertion map when splitting a mixed scenario. Do not preserve shell-command counts when the actual requirement is one logical snapshot or excluding an unrelated repository.
-
-When one file owns one category, use a descriptive suffix such as `_workflow_test.go`, `_adapter_test.go`, or `_binary_e2e_test.go`. The top-level category prefix remains the quickest way to identify mixed legacy files and select a family with `-run`.
-
-Call the lowest existing production seam that owns the external behavior. For
-example, test `WorktreeCommands.AddWorktree` against real Git for linked checkout
-creation and refusal, and test `SetupTaskWorktreeWithCommands` through a memory-backed
-workflow for target selection and reuse. Using a real repo to arrange another
-adapter's input is fine; use fixture Git commands rather than rerunning task setup.
-When an operation needs several native effects to protect files, refs, or the index,
-test that safety contract at the nearest adapter that owns it; don't split it into
-unrelated smoke tests of individual subprocesses.
-
-Recording-runner unit tests can verify exact arguments when command translation
-is the adapter's boundary contract. Do not prescribe an internal sequence of Git
-commands or script every response to claim that stateful safety is proven. Keep
-real Git contracts for behavior that depends on refs, the index, worktrees,
-merges, pushes, or patch restoration. A coverage overlap alone is not a reason to
-remove a boundary test; compare the assertions and failures it detects.
-
-## Memory-backed application workflows
-
-The external `cli_test` fixtures in `internal/cli/*_workflow_test.go` construct
-fresh commands through `cli.NewRootCommandWithOptions`. They run real routing,
-workflow services, review decisions and stores over integration-only memory
-paths. Task sources, candidate contents, commands and agents are semantic fakes.
-They remain integration tests because they exercise cross-package behavior.
-
-Workflows that reach review run the real pipeline execution in
-`internal/workflow/review` and replace only external effects. Shared
-`internal/workfixture` helpers compose phase-owned changes for synthetic history;
-production code must not import them. Context seeds are explicit fixture data,
-not an implementation reservation's preparation fallback. Keep real child-process
-streaming, cancellation, PID, environment and Git checkout restoration contracts separate.
-
-Completion and publication journeys also use the memory-backed application.
-They assert operator output, completion and finalization facts, task closure,
-PR content, and retry outcomes through semantic task, Git, and PR collaborators.
-Real commits, pushed refs, upstream tracking, and failed pushes have focused Git
-contracts.
-
-Pull-request sync and conflict recovery use the same application fixture. Git
-fakes track branch heads, conflicts, pending merges, pushes, and rollback;
-PR fakes track identity, lifecycle state, and provider failures. Keep durable
-checkpoint/ref, local merge, separate push, rollback, and GH argument/parsing
-contracts at the adapter boundary.
-
-See [CLI test isolation](../../internal/cli/TESTING.md) for constructor and fixture
-usage.
+Use `TestIntegrationBinaryE2E…` in `*_binary_e2e_test.go` when the binary
+itself matters. In the [follow-up selection test](../../internal/cli/task_binary_e2e_test.go),
+the implementer and reviewer call back into the compiled CLI. A command that
+does not need that process boundary belongs in a workflow test.
 
 ## Real Beads relationship contracts
 
@@ -273,7 +227,7 @@ floor changes appear only in explicit `make quality-policy-update` output.
 ### Shared coverage and lint exclusions
 
 `.quality.yml` owns `package_exclusions`, a list of exact module-relative package
-paths. It initially excludes `internal/testutil`, `internal/testlane`,
+paths. It excludes `internal/testutil`, `internal/testlane`,
 `internal/testguard`, and `cmd/testcoverage`. Paths must be canonical and unique;
 absolute paths, import paths, wildcards, and traversal are rejected. An entry does
 not match descendants or similarly named packages. Removed packages may remain

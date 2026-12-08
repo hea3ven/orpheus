@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"context"
+	"errors"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -65,10 +66,15 @@ func testDoctorCompletesPushedSyncConflict(t *testing.T) {
 	}
 	raw, err := workstate.NewStore(fixture.paths).Load("alpha", id)
 	require.NoError(t, err)
-	synced := raw.Workflows[0].Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs[0]
+	syncs := raw.Workflows[0].LastPhase().(*workmodel.ExternalReviewPhase).BranchSyncs
+	require.Len(t, syncs, 1)
+	synced := syncs[0]
 	require.NotNil(t, synced.Push)
 	assert.Equal(t, completedHead, synced.LocalCommit.Head)
 	assert.Nil(t, synced.ConflictResolution, "an ordinary synchronization cannot invent a resolver execution")
+	for _, event := range loaded.Events {
+		assert.NotEqual(t, taskstate.EventSyncConflictFinished, event.Type)
+	}
 }
 
 func testDoctorRollsBackSyncConflict(t *testing.T) {
@@ -85,6 +91,19 @@ func testDoctorRollsBackSyncConflict(t *testing.T) {
 	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(gitmeta.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, gitmeta.TaskBranchConflictCheckpoint{LocalHead: taskHead, RemoteHead: taskHead, MergeSource: fixture.checkout.initial}))
 	require.NoError(t, err)
 
+	before, err := store.Load("alpha", id)
+	require.NoError(t, err)
+	fixture.syncGit.remoteError = errors.New("remote inspection unavailable")
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--fix"}} {
+		result, _ := fixture.mustExecute(args...)
+		assertDoctorSyncOutcome(t, result, id, "unverifiable")
+		assert.Contains(t, result, "remote inspection unavailable")
+		after, err := store.Load("alpha", id)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		assert.True(t, fixture.syncGit.mergeActive)
+	}
+	fixture.syncGit.remoteError = nil
 	result, stderr := fixture.mustExecute("doctor")
 	assert.Empty(t, stderr)
 	assertDoctorSyncOutcome(t, result, id, "rollbackable")

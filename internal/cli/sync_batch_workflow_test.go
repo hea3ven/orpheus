@@ -10,6 +10,7 @@ import (
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -35,7 +36,14 @@ func TestIntegrationWorkflowTaskSyncAllPollsPRBoundaryTasks(t *testing.T) {
 	before, item := f.loadFinalTask(unpublished)
 	reads := f.pr.statusReads
 
+	guarded := &batchLockBackend{memoryTaskBackend: f.backend, check: func() {
+		err := state.WithGlobalMutationLock(f.paths, "competing mutation", func() error { return nil })
+		var busy *state.LockAcquisitionError
+		require.ErrorAs(t, err, &busy)
+	}}
+	f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return guarded, nil }
 	stdout, stderr := f.run("", "task", "sync", "--all")
+	require.NoError(t, state.WithGlobalMutationLock(f.paths, "next mutation", func() error { return nil }))
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "Open/in-review PRs (1):")
@@ -48,6 +56,22 @@ func TestIntegrationWorkflowTaskSyncAllPollsPRBoundaryTasks(t *testing.T) {
 	assert.Equal(t, before, after)
 	assert.Equal(t, item, got)
 	assert.Empty(t, got.OrpheusMetadata().PRURL)
+}
+
+// A competing mutation must be excluded during both discovery and selected sync.
+type batchLockBackend struct {
+	*memoryTaskBackend
+	check func()
+}
+
+func (b *batchLockBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
+	b.check()
+	return b.memoryTaskBackend.List(ctx)
+}
+
+func (b *batchLockBackend) Get(ctx context.Context, id string) (taskmodel.Task, error) {
+	b.check()
+	return b.memoryTaskBackend.Get(ctx, id)
 }
 
 type unavailableSyncTasks struct{ *memoryTaskBackend }

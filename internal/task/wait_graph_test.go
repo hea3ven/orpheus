@@ -72,46 +72,6 @@ func TestUpdateServiceRejectsCircularParentAndDependencyWaitsBeforeMutation(t *t
 	}
 }
 
-func TestUpdateServiceRejectsEpicReparentWhenExistingDescendantDependsOnNewParent(t *testing.T) {
-	for _, nested := range []bool{false, true} {
-		name := "direct child"
-		if nested {
-			name = "nested descendant"
-		}
-		t.Run(name, func(t *testing.T) {
-			alpha := createTestSource("alpha", "op", "/fixture/alpha")
-			beta := createTestSource("beta", "be", "/fixture/beta")
-			consumer := updateBackendWithCurrent()
-			epic := consumer.tasks["op-current"]
-			epic.IssueType = task.IssueTypeEpic
-			consumer.tasks[epic.ID] = epic
-			parent := task.Task{ID: "be-parent", IssueType: task.IssueTypeEpic, Status: task.StatusOpen}
-			child := task.Task{ID: "op-child", IssueType: task.IssueTypeTask, Status: task.StatusOpen, Relations: task.RelationSummary{ParentID: epic.ID, DependencyIDs: []string{parent.ID}}}
-			owner := &fakeUpdateBackend{tasks: map[string]task.Task{parent.ID: parent}}
-			if nested {
-				middle := task.Task{ID: "be-nested", IssueType: task.IssueTypeEpic, Status: task.StatusOpen, Relations: task.RelationSummary{ParentID: epic.ID}}
-				owner.tasks[middle.ID] = middle
-				child.Relations.ParentID = middle.ID
-			}
-			consumer.tasks[child.ID] = child
-			service := task.UpdateService{Sources: []task.RepositorySource{alpha, beta}, BackendFactory: func(source task.RepositorySource) (task.UpdateBackend, error) {
-				if source.Repository.ID == "alpha" {
-					return consumer, nil
-				}
-				return owner, nil
-			}}
-
-			_, err := service.Update(t.Context(), alpha, task.UpdateOptions{ID: epic.ID, ParentID: &parent.ID})
-
-			require.ErrorContains(t, err, "circular")
-			assert.False(t, consumer.updated)
-			assert.False(t, owner.updated)
-			assert.Empty(t, consumer.tasks[epic.ID].Relations.ParentID)
-			assert.Equal(t, []string{parent.ID}, consumer.tasks[child.ID].Relations.DependencyIDs)
-		})
-	}
-}
-
 func TestUpdateServiceUsesResultingGraphAndAllowsSiblingDependencies(t *testing.T) {
 	alpha := createTestSource("alpha", "op", "/fixture/alpha")
 	beta := createTestSource("beta", "be", "/fixture/beta")

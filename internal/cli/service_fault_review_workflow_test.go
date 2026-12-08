@@ -14,10 +14,109 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
+	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+// Reject a specific proposed task fact, not the Nth write of an invocation.
+func (f *taskWorkflowFixture) rejectWorkWrite(id string, fault error, reject func(*work.Workflow) bool) {
+	f.t.Helper()
+	require.NoError(f.t, state.SetMemoryDataWriteError(f.paths, func(path string, data []byte) error {
+		if filepath.ToSlash(path) != "repos/alpha/tasks/"+id+".yaml" {
+			return nil
+		}
+		snapshot, err := workstate.Decode(data)
+		if err != nil {
+			return err
+		}
+		if w := snapshot.ActiveWorkflow(); w != nil && reject(w) {
+			return fault
+		}
+		return nil
+	}))
+	f.t.Cleanup(func() { require.NoError(f.t, state.SetMemoryDataWriteError(f.paths, nil)) })
+}
+
+func TestIntegrationWorkflowCheckNeedsDurableAdmissionReservationAndResult(t *testing.T) {
+	for _, stop := range []string{"destination", "admission", "reservation", "result", "none"} {
+		t.Run(stop, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout := f.withCapturedImplementation()
+			before, item := f.loadFinalTask(id)
+			f.configureReviewPipeline("inspect", []review.Step{{Kind: review.KindCheck, Name: "lint", Command: "first"}, {Kind: review.KindCheck, Name: "tests", Command: "later"}})
+			var calls []string
+			f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+				seen, _ := f.loadFinalTask(id)
+				p := seen.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+				require.Len(t, p.Steps, len(calls)+1)
+				assert.Nil(t, p.Steps[len(calls)].(*work.CheckStep).Result)
+				if len(calls) > 0 {
+					require.NotNil(t, p.Steps[0].(*work.CheckStep).Result)
+				}
+				calls = append(calls, opts.Step.Command)
+				return new(int), nil
+			}
+			fault := errors.New("write unavailable: " + stop)
+			if stop == "destination" {
+				f.options.Dependencies.ReviewCandidateGit = refusingReviewDestination{ReviewCandidateGit: f.options.Dependencies.ReviewCandidateGit, observe: func(dir, branch string) error {
+					assert.Equal(t, checkout.dir, dir)
+					assert.Equal(t, "main", branch)
+					return fault
+				}}
+			}
+			f.rejectWorkWrite(id, fault, func(w *work.Workflow) bool {
+				p, ok := w.LastPhase().(*work.ReviewPhase)
+				if !ok {
+					return false
+				}
+				if len(p.Steps) == 0 {
+					return stop == "admission"
+				}
+				c := p.Steps[0].(*work.CheckStep)
+				return stop == "reservation" && c.Result == nil || stop == "result" && c.Result != nil
+			})
+			_, _, err := f.runError("", "task", "run", id)
+			after, got := f.loadFinalTask(id)
+			assert.Equal(t, item, got)
+			assert.Equal(t, checkout.head, before.Runs[0].Completion.Commit)
+			if stop == "none" {
+				require.NoError(t, err)
+				assert.Equal(t, []string{"first", "later"}, calls)
+				assert.Equal(t, taskstate.ReviewStatusPassed, after.Reviews[0].Status)
+				assertUnconsentedPublication(t, after)
+				return
+			}
+			require.ErrorIs(t, err, fault)
+			if stop == "admission" || stop == "destination" {
+				assert.Empty(t, calls)
+				assert.Equal(t, before, after)
+				return
+			}
+			require.Len(t, after.Reviews, 1)
+			p := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+			assert.Equal(t, before.Work.ActiveWorkflow().Phases, after.Work.ActiveWorkflow().Phases[:len(before.Work.ActiveWorkflow().Phases)])
+			if stop == "reservation" {
+				assert.Empty(t, calls)
+				assert.Empty(t, p.Steps)
+				return
+			}
+			assert.Equal(t, []string{"first"}, calls)
+			require.Len(t, p.Steps, 1)
+			assert.Nil(t, p.Steps[0].(*work.CheckStep).Result)
+		})
+	}
+}
+
+type refusingReviewDestination struct {
+	review.ReviewCandidateGit
+	observe func(dir, branch string) error
+}
+
+func (g refusingReviewDestination) ObserveDestination(_ context.Context, dir, branch string) (work.Destination, error) {
+	return work.Destination{}, g.observe(dir, branch)
+}
 
 func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAndTerminalAttempts(t *testing.T) {
 	for _, test := range []struct {

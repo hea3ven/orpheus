@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
-	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -15,7 +14,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/state"
 
-	"github.com/hea3ven/orpheus/internal/agentexec"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -183,60 +181,6 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 	backend := interactionBackend{item: task.Task{ID: "op-review", Title: "Task intent", Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-review", task.MetadataWorktree: "/fixture/task"}, IssueType: task.IssueTypeTask, Status: task.StatusInProgress}}
 	controller := Controller{Delivery: DeliveryService{BackendFactory: func(task.RepositorySource) (delivery.Backend, error) { return backend, nil }, Paths: paths, Store: store, Git: interactionPublicationGit{boundary: boundary}}, ReviewLifecycleService: ReviewLifecycleService{Paths: paths, RunStore: taskstate.NewStore(paths), WorkStore: store, CandidateGit: boundary, Sources: []task.RepositorySource{{Repository: task.Repository{ID: "alpha", TaskIDPrefix: "op"}}}, BackendFactory: func(task.RepositorySource) (ReviewLifecycleBackend, error) { return backend, nil }}}
 	return controller, store, boundary
-}
-
-func TestReviewProgressFailurePreservesAssessmentsAndSettlesUnstartedExecutions(t *testing.T) {
-	for _, kind := range []string{review.KindManual, review.KindCheck, review.KindAgentReview} {
-		t.Run(kind, func(t *testing.T) {
-			snapshot := testutil.ReviewableWork("alpha", "op-review", "/fixture/task", "orpheus/op-review")
-			phase := appendRouteReview(&snapshot.Workflows[0], kind == review.KindManual)
-			snapshot.Workflows[0].ReviewContracts[0].Slots[0].Kind = work.ReviewStepKind(kind)
-			if kind == review.KindManual {
-				phase.Steps = []work.ReviewStep{&work.ManualReviewStep{Slot: 0}}
-			}
-			controller, store, _ := interactionController(t, snapshot)
-			controller.Sources[0].Repository.Path = "/fixture/task"
-			controller.Sources[0].Repository.DefaultBranch = "main"
-			controller.Frontend = &freshReviewFrontend{}
-			failure := errors.New("terminal disconnected")
-			controller.Progress = func(Progress) error { return failure }
-			controller.ReviewEffects.CaptureCandidate = func(context.Context, string, review.CommittedCandidate, *slog.Logger, ...slog.Attr) (review.CandidateCheck, error) {
-				return func() error { return nil }, nil
-			}
-			launcher := &unstartedReviewLauncher{}
-			controller.AgentLauncher = launcher
-			before, err := store.Load("alpha", "op-review")
-			require.NoError(t, err)
-
-			_, err = controller.Advance(t.Context(), AdvanceOptions{TaskID: "op-review"})
-
-			require.ErrorIs(t, err, failure)
-			assert.False(t, launcher.called)
-			after, err := store.Load("alpha", "op-review")
-			require.NoError(t, err)
-			if kind == review.KindManual {
-				assert.Equal(t, before, after, "output failure must leave the exact pending assessment intact")
-				return
-			}
-			recorded := after.Workflows[0].LastPhase().(*work.ReviewPhase)
-			assert.Nil(t, recorded.ExecutionFailure)
-			require.Len(t, recorded.Steps, 1)
-			if check, ok := recorded.Steps[0].(*work.CheckStep); ok {
-				require.NotNil(t, check.StartFailure)
-				assert.Contains(t, check.StartFailure.Reason, failure.Error())
-			} else {
-				_, failed := recorded.Steps[0].(*work.AgentReviewStep).Execution.Process.(*work.StartFailedProcess)
-				assert.True(t, failed, "no live execution may be left when its header prevented launch")
-			}
-		})
-	}
-}
-
-type unstartedReviewLauncher struct{ called bool }
-
-func (l *unstartedReviewLauncher) Run(context.Context, agentexec.Command, agentexec.LaunchOptions) error {
-	l.called = true
-	return errors.New("unexpected agent launch")
 }
 
 type interactionBackend struct {

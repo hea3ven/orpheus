@@ -202,6 +202,13 @@ func TestSuccessorPreservesAddressesAndRecordedFacts(t *testing.T) {
 			require.NoError(t, err)
 			finding.Description = "Different issue than the reviewer reported"
 		}, "reported finding"},
+		{"late manual finding", approvedProposalState, func(s *work.State) {
+			step := s.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps[2].(*work.ManualReviewStep)
+			step.Findings = append(step.Findings, work.Finding{Title: "Late note", Description: "After approval", Classification: work.FindingAdvisory})
+		}, "answered manual findings"},
+		{"rewritten proposal", approvedProposalState, func(s *work.State) { approvedProposal(s).Proposal.Title = "Different intent" }, "reported finding"},
+		{"replaced follow-up", approvedProposalState, func(s *work.State) { approvedProposal(s).CreatedTask.TaskID = "other" }, "created follow-up task"},
+		{"removed follow-up", approvedProposalState, func(s *work.State) { approvedProposal(s).CreatedTask = nil }, "created follow-up task"},
 		{"late report findings", completedReviewerState, func(s *work.State) {
 			p := s.Workflows[0].Phases[2].(*work.ReviewPhase)
 			p.Steps[1].(*work.AgentReviewStep).Report.Findings = []work.Finding{blocker("Late child result")}
@@ -466,6 +473,21 @@ func manualFindingState(t *testing.T) work.State {
 	step.Decision = &work.RequestedChanges{At: at(24)}
 	return s
 }
+func approvedProposalState(t *testing.T) work.State {
+	t.Helper()
+	s := reviewingState(t)
+	step := s.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps[2].(*work.ManualReviewStep)
+	step.Findings = []work.Finding{{Title: "Separate work", Description: "Keep outside this feature", Classification: work.FindingSeparateTask,
+		Proposal:    &work.FollowUpProposal{Title: "Extract helper", Description: "Isolate the helper", AcceptanceCriteria: "Helper tested"},
+		CreatedTask: &work.CreatedFollowUp{TaskID: "op-followup", ObservedAt: at(25)},
+	}}
+	return s
+}
+
+func approvedProposal(s *work.State) *work.Finding {
+	return &s.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps[2].(*work.ManualReviewStep).Findings[0]
+}
+
 func completedReviewerState(t *testing.T) work.State {
 	t.Helper()
 	s := reviewingState(t)

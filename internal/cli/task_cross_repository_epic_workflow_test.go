@@ -33,6 +33,8 @@ func TestIntegrationWorkflowCrossRepositoryNestedEpicsPreserveOwnershipAndLifecy
 	fixture.mustExecute("task", "create", "--repo", "alpha", "--title", "Child", "--description", "Plan", "--acceptance", "Done", "--parent", "be-nested")
 	assert.Equal(t, "op-root", beta.task("be-nested").Relations.ParentID)
 	assert.Equal(t, "be-nested", alpha.task("op-9").Relations.ParentID)
+	require.Len(t, alpha.creates, 1, "creating a remote child never creates a second task at its parent")
+	require.Len(t, beta.creates, 1)
 	assert.True(t, beta.creates[0].CrossRepositoryParent)
 	assert.True(t, alpha.creates[0].CrossRepositoryParent)
 	_, _, err := fixture.execute("task", "start", "be-nested")

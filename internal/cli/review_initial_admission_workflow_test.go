@@ -5,34 +5,31 @@ package cli_test
 import (
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/taskstate"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestIntegrationWorkflowTaskReviewRejectsStaleMetadataMirror(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, checkout := fixture.withCapturedImplementation()
-	captured := checkout.head
-	item := fixture.backend.tasks[taskID]
-	item.Metadata["orpheus.worktree"] = "/fixture/task-workflow/repos/stale"
-	fixture.backend.tasks[taskID] = item
-
-	stdout, _, err := fixture.runError("a\n", "task", "run", taskID)
-
-	must.Error(err)
-	is.Empty(stdout)
-	is.ErrorContains(err, "metadata target is invalid")
-	is.Len(fixture.agent.launches, 1)
-	is.Equal(captured, checkout.head)
-	state, _ := fixture.loadFinalTask(taskID)
-	_, ok := taskstate.LatestReview(state)
-	is.False(ok)
-	must.NotNil(state.Runs[0].Completion)
-	is.Equal(captured, state.Runs[0].Completion.Commit, "review refusal must not erase implementation output")
+	for _, tc := range []struct{ dir, branch, want string }{
+		{"/fixture/task-workflow/repos/stale", "orpheus/op-1", "metadata target is invalid"},
+		{taskWorkflowRepoRoot, "main", "does not mirror taskstate target"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout := f.withCapturedImplementation()
+			before, item := f.loadFinalTask(id)
+			item.Metadata["orpheus.worktree"], item.Metadata["orpheus.branch"] = tc.dir, tc.branch
+			f.backend.tasks[id] = item
+			stdout, _, err := f.runError("a\n", "task", "run", id)
+			require.ErrorContains(t, err, tc.want)
+			assert.Empty(t, stdout)
+			after, backendTask := f.loadFinalTask(id)
+			assert.Equal(t, before, after)
+			assert.Equal(t, item, backendTask)
+			assert.Equal(t, before.Runs[0].Completion.Commit, checkout.head)
+			assert.Len(t, f.agent.launches, 1)
+		})
+	}
 }
 
 func TestIntegrationWorkflowTaskReviewAdmissionPreventsReviewUntilCandidateIsReady(t *testing.T) {

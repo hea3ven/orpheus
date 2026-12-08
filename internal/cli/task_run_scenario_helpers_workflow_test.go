@@ -154,7 +154,9 @@ func assertBootstrapPromptOmitsTaskDetails(t *testing.T, prompt, taskTitle strin
 	assert.Contains(t, prompt, "You are an agent dispatched by Orpheus.")
 	assert.Contains(t, prompt, "Run `orpheus agent context` now")
 	assert.Contains(t, prompt, "task instructions and execution contract")
-	assert.NotContains(t, prompt, taskTitle)
+	for _, hidden := range []string{taskTitle, "Task:", "Repository:", "Summary:", "Beads", "bd", "Supplemental instructions:"} {
+		assert.NotContains(t, prompt, hidden)
+	}
 }
 
 func aClosedTask(id string) taskmodel.Task {

@@ -47,6 +47,14 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 				if mode == "worktree" {
 					assertFirstHandoffContext(t, options, taskID, design)
 				}
+				branch := checkout.branch
+				checkout.branch = "operator-branch"
+				_, _, err = executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
+				require.ErrorContains(t, err, `current Git branch is "operator-branch"`)
+				unchanged, unchangedItem := f.loadFinalTask(taskID)
+				assert.Equal(t, before, unchanged)
+				assert.Equal(t, item, unchangedItem)
+				checkout.branch = branch
 
 				stdout, stderr, err := executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
 
@@ -135,6 +143,7 @@ func assertFirstHandoffContext(t *testing.T, options cli.CommandOptions, taskID,
 	} {
 		assert.Contains(t, help, text)
 	}
+	assertSafeCompletionExample(t, help)
 	_, laterExample, ok := strings.Cut(help, "Later handoff without publication updates:")
 	require.True(t, ok)
 	assert.Contains(t, laterExample, "report_dir=$(mktemp -d /tmp/orpheus-completion.") // orpheus:allow-absolute-tmp-path -- Asserts a help example outside the checkout; does not access the path.
@@ -152,6 +161,9 @@ func TestIntegrationWorkflowAgentDoneRepeatedMainCompletionIsNoopWithGuidance(t 
 		_, _, err = executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "done", "--commit-subject", "First summary", "--commit-body", "First details.", "--pr-description", "Detailed PR body.", "--technical-explanation", "Technical explanation.")
 		require.NoError(t, err)
 		before := assertHandoffHasNotCaptured(t, f, taskID, checkout)
+		assertEventTypes(t, before.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventCompletionRecorded)
+		// A repeated report remains a no-op even if Git can no longer inspect the checkout.
+		options.Dependencies.AgentGit = &memoryWorktreeRepo{}
 
 		stdout, stderr, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "agent", "done", "--commit-subject", "Second summary", "--commit-body", "Second details.", "--pr-description", "Second detailed PR body.", "--technical-explanation", "Second technical explanation.")
 

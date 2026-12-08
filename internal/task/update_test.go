@@ -3,7 +3,6 @@ package task_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,110 +36,14 @@ func (b *fakeUpdateBackend) Update(_ context.Context, opts task.UpdateOptions) (
 	return b.tasks[opts.ID], b.updateErr
 }
 
-func TestUpdateServicePreservesPartialRecoveryGuidanceWithoutExposingStorageDetails(t *testing.T) {
-	storageErr := errors.New("private storage details")
-	for _, partial := range []bool{false, true} {
-		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
-			source := createTestSource("alpha", "op", "/fixture/alpha")
-			backend := updateBackendWithCurrent()
-			backend.updateErr = storageErr
-			if partial {
-				backend.updateErr = fmt.Errorf("source wrapper: %w", task.PartialUpdateError{Cause: storageErr})
-			}
+func TestUpdateServiceWrapsFailureWithoutExposingStorageDetails(t *testing.T) {
+	source := createTestSource("alpha", "op", "/fixture/alpha")
+	backend := updateBackendWithCurrent()
+	backend.updateErr = errors.New("private storage details")
 
-			_, err := updateService(source, backend).Update(t.Context(), source, task.UpdateOptions{ID: "op-current", Title: stringPtr("Changed")})
-
-			if !errors.Is(err, storageErr) {
-				t.Fatalf("Update() error = %v, want original storage failure in chain", err)
-			}
-			want := `cannot update task "op-current" in repository alpha`
-			if partial {
-				want += "; edit partially applied; inspect content and dependencies before retrying"
-			}
-			if err.Error() != want {
-				t.Errorf("Update() error = %q, want %q", err, want)
-			}
-		})
-	}
-}
-
-func TestUpdateServiceEnforcesRequiredExternalReferenceBeforeMutation(t *testing.T) {
-	for _, test := range []struct {
-		name          string
-		titleTemplate string
-		currentType   task.IssueType
-		currentRef    string
-		externalRef   *string
-		wantUpdated   bool
-	}{
-		{
-			name:          "rejects unrelated edit of legacy task without reference",
-			titleTemplate: "[{{external_ref}}] {{summary}}",
-			currentType:   task.IssueTypeTask,
-		},
-		{
-			name:          "allows unrelated edit with existing reference",
-			titleTemplate: "[{{external_ref}}] {{summary}}",
-			currentType:   task.IssueTypeTask,
-			currentRef:    "PLAN-7",
-			wantUpdated:   true,
-		},
-		{
-			name:          "allows repair of legacy task reference",
-			titleTemplate: "[{{external_ref}}] {{summary}}",
-			currentType:   task.IssueTypeTask,
-			externalRef:   stringPtr(" PLAN-7 "),
-			wantUpdated:   true,
-		},
-		{
-			name:          "rejects clearing required reference",
-			titleTemplate: "[{{external_ref}}] {{summary}}",
-			currentType:   task.IssueTypeTask,
-			currentRef:    "PLAN-7",
-			externalRef:   stringPtr(" \t\n "),
-		},
-		{
-			name:          "allows epic without reference",
-			titleTemplate: "[{{external_ref}}] {{summary}}",
-			currentType:   task.IssueTypeEpic,
-			wantUpdated:   true,
-		},
-		{
-			name:        "allows ungated task without reference",
-			currentType: task.IssueTypeTask,
-			wantUpdated: true,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			source := createTestSource("alpha", "op", testutil.CanonicalTempDir(t))
-			source.Repository.TitleTemplate = test.titleTemplate
-			backend := updateBackendWithCurrent()
-			current := backend.tasks["op-current"]
-			current.IssueType = test.currentType
-			current.ExternalRef = test.currentRef
-			backend.tasks["op-current"] = current
-
-			_, err := updateService(source, backend).Update(context.Background(), source, task.UpdateOptions{
-				ID:          "op-current",
-				Title:       stringPtr("Updated title"),
-				ExternalRef: test.externalRef,
-			})
-			if test.wantUpdated {
-				if err != nil {
-					t.Fatalf("Update() error = %v", err)
-				}
-				if !backend.updated {
-					t.Fatal("Update mutator was not called")
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "--external-ref <reference>") {
-				t.Fatalf("Update() error = %v, want external-reference guidance", err)
-			}
-			if backend.updated {
-				t.Fatalf("Update mutator was called with %#v", backend.opts)
-			}
-		})
+	_, err := updateService(source, backend).Update(t.Context(), source, task.UpdateOptions{ID: "op-current", Title: stringPtr("Changed")})
+	if !errors.Is(err, backend.updateErr) || err.Error() != `cannot update task "op-current" in repository alpha` {
+		t.Fatalf("Update() error = %v, want wrapped but undisclosed backend failure", err)
 	}
 }
 
@@ -218,31 +121,6 @@ func TestUpdateServiceRejectsParentDescendantCyclesBeforeMutation(t *testing.T) 
 				t.Fatal("Update mutator was called")
 			}
 		})
-	}
-}
-
-func TestUpdateServiceFiltersAbsentBlockingRemovalsBeforeMutation(t *testing.T) {
-	source := createTestSource("alpha", "op", testutil.CanonicalTempDir(t))
-	backend := updateBackendWithCurrent()
-	backend.tasks["op-current"] = task.Task{
-		ID: "op-current", Title: "Current plan", Description: "Current description", AcceptanceCriteria: "Current acceptance",
-		IssueType: task.IssueTypeTask, Status: task.StatusOpen,
-		Relations: task.RelationSummary{DependencyIDs: []string{"op-blocking"}},
-	}
-	backend.tasks["op-blocking"] = task.Task{ID: "op-blocking", IssueType: task.IssueTypeTask, Status: task.StatusOpen}
-
-	_, err := updateService(source, backend).Update(context.Background(), source, task.UpdateOptions{
-		ID:                "op-current",
-		RemoveBlockingIDs: []string{"op-absent", "op-blocking"},
-	})
-	if err != nil {
-		t.Fatalf("Update() error = %v", err)
-	}
-	if !backend.updated {
-		t.Fatal("Update mutator was not called")
-	}
-	if want := []string{"op-blocking"}; !reflect.DeepEqual(backend.opts.RemoveBlockingIDs, want) {
-		t.Fatalf("RemoveBlockingIDs = %#v, want %#v", backend.opts.RemoveBlockingIDs, want)
 	}
 }
 

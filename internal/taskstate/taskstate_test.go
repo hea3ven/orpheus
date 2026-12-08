@@ -1,15 +1,15 @@
 package taskstate_test
 
 import (
-	"github.com/hea3ven/orpheus/internal/state"
-	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/testutil"
-	"github.com/hea3ven/orpheus/internal/workfixture"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReviewFindingResolutionContract(t *testing.T) {
@@ -312,9 +312,12 @@ func TestFailedAutomatedFollowUpTargetsRemainEligible(t *testing.T) {
 }
 
 func TestStoreValidatesTaskStatePathComponents(t *testing.T) {
-	store := newTestStore(t, time.Date(2026, 6, 3, 10, 0, 0, 0, time.UTC))
+	root := testutil.CanonicalTempDir(t)
+	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
+	require.NoError(t, err)
+	store := taskstate.NewStore(paths)
 
-	_, err := store.Path("alpha", "../op-1")
+	_, err = store.Path("alpha", "../op-1")
 	if err == nil || !strings.Contains(err.Error(), "task id") {
 		t.Fatalf("path error = %v, want task id validation", err)
 	}
@@ -322,27 +325,4 @@ func TestStoreValidatesTaskStatePathComponents(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "repository id") {
 		t.Fatalf("load error = %v, want repo id validation", err)
 	}
-}
-
-func newTestStore(t *testing.T, times ...time.Time) workfixture.Store {
-	t.Helper()
-
-	root := testutil.CanonicalTempDir(t)
-	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
-	if err != nil {
-		t.Fatalf("new paths: %v", err)
-	}
-	index := 0
-	clock := func() time.Time {
-		if len(times) == 0 {
-			return time.Date(2026, 6, 3, 10, 0, 0, 0, time.UTC)
-		}
-		if index >= len(times) {
-			return times[len(times)-1]
-		}
-		value := times[index]
-		index++
-		return value
-	}
-	return workfixture.NewStoreWithClock(paths, clock)
 }

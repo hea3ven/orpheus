@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -60,11 +61,14 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is.NotContains(scope, "delta_from")
 	must.Len(fixture.agent.launches, 2)
 	launch := fixture.agent.launches[1]
-	wantPrompt := agent.RenderEffectivePrompt(promptAppend)
+	wantPrompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
+	bootstrap, supplement, ok := strings.Cut(wantPrompt, "\nSupplemental instructions:\n")
+	must.True(ok)
+	is.Contains(bootstrap, "Run \x60orpheus agent context\x60 now")
+	is.Equal(promptAppend+"\n", supplement)
 	is.Equal("pi", launch.command.Command)
 	is.Equal("review", launch.environment["ORPHEUS_AGENT_PURPOSE"])
 	is.Equal("ai-review", launch.environment["ORPHEUS_REVIEW_STEP"])
-	is.Equal(wantPrompt, launch.environment["ORPHEUS_AGENT_PROMPT"])
 	must.NotEmpty(launch.command.Args)
 	is.Contains(launch.command.Args, "openai-codex/gpt-5.4-mini")
 	is.Equal(wantPrompt, launch.command.Args[len(launch.command.Args)-1])

@@ -10,30 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCreateServiceWritesCrossRepositoryDependenciesOnlyToConsumer(t *testing.T) {
-	alpha := createTestSource("alpha", "op", "/fixture/alpha")
-	beta := createTestSource("beta", "be", "/fixture/beta")
-	for _, kind := range []task.IssueType{task.IssueTypeTask, task.IssueTypeEpic} {
-		t.Run(string(kind), func(t *testing.T) {
-			consumer := &fakeCreateBackend{}
-			owner := &fakeCreateBackend{tasks: map[string]task.Task{"be-1": {ID: "be-1", IssueType: kind, Status: task.StatusOpen}}}
-			service := task.CreateService{Sources: []task.RepositorySource{alpha, beta}, BackendFactory: func(source task.RepositorySource) (task.CreateBackend, error) {
-				if source.Repository.ID == "alpha" {
-					return consumer, nil
-				}
-				return owner, nil
-			}}
-
-			_, err := service.Create(context.Background(), alpha, task.CreateRequest{Title: "Consumer", Description: "Plan", AcceptanceCriteria: "Done", BlockingIDs: []string{"be-1", "be-1"}})
-
-			require.NoError(t, err)
-			assert.Equal(t, []string{"be-1"}, consumer.created.BlockingIDs)
-			assert.Equal(t, []string{"be-1"}, consumer.created.CrossRepositoryBlockingIDs)
-			assert.Empty(t, owner.created.Title)
-		})
-	}
-}
-
 func TestUpdateServiceTraversesCrossRepositoryGraphBeforeAnyMutation(t *testing.T) {
 	for _, scenario := range []string{"valid", "cycle", "missing", "unreadable", "ambiguous", "unknown", "unsupported"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -88,27 +64,6 @@ func TestUpdateServiceTraversesCrossRepositoryGraphBeforeAnyMutation(t *testing.
 			assert.False(t, owner.updated)
 			assert.False(t, transitive.updated)
 		})
-	}
-}
-
-func TestUpdateServiceCanRepeatAndRemoveUnavailableReferencesWithoutReadingOwner(t *testing.T) {
-	source := createTestSource("alpha", "op", "/fixture/alpha")
-	for _, opts := range []task.UpdateOptions{
-		{ID: "op-current", AddBlockingIDs: []string{"missing-1"}},
-		{ID: "op-current", RemoveBlockingIDs: []string{"missing-1", "missing-absent"}},
-	} {
-		consumer := updateBackendWithCurrent()
-		current := consumer.tasks["op-current"]
-		current.Relations.DependencyIDs = []string{"missing-1"}
-		consumer.tasks[current.ID] = current
-
-		_, err := updateService(source, consumer).Update(context.Background(), source, opts)
-
-		require.NoError(t, err)
-		assert.Empty(t, consumer.opts.AddBlockingIDs)
-		if len(opts.RemoveBlockingIDs) > 0 {
-			assert.Equal(t, []string{"missing-1"}, consumer.opts.RemoveBlockingIDs)
-		}
 	}
 }
 

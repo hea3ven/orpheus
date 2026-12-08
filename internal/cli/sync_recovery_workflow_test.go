@@ -3,9 +3,11 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -23,7 +25,22 @@ import (
 )
 
 func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMerge(t *testing.T) {
-	f := newDeliveredSyncFixture(t)
+	base := newCommandWorkflow(t).withTaskRunner()
+	id, checkout, pr := base.withCapturedPRInput()
+	const destination = "release/next"
+	registry := base.loadFinalRegistry()
+	registry.Repos[0].DefaultBranch = destination
+	require.NoError(t, base.registryStore.Save(registry))
+	pr.repo.originHeads[destination] = checkout.initial
+	base.run("a\n", "task", "run", id)
+	base.run("p\n", "task", "run", id)
+	require.NotNil(t, pr.request)
+	require.Equal(t, destination, pr.request.BaseBranch)
+	// Later configuration cannot retarget synchronization of the existing PR.
+	registry.Repos[0].DefaultBranch = "main"
+	require.NoError(t, base.registryStore.Save(registry))
+	pr.repo.advanceOriginMain("unrelated default branch update")
+	f := base.withSyncGit(id, checkout, pr)
 	f.syncGit.behind = true
 	f.syncGit.pushError = errors.New("origin unavailable")
 	originalLocal, originalRemote := f.checkout.head, f.remoteHead()
@@ -39,7 +56,7 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	f.syncGit.pushError = nil
 	stdout, stderr = f.run("", "task", "sync", f.taskID)
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	assert.Contains(t, stdout, "already includes main")
+	assert.Contains(t, stdout, "already includes "+destination)
 	assert.Equal(t, head, f.remoteHead())
 	branch, worktree := f.expectedTarget(f.taskID)
 	out, _ := f.run("", "task", "show", f.taskID, "--json", "--history")
@@ -47,12 +64,10 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 		History []struct {
 			Kind, Branch, Commit string
 			BranchSync           *struct {
-				WorkflowIndex int    `json:"workflow_index"`
-				PhaseIndex    int    `json:"phase_index"`
-				SyncIndex     int    `json:"sync_index"`
-				LocalHead     string `json:"local_head"`
-				RemoteHead    string `json:"remote_head"`
-				MergeSource   string `json:"merge_source"`
+				SyncIndex   int    `json:"sync_index"`
+				LocalHead   string `json:"local_head"`
+				RemoteHead  string `json:"remote_head"`
+				MergeSource string `json:"merge_source"`
 			} `json:"branch_sync"`
 		}
 	}
@@ -66,13 +81,11 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 			started = true
 			assert.Equal(t, originalLocal, event.BranchSync.LocalHead)
 			assert.Equal(t, originalRemote, event.BranchSync.RemoteHead)
-			assert.Equal(t, "default-head", event.BranchSync.MergeSource)
+			assert.Equal(t, pr.repo.originHeads[destination], event.BranchSync.MergeSource)
 		}
 		if event.Kind == "branch_sync_pushed" && event.Commit == head {
 			pushed = true
 			assert.Equal(t, branch, event.Branch)
-			assert.Equal(t, 0, event.BranchSync.WorkflowIndex)
-			assert.Equal(t, 4, event.BranchSync.PhaseIndex)
 		}
 	}
 	assert.True(t, started, "history includes the original sync checkpoint")
@@ -80,12 +93,12 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 
 	currentOut, currentErr := f.run("", "task", "sync", f.taskID)
 	assert.Contains(t, currentErr, "EXTERNAL REVIEW")
-	assert.Contains(t, currentOut, "already includes main")
+	assert.Contains(t, currentOut, "already includes "+destination)
 	assert.Equal(t, 1, f.syncGit.commits)
 	assert.Len(t, f.agent.launches, 1)
 	for _, call := range f.syncGit.calls {
 		assert.Equal(t, taskWorkflowRepoRoot, call.RepoPath)
-		assert.Equal(t, "main", call.DefaultBranch)
+		assert.Equal(t, destination, call.DefaultBranch)
 		assert.Equal(t, branch, call.Branch)
 		assert.Equal(t, worktree, call.Worktree)
 		assert.Equal(t, gitmeta.TaskBranchUpdateAlways, call.UpdatePolicy)
@@ -270,7 +283,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 
 func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 	for _, flow := range []publication.IntegrationFlow{publication.IntegrationFlowPullRequest, publication.IntegrationFlowDirectMerge} {
-		for _, failure := range []string{"close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "terminal observation"} {
+		for _, failure := range []string{"close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "stop after intent", "terminal observation"} {
 			if flow == publication.IntegrationFlowDirectMerge && failure == "terminal observation" {
 				continue
 			}
@@ -303,22 +316,16 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					require.NoError(t, err)
 					assert.NotEqual(t, taskmodel.StatusClosed, prev.Status, "closure must reconcile prior source success")
 					closes++
-					saved, err := f.taskStore.Load("alpha", id)
-					require.NoError(t, err)
-					w := &saved.Work.Workflows[0]
-					final := w.LastPhase().(*work.FinalizationPhase)
-					require.NotNil(t, final.ClosureIntentAt, "closure intent must survive before the source effect")
-					prerequisite, err := w.FinalizationContext(len(w.Phases) - 1)
-					require.NoError(t, err)
-					if flow == publication.IntegrationFlowPullRequest {
-						require.NotNil(t, prerequisite.Outcome)
-						assert.Equal(t, work.PRMerged, prerequisite.Outcome.State)
+					view := inspectTaskRunWorkflow(t, f, id)
+					require.NotNil(t, view.ClosureIntentAt, "closure intent must be durable before closing the source")
+					assert.Nil(t, view.Closure)
+					require.NotNil(t, view.Publication)
+					if pr != nil {
+						require.NotNil(t, view.Publication.PROutcome)
+						assert.Equal(t, "merged", view.Publication.PROutcome.State)
 					} else {
-						assert.Nil(t, prerequisite.Outcome)
-						assert.Equal(t, len(w.Phases)-2, prerequisite.Publication.Phase)
+						assert.Equal(t, checkout.head, repo.originHeads["main"])
 					}
-					assert.False(t, final.ClosureIntentAt.Before(prerequisite.ObservedAt))
-					assert.Nil(t, final.Closure, "source closure has not yet been observed")
 				}
 				switch failure {
 				case "close rejected":
@@ -327,7 +334,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					backend.afterCloseError = injected
 				case "closure inspection":
 					backend.closedReadError = injected
-				default:
+				case "closure recording", "closure intent", "terminal observation":
 					require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
 						proposed, err := workstate.Decode(data)
 						if err != nil {
@@ -339,9 +346,6 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 						match := (failure == "closure recording" && isFinal && final.Closure != nil) ||
 							(failure == "closure intent" && isFinal && final.ClosureIntentAt != nil) ||
 							(failure == "terminal observation" && isExternal && external.Outcome != nil)
-						if isFinal {
-							assert.NotNil(t, final.ClosureIntentAt, "the first Finalization save must include intent")
-						}
 						if match {
 							return injected
 						}
@@ -351,7 +355,14 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 
 				before, _ := f.loadFinalTask(id)
 				var err error
-				if direct == nil {
+				if failure == "stop after intent" {
+					args := []string{"task", "sync", id}
+					input := ""
+					if direct != nil {
+						args, input = []string{"task", "run", id}, "p\n"
+					}
+					err = f.runWithWriters(input, io.Discard, stopAtFinalization{injected}, args...)
+				} else if direct == nil {
 					_, _, err = f.runError("", "task", "sync", id)
 				} else {
 					var output string
@@ -362,7 +373,8 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 
 				require.ErrorIs(t, err, injected)
-				if failure == "closure intent" {
+				assert.Contains(t, repo.worktrees, checkout.dir, "cleanup must wait for durable source closure")
+				if failure == "closure intent" || failure == "stop after intent" {
 					assert.Zero(t, closes, "closure must not run before Finalization and its intent are durable")
 				}
 				pending, loadErr := f.taskStore.Load("alpha", id)
@@ -374,19 +386,8 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				if direct != nil {
 					require.NotNil(t, facts.PushedAt, "delivery must already be durable")
 					assert.Equal(t, facts.MergeCommit, repo.originHeads["main"])
-					if failure == "closure intent" {
-						assert.IsType(t, &work.PublicationPhase{}, pending.Work.ActiveWorkflow().LastPhase())
-					} else {
-						assert.IsType(t, &work.FinalizationPhase{}, pending.Work.ActiveWorkflow().LastPhase())
-					}
 				}
-				if flow == publication.IntegrationFlowPullRequest && failure != "terminal observation" {
-					outcome := pending.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).Outcome
-					require.NotNil(t, outcome)
-					assert.Equal(t, work.PRMerged, outcome.State)
-					if failure == "closure intent" {
-						assert.IsType(t, &work.ExternalReviewPhase{}, pending.Work.ActiveWorkflow().LastPhase())
-					}
+				if pr != nil && failure != "terminal observation" {
 					// A terminal outcome, not another provider call, owns closure continuation.
 					pr.statusError = errors.New("provider no longer reachable")
 				}
@@ -394,6 +395,8 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				inspection := inspectTaskRunWorkflow(t, f, id)
 				if failure != "terminal observation" && failure != "closure intent" {
 					assert.NotNil(t, inspection.ClosureIntentAt)
+				} else {
+					assert.Nil(t, inspection.ClosureIntentAt)
 				}
 				expectedSource := taskmodel.StatusInProgress
 				if failure == "ambiguous close" || failure == "closure recording" || failure == "closure inspection" {
@@ -417,6 +420,9 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 
 				f.run("", "task", "sync", "--all")
 
+				if inspection.ClosureIntentAt != nil {
+					assert.Equal(t, inspection.ClosureIntentAt, inspectTaskRunWorkflow(t, f, id).ClosureIntentAt, "retry reuses the saved intent")
+				}
 				settled, item := f.loadFinalTask(id)
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.NotNil(t, taskstate.FinalizationFacts(settled).ClosedAt)
@@ -444,6 +450,15 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 			})
 		}
 	}
+}
+
+type stopAtFinalization struct{ err error }
+
+func (w stopAtFinalization) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("FINALIZATION")) {
+		return 0, w.err
+	}
+	return len(p), nil
 }
 
 func TestIntegrationWorkflowPublicationRetriesPRLookupWithoutRepublishing(t *testing.T) {

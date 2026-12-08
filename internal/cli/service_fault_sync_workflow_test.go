@@ -50,7 +50,7 @@ func (g *observedSyncConflictGit) BeginTaskBranchConflictResolution(ctx context.
 	observed := g.recordedSync()
 	require.Equal(g.t, g.checkout.head, observed.Checkpoint.LocalHead)
 	require.Equal(g.t, g.repo.originHeads[opts.Branch], observed.Checkpoint.RemoteHead)
-	require.Equal(g.t, "default-head", observed.Checkpoint.MergeSource)
+	require.Equal(g.t, g.repo.originHeads[opts.DefaultBranch], observed.Checkpoint.MergeSource)
 	require.Nil(g.t, observed.ConflictResolution)
 	require.Nil(g.t, observed.LocalCommit)
 	g.begins++

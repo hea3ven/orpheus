@@ -136,6 +136,7 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsBranchTemplateWithGlobalFallb
 	reg := fixture.loadFinalRegistry()
 	must.Len(reg.Repos, 1)
 	is.Equal("repo/{{external_ref}}/{{task_id}}", reg.Repos[0].BranchTemplate)
+	assertRepoConfigSetting(t, fixture.readRepoConfigJSON("branch-template"), "branch-template", "repo/{{external_ref}}/{{task_id}}", "repo/{{external_ref}}/{{task_id}}", "repository")
 
 	stdout, stderr, err = fixture.execute("repo", "config", "set", "alpha", "branch-template", "")
 	require.NoError(t, err)

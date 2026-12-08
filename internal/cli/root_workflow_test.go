@@ -3,10 +3,118 @@
 package cli_test
 
 import (
+	"encoding/base64"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func assertSafeCompletionExample(t *testing.T, output string) {
+	t.Helper()
+	assertSafeReportingGuidance(t, output)
+
+	for _, want := range []string{
+		"Prefer the existing file flags for multiline or Markdown content.",
+		"printf '%s' '",
+		"| base64 --decode >\"$report_dir/pr-description.md\"",
+		"--commit-subject 'fix: preserve O'\\''Brien reporting'",
+		"--commit-body 'Preserve O'\\''Brien reporting text.'",
+		"--pr-description-file \"$report_dir/pr-description.md\"",
+		"--technical-explanation-file \"$report_dir/technical-explanation.md\"",
+	} {
+		assert.Contains(t, output, want)
+	}
+	assertDelimiterSurvivesTransport(t, output, "pr-description.md")
+	for _, unsafe := range []string{
+		"--commit-subject \"",
+		"--commit-body \"",
+		"--pr-description \"",
+		"--technical-explanation \"",
+	} {
+		assert.NotContains(t, output, unsafe)
+	}
+}
+
+func assertSafeReportingGuidance(t *testing.T, output string) {
+	t.Helper()
+	for _, want := range []string{
+		"Never place generated prose inside a double-quoted shell argument.",
+		"JSON string escaping is not Bash quoting",
+		"backticks and `$()` command substitutions",
+		"Do not place arbitrary raw text in a fixed-delimiter heredoc",
+		"base64-encode generated file contents",
+		"`'O'\\''Brien'`",
+		"Verify every reporting command succeeded before exiting or retrying it.",
+	} {
+		assert.Contains(t, output, want)
+	}
+	assert.NotContains(t, output, "<<'EOF'")
+}
+
+func assertDelimiterSurvivesTransport(t *testing.T, example, filename string) {
+	t.Helper()
+	pattern := `(?m)^printf '%s' '([A-Za-z0-9+/=]+)' \| base64 --decode >"\$report_dir/` + regexp.QuoteMeta(filename) + `"$`
+	match := regexp.MustCompile(pattern).FindStringSubmatch(example)
+	require.Len(t, match, 2, "expected single-quoted payload for %s", filename)
+	decoded, err := base64.StdEncoding.DecodeString(match[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(decoded), "\nEOF\n")
+}
+
+func assertSafeFindingExample(t *testing.T, output string) {
+	t.Helper()
+	assertSafeReportingGuidance(t, output)
+
+	for _, want := range []string{
+		"Always use `--description-file` for a generated finding description.",
+		"`--task-description-file` and `--task-acceptance-criteria-file`",
+		"outside the candidate worktree",
+		"printf '%s' '",
+		"| base64 --decode >\"$report_dir/finding.md\"",
+		"--title 'Missing validation for O'\\''Brien IDs'",
+		"--suggested-action 'Validate O'\\''Brien IDs before saving'",
+		"--task-title 'Extract O'\\''Brien validation helper'",
+		"do not blindly retry a finding",
+	} {
+		assert.Contains(t, output, want)
+	}
+	for _, unsafe := range []string{
+		"--title \"",
+		"--suggested-action \"",
+		"--task-title \"",
+	} {
+		assert.NotContains(t, output, unsafe)
+	}
+
+	separateTaskExample := renderedSeparateTaskExample(t, output)
+	for _, want := range []string{
+		"report_dir=$(mktemp -d /tmp/orpheus-review.XXXXXX)", // orpheus:allow-absolute-tmp-path -- verifies the operator-visible completion command, not a fixture path.
+		"printf '%s' '",
+		"| base64 --decode >\"$report_dir/finding.md\"",
+		"| base64 --decode >\"$report_dir/task-description.md\"",
+		"| base64 --decode >\"$report_dir/acceptance.md\"",
+		"--description-file \"$report_dir/finding.md\"",
+	} {
+		assert.Contains(t, separateTaskExample, want)
+	}
+	assertDelimiterSurvivesTransport(t, separateTaskExample, "finding.md")
+}
+
+func renderedSeparateTaskExample(t *testing.T, output string) string {
+	t.Helper()
+
+	findingOffset := strings.Index(output, "  --type separate-task \\\n")
+	require.GreaterOrEqual(t, findingOffset, 0)
+	startOffset := strings.LastIndex(output[:findingOffset], "```bash\n")
+	require.GreaterOrEqual(t, startOffset, 0)
+	endOffset := strings.Index(output[findingOffset:], "```\n")
+	require.GreaterOrEqual(t, endOffset, 0)
+
+	return output[startOffset : findingOffset+endOffset+len("```\n")]
+}
 
 type reviewWorkflowHelpCase struct {
 	name string
@@ -83,6 +191,9 @@ func TestIntegrationWorkflowReviewWorkflowCommandHelpExplainsResponsibilitiesAnd
 			is.Empty(stderr)
 			for _, want := range test.want {
 				is.Contains(stdout, want)
+			}
+			if test.name == "agent review add" {
+				assertSafeFindingExample(t, stdout)
 			}
 			if test.name == "root" {
 				is.NotRegexp(`(?m)^  eval\b`, stdout)

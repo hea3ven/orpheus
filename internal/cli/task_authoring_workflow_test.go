@@ -111,7 +111,7 @@ func TestIntegrationWorkflowTaskCreateUsesExplicitRepositoryAndItsExternalRefere
 	args := []string{"task", "create", "--repo", "beta", "--title", "Add repository filters",
 		"--description", "Filter results by repository.", "--acceptance", "Only matching results appear.", "--priority", "P0"}
 
-	stdout, _, err := fixture.execute(args...)
+	stdout, _, err := fixture.execute(append(args, "--external-ref", " \t\n ")...)
 
 	require.ErrorContains(t, err, "--external-ref <reference>")
 	assert.Empty(t, stdout)
@@ -138,6 +138,11 @@ func TestIntegrationWorkflowTaskCreateUsesExplicitRepositoryAndItsExternalRefere
 	assert.Contains(t, stdout, "Created task alpha-1.")
 	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"], "alpha-1")
 	assertTaskSourceContainsExactly(t, "beta", backends["beta"], "beta-1")
+
+	fixture.mustExecute(append(args, "--type", "epic")...)
+	shown, _ = fixture.mustExecute("task", "show", "beta-2")
+	assert.Contains(t, shown, "Type: epic")
+	assert.Contains(t, shown, "Title: Add repository filters")
 }
 
 func assertTaskSourceContainsExactly(t *testing.T, repo string, backend taskmodel.ReadBackend, wantIDs ...string) {
@@ -178,14 +183,10 @@ func TestIntegrationWorkflowTaskEditReportsRecoveryGuidanceAfterPartialMutation(
 func TestIntegrationWorkflowTaskEditRequiresExternalReferenceForGatedRepository(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	is := assert.New(t)
-	backend := newOwnershipAuthoringBackend(taskmodel.Task{
-		ID:                 "op-1",
-		Title:              "Existing task",
-		Description:        "Description",
-		AcceptanceCriteria: "Acceptance",
-		Status:             taskmodel.StatusOpen,
-		IssueType:          taskmodel.IssueTypeTask,
-	})
+	backend := newOwnershipAuthoringBackend(
+		ownershipAuthoringTask("op-1", "Existing task", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+		ownershipAuthoringEpic("op-epic", taskmodel.StatusOpen),
+	)
 	setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringGatedRepo(), backend)
 
 	stdout, stderr, err := fixture.execute("task", "edit", "op-1", "--title", "Updated task")
@@ -195,4 +196,19 @@ func TestIntegrationWorkflowTaskEditRequiresExternalReferenceForGatedRepository(
 	is.Empty(stderr)
 	is.Contains(err.Error(), "--external-ref <reference>")
 	is.Empty(backend.updates)
+
+	fixture.mustExecute("task", "edit", "op-1", "--external-ref", " PLAN-7 ")
+	fixture.mustExecute("task", "edit", "op-1", "--title", "Updated task")
+	repaired := backend.task("op-1")
+	is.Equal("PLAN-7", repaired.ExternalRef)
+	is.Equal("Updated task", repaired.Title)
+
+	_, _, err = fixture.execute("task", "edit", "op-1", "--external-ref", " \t\n ")
+	require.ErrorContains(t, err, "--external-ref <reference>")
+	is.Equal(repaired, backend.task("op-1"))
+	is.Len(backend.updates, 2)
+
+	fixture.mustExecute("task", "edit", "op-epic", "--title", "Plan filters")
+	is.Equal("Plan filters", backend.task("op-epic").Title)
+	is.Empty(backend.task("op-epic").ExternalRef)
 }

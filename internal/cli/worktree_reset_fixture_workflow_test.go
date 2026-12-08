@@ -16,7 +16,6 @@ type resetFixtureGit struct {
 	worktreeFixtureGit
 	fetchError, applyError error
 	resolutions, applies   []gitmeta.WorkflowResetRequest
-	beforeApply            func(gitmeta.WorkflowResetRequest)
 }
 
 func (g *resetFixtureGit) ResolveWorkflowReset(ctx context.Context, req gitmeta.WorkflowResetRequest) (gitmeta.Revision, error) {
@@ -29,9 +28,6 @@ func (g *resetFixtureGit) ResolveWorkflowReset(ctx context.Context, req gitmeta.
 
 func (g *resetFixtureGit) ApplyWorkflowReset(ctx context.Context, req gitmeta.WorkflowResetRequest) error {
 	g.applies = append(g.applies, req)
-	if g.beforeApply != nil {
-		g.beforeApply(req)
-	}
 	if g.applyError == nil {
 		return g.worktreeFixtureGit.ApplyWorkflowReset(ctx, req)
 	}
