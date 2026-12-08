@@ -461,12 +461,6 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 		return err
 	}
 
-	logger := opts.log().With(
-		slog.String("component", "cli"),
-		slog.String("operation", "task_list"),
-	)
-	logger.DebugContext(command.Context(), "loading registered repos for task inventory")
-
 	deps, err := opts.invocation(command)
 	if err != nil {
 		return err
@@ -475,35 +469,28 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 	if err != nil {
 		return err
 	}
-	logger.DebugContext(command.Context(), "querying task inventory", slog.Int("repo_count", len(taskCtx.Sources)))
 
+	ctx := command.Context()
 	var snapshot taskmodel.SnapshotResult
 	var candidates []taskmodel.RepoTask
 	if filter.sourceFilter.HasConstraints() {
-		filteredSnapshot, err := taskCtx.Aggregator.FilteredSnapshot(command.Context(), filter.sourceFilter)
+		filteredSnapshot, err := taskCtx.Aggregator.FilteredSnapshot(ctx, filter.sourceFilter)
 		if err != nil {
 			return fmt.Errorf("task list: normalize source filter: %w", err)
 		}
 		snapshot = filteredSnapshot.Snapshot
 		candidates = filteredSnapshot.Candidates
 	} else {
-		snapshot = taskCtx.Aggregator.Snapshot(command.Context())
+		snapshot = taskCtx.Aggregator.Snapshot(ctx)
 		candidates = snapshotCandidates(snapshot)
 	}
 	runStates, runStateFailures := taskRunStateIndexForCandidates(deps, snapshot, candidates)
-	if len(runStateFailures) > 0 {
-		snapshot.Failures = append(snapshot.Failures, runStateFailures...)
-	}
+	logLocalTaskStateSummary(ctx, deps.logger, runStates, runStateFailures)
+	snapshot.Failures = append(snapshot.Failures, runStateFailures...)
 	projection := filteredTaskInventory(
 		status.ProjectWithLocalTaskStates(deps.paths, snapshot, runStates),
 		candidates,
 		filter.statusGroups,
-	)
-	logger.DebugContext(
-		command.Context(),
-		"projected task inventory",
-		slog.Int("failure_count", len(snapshot.Failures)),
-		slog.Int("run_state_count", len(runStates)),
 	)
 
 	if err := renderTaskListProjection(command, projection, filter.sortMode, listOpts.jsonOutput, deps.terminal); err != nil {

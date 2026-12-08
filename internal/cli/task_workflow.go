@@ -19,7 +19,8 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		resolved, err := resolveTaskContextWithScope(command, deps, "task show workflow", args[0], false)
+		const operation = "task show workflow"
+		resolved, err := resolveTaskContextWithScope(command, deps, operation, args[0], false)
 		if err != nil {
 			return err
 		}
@@ -28,9 +29,9 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 		if resolved.Task.ID != taskID {
 			return fmt.Errorf("task show workflow %s: task source returned a different task identity", taskID)
 		}
-		state, err := deps.taskStateStore.Load(repo.ID, taskID)
+		state, err := loadTaskShowState(command.Context(), deps, operation, repo.ID, taskID)
 		if err != nil {
-			return fmt.Errorf("task show workflow %s: load local task-state for repo %s: %w", taskID, repo.ID, err)
+			return err
 		}
 		view, err := workflow.InspectTaskWithProcessProbe(resolved.Task, state, deps.processProbe)
 		if err != nil {
