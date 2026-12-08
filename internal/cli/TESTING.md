@@ -91,8 +91,8 @@ separate publication consent, and verified delivery. Sync reuses that checkout
 and the hosted PR. Supply later PR states or Git faults at their boundaries.
 For direct merge, `withCapturedDirectInput` wires local synchronization and
 fast-forward effects, but leaves review and consent to the scenario. Keep
-native Git safety, PR command translation, XDG resolution, and evaluator
-workdir retention in their owning tests.
+native Git safety, PR command translation, and XDG resolution in their owning
+tests.
 
 Pure readers may take fixed historical snapshots when the dates, malformed
 records, or combination of facts is the input under test. Use real command

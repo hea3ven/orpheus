@@ -18,7 +18,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/doctor"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
-	"github.com/hea3ven/orpheus/internal/revieweval"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
@@ -54,15 +53,14 @@ type Dependencies struct {
 	// It returns fs.ErrNotExist for an absent path.
 	InspectWorktree func(string) error
 
-	Terminal          TerminalCapabilities
-	EvaluationEffects revieweval.Effects
-	DoctorEffects     doctor.Effects
-	PRProvider        pullrequest.Provider
-	SyncGit           externalreview.Git
-	CleanupGit        finalization.ClosedTaskWorktreeGit
-	ReviewEffects     review.Effects
-	ReviewStatus      func(context.Context, string) (string, error)
-	FinalizationGit   delivery.Git
+	Terminal        TerminalCapabilities
+	DoctorEffects   doctor.Effects
+	PRProvider      pullrequest.Provider
+	SyncGit         externalreview.Git
+	CleanupGit      finalization.ClosedTaskWorktreeGit
+	ReviewEffects   review.Effects
+	ReviewStatus    func(context.Context, string) (string, error)
+	FinalizationGit delivery.Git
 	// DirectPublicationGit overrides direct Git effects. If nil, a FinalizationGit
 	// that implements delivery.DirectGit is reused before selecting the local adapter.
 	DirectPublicationGit delivery.DirectGit

@@ -480,10 +480,10 @@ func TestCoverageCommandsAllowConcurrentPackagesButSerializeTests(t *testing.T) 
 
 func TestCoverageEnvironmentRemovesOperatorSettings(t *testing.T) {
 	got := environmentValues(coverageEnvironment([]string{
-		"PATH=/test/bin", "NO_COLOR=1", "CODEX_HOME=/operator/codex", "ORPHEUS_REVIEW_EVAL_EXHAUSTIVE=1",
+		"PATH=/test/bin", "NO_COLOR=1", "CODEX_HOME=/operator/codex", "ORPHEUS_AGENT_PURPOSE=review",
 		coverageRunEnvironment + "=operator-value", "UNRELATED=value",
 	}))
-	for _, name := range []string{"NO_COLOR", "CODEX_HOME", "ORPHEUS_REVIEW_EVAL_EXHAUSTIVE"} {
+	for _, name := range []string{"NO_COLOR", "CODEX_HOME", "ORPHEUS_AGENT_PURPOSE"} {
 		if _, found := got[name]; found {
 			t.Errorf("coverage environment retained %s", name)
 		}

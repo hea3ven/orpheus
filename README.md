@@ -61,8 +61,7 @@ and read-only analysis do not require these checks. See
 [testing](docs/developer/testing.md) for prerequisites and quality-policy updates.
 
 Routine validation is network-free, credential-free, isolated from operator data,
-and prevents real model-agent execution. `orpheus eval review-context` is a
-separate live evaluation that may incur costs; never run it implicitly.
+and prevents real model-agent execution.
 
 ## Shell completion
 

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -34,18 +33,15 @@ func RenderReviewContext(ctx ReviewContext) string {
 	} else {
 		appendReviewCompletionBlock(&builder, "Latest completion", review.Completion)
 	}
-	appendReviewContract(&builder, strings.TrimSpace(os.Getenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE")) == "1")
+	appendReviewContract(&builder)
 	appendReviewReads(&builder, taskID, workflow)
 	return builder.String()
 }
 
-func appendReviewContract(builder *strings.Builder, exhaustive bool) {
+func appendReviewContract(builder *strings.Builder) {
 	builder.WriteString("\n## Review contract\n\n")
 	builder.WriteString("- Strictly read-only: do not edit files, stage changes, commit, run write-mode formatters, or otherwise mutate the candidate worktree.\n")
 	builder.WriteString("- Preserve your configured reviewer focus and supplemental instructions. Cover the complete change set within that focus, even if you find a defect early.\n")
-	if exhaustive {
-		builder.WriteString("- Exhaustive procedure: inventory the changed surface and acceptance criteria in scope; inspect relevant changes, tests, callers, error paths, and cross-cutting effects. Collect candidates privately, then sweep the inventory for omissions and duplicates. Do not report before both inspection and the final sweep are complete.\n")
-	}
 	builder.WriteString("- Before reporting, read `orpheus agent review add --help`. Use one call per distinct finding. Use file flags for generated Markdown, keep report files outside the candidate worktree, and check each call succeeded before retrying or exiting.\n")
 	builder.WriteString("- Exit 0 after a completed review, including when you report blocking findings; exit nonzero only for an operational review failure. Do not run `orpheus agent done`, advance the workflow, or publish; advancement and publication belong to the operator.\n")
 }

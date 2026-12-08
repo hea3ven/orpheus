@@ -35,8 +35,7 @@ var (
 // TaskBackend reads task-source items from one explicit Beads workspace.
 //
 // List returns only task and epic items, including closed items. Get returns
-// only those types and rejects other Beads items at the source boundary. Use
-// NewTaskBackend or NewTaskBackendWithRunner to construct a valid value.
+// only those types and rejects other Beads items at the source boundary.
 type TaskBackend struct {
 	dir              string
 	repoID           string

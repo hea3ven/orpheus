@@ -395,16 +395,3 @@ One safe file-writing method is to base64-encode the content and decode a
 single-quoted payload with `printf '%s' '<base64-data>' | base64 --decode >"$file"`.
 For inline text, use single-quoted literals and escape apostrophes as in
 `'O'\''Brien'`. Verify reporting commands succeeded before retrying.
-
-## Live review evaluation
-
-`orpheus eval review-context` deliberately runs live Pi or Codex agents and may
-incur model costs. It is never routine validation. It compares standard
-(`--procedure standard`) and exhaustive (`--procedure exhaustive`) review
-procedures using the same compact context presentation. It uses isolated
-repositories and state, provisions isolated harness config from existing operator
-auth/config, and reports findings, recall, usage, and cost as JSON. Runs and
-aggregates identify the procedure in `review_procedure`. It removes run directories
-unless `--keep-workdirs` is set. Use `--help` for selectors, or
-`--complete --repetitions 3` for the full comparison only when intentionally
-running a live evaluation.
