@@ -19,7 +19,10 @@ func TestIntegrationWorkflowCompletionProtocolFiniteValuesAndFilesystemFallback(
 	assertCompletionChoices(t, fixture, []string{"task", "stats", "--group", ""}, []string{"day", "month", "week"})
 	assertCompletionChoices(t, fixture, []string{"task", "stats", "--view", ""}, []string{"consumption", "implementation", "implementation-model", "model-pair", "review", "reviewer-model", "throughput"})
 	assertCompletionChoices(t, fixture, []string{"agent", "review", "add", "--type", ""}, []string{"advisory", "blocking", "separate-task"})
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", ""}, []string{"all", "codex", "pi"})
+
+	completion, _ := fixture.mustExecute("__complete", "")
+	assert.Contains(t, completion, "task\t")
+	assert.NotContains(t, completion, "eval\t")
 
 	completion, stderr := fixture.mustExecute("__complete", "task", "r")
 	assert.Contains(t, completion, "run\t")
@@ -30,16 +33,6 @@ func TestIntegrationWorkflowCompletionProtocolFiniteValuesAndFilesystemFallback(
 	stdout, _, err := fixture.execute("__complete", "repo", "add", "")
 	require.NoError(t, err)
 	assert.Equal(t, ":0\n", stdout, "directory arguments retain normal filesystem completion")
-}
-
-func TestIntegrationWorkflowCompletionProtocolCompletesCommaSeparatedEvalSelections(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", "pi,"}, []string{"pi,all", "pi,codex", "pi,pi"})
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", "pi,c"}, []string{"pi,codex"})
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--harness", "pi,codex,"}, []string{"pi,codex,all", "pi,codex,codex", "pi,codex,pi"})
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--procedure", "standard,"}, []string{"standard,all", "standard,exhaustive", "standard,standard"})
-	assertCompletionChoices(t, fixture, []string{"eval", "review-context", "--scenario", "general,a"}, []string{"general,all", "general,architecture"})
 }
 
 func TestIntegrationWorkflowCompletionGeneratorsRemainCleanForAllSupportedShells(t *testing.T) {

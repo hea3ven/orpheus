@@ -65,11 +65,6 @@ func (o *rootOptions) configureLogging(command *cobra.Command) error {
 	}
 
 	o.diagnostics = &terminalDiagnostics{output: command.ErrOrStderr()}
-	// Isolated evaluations deliberately work without normal invocation state.
-	if skipsInvocation(command) {
-		o.logger = logging.New(o.diagnostics, config)
-		return nil
-	}
 	var paths state.Paths
 	var err error
 	if o.invocationDeps != nil {

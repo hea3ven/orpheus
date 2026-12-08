@@ -84,6 +84,11 @@ func TestIntegrationWorkflowReviewWorkflowCommandHelpExplainsResponsibilitiesAnd
 			for _, want := range test.want {
 				is.Contains(stdout, want)
 			}
+			if test.name == "root" {
+				is.NotRegexp(`(?m)^  eval\b`, stdout)
+				_, _, err := fixture.execute("eval", "review-context", "--repetitions", "0")
+				is.ErrorContains(err, "unknown flag: --repetitions")
+			}
 		})
 	}
 }

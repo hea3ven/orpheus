@@ -391,34 +391,14 @@ func TestActiveContextResolverWrapsBackendErrors(t *testing.T) {
 	is.ErrorIs(err, cause)
 }
 
-func TestRenderReviewContextUsesCompactPresentationForBothProcedures(t *testing.T) {
-	t.Setenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE", "0")
-	standard := agent.RenderReviewContext(reviewContextRenderFixture())
-	t.Setenv("ORPHEUS_REVIEW_EVAL_EXHAUSTIVE", "1")
-	exhaustive := agent.RenderReviewContext(reviewContextRenderFixture())
+func TestRenderReviewContextUsesCompactPresentation(t *testing.T) {
+	output := agent.RenderReviewContext(reviewContextRenderFixture())
 
-	for _, output := range []string{standard, exhaustive} {
-		assert.Contains(t, output, "orpheus task show review op-1 1 --workflow 1 --json")
-		assert.Contains(t, output, "Cover the complete change set within that focus, even if you find a defect early")
-		assert.Contains(t, output, "- Technical explanation: Explains the implementation rationale for review.")
-		assert.Contains(t, output, "orpheus agent review add --help")
-		assert.NotContains(t, output, "Finding examples:")
-	}
-	assert.NotContains(t, standard, "Exhaustive procedure:")
-	for _, stage := range []string{
-		"Exhaustive procedure: inventory the changed surface and acceptance criteria in scope",
-		"inspect relevant changes, tests, callers, error paths, and cross-cutting effects",
-		"Collect candidates privately, then sweep the inventory for omissions and duplicates",
-		"Do not report before both inspection and the final sweep are complete",
-	} {
-		assert.Contains(t, exhaustive, stage)
-	}
-	for _, line := range strings.Split(exhaustive, "\n") {
-		if strings.HasPrefix(line, "- Exhaustive procedure:") {
-			assert.Equal(t, standard, strings.Replace(exhaustive, line+"\n", "", 1))
-			break
-		}
-	}
+	assert.Contains(t, output, "orpheus task show review op-1 1 --workflow 1 --json")
+	assert.Contains(t, output, "Cover the complete change set within that focus, even if you find a defect early")
+	assert.Contains(t, output, "- Technical explanation: Explains the implementation rationale for review.")
+	assert.Contains(t, output, "orpheus agent review add --help")
+	assert.NotContains(t, output, "Finding examples:")
 }
 
 func TestAgentReviewAddHelpSafelyTransportsFindingText(t *testing.T) {

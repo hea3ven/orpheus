@@ -37,7 +37,6 @@ lanes:
         github.com/hea3ven/orpheus/internal/pullrequest: 82.615
         github.com/hea3ven/orpheus/internal/readiness: 87.892
         github.com/hea3ven/orpheus/internal/registry: 74.923
-        github.com/hea3ven/orpheus/internal/revieweval: 48.76
         github.com/hea3ven/orpheus/internal/state: 71.519
         github.com/hea3ven/orpheus/internal/status: 71.562
         github.com/hea3ven/orpheus/internal/task: 76.018
@@ -76,7 +75,6 @@ lanes:
         github.com/hea3ven/orpheus/internal/pullrequest: 2.122
         github.com/hea3ven/orpheus/internal/readiness: 87.892
         github.com/hea3ven/orpheus/internal/registry: 85.692
-        github.com/hea3ven/orpheus/internal/revieweval: 49.041
         github.com/hea3ven/orpheus/internal/state: 73.13
         github.com/hea3ven/orpheus/internal/status: 90.857
         github.com/hea3ven/orpheus/internal/task: 79.937

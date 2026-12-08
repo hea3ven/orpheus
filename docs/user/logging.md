@@ -21,8 +21,7 @@ logging:
 `level` selects the minimum severity: `debug`, `info`, `warn`, or `error`.
 Omitting it defaults to `debug` (DEBUG and above). Unsupported values produce a
 configuration error. Omitting the section or setting `enabled: false` creates no
-log storage. Isolated `eval` commands do not load normal global configuration,
-so they retain terminal diagnostics only.
+log storage.
 
 Orpheus appends diagnostics to `$XDG_STATE_HOME/orpheus/orpheus.log`, defaulting to
 `~/.local/state/orpheus/orpheus.log`. `XDG_STATE_HOME`, when set, must be an

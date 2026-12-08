@@ -8,7 +8,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/registry"
-	"github.com/hea3ven/orpheus/internal/revieweval"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
@@ -25,11 +24,6 @@ func configureCompletions(root *cobra.Command, opts *rootOptions) {
 
 	agentReviewAdd := commandAt(commandAt(commandAt(root, "agent"), "review"), "add")
 	registerCompletion(agentReviewAdd, "type", fixedCompletion("blocking", "advisory", "separate-task"))
-
-	evalReviewContext := commandAt(commandAt(root, "eval"), "review-context")
-	registerCompletion(evalReviewContext, "harness", commaSeparatedFixedCompletion(revieweval.HarnessPi, revieweval.HarnessCodex, "all"))
-	registerCompletion(evalReviewContext, "procedure", commaSeparatedFixedCompletion(revieweval.ProcedureStandard, revieweval.ProcedureExhaustive, "all"))
-	registerCompletion(evalReviewContext, "scenario", commaSeparatedFixedCompletion(revieweval.ScenarioGeneral, revieweval.ScenarioArchitecture, "all"))
 }
 
 func configureRepoCompletions(repo *cobra.Command, complete completionProvider) {
@@ -108,20 +102,6 @@ func registerCompletion(command *cobra.Command, flag string, function cobra.Comp
 func fixedCompletion(values ...string) cobra.CompletionFunc {
 	return func(_ *cobra.Command, _ []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		return filterCompletions(values, toComplete), cobra.ShellCompDirectiveNoFileComp
-	}
-}
-
-func commaSeparatedFixedCompletion(values ...string) cobra.CompletionFunc {
-	return func(_ *cobra.Command, _ []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
-		prefix := ""
-		if separator := strings.LastIndex(toComplete, ","); separator >= 0 {
-			prefix, toComplete = toComplete[:separator+1], toComplete[separator+1:]
-		}
-		completions := filterCompletions(values, strings.TrimSpace(toComplete))
-		for i := range completions {
-			completions[i] = prefix + completions[i]
-		}
-		return completions, cobra.ShellCompDirectiveNoFileComp
 	}
 }
 

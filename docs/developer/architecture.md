@@ -102,7 +102,7 @@ The parent directory is not a Go package; shared models and contracts remain in 
 
 - Constructs structured application-diagnostic loggers and a safe discard implementation. Terminal verbosity and opt-in file severity are independent; neither sink captures agent transcripts or raw child output.
 - Owns file event rendering and append-only writes to `$XDG_STATE_HOME/orpheus/orpheus.log` (default `~/.local/state/orpheus/orpheus.log`). It opens/closes per event, so commands need no shutdown hook. File-storage failures warn once and disable that sink without failing the operation or disabling terminal diagnostics.
-- CLI owns loading the shared logging configuration and resolving the optional file destination; isolated evaluations skip normal file logging. Rotation and cleanup remain operator-managed.
+- CLI owns loading the shared logging configuration and resolving the optional file destination. Rotation and cleanup remain operator-managed.
 
 ### `internal/publication`
 

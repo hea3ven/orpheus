@@ -177,16 +177,6 @@ func InspectLocalWithLogger(root string, logger *slog.Logger) (LocalInspection, 
 	return InspectLocalWithRunner(root, NewInspectLocalRunner(logger))
 }
 
-// InitializeManaged initializes Beads state in an Orpheus-managed workspace using the bd binary.
-func InitializeManaged(dir string, prefix string) error {
-	return InitializeManagedWithLogger(dir, prefix, nil)
-}
-
-// InitializeManagedWithLogger initializes Beads state and emits diagnostics.
-func InitializeManagedWithLogger(dir string, prefix string, logger *slog.Logger) error {
-	return InitializeManagedWithRunner(dir, prefix, CommandRunner{Logger: logger})
-}
-
 // InitializeManagedWithRunner initializes a Beads database rooted at dir with prefix.
 //
 // The directory is created on demand, but existing non-empty directories are rejected

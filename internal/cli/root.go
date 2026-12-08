@@ -8,8 +8,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const skipInvocationAnnotation = "orpheus.skipInvocation"
-
 type rootOptions struct {
 	verbose        bool
 	debug          bool
@@ -58,9 +56,6 @@ control.`,
 			if err := opts.configureLogging(command); err != nil {
 				return err
 			}
-			if skipsInvocation(command) {
-				return nil
-			}
 			_, err := opts.invocation(command)
 			return err
 		},
@@ -94,19 +89,9 @@ control.`,
 		newTaskCommand(opts),
 		newStatusCommand(opts),
 		newAgentCommand(opts),
-		newEvalCommand(opts),
 		newDoctorCommand(opts),
 	)
 	configureCompletions(cmd, opts)
 
 	return cmd
-}
-
-func skipsInvocation(command *cobra.Command) bool {
-	for current := command; current != nil; current = current.Parent() {
-		if current.Annotations[skipInvocationAnnotation] == "true" {
-			return true
-		}
-	}
-	return false
 }

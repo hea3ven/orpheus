@@ -192,10 +192,6 @@ _Avoid_: Full task time, active agent working time
 The task-source-agnostic task and repository guidance that Orpheus gives an agent for the current execution.
 _Avoid_: Prompt, task dump, Beads context
 
-**Review Procedure**:
-The approach a review agent follows within its assigned focus. An evaluation can compare the standard and exhaustive procedures without changing the context presentation or review scope.
-_Avoid_: Context variant, legacy context
-
 **Agent Completion**:
 The handoff of one agent effort to task review, with its local commit message and reviewer-facing technical explanation, distinct from cumulative workflow publication content. It is not task completion or authorization to publish.
 _Avoid_: Completion handshake, task completion, done state, merge readiness

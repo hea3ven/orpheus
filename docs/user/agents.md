@@ -25,13 +25,13 @@ needed. These reads are guidance, not workflow gates.
 ### Review
 
 Code and architecture reviewers get the same read-only contract without replacing
-their configured focus or selected review procedure. Before reviewing, run the
-exact `task show review` command in the context. It identifies the workflow and
-attempt and returns the captured requirements and full-task comparison; any
-repair delta supplements that comparison. Original and latest-fix completion
-explanations stay inline. Read historical findings only when relevant, and
-consult `orpheus agent review add --help` before reporting. See
-[Reviews](reviews.md) for finding authority and operator decisions.
+their configured focus. Before reviewing, run the exact `task show review`
+command in the context. It identifies the workflow and attempt and returns the
+captured requirements and full-task comparison; any repair delta supplements
+that comparison. Original and latest-fix completion explanations stay inline.
+Read historical findings only when relevant, and consult
+`orpheus agent review add --help` before reporting. See [Reviews](reviews.md) for
+finding authority and operator decisions.
 
 ## Structured profiles
 
