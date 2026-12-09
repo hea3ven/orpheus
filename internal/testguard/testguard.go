@@ -14,13 +14,17 @@ var (
 	usageRoots isolatedUsageRoots
 )
 
+var guardedAgentBinaries = []string{
+	"codex",
+	"pi",
+	"agy",
+}
+
 var initialEnvironmentKeys = []string{
 	"CODEX_HOME",
 	"HOME",
 	"PI_CODING_AGENT_DIR",
 	"PI_CODING_AGENT_SESSION_DIR",
-	"ORPHEUS_TEST_FAKE_AGENT_CODEX",
-	"ORPHEUS_TEST_FAKE_AGENT_PI",
 }
 
 // IsTestProcess reports whether the current binary is a Go test binary.
@@ -79,6 +83,26 @@ func (r *isolatedUsageRoots) create() {
 	}
 }
 
+// GuardedAgentBinaries returns the real-agent executable names gated in test processes.
+func GuardedAgentBinaries() []string {
+	return append([]string(nil), guardedAgentBinaries...)
+}
+
+// IsGuardedAgentCommand reports whether command names a guarded real-agent executable.
+func IsGuardedAgentCommand(command string) bool {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		return false
+	}
+	base := filepath.Base(trimmed)
+	for _, binary := range guardedAgentBinaries {
+		if base == binary {
+			return true
+		}
+	}
+	return false
+}
+
 // FakeAgentEnvKey returns the opt-in environment variable for a test fake.
 func FakeAgentEnvKey(command string) string {
 	return "ORPHEUS_TEST_FAKE_AGENT_" + normalizedCommand(command)
@@ -94,8 +118,13 @@ func FakeAgentPath(command string) string {
 }
 
 func captureInitialEnvironment() map[string]string {
-	values := make(map[string]string, len(initialEnvironmentKeys))
-	for _, key := range initialEnvironmentKeys {
+	keys := make([]string, 0, len(initialEnvironmentKeys)+len(guardedAgentBinaries))
+	keys = append(keys, initialEnvironmentKeys...)
+	for _, binary := range guardedAgentBinaries {
+		keys = append(keys, FakeAgentEnvKey(binary))
+	}
+	values := make(map[string]string, len(keys))
+	for _, key := range keys {
 		if value, ok := os.LookupEnv(key); ok {
 			values[key] = value
 		}

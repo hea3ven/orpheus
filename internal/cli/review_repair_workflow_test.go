@@ -419,3 +419,34 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	assertUnconsentedPublication(t, final)
 	assert.NotContains(t, repo.originHeads, checkout.branch)
 }
+
+func TestIntegrationWorkflowTaskReviewRepairAntigravityFallsBackToFreshSession(t *testing.T) {
+	is := assert.New(t)
+	must := require.New(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
+	fixture.options.Dependencies.CaptureUsage = agent.CaptureUsage
+	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
+	fixture.configureImplementer("agy-impl", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "fixed\n") })
+
+	runStdout, _ := fixture.run("", "task", "run", taskID)
+	is.Contains(runStdout, "Recorded completion for "+taskID)
+
+	reviewStdout, _ := fixture.run("b\na\n", "task", "run", taskID)
+	is.Contains(reviewStdout, "Review passed for "+taskID)
+
+	state, _ := fixture.loadFinalTask(taskID)
+	must.Len(state.Runs, 2)
+	repairRun := state.Runs[1]
+	is.Equal("antigravity", repairRun.Execution.Harness)
+	must.NotNil(repairRun.Execution.Launch)
+	is.Equal(taskstate.AgentLaunchFresh, repairRun.Execution.Launch.Mode)
+	is.Contains(repairRun.Execution.Launch.FallbackReason, `structured harness "antigravity"`)
+	is.Contains(repairRun.Execution.Launch.FallbackReason, "does not support session resumption")
+	is.NotContains(repairRun.Execution.Launch.FallbackReason, "raw command")
+	is.Equal(taskstate.UsageCaptureUnknown, repairRun.Execution.UsageCapture.Status)
+	is.Equal("unsupported_harness:antigravity", repairRun.Execution.UsageCapture.Reason)
+}

@@ -246,19 +246,10 @@ func NewAgentSelection(harness string, model string, thinking string) AgentSelec
 		Model:    strings.TrimSpace(model),
 		Thinking: strings.TrimSpace(thinking),
 	}
-	if agentSelectionHasDefaultThinking(selection.Harness) && selection.Thinking == "" {
+	if selection.Harness != "" && selection.Thinking == "" {
 		selection.Thinking = agentSelectionDefaultThinking
 	}
 	return selection
-}
-
-func agentSelectionHasDefaultThinking(harness string) bool {
-	switch strings.ToLower(strings.TrimSpace(harness)) {
-	case "codex", "pi":
-		return true
-	default:
-		return false
-	}
 }
 
 // IsZero reports whether the selection carries no model-cohort metadata.

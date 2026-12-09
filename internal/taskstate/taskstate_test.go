@@ -326,3 +326,56 @@ func TestStoreValidatesTaskStatePathComponents(t *testing.T) {
 		t.Fatalf("load error = %v, want repo id validation", err)
 	}
 }
+
+func TestNewAgentSelectionDefaultsBlankThinkingForAnyStructuredHarness(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		harness  string
+		model    string
+		thinking string
+		want     taskstate.AgentSelection
+		cohort   string
+	}{
+		{
+			name:    "codex defaults blank thinking",
+			harness: "codex",
+			model:   "gpt-5.4",
+			want:    taskstate.AgentSelection{Harness: "codex", Model: "gpt-5.4", Thinking: "default"},
+			cohort:  "gpt-5.4 (harness=codex, thinking=default)",
+		},
+		{
+			name:    "antigravity defaults blank thinking",
+			harness: "antigravity",
+			model:   "gemini-2.5-pro",
+			want:    taskstate.AgentSelection{Harness: "antigravity", Model: "gemini-2.5-pro", Thinking: "default"},
+			cohort:  "gemini-2.5-pro (harness=antigravity, thinking=default)",
+		},
+		{
+			name:     "antigravity preserves explicit thinking",
+			harness:  "antigravity",
+			model:    "gemini-2.5-pro",
+			thinking: "high",
+			want:     taskstate.AgentSelection{Harness: "antigravity", Model: "gemini-2.5-pro", Thinking: "high"},
+			cohort:   "gemini-2.5-pro (harness=antigravity, thinking=high)",
+		},
+		{
+			name:    "arbitrary structured harness defaults blank thinking",
+			harness: "custom-structured",
+			model:   "model-x",
+			want:    taskstate.AgentSelection{Harness: "custom-structured", Model: "model-x", Thinking: "default"},
+			cohort:  "model-x (harness=custom-structured, thinking=default)",
+		},
+		{
+			name:   "raw profile keeps blank thinking",
+			model:  "gpt-5",
+			want:   taskstate.AgentSelection{Model: "gpt-5"},
+			cohort: "gpt-5",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := taskstate.NewAgentSelection(tc.harness, tc.model, tc.thinking)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.cohort, got.CohortLabel())
+		})
+	}
+}

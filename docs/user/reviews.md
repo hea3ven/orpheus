@@ -328,8 +328,8 @@ leave these records alone. Orpheus does not convert or rewrite them.
 
 Repairs reuse the latest usable, successful, completed implementation session
 from the same selected structured Pi or Codex profile, in attached and
-non-interactive launches. Initial implementation runs, raw-command profiles,
-reviewers, and sync-conflict agents always start fresh.
+non-interactive launches. Initial implementation runs, Antigravity profiles,
+raw-command profiles, reviewers, and sync-conflict agents always start fresh.
 
 Missing, ambiguous, incompatible, or unsafe session data falls back to a fresh
 repair with a recorded reason. If a resumed process starts and fails, Orpheus

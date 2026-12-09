@@ -498,8 +498,8 @@ reviewer, or Sync conflict agent, including failed and canceled executions.
 Failures before process startup do not trigger session matching. Capture is
 best-effort: it neither changes the execution outcome nor reruns the agent.
 
-Usage capture requires a structured Pi or Codex profile. Raw profiles remain
-unknown even when their command launches one of those tools. Orpheus correlates
+Usage capture requires a structured Pi or Codex profile. Antigravity and raw
+profiles remain unknown even when their command launches one of those tools. Orpheus correlates
 local JSONL logs by working directory, execution start, and session name where
 available. For Pi, a fresh session must start during the execution and usage
 must be bounded by an observed child exit. The session must start within two

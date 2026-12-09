@@ -60,6 +60,11 @@ agents:
       model: openai-codex/gpt-5.5
       thinking: high
       interactive: true
+    antigravity-implementer:
+      harness: antigravity
+      model: gemini-2.5-pro
+      thinking: high
+      interactive: true
 ```
 
 Choose models available through your installed harness and account. `model` is
@@ -75,6 +80,14 @@ Pi profiles launch `pi --model <model> --name <session_name> <prompt>`, add
 `--thinking <thinking>` when configured, and use `--print` for non-interactive
 execution. Orpheus formats session names as `(<task-id>) <task title>`, or just
 `(<task-id>)` when no title exists.
+
+Antigravity profiles launch `agy` with `--model <model>`,
+`--dangerously-skip-permissions`, optional `--effort <thinking>`, and
+`--prompt-interactive <prompt>` when `interactive` is true or `--print <prompt>`
+when false. These launches auto-approve all tool permission requests without
+prompting; use them only in a trusted environment. Orpheus prefixes the
+effective prompt with `<session_name> - `, matching Codex. Antigravity
+launches leave session usage unknown and always start fresh on repairs.
 
 `agents.defaults.sync_conflict_resolver` is optional. If unset, open-PR sync
 conflict repair uses the implementer profile. The reviewer default applies to
@@ -113,7 +126,8 @@ agents:
 ```
 
 Raw profiles run the configured executable and arguments without inferring a
-harness, model, or telemetry support, even if the command is `pi` or `codex`.
+harness, model, or telemetry support, even if the command is `pi`, `codex`, or
+`agy`.
 `{{session_name}}` is available wherever `{{prompt}}` is supported. Put custom
 instructions in the prompt argument; raw profiles cannot use `prompt_append` or
 mix `command`/`args` with structured `harness`/`model` settings.

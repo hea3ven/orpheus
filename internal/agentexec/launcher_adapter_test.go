@@ -20,10 +20,29 @@ import (
 )
 
 func TestIntegrationAdapterContractAttachedLauncherBlocksSupportedAgentBeforePATHLookup(t *testing.T) {
-	assertSupportedAgentBlockedBeforePATHLookup(t)
+	for _, tc := range []struct {
+		name    string
+		harness string
+		command string
+	}{
+		{name: "codex structured", harness: "codex", command: "codex"},
+		{name: "pi structured", harness: "pi", command: "pi"},
+		{name: "agy structured", harness: "antigravity", command: "agy"},
+		{name: "agy raw", command: "agy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertGuardedAgentBlockedBeforePATHLookup(t, tc.harness, tc.command)
+		})
+	}
 }
 
 func assertSupportedAgentBlockedBeforePATHLookup(t *testing.T) {
+	t.Helper()
+	assertGuardedAgentBlockedBeforePATHLookup(t, "codex", "codex")
+	assertGuardedAgentBlockedBeforePATHLookup(t, "antigravity", "agy")
+}
+
+func assertGuardedAgentBlockedBeforePATHLookup(t *testing.T, harness string, command string) {
 	t.Helper()
 	if !testguard.IsTestProcess() {
 		t.Fatal("test safety guard is not active in this test binary")
@@ -31,17 +50,17 @@ func assertSupportedAgentBlockedBeforePATHLookup(t *testing.T) {
 
 	binDir := testutil.CanonicalTempDir(t)
 	marker := filepath.Join(testutil.CanonicalTempDir(t), "sentinel-ran")
-	sentinel := filepath.Join(binDir, "codex")
+	sentinel := filepath.Join(binDir, command)
 	if err := testguard.WriteExecutable(sentinel, []byte("#!/bin/sh\nprintf invoked > "+marker+"\n")); err != nil {
 		t.Fatalf("write sentinel: %v", err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv(testguard.FakeAgentEnvKey("codex"), "")
+	t.Setenv(testguard.FakeAgentEnvKey(command), "")
 
 	err := (agentexec.AttachedLauncher{}).Run(context.Background(), agentexec.Command{
-		Name:    "codex",
-		Harness: "codex",
-		Command: "codex",
+		Name:    command,
+		Harness: harness,
+		Command: command,
 	}, agentexec.LaunchOptions{Dir: testutil.CanonicalTempDir(t)})
 
 	if err == nil {
@@ -121,25 +140,36 @@ func TestIntegrationAdapterContractAttachedLauncherReportsDirectChildPIDBeforeWa
 }
 
 func TestIntegrationAdapterContractAttachedLauncherRunsExplicitlyRegisteredFake(t *testing.T) {
-	binDir := testutil.CanonicalTempDir(t)
-	marker := filepath.Join(testutil.CanonicalTempDir(t), "fake-ran")
-	fake := filepath.Join(binDir, "pi")
-	if err := testguard.WriteExecutable(fake, []byte("#!/bin/sh\nprintf invoked > "+marker+"\n")); err != nil {
-		t.Fatalf("write fake: %v", err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv(testguard.FakeAgentEnvKey("pi"), fake)
+	for _, tc := range []struct {
+		name    string
+		harness string
+		command string
+	}{
+		{name: "pi", harness: "pi", command: "pi"},
+		{name: "agy", harness: "antigravity", command: "agy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir := testutil.CanonicalTempDir(t)
+			marker := filepath.Join(testutil.CanonicalTempDir(t), "fake-ran")
+			fake := filepath.Join(binDir, tc.command)
+			if err := testguard.WriteExecutable(fake, []byte("#!/bin/sh\nprintf invoked > "+marker+"\n")); err != nil {
+				t.Fatalf("write fake: %v", err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv(testguard.FakeAgentEnvKey(tc.command), fake)
 
-	err := (agentexec.AttachedLauncher{}).Run(context.Background(), agentexec.Command{
-		Name:    "pi",
-		Harness: "pi",
-		Command: "pi",
-	}, agentexec.LaunchOptions{Dir: testutil.CanonicalTempDir(t)})
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("fake was not invoked: %v", err)
+			err := (agentexec.AttachedLauncher{}).Run(context.Background(), agentexec.Command{
+				Name:    tc.command,
+				Harness: tc.harness,
+				Command: tc.command,
+			}, agentexec.LaunchOptions{Dir: testutil.CanonicalTempDir(t)})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("fake was not invoked: %v", err)
+			}
+		})
 	}
 }
 
