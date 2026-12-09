@@ -659,7 +659,7 @@ func classifyBlockedReview(state taskstate.TaskState, review taskstate.ReviewAtt
 			Detail{Kind: DetailReviewDecisionRequired},
 		)
 	}
-	if review.AutonomousBudgetExhausted {
+	if review.AutonomousBudgetExhausted && review.AgentHandoff == nil {
 		return newPolicyResult(
 			readinessIdle,
 			fmt.Sprintf(
@@ -1057,8 +1057,6 @@ func classifyWorkflowAttention(local *LocalTaskState) policyResult {
 		}
 	case workflow.TaskRunAttentionPRClosedUnmerged:
 		detail = Detail{Kind: DetailPRClosedUnmerged}
-	case workflow.TaskRunAttentionReviewBudgetSpent:
-		detail = Detail{Kind: DetailReviewBudgetSpent}
 	}
 	return newPolicyResult(readinessAttention, next.Advice, detail)
 }
@@ -1068,7 +1066,11 @@ func classifyWorkflowAttention(local *LocalTaskState) policyResult {
 func classifyWorkflow(local *LocalTaskState) policyResult {
 	view := local.Workflow
 	if view.Next.Action == workflow.TaskRunActionResumeReview && view.Pending == nil {
-		return newPolicyResult(readinessReview, "review continuation ready; run task run", Detail{Kind: DetailReviewContinuation, Step: view.Next.Step})
+		advice := view.Next.Advice
+		if advice == "" {
+			advice = "review continuation ready; run task run"
+		}
+		return newPolicyResult(readinessReview, advice, Detail{Kind: DetailReviewContinuation, Step: view.Next.Step})
 	}
 	switch view.Next.Action {
 	case workflow.TaskRunActionReviewFollowUp:

@@ -88,6 +88,11 @@ func resolveRecordedTaskReviewPipeline(paths state.Paths, attempt taskstate.Revi
 	if step, ok := repairAssessmentStep(attempt); ok {
 		return Pipeline{Name: attempt.Pipeline, Steps: []Step{step}}, nil
 	}
+	if attempt.Status == taskstate.ReviewStatusWaitingForManual {
+		if step, ok := handoffFallbackStep(attempt); ok {
+			return Pipeline{Name: attempt.Pipeline, Steps: []Step{step}}, nil
+		}
+	}
 	if attempt.BuiltinManual {
 		return BuiltinManualPipeline(), nil
 	}

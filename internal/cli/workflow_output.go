@@ -44,8 +44,11 @@ func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalD
 
 func renderManualReceipt(output io.Writer, receipt review.ManualReceipt) error {
 	decision := "Approve"
-	if receipt.Decision == review.ManualRequestChanges {
+	switch receipt.Decision {
+	case review.ManualRequestChanges:
 		decision = "Send back"
+	case review.ManualContinue:
+		decision = "Continue (reviewer send-back overridden)"
 	}
 	ids := func(values []string) string {
 		if len(values) == 0 {
@@ -64,8 +67,6 @@ func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Not
 		switch notice {
 		case review.NoticeManualPending:
 			_, err = fmt.Fprintf(output, "Review for %s is waiting for manual step %q. Resume with `orpheus task run %s`.\n", taskID, step.Name, taskID)
-		case review.NoticeRepairCap:
-			_, err = fmt.Fprintf(output, "Autonomous follow-up limit reached for %s at %q; no further implementation was dispatched.\n", taskID, step.Name)
 		case review.NoticeBlocked:
 			_, err = fmt.Fprintf(output, "Review blocked for %s by %s %q.\n", taskID, step.Kind, step.Name)
 		case review.NoticeDecisionPaused:

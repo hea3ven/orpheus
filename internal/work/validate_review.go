@@ -40,6 +40,7 @@ func (v *validator) review(p *ReviewPhase) {
 	v.check(err == nil, "review requires captured contract: %v", err)
 	if err == nil {
 		v.contract(*contract)
+		v.agentHandoff(p, contract)
 	}
 	v.scope(p.Scope, p.StartedAt)
 	v.reviewPolicy(p)

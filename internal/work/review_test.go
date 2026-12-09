@@ -43,6 +43,24 @@ func TestReviewOutcomeRequiresTheWholeContractAndLatestOwnedEvidence(t *testing.
 	assertOutcome(work.ReviewPassed)
 	require.Equal(t, 1, *r.Steps[4].(*work.AgentReviewStep).Execution.Process.(*work.ExitedProcess).Code, "a retry must not erase the failed attempt")
 	require.Equal(t, "security-review", w.ReviewContracts[0].Slots[1].ConfigKey)
+
+	t.Run("Continue does not override a suffix reviewer", func(t *testing.T) {
+		snapshot := continuedCappedReviewState(t)
+		workflow := snapshot.ActiveWorkflow()
+		phase := workflow.LastPhase().(*work.ReviewPhase)
+		contract := &workflow.ReviewContracts[phase.Contract]
+		contract.Slots = append(contract.Slots, work.ReviewSlot{Kind: work.ReviewAgent, ConfigKey: "suffix-reviewer"})
+		phase.Steps = append(phase.Steps, &work.AgentReviewStep{
+			Slot: 4, Execution: execution(25, 27, 0), RequiresVerdict: true,
+			Verdict: &work.ReviewVerdict{Decision: work.VerdictSendBack, At: at(26)}, CheckoutVerifiedAt: new(at(27)),
+		})
+
+		outcome, err := workflow.ReviewOutcome(work.ReviewRef{Phase: 2})
+		require.NoError(t, err)
+		require.Equal(t, work.StepOverridden, phase.StepOutcome(1))
+		require.Equal(t, work.StepChangesRequired, phase.StepOutcome(3))
+		require.Equal(t, work.ReviewChangesRequired, outcome)
+	})
 }
 
 func TestReviewFailedCheckCanBeAcceptedThroughFindingWaiverNotManualApproval(t *testing.T) {

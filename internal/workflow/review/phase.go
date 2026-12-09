@@ -124,6 +124,11 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		}
 		s.beginAdmission(latest.Address, *s.continueMode)
 		return s.nextAdmission(ctx, current)
+	case ReviewHandoff:
+		if err := s.validate(false); err != nil {
+			return PhaseSelection{}, err
+		}
+		return run(openAgentHandoff(s.opts.Paths, latest, nil)), nil
 	case ReviewRequestRepair:
 		return s.nextRepair(current)
 	case ReviewPassed:
@@ -138,13 +143,6 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		s.reportReviewOutcome(ctx, latest)
 		return s.publicationReady(latest)
 	case ReviewBlocked:
-		if latest.AutonomousBudgetExhausted && s.completed {
-			opts, err := s.opts.PipelineOptions(ctx, s.attempt)
-			if err != nil {
-				return PhaseSelection{}, err
-			}
-			return finish(Stopped{}), reportNotice(opts, NoticeRepairCap, Step{Name: latest.Step})
-		}
 		return finish(Stopped{}), nil
 	default:
 		if err := s.validate(true); err != nil {
@@ -175,10 +173,7 @@ func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
 		return PhaseSelection{}, err
 	}
 	if op, ok := selected.Operation(); ok {
-		if op.Name == repairCapOperation {
-			return run(op), nil
-		}
-		// Overrides were admitted for repair, not for the synthetic manual step.
+		// Overrides are for repair, not for a pending manual step.
 		s.initial = false
 		s.opts.PipelineName = ""
 		return run(op), nil

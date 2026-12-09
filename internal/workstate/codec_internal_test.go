@@ -23,6 +23,7 @@ func TestRequiredAddressesCannotDecodeAbsentNullOrNonIntegerAsZero(t *testing.T)
 		{work.FindingRef{}, []string{"phase", "step", "finding"}},
 		{work.AttemptRef{}, []string{"workflow", "phase"}},
 		{work.ReviewPhase{}, []string{"contract"}},
+		{work.AgentReviewHandoff{}, []string{"reviewer_step", "manual_step"}},
 		{work.CheckStep{}, []string{"slot"}},
 		{work.AgentReviewStep{}, []string{"slot"}},
 		{work.ManualReviewStep{}, []string{"slot"}},

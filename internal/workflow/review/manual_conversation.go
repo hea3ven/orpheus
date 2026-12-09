@@ -92,7 +92,10 @@ func manualAssessmentPrompt(opts PipelineRunOptions, owner work.AttemptRef, step
 	for i := range threads {
 		threads[i] = taskstate.ReadThread(w, i)
 	}
-	return ManualStepPrompt{Source: opts.Source, Task: opts.Task, Review: opts.Attempt, Step: step, HunkNotes: notes, Threads: threads, CheckFollowUp: current.Steps[len(current.Steps)-1].RepairAssessment}, pending.ID, nil
+	return ManualStepPrompt{
+		Source: opts.Source, Task: opts.Task, Review: current, Step: step, HunkNotes: notes, Threads: threads,
+		CheckFollowUp: current.Steps[len(current.Steps)-1].RepairAssessment,
+	}, pending.ID, nil
 }
 
 func pendingAssessment(opts PipelineRunOptions, owner work.AttemptRef) (*DecisionRequest, error) {

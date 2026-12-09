@@ -71,10 +71,12 @@ type reviewReadDestination struct {
 }
 
 type reviewReadRequirement struct {
-	ID   int                 `json:"id"`
-	Name string              `json:"name"`
-	Kind work.ReviewStepKind `json:"kind"`
-	Step int                 `json:"step,omitempty"`
+	ID         int                 `json:"id"`
+	Name       string              `json:"name"`
+	Kind       work.ReviewStepKind `json:"kind"`
+	Step       int                 `json:"step,omitempty"`
+	Outcome    work.StepOutcome    `json:"outcome,omitempty"`
+	SkipReason string              `json:"skip_reason,omitempty"`
 }
 
 type reviewReadStepRef struct {
@@ -179,6 +181,9 @@ func (s reviewReadSource) attemptDetail(identity reviewReadIdentity, state tasks
 		AutomatedBlockerDecisionInterrupted: s.attempt.AutomatedBlockerDecisionInterrupted,
 	}
 	for _, requirement := range required {
+		if requirement.Outcome == work.StepSkipped {
+			continue
+		}
 		if requirement.Step == 0 || steps[requirement.Step-1].Outcome == work.StepPending {
 			view.PendingRequirements = append(view.PendingRequirements, requirement.ID)
 		}
@@ -200,13 +205,17 @@ func (s reviewReadSource) steps() ([]reviewReadRequirement, []reviewReadStepRef)
 			requirements = append(requirements, reviewReadRequirement{ID: i + 1, Name: slot.ConfigKey, Kind: slot.Kind})
 		}
 	}
+	if h := s.attempt.AgentHandoff; h != nil {
+		for _, skipped := range h.Skipped {
+			requirements[skipped.Slot].Outcome = work.StepSkipped
+			requirements[skipped.Slot].SkipReason = "autonomous follow-up limit"
+		}
+	}
 	steps := make([]reviewReadStepRef, 0, len(s.attempt.Steps))
 	for i, step := range s.attempt.Steps {
 		ref := reviewReadStepRef{ID: i + 1, Name: step.Name, Kind: step.Kind, Command: step.Command, ExitCode: step.ExitCode, Verdict: step.Verdict, Outcome: step.Outcome}
 		if s.phase != nil {
-			owned := s.phase.Steps[i]
 			ref.Requirement = step.Slot + 1
-			ref.Outcome = work.ReviewStepOutcome(owned)
 			latest := &requirements[ref.Requirement-1].Step
 			if *latest > 0 {
 				steps[*latest-1].Superseded = true

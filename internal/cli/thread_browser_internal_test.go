@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,6 +61,62 @@ func TestThreadBrowserEditsAndRemovesHunkDraftsIndependently(t *testing.T) {
 	browserKeys(m, 'x', 'x', 'p', tea.KeyEscape, 'f', 'a')
 	assert.Equal(t, review.ManualApprove, m.decision)
 	assert.Equal(t, [][]string{{"Edited note\n\napp.go"}}, m.edits().Openings)
+}
+
+func TestThreadBrowserFinishRequiresExplicitContinueForAgentHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		steps         []taskstate.ReviewStep
+		checkFollowUp bool
+		accept        rune
+		reject        []rune
+		shown         string
+		hidden        []string
+		want          review.ManualDecision
+	}{
+		{
+			name: "handoff", steps: []taskstate.ReviewStep{{Name: "correctness"}, {Name: "inspect"}},
+			accept: 'c', reject: []rune{'a'}, shown: "c Continue", hidden: []string{"a Approve"}, want: review.ManualContinue,
+		},
+		{
+			name: "later sign-off", steps: []taskstate.ReviewStep{
+				{Name: "correctness", Outcome: work.StepOverridden}, {Name: "inspect", Outcome: work.StepPassed},
+				{Name: "suffix-check", Outcome: work.StepPassed}, {Name: "sign-off", Outcome: work.StepPending},
+			},
+			accept: 'a', reject: []rune{'c'}, shown: "a Approve", hidden: []string{"c Continue"}, want: review.ManualApprove,
+		},
+		{
+			name: "kept failed check", checkFollowUp: true,
+			steps:  []taskstate.ReviewStep{{Name: "checks", Outcome: work.StepFailed}, {Name: "repair-assessment", Outcome: work.StepPending}},
+			accept: 'b', reject: []rune{'a', 'c'}, shown: "b Send back", hidden: []string{"a Approve", "c Continue"}, want: review.ManualRequestChanges,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := review.ManualStepPrompt{Review: taskstate.ReviewAttempt{Steps: tc.steps}, CheckFollowUp: tc.checkFollowUp}
+			if !tc.checkFollowUp {
+				prompt.Review.AgentHandoff = &taskstate.ReviewHandoff{AgentReviewHandoff: work.AgentReviewHandoff{ReviewerStep: 0, ManualStep: 1}}
+			}
+			m := newThreadBrowser(prompt, false)
+			browserKeys(m, 'f')
+			for _, key := range tc.reject {
+				_, cmd := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
+				assert.Nil(t, cmd, "%c leaves Finish open", key)
+				assert.Empty(t, m.decision, "%c does not accept the assessment", key)
+			}
+			assert.Contains(t, m.View().Content, tc.shown)
+			for _, choice := range tc.hidden {
+				assert.NotContains(t, m.View().Content, choice)
+			}
+			if tc.want == review.ManualContinue {
+				assert.Contains(t, m.View().Content, "accepts any displayed skips")
+			}
+
+			_, cmd := m.Update(tea.KeyPressMsg{Code: tc.accept, Text: string(tc.accept)})
+			require.NotNil(t, cmd, "the offered key must finish the browser assessment")
+			assert.IsType(t, tea.QuitMsg{}, cmd())
+			assert.Equal(t, tc.want, m.decision)
+		})
+	}
 }
 
 func browserKeys(m *threadBrowser, keys ...rune) {

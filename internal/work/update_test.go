@@ -82,6 +82,20 @@ func TestSuccessorSettlesOwnedWorkAndAppendsAttemptsWithoutRewritingHistory(t *t
 }
 
 func TestSuccessorReviewContinuationPreservesStartedDefinitionsAndFreezesPublishedEvidence(t *testing.T) {
+	t.Run("skipped name", func(t *testing.T) {
+		previous, next := continuedCappedReviewState(t), continuedCappedReviewState(t)
+		w := next.ActiveWorkflow()
+		forward := w.ReviewContracts[0]
+		forward.Slots = slices.Clone(forward.Slots)
+		forward.Slots[2].ConfigKey = "different-reviewer"
+		w.ReviewContracts = append(w.ReviewContracts, forward)
+		w.LastPhase().(*work.ReviewPhase).Contract = 1
+		require.NoError(t, previous.Validate())
+		require.NoError(t, next.Validate(), "the replacement alone looks like a valid captured contract")
+
+		require.ErrorContains(t, next.ValidateSuccessor(&previous), "recorded review slot definition")
+	})
+
 	for _, change := range []string{"forward suffix", "started name", "pipeline identity", "old contract", "published review"} {
 		t.Run(change, func(t *testing.T) {
 			previous, next := reviewingState(t), reviewingState(t)
@@ -403,6 +417,24 @@ func reviewingState(t *testing.T) work.State {
 	s.Workflows[0].Phases = append(s.Workflows[0].Phases, passedReview(t, 1, 20))
 	return s
 }
+func continuedCappedReviewState(t *testing.T) work.State {
+	t.Helper()
+	s := reviewingState(t)
+	w := s.ActiveWorkflow()
+	r := w.Phases[2].(*work.ReviewPhase)
+	agent := r.Steps[1].(*work.AgentReviewStep)
+	agent.Verdict = &work.ReviewVerdict{Decision: work.VerdictSendBack, At: at(22)}
+	agent.CheckoutVerifiedAt = new(at(23))
+	r.RepairBudgetStops = []work.RepairBudgetStop{{At: at(23), Used: 1, Maximum: 1}}
+	r.AgentHandoff = &work.AgentReviewHandoff{At: at(23), ReviewerStep: 1, ManualStep: 2}
+	contract := &w.ReviewContracts[r.Contract]
+	contract.Slots = append(contract.Slots[:2],
+		work.ReviewSlot{Kind: work.ReviewAgent, ConfigKey: "unrun"},
+		work.ReviewSlot{Kind: work.ReviewManual, ConfigKey: "inspect"})
+	r.Steps[2].(*work.ManualReviewStep).Slot = 3
+	return s
+}
+
 func runningImplementation(t *testing.T) work.State {
 	t.Helper()
 	s := simpleState(t)

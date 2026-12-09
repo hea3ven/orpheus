@@ -132,18 +132,19 @@ var alternatives = map[string]reflect.Type{
 }
 
 var requiredFields = map[reflect.Type][]string{
-	reflect.TypeFor[work.State]():            {"Version"},
-	reflect.TypeFor[work.OutputRef]():        {"Phase"},
-	reflect.TypeFor[work.ReviewRef]():        {"Phase"},
-	reflect.TypeFor[work.PublicationRef]():   {"Phase"},
-	reflect.TypeFor[work.ExecutionRef]():     {"Phase"},
-	reflect.TypeFor[work.FindingRef]():       {"Phase", "Step", "Finding"},
-	reflect.TypeFor[work.ThreadActor]():      {"Phase"},
-	reflect.TypeFor[work.AttemptRef]():       {"Workflow", "Phase"},
-	reflect.TypeFor[work.ReviewPhase]():      {"Contract"},
-	reflect.TypeFor[work.CheckStep]():        {"Slot"},
-	reflect.TypeFor[work.AgentReviewStep]():  {"Slot"},
-	reflect.TypeFor[work.ManualReviewStep](): {"Slot"},
+	reflect.TypeFor[work.State]():              {"Version"},
+	reflect.TypeFor[work.OutputRef]():          {"Phase"},
+	reflect.TypeFor[work.ReviewRef]():          {"Phase"},
+	reflect.TypeFor[work.PublicationRef]():     {"Phase"},
+	reflect.TypeFor[work.ExecutionRef]():       {"Phase"},
+	reflect.TypeFor[work.FindingRef]():         {"Phase", "Step", "Finding"},
+	reflect.TypeFor[work.ThreadActor]():        {"Phase"},
+	reflect.TypeFor[work.AttemptRef]():         {"Workflow", "Phase"},
+	reflect.TypeFor[work.ReviewPhase]():        {"Contract"},
+	reflect.TypeFor[work.AgentReviewHandoff](): {"ReviewerStep", "ManualStep"},
+	reflect.TypeFor[work.CheckStep]():          {"Slot"},
+	reflect.TypeFor[work.AgentReviewStep]():    {"Slot"},
+	reflect.TypeFor[work.ManualReviewStep]():   {"Slot"},
 }
 
 var (

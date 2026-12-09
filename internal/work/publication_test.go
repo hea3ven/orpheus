@@ -63,6 +63,31 @@ func TestPublicationAuthorizationIsBoundToExactIntentAndOwnerAcrossRetryAndReset
 		require.NoError(t, state.Validate(), "later finding decisions must not reinterpret an established grant")
 		require.Equal(t, grant, *publication.Consent)
 	})
+
+	t.Run("capped override and its suffix check must precede the grant", func(t *testing.T) {
+		state := continuedCappedReviewState(t)
+		w := state.ActiveWorkflow()
+		r := w.Phases[2].(*work.ReviewPhase)
+		contract := &w.ReviewContracts[r.Contract]
+		contract.Slots = append(contract.Slots, work.ReviewSlot{Kind: work.ReviewCheck, ConfigKey: "final-check"})
+
+		outcome, err := w.ReviewOutcome(work.ReviewRef{Phase: 2})
+		require.NoError(t, err)
+		require.Equal(t, work.ReviewPending, outcome, "Continue leaves the unrun suffix outstanding")
+
+		r.Steps = append(r.Steps, &work.CheckStep{Slot: 4, Result: &work.CheckResult{ExitCode: exitValue(0), FinishedAt: at(25)}})
+		publication := &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.PullRequestTarget{}}
+		w.Phases = append(w.Phases, publication)
+		testutil.SeedPublicationInputs(&state)
+
+		ref := work.PublicationRef{Phase: 3}
+		require.ErrorContains(t, state.AuthorizePublication(0, ref, at(23), "Premature grant"), "must follow completed review at grant time")
+		require.Nil(t, publication.Consent)
+		require.ErrorContains(t, state.AuthorizePublication(0, ref, at(24), "Grant before final check"), "must follow completed review at grant time")
+		require.Nil(t, publication.Consent, "manual Continue cannot borrow a later suffix result")
+		require.NoError(t, state.AuthorizePublication(0, ref, at(25), "Grant after final check"))
+		require.Equal(t, at(25), publication.Consent.GrantedAt)
+	})
 }
 
 func TestPublicationRequiresConsentAndIndependentMatchingRemoteEvidence(t *testing.T) {

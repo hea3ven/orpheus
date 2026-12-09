@@ -41,9 +41,8 @@ const (
 type TaskRunAttentionReason string
 
 const (
-	TaskRunAttentionSourceConflict    TaskRunAttentionReason = "source_conflict"
-	TaskRunAttentionPRClosedUnmerged  TaskRunAttentionReason = "pr_closed_unmerged"
-	TaskRunAttentionReviewBudgetSpent TaskRunAttentionReason = "review_budget_spent"
+	TaskRunAttentionSourceConflict   TaskRunAttentionReason = "source_conflict"
+	TaskRunAttentionPRClosedUnmerged TaskRunAttentionReason = "pr_closed_unmerged"
 )
 
 // TaskRunRoute is read-only advice derived from current task state.
@@ -223,6 +222,9 @@ func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) 
 		route.Advice = "Review checkout changed; run task run to choose rollback or quit without restoring. No further review or publication is authorized."
 	case review.ReviewActive:
 		route.Action = TaskRunActionReviewActive
+	case review.ReviewHandoff:
+		route.Action = TaskRunActionResumeReview
+		route.Advice = "Autonomous follow-up limit reached; run task run to open the manual review assessment."
 	case review.ReviewContinue:
 		route.Action, route.Step = TaskRunActionResumeReview, latest.Step
 		if latest.Status == taskstate.ReviewStatusWaitingForAutomatedDecision && len(latest.Steps) > 0 {
@@ -239,10 +241,6 @@ func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) 
 		}
 	case review.ReviewPassed:
 		route.Action = TaskRunActionPreparePublication
-	case review.ReviewBlocked:
-		route.Action = TaskRunActionNeedsAttention
-		route.AttentionReason = TaskRunAttentionReviewBudgetSpent
-		route.Advice = "Autonomous follow-up limit reached; no further implementation will be dispatched."
 	default:
 		route.Action = TaskRunActionStartReview
 	}

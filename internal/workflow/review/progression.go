@@ -18,6 +18,7 @@ const (
 	ReviewActive
 	ReviewRecoverCheckout
 	ReviewRequestRepair
+	ReviewHandoff
 	ReviewPassed
 	ReviewBlocked
 )
@@ -64,10 +65,13 @@ func ProgressFor(view taskstate.TaskState, latest taskstate.ReviewAttempt, compl
 	case taskstate.ReviewStatusWaitingForManual, taskstate.ReviewStatusWaitingForAutomatedDecision:
 		return ReviewContinue
 	case taskstate.ReviewStatusBlocked:
+		if savedAgentCapStop(latest) {
+			return ReviewHandoff
+		}
 		if _, ok := RepairTargets(view, latest); ok {
 			return ReviewRequestRepair
 		}
-		if completed || latest.AutonomousBudgetExhausted {
+		if completed {
 			return ReviewBlocked
 		}
 	case taskstate.ReviewStatusPassed:

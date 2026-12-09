@@ -2,7 +2,8 @@ package review
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -24,32 +25,23 @@ type Assessments struct {
 	}
 }
 
-func (s Assessments) manualResponse(current work.State, id phaseexec.InputID, answer ManualSubmission) (phaseexec.Operation, error) {
-	if err := validateManualInput(current, id); err != nil {
-		return phaseexec.Operation{}, err
+func manualActions(phase *work.ReviewPhase, slot work.ReviewSlot) []DecisionAction {
+	actions := []DecisionAction{DecisionPause, DecisionAbort}
+	switch {
+	case phase.AgentHandoff != nil && phase.AgentHandoff.ManualStep == len(phase.Steps)-1:
+		actions = append(actions, DecisionContinue)
+	case !slot.RepairAssessment:
+		actions = append(actions, DecisionApprove)
 	}
-	return s.decisionOperation(id, "submit manual assessment", false, func(current *work.State, _ DecisionRequest, at time.Time) (bool, error) {
-		if err := validateManualInput(*current, id); err != nil {
-			return false, err
-		}
-		return applyManualSubmission(current, id.Owner, answer, at)
-	}), nil
+	return append(actions, DecisionRequestChanges)
 }
 
-func validateManualInput(current work.State, id phaseexec.InputID) error {
-	if id.Kind != ManualInputKind || current.Version != id.Version {
-		return phaseexec.ErrStaleInput
+func (s Assessments) manualResponse(pending DecisionRequest, answer ManualSubmission) (phaseexec.Operation, error) {
+	action := DecisionAction(answer.Decision)
+	if action == DecisionPause || !slices.Contains(pending.Actions, action) {
+		return phaseexec.Operation{}, fmt.Errorf("manual decision %q is not available for this assessment; choose from %v", action, pending.Actions)
 	}
-	if err := current.CheckActiveAttempt(id.Owner); err != nil {
-		return errors.Join(phaseexec.ErrStaleInput, err)
-	}
-	p, ok := current.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
-	if !ok || id.Owner.Step == nil || p.Abort != nil || p.ExecutionFailure != nil || p.AdmissionFailure != nil {
-		return phaseexec.ErrStaleInput
-	}
-	step, ok := p.Steps[*id.Owner.Step].(*work.ManualReviewStep)
-	if !ok || step.Decision != nil || len(step.ReadOnlyFailures) > 0 || manualCommandFailed(step.CommandResult) {
-		return phaseexec.ErrStaleInput
-	}
-	return nil
+	return s.decisionOperation(pending.ID, "submit manual assessment", false, func(current *work.State, request DecisionRequest, at time.Time) (bool, error) {
+		return applyManualSubmission(current, request.ID.Owner, answer, at)
+	}), nil
 }

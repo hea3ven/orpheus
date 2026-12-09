@@ -11,9 +11,10 @@ import (
 type ManualDecision string
 
 const (
-	ManualApprove        ManualDecision = "approve"
-	ManualRequestChanges ManualDecision = "request_changes"
-	ManualAbort          ManualDecision = "abort"
+	ManualApprove        ManualDecision = ManualDecision(DecisionApprove)
+	ManualContinue       ManualDecision = ManualDecision(DecisionContinue)
+	ManualRequestChanges ManualDecision = ManualDecision(DecisionRequestChanges)
+	ManualAbort          ManualDecision = ManualDecision(DecisionAbort)
 )
 
 type ManualSubmission struct {
@@ -43,10 +44,8 @@ func applyManualSubmission(snapshot *work.State, owner work.AttemptRef, submissi
 
 func manualDecision(snapshot *work.State, owner work.AttemptRef, slot work.ReviewSlot, choice ManualDecision, at time.Time) (work.ManualAssessment, error) {
 	switch choice {
-	case ManualApprove:
-		if slot.RepairAssessment {
-			return nil, fmt.Errorf("manual assessment cannot approve a check already kept for follow-up")
-		}
+	case ManualApprove, ManualContinue:
+		// The handoff relationship supplies the scope of the override.
 		return &work.ApprovedReview{At: at}, nil
 	case ManualAbort:
 		return &work.AbortedReview{At: at, Reason: "Operator stopped manual review"}, nil

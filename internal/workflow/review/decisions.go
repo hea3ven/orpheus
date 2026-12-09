@@ -21,6 +21,7 @@ type DecisionAction string
 const (
 	DecisionPause          DecisionAction = "pause"
 	DecisionApprove        DecisionAction = "approve"
+	DecisionContinue       DecisionAction = "continue"
 	DecisionRequestChanges DecisionAction = "request_changes"
 	DecisionAbort          DecisionAction = "abort"
 	DecisionKeep           DecisionAction = "keep"
@@ -89,10 +90,7 @@ func PendingDecision(current work.State) (*DecisionRequest, error) {
 			return nil, nil
 		}
 		request.ID.Kind = ManualInputKind
-		request.Actions = []DecisionAction{DecisionPause, DecisionAbort, DecisionRequestChanges}
-		if !w.ReviewContracts[phase.Contract].Slots[step.Slot].RepairAssessment {
-			request.Actions = []DecisionAction{DecisionPause, DecisionAbort, DecisionApprove, DecisionRequestChanges}
-		}
+		request.Actions = manualActions(phase, w.ReviewContracts[phase.Contract].Slots[step.Slot])
 		return request, nil
 	}
 	if latest.Status != taskstate.ReviewStatusWaitingForAutomatedDecision {
@@ -205,7 +203,7 @@ func (s Assessments) Respond(current work.State, id phaseexec.InputID, answer An
 		if id.Kind != ManualInputKind {
 			break
 		}
-		return s.manualResponse(current, id, answer)
+		return s.manualResponse(*pending, answer)
 	case PauseAnswer:
 		return s.decisionOperation(id, "pause review assessment", true, nil), nil
 	case FindingsAnswer:

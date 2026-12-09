@@ -21,10 +21,15 @@ func scriptedAssessment(input io.Reader, prompt review.ManualStepPrompt) (review
 		if err != nil {
 			return review.ManualResult{}, nil
 		}
-		switch strings.TrimSpace(line) {
-		case "a":
-			if prompt.CheckFollowUp {
+		key := strings.TrimSpace(line)
+		switch key {
+		case "a", "c":
+			handoff := prompt.Review.AgentHandoff != nil && prompt.Review.AgentHandoff.ManualStep == len(prompt.Review.Steps)-1
+			if prompt.CheckFollowUp || (key == "c") != handoff {
 				continue
+			}
+			if key == "c" {
+				return threadAssessment(review.ManualContinue, review.ThreadEdits{}), nil
 			}
 			return threadAssessment(review.ManualApprove, review.ThreadEdits{}), nil
 		case "b":

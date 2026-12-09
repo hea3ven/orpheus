@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -61,8 +60,14 @@ func (s RepairAdmission) Next(current work.State) (phaseexec.Selection[DecisionR
 	streak := autonomousRepairStreak(view)
 	threaded := threadedReturn(current, latest)
 	atCap := streak >= config.MaxAutonomousReviewAttempts
-	if threaded && atCap && agentSendBack(current) {
-		return phaseexec.Run[DecisionRequest, RepairNeeded](stopAtRepairCap(latest.Address, streak, config.MaxAutonomousReviewAttempts)), nil
+	if atCap && endedWithAgentSendBack(latest) {
+		if s.PipelineName != "" {
+			if _, err := ResolvePausedTaskReviewPipeline(s.Paths, s.Repository, latest, s.PipelineName); err != nil {
+				return none, err
+			}
+		}
+		stop := &work.RepairBudgetStop{Used: streak, Maximum: config.MaxAutonomousReviewAttempts}
+		return phaseexec.Run[DecisionRequest, RepairNeeded](openAgentHandoff(s.Paths, latest, stop)), nil
 	}
 	needsAssessment := !threaded && atCap
 	// The built-in assessment needs no live pipeline, but an explicit override
@@ -85,7 +90,7 @@ func RepairTargets(view taskstate.TaskState, latest taskstate.ReviewAttempt) (ta
 		return taskstate.ReviewFollowUp{}, false
 	}
 	if view.Work != nil && threadedReturn(*view.Work, latest) {
-		if latest.AutonomousBudgetExhausted {
+		if savedAgentCapStop(latest) {
 			return taskstate.ReviewFollowUp{}, false
 		}
 		return taskstate.ReviewFollowUp{ReviewAttempt: latest.Attempt}, true
@@ -114,25 +119,6 @@ func threadedReturn(current work.State, latest taskstate.ReviewAttempt) bool {
 		return ok && len(decision.Targets) == 0 && len(step.Findings) == 0
 	}
 	return false
-}
-
-func agentSendBack(current work.State) bool {
-	phase := current.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
-	step, ok := phase.Steps[len(phase.Steps)-1].(*work.AgentReviewStep)
-	return ok && step.Verdict != nil && step.Verdict.Decision == work.VerdictSendBack
-}
-
-const repairCapOperation = "stop at autonomous review limit"
-
-func stopAtRepairCap(owner work.AttemptRef, used, maximum int) phaseexec.Operation {
-	return phaseexec.Operation{Name: repairCapOperation, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		_, phase, err := currentReview(current, owner)
-		if err != nil {
-			return phaseexec.Prepared{}, err
-		}
-		phase.RepairBudgetStops = append(phase.RepairBudgetStops, work.RepairBudgetStop{At: time.Now().UTC(), Used: used, Maximum: maximum})
-		return phaseexec.Prepared{Changed: true}, nil
-	}}
 }
 
 func autonomousRepairStreak(view taskstate.TaskState) int {
