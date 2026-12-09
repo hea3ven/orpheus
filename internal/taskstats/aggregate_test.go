@@ -786,6 +786,7 @@ func TestAggregateImplementationModelViewIncludesHarnessAndThinkingInCohorts(t *
 			{ID: "op-codex-high"},
 			{ID: "op-pi-high"},
 			{ID: "op-codex-default"},
+			{ID: "op-antigravity-default"},
 			{ID: "op-mixed-thinking"},
 		},
 	}}}
@@ -824,6 +825,16 @@ func TestAggregateImplementationModelViewIncludesHarnessAndThinkingInCohorts(t *
 					Usage:     &taskstate.AgentUsage{TotalTokens: 300},
 				},
 				Completion: &taskstate.Completion{CompletedAt: doneAt.Add(2 * time.Hour)},
+			}},
+		},
+		"alpha/op-antigravity-default": {
+			Runs: []taskstate.RunAttempt{{
+				Execution: taskstate.AgentExecution{
+					Harness:   "antigravity",
+					Model:     "gemini-2.5-pro",
+					StartedAt: startedAt.Add(2*time.Hour + 30*time.Minute),
+				},
+				Completion: &taskstate.Completion{CompletedAt: doneAt.Add(2*time.Hour + 30*time.Minute)},
 			}},
 		},
 		"alpha/op-mixed-thinking": {
@@ -867,6 +878,9 @@ func TestAggregateImplementationModelViewIncludesHarnessAndThinkingInCohorts(t *
 	codexDefault := modelCohortByKey(t, got.Cohorts, "gpt-5 (harness=codex, thinking=default)")
 	is.Equal(1, codexDefault.Tasks)
 	is.Equal(300, codexDefault.Tokens.Total)
+	antigravityDefault := modelCohortByKey(t, got.Cohorts, "gemini-2.5-pro (harness=antigravity, thinking=default)")
+	is.Equal(1, antigravityDefault.Tasks)
+	is.Zero(antigravityDefault.Tokens.Known)
 	codexMedium := modelCohortByKey(t, got.Cohorts, "gpt-5 (harness=codex, thinking=medium)")
 	is.Zero(codexMedium.Tasks)
 	is.Equal(500, codexMedium.Tokens.Total)

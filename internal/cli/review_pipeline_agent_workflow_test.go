@@ -95,3 +95,66 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is.Positive(execution.SupervisorPID)
 	is.Contains(execution.SessionName, "Reviewing "+taskID)
 }
+
+func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewer(t *testing.T) {
+	is := assert.New(t)
+	must := require.New(t)
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+	taskID := fixture.createOpenTask("An open task", "--design", "Review parser.")
+	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "alpha\n") })
+	fixture.captureImplementationBeforeReview(taskID, repo)
+	promptAppend := "Focus on correctness and test coverage."
+	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl", Reviewer: "agy-reviewer"}, map[string]agent.Profile{
+		"impl": {Command: "impl"},
+		"agy-reviewer": {
+			Harness:      "antigravity",
+			Model:        "gemini-2.5-pro",
+			Thinking:     "high",
+			Interactive:  false,
+			PromptAppend: promptAppend,
+		},
+	})
+	fixture.options.Dependencies.CaptureUsage = agent.CaptureUsage
+	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
+	fixture.pipelines("standard", map[string][]map[string]any{"standard": {
+		{"kind": "agent_review", "name": "ai-review", "agent": "agy-reviewer"},
+	}})
+
+	stdout, _ := fixture.run("", "task", "run", taskID)
+
+	is.Contains(stdout, "Review passed for "+taskID)
+	must.Len(fixture.agent.launches, 2)
+	launch := fixture.agent.launches[1]
+	wantPrompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
+	is.True(strings.HasPrefix(wantPrompt, "Reviewing "+taskID+" An open task - "))
+	is.Contains(wantPrompt, "\nSupplemental instructions:\n"+promptAppend+"\n")
+	is.Equal("agy", launch.command.Command)
+	is.Equal([]string{
+		"--model",
+		"gemini-2.5-pro",
+		"--dangerously-skip-permissions",
+		"--effort",
+		"high",
+		"--print",
+		wantPrompt,
+	}, launch.command.Args)
+
+	state, _ := fixture.loadFinalTask(taskID)
+	latest, ok := taskstate.LatestReview(state)
+	must.True(ok)
+	must.Len(latest.Steps, 1)
+	must.NotNil(latest.Steps[0].Execution)
+	execution := latest.Steps[0].Execution
+	is.Equal(taskstate.RunStatusSucceeded, execution.Status)
+	is.Equal("agy-reviewer", execution.Profile)
+	is.Equal("antigravity", execution.Harness)
+	is.Equal("gemini-2.5-pro", execution.Model)
+	is.Equal("high", execution.Thinking)
+	is.Equal(taskstate.UsageCaptureUnknown, execution.UsageCapture.Status)
+	is.Equal("unsupported_harness:antigravity", execution.UsageCapture.Reason)
+
+	cohortOut, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "reviewer-model")
+	is.Contains(cohortOut, "gemini-2.5-pro (harness=antigravity, thinking=high)")
+}

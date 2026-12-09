@@ -174,6 +174,7 @@ func TestExecuteRetainsUnknownUsageWithoutSupportedCapture(t *testing.T) {
 		reason  string
 	}{
 		{capture: agent.CaptureUsage, reason: "unsupported_harness:unknown"},
+		{harness: "antigravity", capture: agent.CaptureUsage, reason: "unsupported_harness:antigravity"},
 		{harness: " local ", capture: agent.CaptureUsage, reason: "unsupported_harness:local"},
 		{harness: "pi", reason: "usage_capture_not_configured"},
 	} {

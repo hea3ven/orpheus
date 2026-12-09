@@ -200,7 +200,7 @@ func resolveExecutable(environment []string, name string) string {
 }
 
 func requireTestFakeAgent(command Command, environment []string) error {
-	if !testguard.IsTestProcess() || !supportedHarnessCommand(command) {
+	if !testguard.IsTestProcess() || !guardedHarnessCommand(command) {
 		return nil
 	}
 
@@ -239,13 +239,8 @@ func environmentValue(environment []string, name string) string {
 	return ""
 }
 
-func supportedHarnessCommand(command Command) bool {
-	harness := strings.TrimSpace(command.Harness)
-	if harness == "codex" || harness == "pi" {
-		return true
-	}
-	base := filepath.Base(strings.TrimSpace(command.Command))
-	return base == "codex" || base == "pi"
+func guardedHarnessCommand(command Command) bool {
+	return strings.TrimSpace(command.Harness) != "" || testguard.IsGuardedAgentCommand(command.Command)
 }
 
 func sameExecutable(first string, second string) bool {
