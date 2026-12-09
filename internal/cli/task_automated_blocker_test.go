@@ -6,31 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
-
-func TestRenderAuthoritativeFindingUsesPersistedIndexForDuplicateFindings(t *testing.T) {
-	finding := taskstate.ReviewFinding{Type: taskstate.FindingTypeBlocking, Title: "duplicate", Description: "same fields"}
-	reviewAttempt := taskstate.ReviewAttempt{Attempt: 1, Findings: []taskstate.ReviewFinding{finding, finding}}
-	state := taskstate.TaskState{Reviews: []taskstate.ReviewAttempt{reviewAttempt}, Runs: []taskstate.RunAttempt{
-		{Attempt: 1, ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{0}}},
-		{Attempt: 2, ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{1}}},
-	}}
-	var output bytes.Buffer
-
-	if err := renderTaskShowReview(&output, "alpha", task.Task{ID: "op-1"}, state, reviewShowScope{reviewAttempt: 1, findingNumber: 2}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "Run attempt 2") {
-		t.Errorf("finding output = %q, want follow-up for the second persisted finding", output.String())
-	}
-	if strings.Contains(output.String(), "Run attempt 1") {
-		t.Errorf("finding output = %q, must not include follow-up for the first persisted finding", output.String())
-	}
-}
 
 func TestPromptAutomatedBlockerUsesAuthoritativeNumber(t *testing.T) {
 	var output bytes.Buffer

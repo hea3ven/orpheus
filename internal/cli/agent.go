@@ -3,17 +3,12 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +20,7 @@ func newAgentCommand(opts *rootOptions) *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 
-	cmd.AddCommand(newAgentContextCommand(opts), newAgentDoneCommand(opts), newAgentReviewCommand(opts))
+	cmd.AddCommand(newAgentContextCommand(opts), newAgentDoneCommand(opts), newAgentReviewCommand(opts), newAgentThreadCommand(opts))
 	return cmd
 }
 
@@ -93,54 +88,7 @@ func newAgentReviewCommand(opts *rootOptions) *cobra.Command {
 		Short: "Agent-facing review commands",
 		Args:  cobra.NoArgs,
 	}
-	cmd.AddCommand(newAgentReviewAddCommand(opts))
-	return cmd
-}
-
-func newAgentReviewAddCommand(opts *rootOptions) *cobra.Command {
-	var findingType string
-	var title string
-	var description string
-	var descriptionFile string
-	var suggestedAction string
-	var taskTitle string
-	var taskDescription string
-	var taskDescriptionFile string
-	var taskAcceptanceCriteria string
-	var taskAcceptanceCriteriaFile string
-
-	cmd := &cobra.Command{
-		Use:   "add",
-		Short: "Record a finding from an active review agent",
-		Long:  agent.AgentReviewAddHelp(),
-		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			return runAgentReviewAdd(command, opts, agentReviewAddOptions{
-				findingType:                findingType,
-				title:                      title,
-				description:                description,
-				descriptionFile:            descriptionFile,
-				suggestedAction:            suggestedAction,
-				taskTitle:                  taskTitle,
-				taskDescription:            taskDescription,
-				taskDescriptionFile:        taskDescriptionFile,
-				taskAcceptanceCriteria:     taskAcceptanceCriteria,
-				taskAcceptanceCriteriaFile: taskAcceptanceCriteriaFile,
-			})
-		},
-	}
-	cmd.Flags().StringVar(&findingType, "type", "", "finding type: blocking, advisory, or separate-task")
-	cmd.Flags().StringVar(&title, "title", "", "finding title")
-	cmd.Flags().StringVar(&description, "description", "", "finding description")
-	cmd.Flags().StringVar(&descriptionFile, "description-file", "", "path to finding description")
-	cmd.Flags().StringVar(&suggestedAction, "suggested-action", "", "suggested action for blocking findings")
-	cmd.Flags().StringVar(&taskTitle, "task-title", "", "separate task title")
-	cmd.Flags().StringVar(&taskDescription, "task-description", "", "separate task description")
-	cmd.Flags().StringVar(&taskDescriptionFile, "task-description-file", "", "path to separate task description")
-	cmd.Flags().StringVar(&taskAcceptanceCriteria, "task-acceptance-criteria", "", "separate task acceptance criteria")
-	cmd.Flags().StringVar(&taskAcceptanceCriteriaFile, "task-acceptance-criteria-file", "", "path to separate task acceptance criteria")
-	_ = cmd.MarkFlagRequired("type")
-	_ = cmd.MarkFlagRequired("title")
+	cmd.AddCommand(newAgentVerdictCommand(opts))
 	return cmd
 }
 
@@ -187,194 +135,6 @@ func runAgentContext(command *cobra.Command, opts *rootOptions) error {
 	return err
 }
 
-type agentReviewAddOptions struct {
-	findingType                string
-	title                      string
-	description                string
-	descriptionFile            string
-	suggestedAction            string
-	taskTitle                  string
-	taskDescription            string
-	taskDescriptionFile        string
-	taskAcceptanceCriteria     string
-	taskAcceptanceCriteriaFile string
-}
-
-type agentReviewAddContext struct {
-	paths    state.Paths
-	review   agent.ReviewContext
-	readFile func(string) ([]byte, error)
-}
-
-func runAgentReviewAdd(command *cobra.Command, opts *rootOptions, addOpts agentReviewAddOptions) error {
-	logger := opts.log().With(
-		slog.String("component", "cli"),
-		slog.String("operation", "agent_review_add"),
-	)
-	logger.DebugContext(command.Context(), "resolving active review agent context")
-
-	addContext, err := resolveAgentReviewAddContext(command, opts)
-	if err != nil {
-		return err
-	}
-	finding, err := buildAgentReviewFinding(addContext.review, addOpts, addContext.readFile)
-	if err != nil {
-		return fmt.Errorf("agent review add: %w", err)
-	}
-	reviewAttempt, err := recordAgentReviewFinding(
-		command,
-		addContext,
-		logger,
-		finding,
-	)
-	if err != nil {
-		return fmt.Errorf("agent review add: %w", err)
-	}
-	logger.DebugContext(
-		command.Context(),
-		"recorded review finding",
-		slog.String("repo_id", addContext.review.Repository.ID),
-		slog.String("task_id", addContext.review.Task.ID),
-		slog.Int("review_attempt", addContext.review.Review.Attempt),
-		slog.String("finding_type", string(finding.Type)),
-	)
-	return renderAgentReviewAddResult(command.OutOrStdout(), addOpts.findingType, reviewAttempt, addContext.review.Task.ID)
-}
-
-func resolveAgentReviewAddContext(command *cobra.Command, opts *rootOptions) (agentReviewAddContext, error) {
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return agentReviewAddContext{}, err
-	}
-	taskCtx, err := loadTaskContextFromInvocation(deps)
-	if err != nil {
-		return agentReviewAddContext{}, err
-	}
-	reviewContext, err := activeAgentContextResolver(deps, taskCtx, deps.taskStateStore).ResolveReview(command.Context())
-	if err != nil {
-		return agentReviewAddContext{}, fmt.Errorf("agent review add: %w", err)
-	}
-	return agentReviewAddContext{
-		paths:    deps.paths,
-		review:   reviewContext,
-		readFile: deps.readAgentInputFile,
-	}, nil
-}
-
-func recordAgentReviewFinding(
-	command *cobra.Command,
-	ctx agentReviewAddContext,
-	logger *slog.Logger,
-	finding taskstate.ReviewFinding,
-) (taskstate.ReviewAttempt, error) {
-	var reviewAttempt taskstate.ReviewAttempt
-	err := state.WithGlobalMutationLockRetry(command.Context(), ctx.paths, "agent review finding", logger, func() error {
-		runner := phaseexec.Runner{Paths: ctx.paths, Store: workstate.NewStore(ctx.paths), RepositoryID: ctx.review.Repository.ID, TaskID: ctx.review.Task.ID, Logger: logger}
-		current, err := runner.CommitHeld(command.Context(), review.FindingChange(ctx.review.Review.Address, review.FindingInputFromView(finding)))
-		if err != nil {
-			return err
-		}
-		projected, err := taskstate.Project(current)
-		if err != nil {
-			return err
-		}
-		reviewAttempt, _ = taskstate.LatestReview(projected)
-		return nil
-	})
-	return reviewAttempt, err
-}
-
-func renderAgentReviewAddResult(
-	output io.Writer,
-	findingType string,
-	reviewAttempt taskstate.ReviewAttempt,
-	taskID string,
-) error {
-	number := 0
-	for _, finding := range reviewAttempt.Findings {
-		if !finding.Superseded {
-			number++
-		}
-	}
-	_, err := fmt.Fprintf(
-		output,
-		"Recorded %s review finding %d for %s.\n",
-		findingType,
-		number,
-		taskID,
-	)
-	return err
-}
-
-func buildAgentReviewFinding(ctx agent.ReviewContext, opts agentReviewAddOptions, readFile func(string) ([]byte, error)) (taskstate.ReviewFinding, error) {
-	findingType, err := parseAgentReviewFindingType(opts.findingType)
-	if err != nil {
-		return taskstate.ReviewFinding{}, err
-	}
-	title := strings.TrimSpace(opts.title)
-	if title == "" {
-		return taskstate.ReviewFinding{}, errors.New("title is required")
-	}
-	description, err := resolveText("description", opts.description, opts.descriptionFile, readFile)
-	if err != nil {
-		return taskstate.ReviewFinding{}, err
-	}
-	suggestedAction := strings.TrimSpace(opts.suggestedAction)
-	if findingType == taskstate.FindingTypeBlocking && suggestedAction == "" {
-		return taskstate.ReviewFinding{}, errors.New("blocking findings require --suggested-action")
-	}
-
-	finding := taskstate.ReviewFinding{
-		Actor:           &ctx.Review.Address,
-		Type:            findingType,
-		Title:           title,
-		Description:     description,
-		Step:            ctx.Review.Step,
-		SuggestedAction: suggestedAction,
-	}
-	if findingType == taskstate.FindingTypeSeparateTask {
-		taskProposal, err := buildSeparateTaskProposal(opts, readFile)
-		if err != nil {
-			return taskstate.ReviewFinding{}, err
-		}
-		finding.TaskProposal = taskProposal
-	}
-	return finding, nil
-}
-
-func parseAgentReviewFindingType(raw string) (taskstate.FindingType, error) {
-	switch strings.TrimSpace(raw) {
-	case "blocking":
-		return taskstate.FindingTypeBlocking, nil
-	case "advisory":
-		return taskstate.FindingTypeAdvisory, nil
-	case "separate-task":
-		return taskstate.FindingTypeSeparateTask, nil
-	default:
-		return "", errors.New("type must be exactly one of blocking, advisory, or separate-task")
-	}
-}
-
-func buildSeparateTaskProposal(opts agentReviewAddOptions, readFile func(string) ([]byte, error)) (taskstate.ReviewTaskProposal, error) {
-	title := strings.TrimSpace(opts.taskTitle)
-	if title == "" {
-		return taskstate.ReviewTaskProposal{}, errors.New("separate-task findings require --task-title")
-	}
-	description, err := resolveText("task description", opts.taskDescription, opts.taskDescriptionFile, readFile)
-	if err != nil {
-		return taskstate.ReviewTaskProposal{}, fmt.Errorf("separate-task findings require %w", err)
-	}
-	acceptanceCriteria, err := resolveText("task acceptance criteria", opts.taskAcceptanceCriteria, opts.taskAcceptanceCriteriaFile, readFile)
-	if err != nil {
-		return taskstate.ReviewTaskProposal{}, fmt.Errorf("separate-task findings require %w", err)
-	}
-	return taskstate.ReviewTaskProposal{
-		Title:              title,
-		Description:        description,
-		AcceptanceCriteria: acceptanceCriteria,
-	}, nil
-}
-
 func resolveText(label, inline, filePath string, readFile func(string) ([]byte, error)) (string, error) {
 	hasInline := strings.TrimSpace(inline) != ""
 	filePath = strings.TrimSpace(filePath)
@@ -388,7 +148,11 @@ func resolveText(label, inline, filePath string, readFile func(string) ([]byte, 
 		return inline, nil
 	}
 
-	data, err := readFile(filePath)
+	return readNonblankTextFile(label, filePath, readFile)
+}
+
+func readNonblankTextFile(label, path string, readFile func(string) ([]byte, error)) (string, error) {
+	data, err := readFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s file: %w", label, err)
 	}

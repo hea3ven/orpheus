@@ -73,19 +73,22 @@ manual requirement edits warrant repeating review; publication does not enforce
 that decision. Each newly started review captures current requirements without
 rewriting earlier scopes or consent.
 
-Without configuration, Orpheus uses a single manual `local-review` step. The
-command stays attached for the operator to approve, record findings, or pause.
-New findings, imported Hunk notes, and advisory promotions remain in a **Manual
-Review Draft** until the operator submits the complete **Manual Assessment** for
-that Review Step. Submission saves those edits and the final decision together.
-`q`, EOF, cancellation, or exit before submission discards new draft edits while
-retaining the unanswered assessment, previously recorded findings, and command
-observations. Recreate discarded edits on resume. The next `task run` resumes
-that same assessment without rerunning completed checks. Finishing it with required changes dispatches repair in that
-invocation unless a manual assessment is required before another repair.
-Manual commands, when configured, run after confirmation and may run again when
-the assessment is resumed. Reopening the command keeps the same assessment and
-its previously recorded findings; a failed rerun stops review rather than granting approval.
+Without configuration, Orpheus uses a single manual `local-review` step. Normal
+review context stays in scrollback above an inline thread browser. Use ↑/↓ and
+Enter to open a thread; in the conversation use ↑/↓ to select a comment and
+PgUp/PgDn to scroll. Use `n` for a new thread, `r` for a reply, `q` in a conversation
+to quote the selected comment, and `s` to stage or undo a status change. Use
+`e` to edit or `x` to remove draft comments. Enter inserts a newline in the
+editor, Ctrl+S saves to the draft, and Esc cancels the edit.
+
+From the thread list, `f` opens **Finish**, where `a` approves and `b` sends back.
+Finish saves the decision and remaining draft edits together. Approval can
+leave threads open; Send back does not require opening one. `p` pauses,
+discarding unsubmitted edits after confirmation. EOF and cancellation also
+leave the decision unanswered. The next `task run` resumes that assessment
+without rerunning completed steps. A configured manual command runs after
+confirmation and may rerun on resume; a failed rerun stops review.
+
 Review steps are read-only. Before and after each step, Orpheus requires the
 recorded commit and task branch, with no staged, unstaged, or non-ignored
 untracked changes. It uses ordinary Git status, not raw file or index snapshots.
@@ -126,8 +129,8 @@ checkout is still on the reviewed commit.
 Operator decisions are made inside `orpheus task run <task-id>` with interactive
 stdin. Noninteractive stdin returns a nonzero interaction-required error at a
 decision boundary without reading piped answers. Rerun the same command from an
-interactive terminal to resume that decision; completed review steps and recorded
-findings are retained. Redirecting stdout or stderr does not prevent interactive
+interactive terminal to resume that decision; completed steps and submitted
+comments are retained. Redirecting stdout or stderr does not prevent interactive
 input; output remains understandable without terminal formatting.
 
 Wait for each Orpheus prompt before typing. Orpheus discards queued terminal
@@ -162,9 +165,9 @@ reviews:
           name: local-review
 ```
 
-A `check` runs a command; a nonzero exit records a blocker. An `agent_review`
-launches only its configured reviewer, which reports findings with
-`orpheus agent review add`. A `manual` step collects operator decisions directly.
+A `check` runs a command; a nonzero exit has its own operator decision path.
+An `agent_review` launches the configured reviewer to review and submit a verdict.
+A `manual` step collects the operator's decision and any draft edits.
 Configure the reviewer under `agents.defaults.reviewer` or override it with the
 step's `agent` field; see
 [agent profiles](agents.md). Step names must be nonblank and unique within a
@@ -178,12 +181,12 @@ repair. Current task facts may provide supporting context, but they do not
 change an older scope or invalidate approval. The operator decides when to
 repeat review.
 
-Agent review is read-only. Report each distinct finding separately using
-`orpheus agent review add --help` for flags and safe file transport. A review
-that completes exits successfully even if it reports blockers; a nonzero exit
-means operational failure. Reports from unfinished, unsuccessful, or
-superseded reviewers are audit-only and are read by exact step occurrence,
-not authoritative finding number. The operator advances or publishes the task.
+Agent review is read-only. Finish with `orpheus agent review verdict approve`
+or `orpheus agent review verdict send-back`. The first verdict is final and
+repeating it is safe. A zero exit without a verdict is incomplete. An observed
+nonzero exit can still count with a verdict and successful checkout verification.
+A checkout violation preserves posted comments and the verdict but stops
+progression; a successful rollback requires a fresh review next time.
 
 Selection order:
 
@@ -219,8 +222,10 @@ Add this step to a pipeline's `steps` list:
 The confirmation prompt shows `$base` literally. At launch, Orpheus replaces
 each whole `$base` argument with the recorded task baseline commit, even after
 the default branch advances. This works for any manual review command; all
-other arguments pass through unchanged. `hunk_notes: true` lets you import
-Hunk notes as review findings.
+other arguments pass through unchanged. With `hunk_notes: true`, captured notes
+become editable new-thread drafts, with any available file and line/range
+appended as text. Editing, removing, or pausing these drafts works exactly
+like other unsubmitted edits.
 
 ### Continue after configuration edits
 
@@ -228,7 +233,7 @@ For configured steps, continuation resolves the recorded pipeline from current
 global configuration, not from the current default or an alias. It locates the
 current step by name and kind, finishes it, and proceeds forward. A newly
 required step before that position does not run for this continuation; later
-insertions run normally. Earlier results and findings remain facts even if their configuration
+insertions run normally. Earlier results and threads remain facts even if their configuration
 has changed or disappeared. Earlier reviewer profiles are not resolved again.
 
 If the recorded pipeline or current step is missing, or its kind changed,
@@ -236,7 +241,7 @@ continuation stops before dependent effects. Restore the named entry and kind
 in `config.yaml`, then rerun `orpheus task run <task-id>`. Orpheus does not guess
 another position or repair the configuration automatically.
 
-The built-in assessment required at the autonomous repair limit is an exception.
+The built-in assessment after a kept check reaches the repair limit is an exception.
 It is saved in the review, not defined in `config.yaml`. You can answer it even
 if the recorded pipeline is missing. Restore that pipeline before dispatching
 the next repair.
@@ -248,118 +253,71 @@ continuation: it starts at step one of the recorded pipeline’s current
 configuration, including after a restart, unless you explicitly select a
 different pipeline when starting the fresh review.
 
-## Findings and repairs
+## Threads and follow-ups
 
-- Blocking findings require a fix or an explicit disposition before approval.
-- Advisory findings record feedback without blocking approval.
-- Separate-task findings propose independent follow-up work without blocking
-  approval by themselves.
+Agents and operators read the same workflow-local threads:
 
-Blockers reported by a successful `agent_review` trigger targeted repair without
-asking for individual decisions. For check blockers, Orpheus asks the operator to
-choose:
+~~~sh
+orpheus task show thread op-123 --workflow 1 --json
+orpheus task show thread op-123 T-01 --workflow 1 --json
+~~~
 
-| Decision | Effect |
-| --- | --- |
-| Keep | Preserve the blocker and dispatch a targeted implementation repair. |
-| Downgrade | Make it advisory, with a required reason. |
-| Waive/cancel | Waive it, with a required reason. |
-| Restart | Append another attempt for that slot; retain the previous execution/findings as superseded audit history. |
-| Pause | Preserve the pending decision and exit without a repair or publication. |
+The list shows IDs, current statuses, and opening previews. Detail shows the
+full transcript and provenance. The reviewer may open and reply; implementers
+may reply. Only the originating configured pipeline/step or the operator
+in a manual assessment may resolve or reopen a thread. Replies and code changes
+do not change status. Keep nonblank comment files outside the checkout:
 
-A manual `finish/block` decision submits the draft and keeps its blockers at that
-gate; it does not require another confirmation. One repair run targets the
-eligible blockers from the attempt. Once the repair records completion, a fresh
-review starts at step one, including any earlier manual gate. An incomplete
-repair does not start another review or publish.
+~~~sh
+orpheus agent thread open --body-file /outside/checkout/comment.md
+orpheus agent thread reply T-01 --body-file /outside/checkout/reply.md
+orpheus agent thread resolve T-01
+orpheus agent thread reopen T-01
+~~~
 
-`reviews.max_autonomous_review_attempts` defaults to `4` completed consecutive
-autonomous repair-and-review loops. The initial review counts as zero. If the
-review after the last allowed repair still requests another repair, Orpheus
-adds a required manual assessment to that review, even in an automated-only
-pipeline. AI review blockers go directly to that assessment at the limit. A
-passing review proceeds normally to publication consent.
+Posted agent comments survive failures. Inspect the thread before retrying an
+ambiguous write; repeating a comment command can append another comment.
 
-Restarting `task run` presents the same unanswered assessment for the same
-revision and requirements. Restarting a review step or retrying an incomplete
-repair does not add a loop. A recorded manual approval or request for changes
-resets the streak; pausing, aborting, or dispositioning automated findings does
-not. Approval neither waives open blockers nor authorizes publication.
+Send back stops the pass and starts a generic follow-up. The implementer can
+edit code, reply, do both, or do neither. After a successful handoff and safe
+capture, the full pipeline starts again at step one, even on the same commit.
+Incomplete follow-ups do not launch review. The autonomous limit defaults to
+four completed repair-and-review loops; unchanged follow-ups count, incomplete
+retries do not. A submitted manual approval or send-back resets the streak.
+An agent send-back at the limit is retained without dispatching more work.
 
-Resume paused decisions or waiting manual steps with:
-
-```sh
-orpheus task run op-123
-```
-
-A waiting manual step resumes within the same attempt without rerunning completed
-steps. Interrupted input for check blockers launches no repair and grants no
-approval. On continuation, Orpheus resumes the exact pending check decision; when
-a fresh review is required it first asks for dispositions of unresolved prior
-blockers.
-Addressed-manually and waiver decisions require reasons. Waivers apply to
-individual findings, not to a whole check, and the failed check result stays
-in history. A later successful review does not record verification of an
-earlier finding.
-
-If you commit a fix on the task branch after a check fails, the next
-`task run` starts a fresh attempt at step one, without launching an implementer.
-This also replaces a paused check decision without requiring you to restore the
-old commit. Unless you pass an explicit `--pipeline` override, the retry uses
-the recorded global pipeline name, not a repository alias. Results and
-findings stay with the previous attempt, and unresolved blockers still require
-explicit dispositions before the new attempt can begin.
-With no commit change, a paused check resumes its existing decision. Unresolved
-read-only violations take precedence: a commit made by a step isn't adopted as
-an operator fix.
-
-Operational failures, such as a missing executable, failed reviewer process, or
-read-only violation, are not product findings. Correct the environment or review
-process, then run `task run` again.
-
-When a passing attempt contains separate-task proposals, the operator selects
-numbers, `a=all`, or `n=none`. Selected proposals become Beads with review
-provenance before publication. If creation fails, the operator can stop and
-retry later or explicitly continue without creating that task.
+A failed **check** is not a thread or a verdict. Its existing decisions remain:
+keep for follow-up, waive or downgrade with a reason, restart only the check,
+or pause. At its repair limit a kept check can require the built-in manual
+assessment before another repair. A manual fix committed after a failed check
+can start a fresh review; prior required dispositions remain explicit. A
+checkout violation is never adopted as an operator fix.
 
 ## Inspect review history
 
-```sh
+~~~sh
 orpheus task show review op-123
-orpheus task show review op-123 2
-orpheus task show review op-123 2 --step 3
-orpheus task show review op-123 2 1
-```
+orpheus task show review op-123 2 --workflow 1 --json
+orpheus task show review op-123 2 --workflow 1 --step 3
+~~~
 
-These show compact history, attempt detail, one recorded step occurrence, and one
-full finding. Add `--json` at any level. History lists all retained workflows;
-numbered reads default to the current workflow. After a reset, use the displayed
-one-based workflow number, for example `orpheus task show review op-123 2 1 --workflow 1`.
-Use `--workflow` without an attempt to filter history. Step IDs are occurrence
-numbers, not names: retries can have the same name but different IDs. Select a
-step or a finding, not both in one read.
+History lists attempts across workflows; numbered reads default to the current
+workflow. Attempts show captured scope, requirements, check commands and exit
+codes, step outcomes, and follow-up runs. Step detail shows actual process
+results, review decisions, and checkout observations; it does not store raw
+stdout or stderr. The optional PR review-process summary includes outcomes,
+never thread text. Publication still needs separate consent.
 
-Attempt detail shows the captured requirements, comparison endpoints, required
-steps, and follow-up links. Step detail shows only recorded results and execution
-facts, not captured stdout or stderr. It distinguishes a reviewer's selected and
-observed model and links a manual request for changes to any earlier findings it
-targeted. Reports from superseded steps and unsuccessful reviewers are audit-only:
-read them through the reporting step, not as numbered findings. A task already
-created from an audit-only proposal still appears in the follow-up links. A
-failed check can still report authoritative findings. The last observed result
-can predate a later decision, such as a waiver; it is not a review finish time.
+## Upgrade to threaded review
 
-Finding status is `open`, `waived`, or `fixed`. Inspect a finding for its recorded
-reason and any type change. Only an explicit addressed decision marks it fixed;
-repair assignment, successful repair execution, and a later passing review do
-not. Inspection works for terminal tasks without an attached agent and never
-advances work or grants approval. See the [JSON read contract](../developer/task-json.md#review-inspection).
+Threaded review writes format-3 workflow files. Before installing it, finish
+active workflows using the older version, including publication and finalization,
+then stop all older Orpheus processes. Format-2 records cannot be resumed by the
+new version. Older binaries reject format-3 files.
 
-Reviewer context keeps the implementation and latest repair explanations inline.
-Use its supporting review reads for prior authoritative findings when relevant.
-Earlier waivers supply context, not permission to ignore a newly applicable or
-materially changed defect. The latest attempt governs the workflow; older
-attempts remain audit history.
+Leave old files in place. History and stats can inspect closed or cancelled
+format-2 records without showing their findings. `doctor` and `task sync --all`
+leave these records alone. Orpheus does not convert or rewrite them.
 
 ## Follow-up session resumption
 
@@ -384,9 +342,8 @@ instructions with `orpheus repo config get <repo> summary-guidance --json`.
 Keep completion-report files in a private temporary directory outside the task
 checkout so Orpheus does not capture them as task changes. Generated prose is
 data, not shell source. Use file flags for Markdown, including
-`--commit-body-file`, `--publication-commit-body-file`, `--pr-description-file`, `--technical-explanation-file`, and the review
-reporting flags `--description-file`, `--task-description-file`, and
-`--task-acceptance-criteria-file`.
+`--commit-body-file`, `--publication-commit-body-file`, `--pr-description-file`,
+`--technical-explanation-file`, and `--body-file` for thread comments.
 
 Do not interpolate generated prose into double-quoted shell arguments or a
 fixed-delimiter heredoc. Double quotes still expand backticks, `$()`, and variables;

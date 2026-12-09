@@ -84,7 +84,7 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	is.Equal("feat: original feature intent", w.FeatureCompletion().CommitSubject)
 }
 
-func TestIntegrationWorkflowTaskRunAttachedManualBlockerRepairsAndApprovalPreparesUnconsentedPublication(t *testing.T) {
+func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalKeepPublicationUnconsented(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
@@ -97,16 +97,14 @@ func TestIntegrationWorkflowTaskRunAttachedManualBlockerRepairsAndApprovalPrepar
 	fixture.budget(4)
 	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("original.txt", "original\n") })
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("repair.txt", "manual blocker repaired\n") })
-	stdout, stderr, err := fixture.runError("b\nManual blocker\nRepair the implementation before approval.\nApply the fix.\nf\na\n", "task", "run", "--repo-root", taskID)
+	stdout, stderr, err := fixture.runError("b\na\n", "task", "run", "--repo-root", taskID)
 
 	must.NoError(err)
 	is.Contains(stdout, "Recorded completion for "+taskID)
 	is.Contains(stdout, "Review passed for "+taskID)
 	is.Contains(stderr, "-- STEP: implement (agent) --")
-	is.Contains(stderr, "-- STEP: repair-findings (agent) --")
 	is.Contains(stderr, "-- STEP: approval (manual)")
-	is.Contains(stderr, "Review blocked for "+taskID+".")
-	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+	is.Contains(stderr, "Review attempt 1 sent "+taskID+" back for follow-up.")
 	is.NotContains(stdout, "starting a fresh review")
 	is.NotContains(stdout, "launching targeted repair")
 	is.NotContains(stderr, "Resume with `orpheus task run "+taskID+"`")
@@ -120,8 +118,7 @@ func TestIntegrationWorkflowTaskRunAttachedManualBlockerRepairsAndApprovalPrepar
 	must.Len(state.Reviews, 2)
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(1, state.Runs[1].ReviewFollowUp.ReviewAttempt)
-	is.Equal([]int{0}, state.Runs[1].ReviewFollowUp.FindingIndexes)
-	is.Equal(2, state.Reviews[0].Findings[0].TargetedByRunAttempt)
+	is.Empty(state.Runs[1].ReviewFollowUp.FindingIndexes)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
@@ -180,8 +177,7 @@ func TestIntegrationWorkflowTaskRunManualChangesResetAutonomousRepairStreak(t *t
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "second fix\n") })
 
 	stdout, _ := fixture.run(strings.Join([]string{
-		"b", "First blocker", "Fix the first issue.", "Repair it.", "f",
-		"b", "Second blocker", "Fix the second issue.", "Repair it.", "f", "a", "",
+		"b", "b", "a", "",
 	}, "\n"), "task", "run", taskID)
 
 	assert.Contains(t, stdout, "Review passed for "+taskID)
@@ -192,7 +188,7 @@ func TestIntegrationWorkflowTaskRunManualChangesResetAutonomousRepairStreak(t *t
 		phase := snapshot.Work.ActiveWorkflow().Phases[occurrence.Address.Phase].(*work.ReviewPhase)
 		require.Len(t, phase.Steps, 1, "no extra assessment after recorded requested changes")
 		assert.IsType(t, &work.RequestedChanges{}, phase.Steps[0].(*work.ManualReviewStep).Decision)
-		assert.Equal(t, i+2, occurrence.Findings[0].TargetedByRunAttempt)
+		assert.Equal(t, i+1, snapshot.Runs[i+1].ReviewFollowUp.ReviewAttempt)
 	}
 	assertUnconsentedPublication(t, snapshot)
 }
@@ -268,7 +264,7 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 			assert.Len(t, fixture.agent.launches, 4)
 
 			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "pass\n") })
-			_, _, err := fixture.runError("f\n", "task", "run", taskID)
+			_, _, err := fixture.runError("b\n", "task", "run", taskID)
 			require.ErrorContains(t, err, "cannot resolve recorded pipeline \"default\"")
 			retained, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, fixture.agent.launches, 4, "missing pipeline must stop dispatch")
@@ -365,7 +361,7 @@ func TestIntegrationWorkflowTaskReviewManualContextShowsOriginalAndLatestFollowU
 	latest.CommitSubject, latest.CommitBody = "Latest fix", "Addressed the most recent review blocker."
 	fixture.queueRepair(repo, first, func(w *memoryWorktree) { w.write("first.txt", "first\n") })
 	fixture.queueRepair(repo, latest, func(w *memoryWorktree) { w.write("latest.txt", "latest\n") })
-	stdout, stderr := fixture.run("b\nFirst blocker\nRepair one.\nFix one.\nf\nb\nSecond blocker\nRepair two.\nFix two.\nf\na\n", "task", "run", taskID)
+	stdout, stderr := fixture.run("b\nb\na\n", "task", "run", taskID)
 
 	is.Contains(stderr, "○ ORIGINAL COMPLETION\nfeat: add search filters")
 	is.Contains(stderr, "LOCAL COMMIT BODY\nFilter search results by repository.")
@@ -391,9 +387,9 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	first := script.check("scope", checkResult{}, checkResult{})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "scope", "command": first}, {"kind": "manual", "name": "approval"}}})
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "fixed\n") })
-	stdout, stderr := fixture.run("b\nBug\nMust fix\nPatch it\nq\n", "task", "run", taskID)
+	stdout, stderr := fixture.run("q\n", "task", "run", taskID)
 	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "Review paused for "+taskID)
+	assert.Contains(t, stderr, "Review for "+taskID+" is waiting for manual step")
 	paused, item := fixture.loadFinalTask(taskID)
 	require.Len(t, paused.Reviews, 1)
 	require.Equal(t, taskstate.ReviewStatusWaitingForManual, paused.Reviews[0].Status)
@@ -406,7 +402,7 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	assert.Equal(t, []string{"scope"}, script.checkCalls)
 	assertTaskNotPublished(t, paused, item)
 
-	stdout, stderr = fixture.run("b\nBug\nMust fix\nPatch it\nf\na\n", "task", "run", taskID)
+	stdout, stderr = fixture.run("b\na\n", "task", "run", taskID)
 	assert.Contains(t, stdout, "Review passed for "+taskID)
 	assert.Contains(t, stderr, "Resuming review attempt 1 at manual step \"approval\"")
 	assert.NotContains(t, stderr, "Existing blocking findings")
@@ -416,8 +412,7 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	assert.Equal(t, paused.Reviews[0].StartedAt, final.Reviews[0].StartedAt)
 	assert.True(t, owner.Equal(final.Reviews[0].Steps[1].Address))
 	assert.IsType(t, &work.RequestedChanges{}, final.Work.Workflows[0].Phases[owner.Phase].(*work.ReviewPhase).Steps[*owner.Step].(*work.ManualReviewStep).Decision)
-	assert.Equal(t, []int{0}, final.Runs[1].ReviewFollowUp.FindingIndexes)
-	assert.Equal(t, 2, final.Reviews[0].Findings[0].TargetedByRunAttempt)
+	assert.Empty(t, final.Runs[1].ReviewFollowUp.FindingIndexes)
 	assert.Equal(t, []string{"scope", "scope"}, script.checkCalls, "resumption skips completed scope check; repair starts a fresh pipeline")
 	assert.Len(t, fixture.agent.launches, 2)
 	assert.Equal(t, taskmodel.StatusInProgress, item.Status)

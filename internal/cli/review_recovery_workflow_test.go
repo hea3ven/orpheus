@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testing.T) {
+func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdict(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		liveness   agentexec.ProcessLiveness
@@ -49,10 +49,14 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			})
 			require.NoError(t, err)
 			execution := taskstate.AgentExecution{Purpose: taskstate.AgentExecutionPurposeReview, Status: taskstate.RunStatusRunning, Agent: "reviewer", StartedAt: attempt.StartedAt, SupervisorPID: 100, ChildPID: 101}
-			started, err := fixture.taskStore.ObserveStep("alpha", taskID, attempt.Attempt, review.StepObservation{Address: attempt.Address, Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review", Execution: &execution})
+			started, err := fixture.taskStore.ObserveStep("alpha", taskID, attempt.Attempt, review.StepObservation{Address: attempt.Address, Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review", Execution: &execution, RequiresVerdict: true})
 			require.NoError(t, err)
 			actor := started.Steps[len(started.Steps)-1].Address
-			_, err = (phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: taskID}).CommitHeld(context.Background(), review.FindingChange(actor, review.FindingInput{Classification: work.FindingBlocking, Title: "Unfinished finding", Description: "Do not repair automatically."}))
+			runner := phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: taskID}
+			var threadID string
+			_, err = runner.CommitHeld(context.Background(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Do not repair automatically.", &threadID))
+			require.NoError(t, err)
+			_, err = runner.CommitHeld(context.Background(), review.VerdictChange(actor, work.VerdictApprove))
 			require.NoError(t, err)
 			fixture.options.Dependencies.ProcessProbe = func(pid int) (agentexec.ProcessLiveness, error) {
 				assert.Contains(t, []int{100, 101}, pid)
@@ -95,9 +99,8 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 			if test.liveness != agentexec.ProcessAbsent {
 				assert.Equal(t, before, loaded, "a live or unverifiable reviewer must remain untouched")
 			}
-			require.Len(t, latest.Findings, 1)
-			assert.Equal(t, "Unfinished finding", latest.Findings[0].Title)
-			assert.Zero(t, latest.Findings[0].TargetedByRunAttempt)
+			assert.Equal(t, "Do not repair automatically.", readThreadFixture(t, fixture, taskID).Comments[0].Body)
+			assert.Equal(t, work.VerdictApprove, latest.Steps[0].Verdict.Decision)
 			assert.Equal(t, test.liveness == agentexec.ProcessAbsent, taskstate.ReviewExecutionInterrupted(latest))
 			assert.Len(t, fixture.agent.launches, 1, "only implementation launched")
 			assertTaskNotPublished(t, loaded, task)
@@ -107,11 +110,10 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 				assert.Nil(t, failed.Next.Recovery, "unsuccessful but no longer running")
 				assert.Nil(t, failed.Pending)
 				history, _ := fixture.run("", "task", "show", "review", taskID)
-				assert.Contains(t, history, "0 authoritative finding(s)")
-				assert.NotContains(t, history, "Unfinished finding")
+				assert.Contains(t, history, "Attempt 1: failed")
+				assert.NotContains(t, history, "Do not repair automatically.")
 				stdout, _ := fixture.run("", "task", "show", "review", taskID, "1", "--step", "1")
-				assert.Contains(t, stdout, "Audit-only: interrupted reviewer")
-				assert.Contains(t, stdout, "Unfinished finding")
+				assert.Contains(t, stdout, "Verdict: approve")
 				execution := latest.Steps[0].Execution
 				interrupted, ok := execution.Process.(*work.InterruptedProcess)
 				require.True(t, ok)
@@ -143,7 +145,7 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsFindingsForAudit(t *testin
 	}
 }
 
-func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *testing.T) {
+func TestIntegrationWorkflowReviewFailedFollowUpCanRetry(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		outcome semanticAgentOutcome
@@ -169,7 +171,7 @@ func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *te
 				return aCapturedPiUsage()
 			}
 
-			_, _, err := fixture.runError("b\nBlocker\nFix it.\nRepair it.\nf\n", "task", "run", taskID)
+			_, _, err := fixture.runError("b\n", "task", "run", taskID)
 			if test.outcome.exitWithoutCompletion {
 				require.NoError(t, err)
 			} else {
@@ -186,9 +188,9 @@ func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *te
 				assert.Equal(t, 1, captures)
 				assert.Equal(t, aCapturedPiUsage().Usage, failed.Runs[1].Execution.Usage)
 			}
-			indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(failed, failed.Reviews[0])
-			assert.True(t, eligible)
-			assert.Equal(t, []int{0}, indexes)
+			assert.Equal(t, taskstate.ReviewStatusBlocked, failed.Reviews[0].Status)
+			require.NotNil(t, failed.Runs[1].ReviewFollowUp)
+			assert.Equal(t, 1, failed.Runs[1].ReviewFollowUp.ReviewAttempt)
 
 			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") })
 			args := []string{"task", "run", taskID}
@@ -224,8 +226,8 @@ func TestIntegrationWorkflowReviewFailedRepairCanRetryWithoutLosingBlocker(t *te
 			require.Len(t, retried.Runs, 3)
 			assert.Equal(t, failed.Runs[1], retried.Runs[1])
 			require.NotNil(t, retried.Runs[2].ReviewFollowUp)
-			assert.Equal(t, []int{0}, retried.Runs[2].ReviewFollowUp.FindingIndexes)
-			assert.Equal(t, 3, retried.Reviews[0].Findings[0].TargetedByRunAttempt)
+			assert.Equal(t, 1, retried.Runs[2].ReviewFollowUp.ReviewAttempt)
+			assert.Empty(t, retried.Runs[2].ReviewFollowUp.FindingIndexes)
 			assert.Equal(t, taskstate.ReviewStatusPassed, retried.Reviews[1].Status)
 		})
 	}
@@ -247,7 +249,7 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 	command := cli.NewRootCommandWithOptions(fixture.options)
 	command.SetIn(strings.NewReader("b\nManual blocker\nRepair before approval.\nFix it.\nf\n"))
 	command.SetOut(io.Discard)
-	command.SetErr(failingReviewHeaderWriter{"repair-findings", errors.New("agent header output unavailable")})
+	command.SetErr(failingReviewHeaderWriter{"follow-up", errors.New("agent header output unavailable")})
 	command.SetArgs([]string{"task", "run", taskID})
 	err := command.Execute()
 	must.Error(err)
@@ -268,9 +270,8 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 	is.Contains(lastEvent.Error, "agent header output unavailable")
 	latestReview, ok := taskstate.LatestReview(state)
 	must.True(ok)
-	indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(state, latestReview)
-	is.True(eligible)
-	is.Equal([]int{0}, indexes)
+	is.Equal(taskstate.ReviewStatusBlocked, latestReview.Status)
+	is.Equal(latestReview.Attempt, latestRun.ReviewFollowUp.ReviewAttempt)
 }
 
 func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessment(t *testing.T) {
@@ -301,6 +302,18 @@ func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessm
 			assert.Len(t, f.agent.launches, 1, "only the completed implementer was launched")
 			if kind == review.KindManual {
 				assert.Equal(t, before, after, "the unanswered assessment remains available to the next invocation")
+
+				// The header worked on this invocation, but the assessment frontend failed.
+				f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+					return review.ManualResult{}, failure
+				}
+				_, stderr, err := f.runError("", "task", "run", id)
+				require.ErrorIs(t, err, failure)
+				assert.NotContains(t, stderr, "Submitted manual review")
+				retained, _ := f.loadFinalTask(id)
+				assert.Equal(t, before, retained, "presentation failure must not save a decision or mark the review failed")
+
+				f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
 				f.run("a\n", "task", "run", id)
 				assert.Equal(t, taskstate.ReviewStatusPassed, loadLatestReview(t, f, id).Status)
 				return

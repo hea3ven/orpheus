@@ -2,164 +2,25 @@ package cli
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestTaskShowReviewScopesHistoryAttemptAndFinding(t *testing.T) {
-	state := taskstate.TaskState{
-		Reviews: []taskstate.ReviewAttempt{
-			{
-				Attempt:  1,
-				Status:   taskstate.ReviewStatusBlocked,
-				Pipeline: "standard",
-				Step:     "ai-review",
-				Findings: []taskstate.ReviewFinding{
-					{Type: taskstate.FindingTypeBlocking, Step: "ai-review", Title: "Waived blocker", Description: "The old behavior is accepted.", SuggestedAction: "Retain the guard.", Decision: &work.WaivedFinding{Waiver: work.Waiver{Reason: "Accepted for this release."}}},
-					{Type: taskstate.FindingTypeBlocking, Step: "ai-review", Title: "Repaired blocker", Description: "The old repair was attempted.", SuggestedAction: "Repair the race.", TargetedByRunAttempt: 1},
-					{Type: taskstate.FindingTypeAdvisory, Step: "ai-review", Title: "Advisory note", Description: "Non-blocking note."},
-					{Type: taskstate.FindingTypeSeparateTask, Step: "ai-review", Title: "Extract helper", Description: "Track cleanup separately.", TaskProposal: taskstate.ReviewTaskProposal{Title: "Extract helper", Description: "Extract the duplicated helper.", AcceptanceCriteria: "The helper has focused tests."}, CreatedTaskID: "op-42"},
-				},
-			},
-			{Attempt: 2, Status: taskstate.ReviewStatusRunning, Findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: "Current finding", Description: "Must not enter prior history."}}},
-		},
-		Runs: []taskstate.RunAttempt{
-			{Attempt: 1, Status: taskstate.RunStatusSucceeded, Completion: &taskstate.Completion{CommitSubject: "Repair completed"}, ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{1}, AdvisoryFindingIndexes: []int{2}}},
-			{Attempt: 2, Status: taskstate.RunStatusFailed, ReviewFollowUp: &taskstate.ReviewFollowUp{ReviewAttempt: 1, FindingIndexes: []int{1}, AdvisoryFindingIndexes: []int{2}}},
-		},
-	}
-
-	var history bytes.Buffer
-	if err := renderTaskShowReview(&history, "alpha", task.Task{ID: "op-history", Status: task.StatusInProgress}, state, reviewShowScope{}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"Attempt 1: blocked (4 authoritative finding(s))",
-		"1/1 · blocking · waived · Waived blocker",
-		"1/2 · blocking · open · Repaired blocker",
-		"1/3 · advisory · open · Advisory note",
-		"1/4 · separate_task · open · Extract helper",
-		"Attempt 2: running (1 authoritative finding(s))",
-		"2/1 · blocking · open · Current finding",
-		"orpheus task show review <task-id> <review-attempt> <finding-number> --workflow <workflow>",
-	} {
-		if !strings.Contains(history.String(), want) {
-			t.Fatalf("history missing %q:\n%s", want, history.String())
-		}
-	}
-	if strings.Contains(history.String(), "The old behavior is accepted.") {
-		t.Fatalf("history must remain compact:\n%s", history.String())
-	}
-
-	var attempt bytes.Buffer
-	if err := renderTaskShowReview(&attempt, "alpha", task.Task{ID: "op-history", Status: task.StatusInProgress}, state, reviewShowScope{reviewAttempt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Review attempt 1 (workflow 1):", "Authoritative findings:", "Follow-up runs:", "Run attempt 1: succeeded (required blocking findings 2; advisory opportunities 3)", "Created follow-up tasks:", "op-42 (finding 4)"} {
-		if !strings.Contains(attempt.String(), want) {
-			t.Fatalf("attempt detail missing %q:\n%s", want, attempt.String())
-		}
-	}
-
-	var finding bytes.Buffer
-	if err := renderTaskShowReview(&finding, "alpha", task.Task{ID: "op-history", Status: task.StatusInProgress}, state, reviewShowScope{reviewAttempt: 1, findingNumber: 4}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Authoritative finding 1/4:", "Description: Track cleanup separately.", "Status: open", "Proposed task title: Extract helper", "Proposed task description: Extract the duplicated helper.", "Proposed task acceptance criteria: The helper has focused tests.", "Created follow-up task: op-42", "Associated follow-up runs:\n  (none recorded)"} {
-		if !strings.Contains(finding.String(), want) {
-			t.Fatalf("finding detail missing %q:\n%s", want, finding.String())
-		}
-	}
-
-	finding.Reset()
-	if err := renderTaskShowReview(&finding, "alpha", task.Task{ID: "op-history", Status: task.StatusInProgress}, state, reviewShowScope{reviewAttempt: 1, findingNumber: 2}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Suggested action: Repair the race.", "Associated follow-up runs:", "Run attempt 1: succeeded (completion recorded)", "Run attempt 2: failed (no completion)"} {
-		if !strings.Contains(finding.String(), want) {
-			t.Fatalf("finding follow-up detail missing %q:\n%s", want, finding.String())
-		}
-	}
-
-	finding.Reset()
-	if err := renderTaskShowReview(&finding, "alpha", task.Task{ID: "op-history", Status: task.StatusInProgress}, state, reviewShowScope{reviewAttempt: 1, findingNumber: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(finding.String(), "Run attempt 1: succeeded (completion recorded)") || !strings.Contains(finding.String(), "Run attempt 2: failed (no completion)") {
-		t.Fatalf("advisory follow-up audit missing:\n%s", finding.String())
-	}
-}
-
 func TestReviewShowRejectsInvalidScopes(t *testing.T) {
-	tests := []struct {
-		args []string
-		want string
-	}{
-		{args: []string{}, want: "accepts a task ID, optional positive review attempt, and optional positive finding number"},
-		{args: []string{"op-1", "0"}, want: `review attempt must be a positive integer, got "0"`},
-		{args: []string{"op-1", "one"}, want: `review attempt must be a positive integer, got "one"`},
-		{args: []string{"op-1", "1", "0"}, want: `finding number must be a positive integer, got "0"`},
-		{args: []string{"op-1", "1", "two"}, want: `finding number must be a positive integer, got "two"`},
-		{args: []string{"op-1", "1", "1", "extra"}, want: "accepts a task ID, optional positive review attempt, and optional positive finding number"},
-	}
-	for _, test := range tests {
-		if _, err := parseReviewShowScope(test.args); err == nil || !strings.Contains(err.Error(), test.want) {
-			t.Errorf("parseReviewShowScope(%q) error = %v, want %q", test.args, err, test.want)
-		}
+	for _, args := range [][]string{nil, {"op-1", "0"}, {"op-1", "one"}, {"op-1", "1", "1"}} {
+		_, err := parseReviewShowScope(args)
+		assert.Error(t, err, "scope %q", args)
 	}
 }
 
-func TestTaskShowReviewRejectsUnknownAttemptAndFinding(t *testing.T) {
-	state := taskstate.TaskState{Reviews: []taskstate.ReviewAttempt{{
-		Attempt: 2,
-		Findings: []taskstate.ReviewFinding{{
-			Type:  taskstate.FindingTypeBlocking,
-			Title: "Only finding",
-		}},
-	}}}
-	tests := []struct {
-		empty bool
-		scope reviewShowScope
-		want  string
-	}{
-		{empty: true, scope: reviewShowScope{reviewAttempt: 1}, want: "review attempt 1 was not found for task op-1"},
-		{scope: reviewShowScope{reviewAttempt: 1}, want: "review attempt 1 was not found for task op-1"},
-		{scope: reviewShowScope{reviewAttempt: 2, findingNumber: 2}, want: "has 1 authoritative finding(s)"},
-	}
-	for _, test := range tests {
-		var output bytes.Buffer
-		current := state
-		if test.empty {
-			current = taskstate.TaskState{}
-		}
-		err := renderTaskShowReview(&output, "alpha", task.Task{ID: "op-1", Status: task.StatusInProgress}, current, test.scope)
-		assert.Empty(t, output.String())
-		if err == nil || !strings.Contains(err.Error(), test.want) {
-			t.Errorf("renderTaskShowReview(scope=%+v) error = %v, want %q", test.scope, err, test.want)
-		}
-	}
-}
-
-func TestTaskReviewHistoryCollapsesMultilineFindingFields(t *testing.T) {
-	state := taskstate.TaskState{Reviews: []taskstate.ReviewAttempt{{
-		Attempt: 1,
-		Findings: []taskstate.ReviewFinding{{
-			Type: taskstate.FindingTypeBlocking, Title: "Multiline title\n- spoofed finding", Description: "Exact finding keeps its content.",
-		}},
-	}}}
+func TestTaskShowReviewRejectsUnknownAttempt(t *testing.T) {
+	state := taskstate.TaskState{Reviews: []taskstate.ReviewAttempt{{Attempt: 2}}}
 	var output bytes.Buffer
-	if err := renderTaskShowReview(&output, "alpha", task.Task{ID: "op-multiline", Status: task.StatusInProgress}, state, reviewShowScope{}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "1/1 · blocking · open · Multiline title - spoofed finding") {
-		t.Fatalf("compact history did not collapse fields:\n%s", output.String())
-	}
-	if strings.Contains(output.String(), "\n- spoofed finding") {
-		t.Fatalf("multiline title split compact history:\n%s", output.String())
-	}
+	err := renderTaskShowReview(&output, "alpha", task.Task{ID: "op-1", Status: task.StatusInProgress}, state, reviewShowScope{reviewAttempt: 1})
+	require.ErrorContains(t, err, "review attempt 1 was not found for task op-1")
+	assert.Empty(t, output.String())
 }

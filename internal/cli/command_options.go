@@ -167,6 +167,8 @@ type TerminalCapabilities struct {
 	WatchWidth func() (int, bool)
 	// FlushInput discards pending terminal input and reports whether it flushed.
 	FlushInput func(io.Reader) (bool, error)
+	// AssessReview overrides the attached terminal browser, not the assessment save.
+	AssessReview func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error)
 }
 
 func (t TerminalCapabilities) withDefaults() TerminalCapabilities {

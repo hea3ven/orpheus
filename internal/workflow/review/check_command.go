@@ -24,7 +24,7 @@ type checkCommand struct {
 
 func (c *checkCommand) operation() phaseexec.Operation {
 	return phaseexec.Operation{Name: "run review check", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		changed, err := StepChange(c.opts.Attempt.Attempt, StepObservation{Address: c.opts.Attempt.Address, Kind: c.step.Kind, Name: c.step.Name})(current)
+		changed, err := StepChange(c.opts.Attempt.Attempt, StepObservation{Address: c.opts.Attempt.Address, Kind: c.step.Kind, Name: c.step.Name, Command: commandLine(c.step)})(current)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}

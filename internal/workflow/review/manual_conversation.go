@@ -34,12 +34,13 @@ func (c ManualStepContext) TaskID() string { return c.Task.ID }
 
 // ManualStepPrompt gives the frontend a pure draft for this one assessment.
 type ManualStepPrompt struct {
-	Source    task.RepositorySource
-	Task      task.Task
-	Review    taskstate.ReviewAttempt
-	Step      Step
-	HunkNotes []HunkNote
-	Draft     *ManualDraft
+	Source        task.RepositorySource
+	Task          task.Task
+	Review        taskstate.ReviewAttempt
+	Step          Step
+	HunkNotes     []HunkNote
+	Threads       []taskstate.ThreadView
+	CheckFollowUp bool
 }
 
 // TaskID returns the resolved task ID.
@@ -86,8 +87,12 @@ func manualAssessmentPrompt(opts PipelineRunOptions, owner work.AttemptRef, step
 	if pending.ID.Kind != ManualInputKind {
 		return ManualStepPrompt{}, phaseexec.InputID{}, phaseexec.ErrStaleInput
 	}
-	draft := NewManualDraft(ManualRequest{ID: pending.ID, Review: current, Step: step.Name})
-	return ManualStepPrompt{Source: opts.Source, Task: opts.Task, Review: opts.Attempt, Step: step, HunkNotes: notes, Draft: draft}, pending.ID, nil
+	w := opts.current.ActiveWorkflow()
+	threads := make([]taskstate.ThreadView, len(w.Threads))
+	for i := range threads {
+		threads[i] = taskstate.ReadThread(w, i)
+	}
+	return ManualStepPrompt{Source: opts.Source, Task: opts.Task, Review: opts.Attempt, Step: step, HunkNotes: notes, Threads: threads, CheckFollowUp: current.Steps[len(current.Steps)-1].RepairAssessment}, pending.ID, nil
 }
 
 func pendingAssessment(opts PipelineRunOptions, owner work.AttemptRef) (*DecisionRequest, error) {

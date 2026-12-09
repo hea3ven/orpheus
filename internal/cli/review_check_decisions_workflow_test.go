@@ -177,12 +177,13 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 		name, input               string
 		manual, keep, interrupted bool
 		wantType                  taskstate.FindingType
-		waiver, prompt            string
+		waiver, downgrade, prompt string
 	}{
 		{name: "keep EOF", input: "k", interrupted: true, wantType: taskstate.FindingTypeBlocking, prompt: "Decision for finding 1"},
 		{name: "keep", input: "k\n", keep: true, wantType: taskstate.FindingTypeBlocking, prompt: "Decision for finding 1"},
 		{name: "downgrade EOF", input: "d\nFalse positive for this task.", interrupted: true, wantType: taskstate.FindingTypeBlocking, prompt: "Downgrade reason"},
 		{name: "waive EOF", input: "w\nKnown flaky check.", interrupted: true, wantType: taskstate.FindingTypeBlocking, prompt: "Waiver reason"},
+		{name: "downgrade continues", input: "d\nFalse positive for this task.\na\n", manual: true, wantType: taskstate.FindingTypeAdvisory, downgrade: "False positive for this task.", prompt: "Downgrade reason"},
 		{name: "waiver alias continues", input: "c\nKnown flaky check.\na\n", manual: true, wantType: taskstate.FindingTypeBlocking, waiver: "Known flaky check.", prompt: "Waiver reason"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -209,7 +210,7 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 			require.True(t, ok)
 			require.Len(t, latest.Findings, 1)
 			assert.Equal(t, test.wantType, latest.Findings[0].Type)
-			assert.Empty(t, latest.Findings[0].DowngradeReason)
+			assert.Equal(t, test.downgrade, latest.Findings[0].DowngradeReason)
 			assert.Equal(t, test.waiver, latest.Findings[0].Waiver)
 			assert.Equal(t, test.interrupted, latest.AutomatedBlockerDecisionInterrupted)
 			if test.interrupted {
@@ -227,12 +228,30 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.Contains(t, stdout, "Review passed for "+taskID)
 				assertUnconsentedPublication(t, state)
+				assertCheckException(t, fixture, taskID, test.waiver, test.downgrade)
 				if test.manual {
 					assert.Contains(t, stderr, "-- STEP: approval (manual)")
 				}
 			}
 		})
 	}
+}
+
+func assertCheckException(t *testing.T, f *taskWorkflowFixture, id, waiver, downgrade string) {
+	t.Helper()
+	kind, reason := "waive", waiver
+	if downgrade != "" {
+		kind, reason = "downgrade", downgrade
+	}
+	step := readReviewInspectionJSON(t, f.workflowFixture, id, "1", "--step", "1")
+	decision := reviewInspectionArray(t, step, "check_decisions", 1)[0].(map[string]any)
+	assert.Equal(t, kind, decision["kind"])
+	assert.Equal(t, reason, decision["reason"])
+	assert.NotEmpty(t, decision["at"])
+	assert.NotContains(t, step, "findings")
+	plain, _ := f.mustExecute("task", "show", "review", id, "1", "--step", "1")
+	assert.Contains(t, plain, "Check decision: "+kind)
+	assert.Contains(t, plain, "Reason: "+reason)
 }
 
 func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testing.T) {
@@ -290,6 +309,14 @@ func TestIntegrationWorkflowTaskReviewNonZeroCheckRecordsBlockingFindingAndStops
 	must.Len(latest.Findings, 1)
 	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
 	is.Equal("unit", latest.Findings[0].Step)
+	read := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1")
+	failed := reviewInspectionArray(t, read, "steps", 1)[0].(map[string]any)
+	is.Equal("unit", failed["name"])
+	is.Equal(`"check"`, failed["command"])
+	is.Equal(float64(7), failed["exit_code"])
+	is.Equal("failed", failed["outcome"])
+	threads, _ := fixture.mustExecute("task", "show", "thread", taskID, "--json")
+	is.JSONEq(`[]`, threads)
 	is.Empty(taskstate.FinalizationFacts(state).Commit)
 
 	_, stderr = fixture.run("", "task", "run", taskID)

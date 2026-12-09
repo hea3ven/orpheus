@@ -11,7 +11,6 @@ import (
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -21,53 +20,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestManualSubmissionCommitsEditsPromotionAndAssessmentTogether(t *testing.T) {
-	for _, failure := range []string{"none", "save", "invalid decision"} {
+func TestManualSubmissionCommitsCommentsStatusAndDecisionTogether(t *testing.T) {
+	for _, failure := range []string{"none", "save", "invalid comment"} {
 		t.Run(failure, func(t *testing.T) {
 			paths, current, owner := manualSubmissionFixture(t)
 			savedStore := &manualSaveStore{Store: workstate.NewStore(paths)}
 			runner := phaseexec.Runner{Paths: paths, Store: savedStore, RepositoryID: "repo", TaskID: "task"}
-			refused, err := runner.Commit(context.Background(), review.FindingChange(owner, review.FindingInput{Classification: work.FindingAdvisory, Title: "Unsubmitted edit", Description: "Cannot bypass the assessment"}))
+			var thread string
+			refused, err := runner.Commit(t.Context(), review.AgentThreadChange(owner, review.ThreadOpen, "", "Unsubmitted edit", &thread))
 			require.Error(t, err)
 			assert.Equal(t, current, refused)
-			assert.Zero(t, savedStore.saves, "the immediate agent endpoint cannot save manual draft edits")
-			projected, err := taskstate.Project(current)
-			require.NoError(t, err)
-			latest, ok := taskstate.LatestReview(projected)
-			require.True(t, ok)
-			prior := *latest.Findings[0].Address
-			retained := *latest.Findings[1].Address
+			assert.Zero(t, savedStore.saves, "the agent endpoint cannot save operator edits")
 			id := phaseexec.InputID{Owner: owner, Version: current.Version, Kind: review.ManualInputKind}
-			draft := review.NewManualDraft(review.ManualRequest{ID: id, Review: latest, Step: "assessment"})
-			require.NoError(t, draft.Add(review.FindingInput{Classification: work.FindingBlocking, Title: " New blocker ", Description: " Required correction "}))
-			require.NoError(t, draft.Promote(prior))
-			assert.True(t, draft.View().HasOpenBlockers)
-			assert.Nil(t, draft.View().Findings[2].Address, "new edits have no durable address")
-			assert.Equal(t, taskstate.FindingTypeAdvisory, latest.Findings[0].Type, "promotion is only a preview")
-			view := draft.View()
-			view.Findings[0].Address.Finding = 99
-			view.Findings[2].Title = "caller mutation"
-			assert.Equal(t, prior, *draft.View().Findings[0].Address)
-			assert.Equal(t, "New blocker", draft.View().Findings[2].Title)
-			_, err = draft.Submit(review.ManualApprove)
-			require.Error(t, err, "a draft blocker prevents approval before submission")
-			answer, err := draft.Submit(review.ManualRequestChanges)
-			require.NoError(t, err)
-			assert.Equal(t, []work.FindingRef{prior}, answer.Promote)
-			assert.Zero(t, savedStore.saves, "editing and preview do not write")
+			answer := review.ManualSubmission{Decision: review.ManualApprove, Threads: review.ThreadEdits{
+				Updates:  []review.ThreadUpdate{{ID: "T-01", Replies: []string{"An operator reply"}, Resolved: new(true)}},
+				Openings: [][]string{{"Keep this other thread open"}},
+			}}
 			injected := errors.New("receipt failed")
-			if failure == "save" {
+			switch failure {
+			case "save":
 				savedStore.failure = injected
-			}
-			if failure == "invalid decision" {
-				answer.Decision = review.ManualApprove
+			case "invalid comment":
+				answer.Threads.Openings[0][0] = " "
 			}
 			service := review.Assessments{Paths: paths, Repository: task.Repository{ID: "repo"}, Git: manualRevisionVerifier{}}
 			op, err := service.Respond(current, id, answer)
 			require.NoError(t, err)
 			before, err := savedStore.Load("repo", "task")
 			require.NoError(t, err)
-			saved, err := runner.Execute(context.Background(), current, op)
+			saved, err := runner.Execute(t.Context(), current, op)
 			after, loadErr := savedStore.Load("repo", "task")
 			require.NoError(t, loadErr)
 			if failure != "none" {
@@ -75,32 +56,22 @@ func TestManualSubmissionCommitsEditsPromotionAndAssessmentTogether(t *testing.T
 				if failure == "save" {
 					require.ErrorIs(t, err, injected)
 					assert.Equal(t, 1, savedStore.saves)
-					assert.Equal(t, work.State{}, saved)
 				} else {
 					assert.Zero(t, savedStore.saves)
-					assert.Equal(t, before, saved)
 				}
-				assert.Equal(t, before, after, "no part of a refused submission may persist")
+				assert.Equal(t, before, after, "failed Finish never commits a partial transcript, status, or decision")
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, 1, savedStore.saves, "edits and final decision share one save")
-			assert.Equal(t, before.Version+1, saved.Version)
+			assert.Equal(t, 1, savedStore.saves)
 			assert.Equal(t, saved, after)
-			require.IsType(t, &work.ReviewPhase{}, saved.ActiveWorkflow().LastPhase())
-			phase := saved.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
-			manual := phase.Steps[1].(*work.ManualReviewStep)
-			require.Len(t, manual.Findings, 2)
-			assert.Equal(t, "Persisted manual note", manual.Findings[0].Title)
-			assert.Equal(t, "New blocker", manual.Findings[1].Title)
-			require.IsType(t, &work.RequestedChanges{}, manual.Decision)
-			assert.Equal(t, []work.FindingRef{prior}, manual.Decision.(*work.RequestedChanges).Targets)
-			viewAfter, err := taskstate.Project(saved)
-			require.NoError(t, err)
-			completed, _ := taskstate.LatestReview(viewAfter)
-			assert.Equal(t, prior, *completed.Findings[0].Address)
-			assert.Equal(t, retained, *completed.Findings[1].Address)
-			assert.Equal(t, taskstate.FindingTypeBlocking, completed.Findings[0].Type)
+			w := after.ActiveWorkflow()
+			require.Len(t, w.Threads, 2)
+			assert.True(t, w.Threads[0].Resolved())
+			assert.Equal(t, "An operator reply", w.Threads[0].Comments[1].Body)
+			assert.False(t, w.Threads[1].Resolved())
+			phase := w.LastPhase().(*work.ReviewPhase)
+			assert.IsType(t, &work.ApprovedReview{}, phase.Steps[1].(*work.ManualReviewStep).Decision)
 			_, err = service.Respond(saved, id, answer)
 			assert.ErrorIs(t, err, phaseexec.ErrStaleInput)
 		})
@@ -141,9 +112,10 @@ func manualSubmissionFixture(t *testing.T) (state.Paths, work.State, work.Attemp
 	w.ReviewContracts = []work.ReviewContract{{PipelineKey: "quality", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "prior"}, {Kind: work.ReviewManual, ConfigKey: "assessment"}}}}
 	at := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
 	w.Phases = append(w.Phases, &work.ReviewPhase{StartedAt: at, Contract: 0, Scope: work.ReviewScope{Requirements: "Task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "destination"}}, Steps: []work.ReviewStep{
-		&work.ManualReviewStep{Slot: 0, Decision: &work.ApprovedReview{At: at}, Findings: []work.Finding{{Classification: work.FindingAdvisory, Title: "Prior advisory", Description: "Earlier assessment finding"}}},
-		&work.ManualReviewStep{Slot: 1, Findings: []work.Finding{{Classification: work.FindingAdvisory, Title: "Persisted manual note", Description: "Existing saved operator data"}}},
+		&work.ManualReviewStep{Slot: 0, Decision: &work.ApprovedReview{At: at}},
+		&work.ManualReviewStep{Slot: 1},
 	}})
+	w.Threads = []work.ReviewThread{{Comments: []work.ThreadComment{{Body: "Earlier thread", At: at, By: work.ThreadActor{Phase: 2, Step: new(0)}}}}}
 	current.Version, err = workstate.NewStore(paths).Save(current, 0)
 	require.NoError(t, err)
 	step := 1

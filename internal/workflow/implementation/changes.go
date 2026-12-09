@@ -45,12 +45,25 @@ func ReserveChange(opts Reservation, at time.Time) phaseexec.Change {
 			return false, err
 		}
 		p := &work.ImplementationPhase{Execution: execution, TargetFindings: targets, AdvisoryFindings: advisories}
+		p.FollowUp = genericFollowUpRef(w, opts.ReviewFollowUp, targets)
 		if input, exists := w.LatestOutput(); exists {
 			p.Input = &input
 		}
 		w.Phases = append(w.Phases, p)
 		return true, nil
 	}
+}
+
+func genericFollowUpRef(w *work.Workflow, followUp *taskstate.ReviewFollowUp, checkTargets []work.FindingRef) *work.ReviewRef {
+	if followUp == nil || len(checkTargets) != 0 {
+		return nil
+	}
+	for i := len(w.Phases) - 1; i >= 0; i-- {
+		if _, ok := w.Phases[i].(*work.ReviewPhase); ok {
+			return &work.ReviewRef{Phase: i}
+		}
+	}
+	return nil
 }
 
 func findingInputs(current work.State, followUp *taskstate.ReviewFollowUp) ([]work.FindingRef, []work.FindingRef, error) {

@@ -5,17 +5,20 @@ package cli_test
 import (
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workfixture"
+	"path/filepath"
+	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
+	"gopkg.in/yaml.v3"
 )
 
 // Reader fixtures describe synthetic, already observed history. These helpers
@@ -179,6 +182,25 @@ func fixturePublicationReceipt(store workfixture.Store, repoID, taskID, commit s
 		return taskstate.Finalization{}, errors.New("a fixture SHA alone cannot create retained output, review approval or publication consent")
 	}
 	return facts, nil
+}
+
+// seedPreThreadHistory writes a format-2 envelope into the same memory store
+// as current workflows without going through the current-format writer.
+func seedPreThreadHistory(t *testing.T, f *workflowFixture, snapshot work.State) {
+	t.Helper()
+	snapshot.Version = 1
+	encoded, err := workstate.Encode(snapshot)
+	require.NoError(t, err)
+	var record map[string]any
+	require.NoError(t, yaml.Unmarshal(encoded, &record))
+	record["format_version"] = 2
+	path := filepath.Join("repos", snapshot.RepositoryID, "tasks", snapshot.TaskID+".yaml")
+	require.NoError(t, f.paths.WriteDataYAML(path, record))
+	t.Cleanup(func() {
+		var preserved map[string]any
+		require.NoError(t, f.paths.ReadDataYAML(path, &preserved))
+		assert.Equal(t, record, preserved, "historical commands must not rewrite the record")
+	})
 }
 
 // readerDeliveredHistory supplies complete, explicitly fixture-authorized native

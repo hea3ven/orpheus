@@ -90,34 +90,17 @@ func appendHandoff(builder *strings.Builder, ctx ActiveContext) {
 }
 
 func appendRepair(builder *strings.Builder, ctx ActiveContext) {
-	builder.WriteString("\n## Repair assignment\n\n")
-	builder.WriteString("Continue the existing work; do not reimplement the original task. Fix every assigned required finding. Optional work is best-effort: only address it when applicable, task-scoped, and safe.\n")
+	builder.WriteString("\n## Review follow-up\n\n")
 	workflow := ctx.Run.Address.Workflow + 1
-	appendFindings(builder, "Required", ctx.FollowUp.RequiredFindings, ctx.Task.ID, workflow)
-	appendFindings(builder, "Optional", ctx.FollowUp.AdvisoryFindings, ctx.Task.ID, workflow)
-	builder.WriteString("\nRead the required details before editing. A failed required read is a blocker; do not guess the assignment.\n")
+	taskID := contextShellArg(ctx.Task.ID)
+	fmt.Fprintf(builder, "- Read the review attempt, including any check failure: `orpheus task show review %s %d --workflow %d --json`.\n", taskID, ctx.FollowUp.ReviewAttempt, workflow)
+	appendThreadReads(builder, taskID, workflow)
+	builder.WriteString("- Review the threads and take whatever action is appropriate. You may reply with `orpheus agent thread reply <thread-id> --body-file <path-outside-checkout>`. A thread never requires a reply or code change. Record the usual handoff.\n")
 }
 
-func appendFindings(builder *strings.Builder, label string, findings []ContextReviewFinding, taskID string, workflow int) {
-	for _, finding := range findings {
-		title := compactContextText(finding.Title)
-		var report, selector string
-		if finding.Number > 0 {
-			report = fmt.Sprintf("finding %d", finding.Number)
-			selector = fmt.Sprint(finding.Number)
-		} else {
-			report = fmt.Sprintf("step %d audit report", finding.Step)
-			selector = fmt.Sprintf("--step %d", finding.Step)
-		}
-		fmt.Fprintf(builder, "\n- **%s, workflow %d, review attempt %d, %s:** %s\n", label, workflow, finding.ReviewAttempt, report, title)
-		fmt.Fprintf(builder, "\n  ~~~sh\n  orpheus task show review %s %d %s --workflow %d --json\n  ~~~\n", contextShellArg(taskID), finding.ReviewAttempt, selector, workflow)
-		if finding.Description != "" {
-			appendPromptBlock(builder, "  Description", finding.Description)
-		}
-		if finding.SuggestedAction != "" {
-			appendPromptBlock(builder, "  Suggested action", finding.SuggestedAction)
-		}
-	}
+func appendThreadReads(builder *strings.Builder, taskID string, workflow int) {
+	fmt.Fprintf(builder, "- List threads: `orpheus task show thread %s --workflow %d --json`.\n", taskID, workflow)
+	fmt.Fprintf(builder, "- Read a conversation: `orpheus task show thread %s <thread-id> --workflow %d --json`.\n", taskID, workflow)
 }
 
 func compactContextText(value string) string { return strings.Join(strings.Fields(value), " ") }

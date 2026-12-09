@@ -82,6 +82,7 @@ func (v *validator) workflow() {
 		}
 	}
 	v.check(established <= 1, "workflow has more than one established preparation context")
+	v.threads()
 }
 
 func (v *validator) phaseValue(phase Phase) {

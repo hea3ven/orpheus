@@ -137,6 +137,7 @@ type TaskState struct {
 	// Projections are never an input to workflow persistence.
 	Work            *work.State `yaml:"-" json:"-"`
 	CurrentWorkflow int         `yaml:"-" json:"-"`
+	Historical      bool        `yaml:"-" json:"-"` // Pre-cutover record; inspection only.
 
 	Version work.StateVersion `yaml:"version"`
 	RepoID  string            `yaml:"repo_id"`
@@ -477,10 +478,11 @@ type ReviewAttempt struct {
 	Step          string `yaml:"step"`
 	BuiltinManual bool   `yaml:"-" json:"-"`
 
-	StartedAt  time.Time       `yaml:"started_at"`
-	FinishedAt *time.Time      `yaml:"finished_at,omitempty"`
-	Steps      []ReviewStep    `yaml:"steps,omitempty"`
-	Findings   []ReviewFinding `yaml:"findings,omitempty"`
+	StartedAt    time.Time           `yaml:"started_at"`
+	FinishedAt   *time.Time          `yaml:"finished_at,omitempty"`
+	Steps        []ReviewStep        `yaml:"steps,omitempty"`
+	Findings     []ReviewFinding     `yaml:"findings,omitempty"`
+	CreatedTasks []ReviewCreatedTask `yaml:"-" json:"-"`
 
 	// LastResultObservedAt can be known while the review is still in progress.
 	LastResultObservedAt *time.Time `yaml:"-" json:"-"`
@@ -488,6 +490,13 @@ type ReviewAttempt struct {
 	AutonomousBudgetExhausted           bool `yaml:"autonomous_budget_exhausted,omitempty"`
 	AutomatedBlockerDecisionKept        bool `yaml:"automated_blocker_decision_kept,omitempty"`
 	AutomatedBlockerDecisionInterrupted bool `yaml:"automated_blocker_decision_interrupted,omitempty"`
+}
+
+// ReviewCreatedTask is a retained task creation receipt, not a finding or proposal.
+type ReviewCreatedTask struct {
+	Step       int       `json:"step"`
+	TaskID     string    `json:"task_id"`
+	RecordedAt time.Time `json:"recorded_at"`
 }
 
 const (
@@ -501,6 +510,9 @@ const (
 
 // ReviewStep records one executed review pipeline step.
 type ReviewStep struct {
+	Outcome          work.StepOutcome
+	Command          string
+	Verdict          *work.ReviewVerdict
 	RepairAssessment bool
 	Slot             int             `yaml:"-" json:"-"`
 	Address          work.AttemptRef `yaml:"-" json:"-"`
@@ -808,6 +820,23 @@ func (s Store) Load(repoID, taskID string) (TaskState, error) {
 		return TaskState{}, err
 	}
 	return Project(snapshot)
+}
+
+// LoadForInspection loads current or terminal pre-cutover task history without
+// permitting old workflows to progress or be rewritten.
+func (s Store) LoadForInspection(repoID, taskID string, sourceTerminal bool) (TaskState, error) {
+	snapshot, historical, err := workstate.NewStore(s.paths).LoadHistory(repoID, taskID, sourceTerminal)
+	if err != nil {
+		return TaskState{}, err
+	}
+	view, err := Project(snapshot)
+	view.Historical = historical
+	if historical {
+		for i := range view.Reviews {
+			view.Reviews[i].Findings = nil
+		}
+	}
+	return view, err
 }
 
 // LatestRun returns the owning workflow's last implementation occurrence.

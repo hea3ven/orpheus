@@ -115,22 +115,8 @@ type ContextRun struct {
 	HandoffRecorded bool
 }
 
-// ContextFollowUp describes required blockers and best-effort advisory work
-// shown to a blocker-triggered continuation run.
-type ContextFollowUp struct {
-	RequiredFindings []ContextReviewFinding
-	AdvisoryFindings []ContextReviewFinding
-}
-
-// ContextReviewFinding describes one review finding targeted by this run.
-type ContextReviewFinding struct {
-	ReviewAttempt   int
-	Number          int // Public finding number; zero for audit-only evidence.
-	Step            int // Public reporting step number.
-	Title           string
-	Description     string // Inline fallback when a read does not uniquely identify the report.
-	SuggestedAction string
-}
+// ContextFollowUp identifies the originating review without embedding discussion.
+type ContextFollowUp struct{ ReviewAttempt int }
 
 // ContextTarget describes the validated execution target.
 type ContextTarget struct {

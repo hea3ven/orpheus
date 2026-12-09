@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"time"
+
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"os"
-	"time"
 )
 
 type reviewerCommand struct{ output StepOutput }
@@ -17,7 +18,7 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 	return phaseexec.Operation{Name: "run review agent", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		execution := prepared.Execution()
 		execution.StartedAt, execution.SupervisorPID = time.Now().UTC(), os.Getpid()
-		changed, err := StepChange(opts.Attempt.Attempt, StepObservation{Address: opts.Attempt.Address, Kind: step.Kind, Name: step.Name, Execution: &execution})(current)
+		changed, err := StepChange(opts.Attempt.Attempt, StepObservation{Address: opts.Attempt.Address, Kind: step.Kind, Name: step.Name, Execution: &execution, RequiresVerdict: true})(current)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
@@ -40,7 +41,14 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 				mutationErr = checkCandidate()
 			}
 			recordErr := finishAgentReviewExecution(runOpts, step, execution.Address, result, mutationErr)
-			err := errors.Join(result.Err, mutationErr, recordErr)
+			processErr := result.Err
+			if result.Started && result.Exit != nil && result.Exit.Code > 0 && ctx.Err() == nil {
+				var exitError interface{ ExitCode() int }
+				if errors.As(processErr, &exitError) && exitError.ExitCode() == result.Exit.Code && !phaseexec.IsSaveError(processErr) {
+					processErr = nil // The pipeline evaluates the retained verdict after verification.
+				}
+			}
+			err := errors.Join(processErr, mutationErr, recordErr)
 			if err != nil {
 				err = fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, err)
 			}

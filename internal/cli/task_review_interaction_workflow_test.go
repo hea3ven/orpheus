@@ -23,16 +23,16 @@ func TestIntegrationWorkflowTaskRunReviewFollowUpAllowsDirtyTaskBranch(t *testin
 	// Simulate retained edits after review submits its decision, but before the
 	// repair reads its input. Review itself still requires a clean checkout.
 	var diagnostics strings.Builder
-	stderr := &publicationConsentMutation{Writer: &diagnostics, trigger: "Autonomous review follow-up", mutate: func() {
+	stderr := &publicationConsentMutation{Writer: &diagnostics, trigger: "sent " + taskID + " back for follow-up", mutate: func() {
 		checkout.write("filters.conf", "operator changes awaiting repair\n")
 	}}
 	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-implementer"})
 	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 
 	stdout := &strings.Builder{}
-	must.NoError(fixture.runWithWriters("b\nFix bug\nThe reviewed change still has a blocker.\nPatch the dirty candidate changes.\nf\n", stdout, stderr, "task", "run", taskID))
+	must.NoError(fixture.runWithWriters("b\n", stdout, stderr, "task", "run", taskID))
 
-	is.Contains(diagnostics.String(), "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+	is.Contains(diagnostics.String(), "Review attempt 1 sent "+taskID+" back for follow-up.")
 	is.Empty(stdout.String())
 	is.Equal("operator changes awaiting repair\n", checkout.files["filters.conf"])
 	is.NotEqual(checkout.files, checkout.index)
@@ -41,14 +41,13 @@ func TestIntegrationWorkflowTaskRunReviewFollowUpAllowsDirtyTaskBranch(t *testin
 	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
-	must.Len(latest.Findings, 1)
-	is.Equal(2, latest.Findings[0].TargetedByRunAttempt)
+	is.Equal(taskstate.ReviewStatusBlocked, latest.Status)
 	must.Len(state.Runs, 2)
 	is.Equal(checkout.branch, state.GitFacts.Branch)
 	is.Equal(checkout.dir, state.GitFacts.Worktree)
 	is.Equal("Resolving issues in "+taskID+" An open task", state.Runs[1].Execution.SessionName)
 	must.NotNil(state.Runs[1].ReviewFollowUp)
-	is.Equal([]int{0}, state.Runs[1].ReviewFollowUp.FindingIndexes)
+	is.Empty(state.Runs[1].ReviewFollowUp.FindingIndexes)
 }
 
 func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T) {

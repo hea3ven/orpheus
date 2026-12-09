@@ -27,6 +27,7 @@ type SyncBackendFactory func(task.RepositorySource) (task.SyncBackend, error)
 // SyncRunStore reads service projections of workflow history.
 type SyncRunStore interface {
 	Load(repoID, taskID string) (taskstate.TaskState, error)
+	LoadForInspection(repoID, taskID string, sourceTerminal bool) (taskstate.TaskState, error)
 }
 
 // SyncService reconciles backend task state from recorded pull request state.
@@ -351,9 +352,12 @@ func (s SyncService) syncAllCandidatesForTasks(
 		}
 
 		metadata := taskItem.OrpheusMetadata()
-		snapshot, err := s.RunStore.Load(source.Repository.ID, taskItem.ID)
+		snapshot, err := s.RunStore.LoadForInspection(source.Repository.ID, taskItem.ID, taskItem.Status.Terminal())
 		if err != nil {
 			failures = append(failures, SyncAllFailure{Repository: source.Repository, TaskID: taskItem.ID, Operation: "load_workflow", Err: err})
+			continue
+		}
+		if snapshot.Historical {
 			continue
 		}
 		pending := snapshot.Work != nil && finalization.Pending(*snapshot.Work, source.Repository.Path)

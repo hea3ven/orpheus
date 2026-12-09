@@ -343,7 +343,7 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 	is := assert.New(t)
 
 	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(1))}}})
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "Stats", taskmodel.StatusCancelled, taskmodel.IssueTypeTask, taskWFPriority(1))}}})
 	start := workflowTime("2026-07-07T10:00:00Z")
 	snapshot := readerDeliveredHistory(t, "alpha", "op-1", repo, "orpheus/op-1", start)
 	w := &snapshot.Workflows[0]
@@ -359,7 +359,8 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 	reviewer.Usage = &workmodel.Usage{InputTokens: 20, CachedInputTokens: 5, OutputTokens: 30, ReasoningOutputTokens: 7, TotalTokens: 50}
 	reviewer.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}
 	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Profile: "sync-profile", Harness: "codex", Model: "gpt-5", Command: "codex", Args: []string{"exec", "--profile", "sync-profile"}, SessionName: "sync-conflict-op-1", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(32 * time.Minute)}, Session: &workmodel.Session{ID: "sync-session-123", LogPath: "/fixture/codex-sync.jsonl"}, Usage: &workmodel.Usage{InputTokens: 120, CachedInputTokens: 10, OutputTokens: 45, ReasoningOutputTokens: 5, TotalTokens: 165}, UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: start.Add(33 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(34 * time.Minute)}}}
-	saveReaderHistory(t, fixture, snapshot)
+	seedPreThreadHistory(t, fixture, snapshot)
+	assertRetiredTaskHistory(t, fixture)
 
 	stdout, stderr := fixture.mustExecute("task", "stats", "op-1")
 
@@ -374,7 +375,24 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 
 	pairs, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "model-pair")
 	is.Contains(pairs, "Task stats model-pair comparison view")
+	is.NotContains(pairs, "BLOCKING_FINDINGS")
+	reviews, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "review")
+	is.Contains(reviews, "REPAIR_MEDIAN")
+	is.NotContains(reviews, "BLOCKING_FINDINGS")
 	is.Regexp(`(?m)^gpt-5 \(harness=codex, thinking=default\)/review-model \(harness=codex, thinking=default\)\s+1\s.*\s240\s+240\s`, pairs)
+}
+
+func assertRetiredTaskHistory(t *testing.T, f *workflowFixture) {
+	t.Helper()
+	history, _ := f.mustExecute("task", "show", "op-1", "--history")
+	assert.Contains(t, history, "Status: cancelled")
+	assert.Contains(t, history, "2026-07-07T10:12:00Z Review attempt 1 passed")
+	assert.Contains(t, history, "https://github.test/org/repo/pull/42")
+	attempt := readReviewInspectionJSON(t, f, "op-1", "1")
+	assert.Equal(t, "passed", attempt["status"])
+	assert.NotContains(t, attempt, "findings")
+	threads, _ := f.mustExecute("task", "show", "thread", "op-1", "--json")
+	assert.JSONEq(t, "[]", threads)
 }
 
 func TestIntegrationWorkflowTaskStatsReportsKnownAndMissingMeasurementsIndependently(t *testing.T) {
@@ -556,7 +574,7 @@ func TestIntegrationWorkflowTaskDirReportsMissingAndInconsistentMetadata(t *test
 	}
 }
 
-func TestIntegrationWorkflowTaskShowReviewDisplaysCrossAttemptFindingHistory(t *testing.T) {
+func TestIntegrationWorkflowTaskShowReviewDisplaysCrossAttemptHistoryWithoutFindings(t *testing.T) {
 	for _, status := range []taskmodel.Status{taskmodel.StatusInProgress, taskmodel.StatusClosed} {
 		t.Run(string(status), func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
@@ -565,7 +583,7 @@ func TestIntegrationWorkflowTaskShowReviewDisplaysCrossAttemptFindingHistory(t *
 			seedTaskShowReviewState(t, fixture.paths, repoPath)
 			stdout, stderr := fixture.mustExecute("task", "show", "review", "op-main")
 			is.Empty(stderr)
-			for _, want := range []string{"Review state for op-main (repo Alpha Repo)", "Authoritative review history:", "Attempt 1: passed (1 authoritative finding(s))", "1/1 · separate_task · open · Older cleanup", "Attempt 2: blocked (4 authoritative finding(s))", "2/1 · blocking · open · Tests fail", "2/2 · blocking · open · Race condition", "2/3 · blocking · waived · Known limitation", "2/4 · separate_task · open · Extract helper", "orpheus task show review <task-id> <review-attempt> <finding-number> --workflow <workflow>"} {
+			for _, want := range []string{"Review state for op-main (repo Alpha Repo)", "Authoritative review history:", "Attempt 1: passed", "Attempt 2: blocked"} {
 				is.Contains(stdout, want)
 			}
 			if status == taskmodel.StatusClosed {
@@ -625,13 +643,13 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 		{Kind: workmodel.ReviewCheck, ConfigKey: "unit"}, {Kind: workmodel.ReviewAgent, ConfigKey: "reviewer"},
 		{Kind: workmodel.ReviewManual, ConfigKey: "approval"}, {Kind: workmodel.ReviewCheck, ConfigKey: "final-check"},
 	}})
-	saveReaderHistory(t, f, snapshot)
+	seedPreThreadHistory(t, f, snapshot)
 
 	list, _ := f.mustExecute("task", "show", "review", taskID)
 	assert.Contains(t, list, "Workflow 1 (--workflow 1):")
 	assert.Contains(t, list, "Workflow 2 (--workflow 2):")
-	assert.Contains(t, list, "1/2 · blocking · open · Archived blocker")
-	assert.Contains(t, list, "1/1 · separate_task · open · current cleanup")
+	assert.NotContains(t, list, "Archived blocker")
+	assert.NotContains(t, list, "current cleanup")
 
 	detail, _ := f.mustExecute("task", "show", "review", taskID, "1")
 	assert.Contains(t, detail, "Committed scope (workflow 2)")
@@ -640,7 +658,8 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 	assert.Contains(t, detail, "Retained ref: refs/orpheus/current")
 	assert.Contains(t, detail, "Captured requirements: current requirements")
 	assert.Contains(t, detail, "Reviewed destination: origin/main at current-destination")
-	assert.Contains(t, detail, "op-current (finding 1)")
+	assert.Contains(t, detail, "op-current (step 1, 2026-01-02T03:04:05Z)")
+	assert.NotContains(t, detail, "current cleanup")
 	assert.NotContains(t, detail, "op-archived")
 	assert.NotContains(t, detail, "Run attempt 2: failed")
 	assert.Contains(t, detail, "Workflow next action: completed")
@@ -652,9 +671,9 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 	assert.NotContains(t, detail, "New design, not captured by either review")
 
 	historyText, _ := f.mustExecute("task", "show", taskID, "--history")
-	assert.Contains(t, historyText, "Review attempt 1 finding 1 (workflow 1) created follow-up task op-archived")
-	assert.Contains(t, historyText, "Review attempt 1 finding 1 (workflow 2) created follow-up task op-current")
-	assert.Contains(t, historyText, "Review attempt 1 audit-only report in step 1 (workflow 1) created follow-up task op-old-proposal")
+	assert.Contains(t, historyText, "Review attempt 1 step 3 (workflow 1) created follow-up task op-archived")
+	assert.Contains(t, historyText, "Review attempt 1 step 1 (workflow 2) created follow-up task op-current")
+	assert.Contains(t, historyText, "Review attempt 1 step 1 (workflow 1) created follow-up task op-old-proposal")
 
 	shown, _ := f.mustExecute("task", "show", taskID, "--json", "--history")
 	var history struct {
@@ -662,13 +681,17 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 			Kind, At      string
 			Attempt       int
 			WorkflowIndex *int   `json:"workflow_index"`
-			FindingNumber int    `json:"finding_number"`
+			FindingNumber *int   `json:"finding_number"`
 			ReviewStep    int    `json:"review_step"`
 			FollowUpTask  string `json:"follow_up_task_id"`
 		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(shown), &history))
-	followUps := map[string][2]int{}
+	type receipt struct {
+		Workflow, Step int
+		At             string
+	}
+	followUps := map[string]receipt{}
 	workflowsByStart := map[string][]int{}
 	startAt := map[string]string{"run_started": "2026-01-01T00:00:01Z", "review_started": "2026-01-02T03:04:05Z"}
 	for _, event := range history.History {
@@ -677,12 +700,19 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 			require.NotNil(t, event.WorkflowIndex, "workflow index zero must be explicit")
 			workflowsByStart[event.Kind] = append(workflowsByStart[event.Kind], *event.WorkflowIndex)
 		}
-		if event.Kind == "review_follow_up_created" && event.WorkflowIndex != nil && *event.WorkflowIndex == 0 && event.Attempt == 1 {
-			followUps[event.FollowUpTask] = [2]int{event.FindingNumber, event.ReviewStep}
+		if event.Kind == "review_follow_up_created" {
+			require.NotNil(t, event.WorkflowIndex)
+			assert.Nil(t, event.FindingNumber)
+			assert.Equal(t, 1, event.Attempt)
+			followUps[event.FollowUpTask] = receipt{*event.WorkflowIndex, event.ReviewStep, event.At}
 		}
 	}
 	assert.Equal(t, map[string][]int{"run_started": {0, 1}, "review_started": {0, 1}}, workflowsByStart)
-	assert.Equal(t, map[string][2]int{"op-archived": {1, 0}, "op-old-proposal": {0, 1}}, followUps)
+	assert.Equal(t, map[string]receipt{
+		"op-archived":     {0, 3, "2026-01-02T03:04:05Z"},
+		"op-old-proposal": {0, 1, "2026-01-02T03:04:07Z"},
+		"op-current":      {1, 1, "2026-01-02T03:04:05Z"},
+	}, followUps)
 }
 
 func TestIntegrationWorkflowTaskShowRendersChronologicalHistoryForClosedEpic(t *testing.T) {

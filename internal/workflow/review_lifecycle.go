@@ -54,6 +54,7 @@ type ReviewPipelinePresentation struct {
 	RenderManualStep        func(review.ManualStepContext) error
 	ConfirmManualCommand    func(step review.Step) (bool, error)
 	PromptManualStep        func(review.ManualStepPrompt) (review.ManualResult, error)
+	ManualSubmitted         func(review.ManualReceipt) error
 	PromptAutomatedBlockers func(review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error)
 	PromptCheckoutRecovery  func(review.CheckoutViolation) (bool, error)
 }
@@ -67,9 +68,6 @@ type ReviewLifecycleFrontend interface {
 	ReviewResumed(ReviewAttemptContext) error
 	AutonomousFollowUp(ReviewAttemptContext, int, []int) error
 	FollowUpRunIncomplete(ReviewAttemptContext, int) error
-	SelectSeparateTaskCandidates(ReviewAttemptContext, []review.SeparateTaskCandidate) ([]review.SeparateTaskCandidate, error)
-	SeparateTaskCreated(ReviewAttemptContext, review.SeparateTaskCandidate, task.Task) error
-	ContinueAfterFollowUpCreationFailure(ReviewAttemptContext, review.SeparateTaskCandidate, error) (bool, error)
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
 }
 
@@ -236,6 +234,7 @@ func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx R
 		RenderManualStep:        presentation.RenderManualStep,
 		ConfirmManualCommand:    presentation.ConfirmManualCommand,
 		PromptManualStep:        presentation.PromptManualStep,
+		ManualSubmitted:         presentation.ManualSubmitted,
 		PromptAutomatedBlockers: presentation.PromptAutomatedBlockers,
 		PromptCheckoutRecovery:  presentation.PromptCheckoutRecovery,
 	}, nil

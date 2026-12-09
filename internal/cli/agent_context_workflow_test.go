@@ -3,23 +3,15 @@
 package cli_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"maps"
 	"strings"
 	"testing"
-	"time"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/testutil"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	reviewphase "github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -140,8 +132,8 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 	assert.NotContains(t, output, repair.PRDescription)
 	assert.NotContains(t, output, aBlockingFinding().Title)
 	assert.NotContains(t, output, "Repair-delta input:")
-	finding := readReviewInspectionJSON(t, f.workflowFixture, id, "1", "1", "--workflow", "1")
-	assert.Equal(t, aBlockingFinding().Description, finding["description"])
+	thread, _ := f.mustExecute("task", "show", "thread", id, "T-01", "--workflow", "1", "--json")
+	assert.Contains(t, thread, aBlockingFinding().Description)
 	scopeOutput, _ := f.mustExecute(scopeArgs...)
 	scope := reviewScopeJSON(t, scopeOutput)
 	assert.Equal(t, "Title: An open task\n\nDescription:\nMake the requested change.\n\nAcceptance criteria:\nThe change is ready for review.", scope["requirements"])
@@ -150,106 +142,15 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 	assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
 }
 
-// After a reset, an assignment must point to the owning review, not the latest
-// review or an identically numbered archived one. Ambiguous audit reports
-// cannot be looked up by finding number; only the assigned text belongs inline.
-func TestIntegrationWorkflowRepairContextPointsToTheAssignedEvidence(t *testing.T) {
-	f := newCommandWorkflow(t)
-	dir := setupTaskShowReviewWorkflowRepo(t, f, "op-1", taskmodel.StatusInProgress)
-	history := repairAssignmentHistory(dir)
-	saveReaderHistory(t, f, history)
-	f.options.AgentWorkingDirectory = dir
-	maps.Copy(f.options.Environment, map[string]string{
-		"ORPHEUS_REPO_ID": "alpha", "ORPHEUS_TASK_ID": "op-1", "ORPHEUS_BRANCH": "main", "ORPHEUS_WORKTREE": dir,
-		"ORPHEUS_WORKFLOW": "1", "ORPHEUS_PHASE": "4",
-	})
-	rendered, _ := f.mustExecute("agent", "context")
-	for _, want := range []string{
-		"- **Workflow:** 2", "- **Implementation attempt:** 2", "## Repair assignment",
-		"do not reimplement the original task. Fix every assigned required finding.",
-		"Optional work is best-effort: only address it when applicable, task-scoped, and safe.",
-		"A failed required read is a blocker; do not guess the assignment.",
-		"Keep the assigned audit description inline.", "Retain the exception.",
-	} {
-		assert.Contains(t, rendered, want)
-	}
-	for _, absent := range []string{"Fix the regression.", "Extract a helper.", "Unassigned open blocker", "Do not include the unassigned audit details.", "This audit detail is available through the step read."} {
-		assert.NotContains(t, rendered, absent)
-	}
-	for _, tc := range []struct{ label, read, evidence string }{
-		{"Required, workflow 2, review attempt 1, finding 1:** Required repair", "1 1 --workflow 2", "Fix the regression."},
-		{"Optional, workflow 2, review attempt 1, finding 2:** Optional cleanup", "1 2 --workflow 2", "Simplify the path."},
-		{"Optional, workflow 2, review attempt 1, step 1 audit report:** Unique audit report", "1 --step 1 --workflow 2", "This audit detail is available through the step read."},
-	} {
-		_, section, ok := strings.Cut(rendered, "**"+tc.label+"\n\n  ~~~sh\n  ")
-		require.True(t, ok, "missing evidence link for %s", tc.label)
-		line, _, ok := strings.Cut(section, "\n  ~~~")
-		require.True(t, ok)
-		require.Equal(t, "orpheus task show review op-1 "+tc.read+" --json", line)
-		out, _ := f.mustExecute(strings.Fields(line)[1:]...)
-		assert.Contains(t, out, tc.evidence)
-	}
-	// The previous handoff does not authorize a reviewer while repair is active.
-	f.options.Environment["ORPHEUS_AGENT_PURPOSE"] = "review"
-	f.options.Environment["ORPHEUS_REVIEW_ATTEMPT"] = "1"
-	f.options.Environment["ORPHEUS_REVIEW_STEP"] = "reviewer"
-	f.options.Environment["ORPHEUS_STEP_INDEX"] = "0"
-	out, _, err := f.execute("agent", "context")
-	require.ErrorContains(t, err, "current implementation completion is required")
-	assert.Empty(t, out)
-	after, err := workstate.NewStore(f.paths).Load("alpha", "op-1")
-	require.NoError(t, err)
-	assert.Equal(t, history.Workflows, after.Workflows)
-}
-
-func repairAssignmentHistory(dir string) workmodel.State {
-	history := testutil.ReviewableWork("alpha", "op-1", dir, "main")
-	archived := testutil.ReviewableWork("alpha", "op-1", dir, "main").Workflows[0]
-	w := &history.Workflows[0]
-	at := w.Phases[1].(*workmodel.ImplementationPhase).Execution.StartedAt.Add(5 * time.Second)
-	w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "standard", Slots: []workmodel.ReviewSlot{
-		{Kind: workmodel.ReviewAgent, ConfigKey: "reviewer"}, {Kind: workmodel.ReviewManual, ConfigKey: "inspect"},
-	}}}
-	audit := workmodel.Finding{Classification: workmodel.FindingBlocking, Title: "Repeated audit title", Description: "Keep the assigned audit description inline.", SuggestedAction: "Retain the exception."}
-	interrupted := &workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: at, Process: &workmodel.ExitedProcess{At: at.Add(time.Second), Code: fixtureExitCode(1)}}, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{
-		audit, {Classification: workmodel.FindingBlocking, Title: audit.Title, Description: "Do not include the unassigned audit details."},
-		{Classification: workmodel.FindingAdvisory, Title: "Unique audit report", Description: "This audit detail is available through the step read."},
-	}}}
-	passed := &workmodel.AgentReviewStep{Slot: 0, Execution: workmodel.AgentExecution{StartedAt: at.Add(2 * time.Second), Process: &workmodel.ExitedProcess{At: at.Add(3 * time.Second), Code: fixtureExitCode(0)}}}
-	manual := &workmodel.ManualReviewStep{Slot: 1, Findings: []workmodel.Finding{
-		{Classification: workmodel.FindingBlocking, Title: "Required repair", Description: "Fix the regression.", SuggestedAction: "Add the guard."},
-		{Classification: workmodel.FindingBlocking, Title: "Optional cleanup", Description: "Simplify the path.", SuggestedAction: "Extract a helper.",
-			Dispositions: []workmodel.FindingDisposition{&workmodel.DowngradedFinding{Waiver: workmodel.Waiver{At: at.Add(4 * time.Second), Reason: "Cleanup is useful but not required."}}},
-		},
-		{Classification: workmodel.FindingBlocking, Title: "Unassigned open blocker", Description: "Not part of this effort."},
-	}, Decision: &workmodel.RequestedChanges{At: at.Add(5 * time.Second)}}
-	scope := workmodel.ReviewScope{Requirements: "Retained requirements", Output: workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "destination"}}
-	review := &workmodel.ReviewPhase{Scope: scope, StartedAt: at, Steps: []workmodel.ReviewStep{interrupted, passed, manual}}
-	later := &workmodel.ReviewPhase{Scope: scope, StartedAt: at.Add(time.Minute)}
-	repair := &workmodel.ImplementationPhase{
-		TargetFindings:   []workmodel.FindingRef{{Phase: 2, Step: 2, Finding: 0}, {Phase: 2, Step: 0, Finding: 0}},
-		AdvisoryFindings: []workmodel.FindingRef{{Phase: 2, Step: 2, Finding: 1}, {Phase: 2, Step: 0, Finding: 2}},
-		Execution:        workmodel.AgentExecution{StartedAt: at.Add(2 * time.Minute), Process: &workmodel.RunningProcess{}},
-	}
-	w.Phases = append(w.Phases, review, later, repair)
-	archived.ReviewContracts = w.ReviewContracts
-	archived.Phases = append(archived.Phases, &workmodel.ReviewPhase{Scope: scope, StartedAt: at, Steps: []workmodel.ReviewStep{&workmodel.AgentReviewStep{Execution: passed.Execution, Report: &workmodel.ReviewReport{Findings: []workmodel.Finding{{Title: "Archived note", Description: "Not this assignment", Classification: workmodel.FindingAdvisory}}}}}})
-	history.Workflows = []workmodel.Workflow{archived, *w}
-	return history
-}
-
 func assertReviewAgentContract(t *testing.T, output, id string) {
 	t.Helper()
 	for _, want := range []string{
 		"Strictly read-only", "do not edit files, stage changes, commit", "Preserve your configured reviewer focus and supplemental instructions",
 		"Cover the complete change set within that focus", "This read is required", "Any repair delta is additional context, not a substitute",
-		"do not guess the scope", "orpheus agent review add --help", "one call per distinct finding",
-		"keep report files outside the candidate worktree", "Exit 0 after a completed review", "exit nonzero only for an operational review failure",
-		"Do not run `orpheus agent done`, advance the workflow, or publish", "## Supporting reads (only when relevant)",
-		"orpheus task show review " + id + " --workflow 1 --json",
-		"orpheus task show review " + id + " <attempt> <finding-number> --workflow 1 --json",
-		"orpheus task show review " + id + " <attempt> --step <step-id> --workflow 1 --json",
-		"Audit-only reports have no authoritative finding number",
+		"do not guess the scope", "orpheus agent thread --help", "--body-file` outside the checkout",
+		"orpheus agent review verdict approve", "orpheus agent review verdict send-back", "The first verdict is final",
+		"orpheus task show thread " + id + " --workflow 1 --json",
+		"orpheus task show thread " + id + " <thread-id> --workflow 1 --json",
 	} {
 		assert.Contains(t, output, want)
 	}
@@ -281,117 +182,6 @@ func reviewScopeJSON(t *testing.T, output string) map[string]any {
 	require.NoError(t, json.Unmarshal([]byte(output), &detail))
 	require.NotNil(t, detail.Scope)
 	return detail.Scope
-}
-
-func TestIntegrationWorkflowAgentReviewAddRecordsFindingTypesAndRejectsStaleAttempt(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	is := assert.New(t)
-	_, _, review := setupOwnershipActiveReview(t, fixture, "op-review")
-	// These are external report files; the semantic reader keeps the workflow off disk.
-	const details = "Keep `literal` and $(commands) for O'Brien.\nEOF\nSecond line."
-	const proposal = "Create a shared helper.\n\nKeep `existing callers`."
-	const acceptance = "- Callers use the shared helper."
-	files := map[string]string{"/fixture/report/finding.md": details, "/fixture/report/task.md": proposal, "/fixture/report/acceptance.md": acceptance}
-	fixture.options.Dependencies.ReadAgentInputFile = func(path string) ([]byte, error) {
-		content, ok := files[path]
-		if !ok {
-			return nil, fs.ErrNotExist
-		}
-		return []byte(content), nil
-	}
-
-	stdout, stderr := fixture.mustExecute(
-		"agent", "review", "add",
-		"--type", "blocking",
-		"--title", "Missing validation",
-		"--description", "Empty IDs are accepted.",
-		"--suggested-action", "Reject empty IDs and add tests.",
-	)
-	is.Empty(stderr)
-	is.Contains(stdout, "Recorded blocking review finding 1 for op-review.")
-
-	stdout, stderr = fixture.mustExecute(
-		"agent", "review", "add",
-		"--type", "advisory",
-		"--title", "Small cleanup",
-		"--description", "A helper could be renamed later.",
-	)
-	is.Empty(stderr)
-	is.Contains(stdout, "Recorded advisory review finding 2 for op-review.")
-
-	stdout, stderr = fixture.mustExecute(
-		"agent", "review", "add",
-		"--type", "separate-task",
-		"--title", "Duplicate validation helper",
-		"--description-file", "/fixture/report/finding.md",
-		"--task-title", "Extract O'Brien validation helper",
-		"--task-description-file", "/fixture/report/task.md",
-		"--task-acceptance-criteria-file", "/fixture/report/acceptance.md",
-	)
-	is.Empty(stderr)
-	is.Contains(stdout, "Recorded separate-task review finding 3 for op-review.")
-
-	store := workfixture.NewStore(fixture.paths)
-	state, err := store.Load("alpha", "op-review")
-	require.NoError(t, err)
-	latest, ok := taskstate.LatestReview(state)
-	require.True(t, ok)
-	require.Len(t, latest.Findings, 3)
-	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
-	is.Equal("ai-review", latest.Findings[0].Step)
-	is.Equal("Reject empty IDs and add tests.", latest.Findings[0].SuggestedAction)
-	is.Equal(taskstate.FindingTypeAdvisory, latest.Findings[1].Type)
-	is.Equal(taskstate.FindingTypeSeparateTask, latest.Findings[2].Type)
-	is.Equal(details, latest.Findings[2].Description)
-	is.Equal("Extract O'Brien validation helper", latest.Findings[2].TaskProposal.Title)
-	is.Equal(proposal, latest.Findings[2].TaskProposal.Description)
-	is.Equal(acceptance, latest.Findings[2].TaskProposal.AcceptanceCriteria)
-
-	actor := latest.Steps[0].Address
-	_, err = (phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: "op-review"}).Commit(context.Background(), reviewphase.ProcessChange(review.Attempt, "ai-review", reviewphase.ProcessObservation{Address: actor, Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}}))
-	require.NoError(t, err)
-
-	stdout, stderr, err = fixture.execute(
-		"agent", "review", "add",
-		"--type", "blocking",
-		"--title", "Too late",
-		"--description", "This should not write.",
-		"--suggested-action", "Do not record.",
-	)
-
-	require.Error(t, err)
-	is.Empty(stdout)
-	is.Empty(stderr)
-	is.ErrorContains(err, "attempt does not own the active last work")
-	state, err = store.Load("alpha", "op-review")
-	require.NoError(t, err)
-	latest, ok = taskstate.LatestReview(state)
-	require.True(t, ok)
-	is.Len(latest.Findings, 3)
-}
-
-func TestIntegrationWorkflowAgentReviewAddRejectsInvalidFindingWithoutWriting(t *testing.T) {
-	fixture := newCommandWorkflow(t)
-	is := assert.New(t)
-	setupOwnershipActiveReview(t, fixture, "op-review")
-
-	stdout, stderr, err := fixture.execute(
-		"agent", "review", "add",
-		"--type", "blocking",
-		"--title", "Missing suggested action",
-		"--description", "Blocking findings need remediation guidance.",
-	)
-
-	require.Error(t, err)
-	is.Empty(stdout)
-	is.Empty(stderr)
-	is.ErrorContains(err, "blocking findings require --suggested-action")
-
-	state, err := workfixture.NewStore(fixture.paths).Load("alpha", "op-review")
-	require.NoError(t, err)
-	latest, ok := taskstate.LatestReview(state)
-	require.True(t, ok)
-	is.Empty(latest.Findings)
 }
 
 // Context must not disclose instructions to a stale or misdirected child.

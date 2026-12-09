@@ -60,7 +60,7 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 		},
 		"reset_pending": false, "closure_intent_at": nil, "closure": nil,
 		"next":    map[string]any{"action": "resume_review", "attempt": float64(1), "step": "local-review", "advice": "", "pr_url": nil, "recovery": nil},
-		"pending": map[string]any{"id": id, "kind": "manual_review", "responses": []any{"pause", "abort", "approve"}, "findings": []any{}},
+		"pending": map[string]any{"id": id, "kind": "manual_review", "responses": []any{"pause", "abort", "approve", "request_changes"}, "findings": []any{}},
 	}, view)
 	after, afterItem := fixture.loadFinalTask(taskID)
 	assert.Equal(t, before, after)

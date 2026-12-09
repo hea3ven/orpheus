@@ -21,6 +21,7 @@ type TaskRunAction string
 const (
 	TaskRunActionStartImplementation   TaskRunAction = "start_implementation"
 	TaskRunActionTargetedRepair        TaskRunAction = "targeted_repair"
+	TaskRunActionReviewFollowUp        TaskRunAction = "review_follow_up"
 	TaskRunActionFinishImplementation  TaskRunAction = "finish_implementation"
 	TaskRunActionStartReview           TaskRunAction = "start_review"
 	TaskRunActionResumeReview          TaskRunAction = "resume_review"
@@ -40,8 +41,9 @@ const (
 type TaskRunAttentionReason string
 
 const (
-	TaskRunAttentionSourceConflict   TaskRunAttentionReason = "source_conflict"
-	TaskRunAttentionPRClosedUnmerged TaskRunAttentionReason = "pr_closed_unmerged"
+	TaskRunAttentionSourceConflict    TaskRunAttentionReason = "source_conflict"
+	TaskRunAttentionPRClosedUnmerged  TaskRunAttentionReason = "pr_closed_unmerged"
+	TaskRunAttentionReviewBudgetSpent TaskRunAttentionReason = "review_budget_spent"
 )
 
 // TaskRunRoute is read-only advice derived from current task state.
@@ -183,11 +185,13 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 			}
 			return TaskRunRoute{Action: TaskRunActionStartReview}, nil
 		}
-		action := TaskRunActionStartImplementation
-		if len(p.TargetFindings) > 0 {
-			action = TaskRunActionTargetedRepair
+		if p.FollowUp != nil {
+			return TaskRunRoute{Action: TaskRunActionReviewFollowUp, Attempt: run.ReviewFollowUp.ReviewAttempt}, nil
 		}
-		return TaskRunRoute{Action: action}, nil
+		if len(p.TargetFindings) > 0 {
+			return TaskRunRoute{Action: TaskRunActionTargetedRepair}, nil
+		}
+		return TaskRunRoute{Action: TaskRunActionStartImplementation}, nil
 	case *work.ReviewPhase:
 		latest, ok := taskstate.LatestReview(view)
 		if !ok {
@@ -228,9 +232,17 @@ func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) 
 			}
 		}
 	case review.ReviewRequestRepair:
-		route.Action = TaskRunActionTargetedRepair
-	case review.ReviewFollowUpProposals:
+		followUp, _ := review.RepairTargets(state, latest)
+		route.Action = TaskRunActionReviewFollowUp
+		if len(followUp.FindingIndexes) > 0 {
+			route.Action = TaskRunActionTargetedRepair
+		}
+	case review.ReviewPassed:
 		route.Action = TaskRunActionPreparePublication
+	case review.ReviewBlocked:
+		route.Action = TaskRunActionNeedsAttention
+		route.AttentionReason = TaskRunAttentionReviewBudgetSpent
+		route.Advice = "Autonomous follow-up limit reached; no further implementation will be dispatched."
 	default:
 		route.Action = TaskRunActionStartReview
 	}

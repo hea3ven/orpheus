@@ -267,11 +267,12 @@ commit-subject guidance, use `orpheus repo config get <repo> summary-guidance --
 
 ## PR description and review-process section
 
-By default Orpheus appends a concise, PR-only review-process section with attempts,
-finding outcomes, and local repair commit messages. It does not copy complete
-finding descriptions or technical explanations. A disclosed publication review
-gap is also PR-only. These generated sections do not alter the authored cumulative
-description or publication commit text.
+By default Orpheus appends a PR-only review-process section with review attempts,
+step names and outcomes, recorded verdicts, and follow-up implementation statuses.
+It does not copy thread previews or comments, local commit messages, or technical
+handoff explanations. A disclosed publication review gap is also PR-only. These
+generated sections do not alter the authored cumulative description or publication
+commit text.
 
 Disable that generated section globally:
 
@@ -335,14 +336,9 @@ files to force a retry. No operator state is converted by this change.
 
 ## Local-state adoption
 
-Existing format-2 records still load without conversion. Obsolete duplicated
-publication fields, finalization acceptance, and old delivery, sync, and closure
-evidence notes are ignored and omitted on the next normal save. Loading alone
-does not rewrite files. Recognized consent, including its digest, remains valid;
-unchanged authorized work does not require another decision. Older delivered PRs
-without a packaging record use the selected input for history and inspection.
-
-For records from an unsupported format, preserve the originals and explicitly
-adopt the current structure before using them. No conversion tool or workflow
-reset is provided for that purpose. Do not delete history, fabricate
-observations, or discard a checkout to bypass loading.
+Follow the [threaded review upgrade instructions](reviews.md#upgrade-to-threaded-review)
+before installing the version that writes format 3. Finish active workflows,
+including any pending publication or finalization, and stop older Orpheus
+processes. Format-2 history is read-only: the new version cannot continue an
+in-flight publication from that record, even if consent was already recorded.
+Leave historical files in place for inspection.

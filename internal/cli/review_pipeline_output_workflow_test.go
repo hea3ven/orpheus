@@ -48,7 +48,6 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 		failure     bool
 	}{
 		{name: "clean pass"},
-		{name: "advisory live tail", findingType: taskstate.FindingTypeAdvisory},
 		{name: "blocker expanded tail", findingType: taskstate.FindingTypeBlocking},
 		{name: "failure expanded tail", failure: true},
 	} {
@@ -93,16 +92,11 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.NotContains(t, visible, "agent stdout 05")
 			case tc.findingType == taskstate.FindingTypeBlocking:
 				assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
-				assert.Contains(t, visible, "agent stdout 07")
+				assert.Contains(t, visible, "agent stdout 06")
 				assert.Contains(t, visible, "agent stdout 35")
-				assert.NotContains(t, visible, "agent stdout 06")
+				assert.NotContains(t, visible, "agent stdout 05")
 				require.Contains(t, visible, "Review blocked for "+taskID)
 				assert.Less(t, strings.Index(visible, "agent stdout 35"), strings.Index(visible, "Review blocked for "+taskID))
-			case tc.findingType == taskstate.FindingTypeAdvisory:
-				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
-				assert.Contains(t, visible, "agent stdout 35")
-				assert.Contains(t, visible, "Recorded advisory review finding 1 for "+taskID+".")
-				assert.NotContains(t, visible, "agent stdout 27")
 			default:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.NotContains(t, visible, "agent stdout")

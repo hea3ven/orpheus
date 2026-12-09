@@ -33,6 +33,7 @@ func TestIntegrationWorkflowTaskSyncAllPollsPRBoundaryTasks(t *testing.T) {
 		}
 		f.backend.tasks[id] = item
 	}
+	seedPreThreadHistory(t, f.workflowFixture, readerDeliveredHistory(t, "alpha", closed, taskWorkflowRepoRoot, "orpheus/"+closed, workflowTime("2026-07-07T10:00:00Z")))
 	before, item := f.loadFinalTask(unpublished)
 	reads := f.pr.statusReads
 

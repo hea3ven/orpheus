@@ -144,9 +144,21 @@ func InspectTaskWithProcessProbe(item task.Task, snapshot taskstate.TaskState, p
 		if err != nil {
 			return View{}, err
 		}
+		canonical.Historical = snapshot.Historical
 		snapshot = canonical
 	}
 
+	route, err := inspectionRoute(item, snapshot)
+	if err != nil {
+		return View{}, err
+	}
+	return inspectWorkflow(item, snapshot, probe, route)
+}
+
+func inspectionRoute(item task.Task, snapshot taskstate.TaskState) (TaskRunRoute, error) {
+	if snapshot.Historical {
+		return TaskRunRoute{Action: TaskRunActionCompleted, Advice: "Pre-cutover task history is read-only."}, nil
+	}
 	route, err := SelectTaskRunRoute(item, snapshot)
 	switch item.Status {
 	case task.StatusCancelled:
@@ -159,9 +171,10 @@ func InspectTaskWithProcessProbe(item task.Task, snapshot taskstate.TaskState, p
 			route.Action = TaskRunActionCompleted
 		}
 	}
-	if err != nil {
-		return View{}, err
-	}
+	return route, err
+}
+
+func inspectWorkflow(item task.Task, snapshot taskstate.TaskState, probe phaseexec.ProcessProbe, route TaskRunRoute) (View, error) {
 	applyExecutionRecovery(&route, snapshot, probe)
 	v := View{TaskID: item.ID, Title: item.Title, Next: route, Owner: route.Owner, Phase: PhasePreparation, PhaseAttempt: 1, Step: &StepView{Name: "prepare-workdir", Kind: "system", Attempt: 1}}
 	if snapshot.Work == nil || len(snapshot.Work.Workflows) == 0 {
@@ -184,6 +197,10 @@ func InspectTaskWithProcessProbe(item task.Task, snapshot taskstate.TaskState, p
 	if err := fillPhaseView(&v, w); err != nil {
 		return View{}, err
 	}
+	if snapshot.Historical {
+		v.Findings = nil
+	}
+	var err error
 	v.Pending, err = pendingInteraction(v, snapshot)
 	return v, err
 }
@@ -253,7 +270,9 @@ func fillImplementationView(v *View, w *work.Workflow, p *work.ImplementationPha
 	v.Execution = &ExecutionView{Profile: p.Execution.Profile, Purpose: work.PurposeImplementation}
 	v.Findings = append([]work.FindingRef(nil), p.TargetFindings...)
 	v.Step = &StepView{Name: "implement", Kind: "agent", Attempt: 1}
-	if len(p.TargetFindings) > 0 {
+	if p.FollowUp != nil {
+		v.Step.Name = "follow-up"
+	} else if len(p.TargetFindings) > 0 {
 		v.Step.Name = "repair-findings"
 	}
 	if p.Input != nil {

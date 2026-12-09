@@ -3,86 +3,180 @@
 package cli_test
 
 import (
+	"encoding/json"
+	"errors"
 	"io"
 	"testing"
 
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowTaskRunBlockingReviewDispatchesTargetedRepair(t *testing.T) {
-	is := assert.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, checkout := fixture.withCapturedImplementation()
-	baselineReview := checkout.head
-	implementation, repair := aCompletion(), aRepairCompletion()
-	finding := aBlockingFinding()
-	checks := fixture.withReviewCommands()
-	first := checks.check("first", checkResult{}, checkResult{})
-	fixture.configureReviewPipeline("inspect", []review.Step{
-		{Kind: review.KindCheck, Name: "first", Command: first},
-		{Kind: review.KindAgentReview, Name: finding.Step}, {Kind: review.KindManual, Name: "accept"},
+func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, checkout := f.withCapturedImplementation()
+	commit := checkout.head
+	check := f.withReviewCommands()
+	check.check("checks", checkResult{}, checkResult{})
+	pipelines := map[string][]map[string]any{
+		"quick": {{"kind": "manual", "name": "quick"}},
+		"strict": {
+			{"kind": "check", "name": "checks", "command": "checks"},
+			{"kind": "agent_review", "name": "correctness"}, {"kind": "agent_review", "name": "usability"},
+			{"kind": "manual", "name": "local-review"},
+		},
+	}
+	f.pipelines("quick", pipelines)
+	const opening = "\x1b[31mWhat happens to the cursor?\x1b[0m\n\nCheck the last match.\a"
+	f.reviewers(semanticAgentOutcome{noVerdict: true, captureContext: true, err: checkExit(7), runCommands: func(opts cli.CommandOptions) error {
+		require.NoError(t, recordThreadFixture(opts, opening))
+		for range 2 {
+			_, err := agentSubcommand(opts, "agent", "review", "verdict", "send-back")
+			require.NoError(t, err)
+		}
+		_, err := agentSubcommand(opts, "agent", "review", "verdict", "approve")
+		require.ErrorContains(t, err, "already send-back")
+		_, err = agentSubcommand(opts, "agent", "thread", "resolve", "T-01")
+		return err
+	}})
+	reply := func(body string) func(cli.CommandOptions) error {
+		return func(opts cli.CommandOptions) error {
+			_, err := agentSubcommand(opts, "agent", "thread", "reopen", "T-01")
+			require.Error(t, err)
+			const checked = "/fixture/report/reply.md "
+			opts.Dependencies.ReadAgentInputFile = func(path string) ([]byte, error) {
+				if path == checked {
+					return []byte(body), nil
+				}
+				return []byte("Different file"), nil
+			}
+			_, err = agentSubcommand(opts, "agent", "thread", "reply", "T-01", "--body-file", "/fixture/report/subdir/../reply.md ")
+			return err
+		}
+	}
+	crash := errors.New("implementation stopped after replying")
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{err: crash, captureContext: true, runCommands: reply("Investigating the boundary.")})
+	interrupted := errors.New("could not reserve follow-up")
+	f.rejectWorkWrite(id, interrupted, func(w *work.Workflow) bool {
+		attempt, ok := w.LastPhase().(*work.ImplementationPhase)
+		return ok && attempt.FollowUp != nil
 	})
-	fixture.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{finding}})
-	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{completion: &repair, editWorktree: func(dir string) error {
-		require.Equal(t, checkout.dir, dir)
-		inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
-		assert.Equal(t, "implementation", inspection["phase"])
-		assert.Equal(t, float64(2), inspection["phase_attempt"])
-		assert.Equal(t, []any{map[string]any{"workflow": float64(1), "attempt": float64(1), "step": float64(2), "finding": float64(1), "report_number": nil}}, inspection["findings"])
-		start := workflowJSONObject(t, inspection["start_revision"])
-		assert.Equal(t, map[string]any{"commit": baselineReview, "tree": memoryTreeID(checkout.filesAt(baselineReview))}, start["code"])
-		checkout.write("filters.conf", "repaired\n")
+	_, _, err := f.runError("", "task", "run", id, "--pipeline", "strict")
+	require.ErrorIs(t, err, interrupted)
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+	sentBack, _ := f.loadFinalTask(id)
+	require.Len(t, sentBack.Runs, 1)
+	require.Equal(t, taskstate.ReviewStatusBlocked, sentBack.Reviews[0].Status)
+	assertGenericFollowUpInspection(t, f, id)
+	for _, tc := range []struct{ override, want string }{
+		{"typo", "does not match a configured review pipeline"},
+		{"quick", "cannot replace a paused review"},
+		{"", `cannot resolve recorded pipeline "strict"`},
+	} {
+		args := []string{"task", "run", id}
+		if tc.override == "" {
+			f.pipelines("quick", map[string][]map[string]any{"quick": pipelines["quick"]})
+		} else {
+			args = append(args, "--pipeline", tc.override)
+		}
+		_, _, err := f.runError("", args...)
+		require.ErrorContains(t, err, tc.want)
+		retained, _ := f.loadFinalTask(id)
+		assert.Equal(t, sentBack.Work, retained.Work, "invalid pipeline must not reserve a follow-up")
+		assert.Len(t, f.agent.launches, 2, "invalid pipeline must not launch an implementer")
+		assert.Equal(t, commit, checkout.head)
+	}
+	f.pipelines("quick", pipelines)
+	_, _, err = f.runError("", "task", "run", id)
+	require.ErrorIs(t, err, crash)
+	failed, _ := f.loadFinalTask(id)
+	assertGenericFollowUpInspection(t, f, id)
+	require.Len(t, failed.Reviews, 1)
+	require.Len(t, failed.Reviews[0].Steps, 2, "send-back defers all remaining steps")
+	assert.Equal(t, work.VerdictSendBack, failed.Reviews[0].Steps[1].Verdict.Decision)
+	assert.Equal(t, taskstate.RunStatusFailed, failed.Reviews[0].Steps[1].Execution.Status)
+	assert.Equal(t, taskstate.ReviewStatusBlocked, failed.Reviews[0].Status)
+	assert.Contains(t, f.agent.contexts[2], "Review the threads and take whatever action is appropriate.")
+	assert.NotContains(t, f.agent.contexts[2], opening)
+	assert.Equal(t, "Investigating the boundary.", readThreadFixture(t, f, id).Comments[1].Body)
+
+	repair := aRepairCompletion()
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair, runCommands: reply("The selection was already cleared.")})
+	f.reviewers(semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+		_, err := agentSubcommand(opts, "agent", "thread", "reopen", "T-01")
+		return err
+	}}, semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+		_, err := agentSubcommand(opts, "agent", "thread", "resolve", "T-01")
+		require.ErrorContains(t, err, "originating review step")
 		return nil
-	}}, semanticAgentOutcome{review: true})
+	}})
+	f.options.Dependencies.Terminal.AssessReview = func(_ io.Reader, prompt review.ManualStepPrompt) (review.ManualResult, error) {
+		require.Len(t, prompt.Threads, 1)
+		assert.Equal(t, "open", prompt.Threads[0].Status)
+		assert.Equal(t, opening, prompt.Threads[0].Comments[0].Body)
+		return threadAssessment(review.ManualApprove, review.ThreadEdits{Openings: [][]string{{"Keep this other thread open."}}, Updates: []review.ThreadUpdate{{ID: "T-01", Resolved: new(true)}}}), nil
+	}
+	_, stderr := f.run("", "task", "run", id)
+	assert.Contains(t, stderr, `Submitted manual review "local-review": Approve. Opened: T-02; updated: T-01; 0 replies, 1 status changes.`)
+	final, item := f.loadFinalTask(id)
+	assert.Equal(t, []string{"checks", "checks"}, check.checkCalls)
+	require.Len(t, final.Reviews, 2)
+	assert.Equal(t, taskstate.ReviewStatusPassed, final.Reviews[1].Status)
+	assert.Equal(t, "strict", final.Reviews[1].Pipeline)
+	require.Len(t, final.Runs, 3)
+	assert.Equal(t, commit, final.Runs[2].Completion.Commit, "reply-only follow-up must retain the exact reviewed commit")
+	assert.Empty(t, final.Runs[2].ReviewFollowUp.FindingIndexes)
+	assertUnconsentedPublication(t, final)
+	assert.Equal(t, "", item.OrpheusMetadata().PRURL)
+	thread := readThreadFixture(t, f, id)
+	assert.Equal(t, commit, thread.Revision)
+	assert.Equal(t, "correctness", thread.OpenedBy.Step)
+	assert.Equal(t, "resolved", thread.Status)
+	require.Len(t, thread.Comments, 3)
+	assert.Equal(t, 2, thread.Comments[1].Author.ImplementationAttempt)
+	assert.Equal(t, 3, thread.Comments[2].Author.ImplementationAttempt)
+	assert.Equal(t, "The selection was already cleared.", thread.Comments[2].Body)
+	require.Len(t, thread.Transitions, 3)
+	assert.Equal(t, "operator", thread.Transitions[2].Author.Role)
+	list, _ := f.mustExecute("task", "show", "thread", id, "--workflow", "1", "--json")
+	var summaries []taskstate.ThreadSummary
+	require.NoError(t, json.Unmarshal([]byte(list), &summaries))
+	require.Len(t, summaries, 2)
+	assert.Equal(t, "\x1b[31mWhat happens to the cursor?\x1b[0m", summaries[0].Preview)
+	assert.Equal(t, opening, thread.Comments[0].Body, "JSON retains the original comment")
+	assert.Equal(t, "open", summaries[1].Status)
+	assert.NotContains(t, list, "Check the last match.")
+	textList, _ := f.mustExecute("task", "show", "thread", id)
+	assert.Contains(t, textList, "T-01 [resolved] What happens to the cursor?\n")
+	assert.NotContains(t, textList, "\x1b")
+	agentDetail, _ := f.mustExecute("task", "show", "thread", id, "T-01")
+	assert.Contains(t, agentDetail, "What happens to the cursor?\n\nCheck the last match.\n")
+	assert.NotContains(t, agentDetail, "\x1b")
+	assert.NotContains(t, agentDetail, "\a")
+	assert.Contains(t, agentDetail, "opened by reviewer · pass 1 · strict/correctness (step 2)")
+	assert.Contains(t, agentDetail, "implementer · pass 1 · implementation attempt 3")
+	manualDetail, _ := f.mustExecute("task", "show", "thread", id, "T-02")
+	assert.Contains(t, manualDetail, "opened by operator · pass 2 · strict/local-review (step 4)")
+	assert.Contains(t, manualDetail, "operator · pass 2 · strict/local-review (step 4)\nKeep this other thread open.")
+}
 
-	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-	_, stderr, err := fixture.execute("task", "run", taskID)
-	require.ErrorIs(t, err, review.ErrInteractionRequired, "only the configured manual step requires interaction; stderr: %s", stderr)
-	is.NotContains(stderr, "Decision for finding")
-	is.Contains(stderr, "Review blocked for "+taskID+" by agent_review")
-	is.Equal([]string{"first", "first"}, checks.checkCalls, "fresh review must restart at step one")
+func assertGenericFollowUpInspection(t *testing.T, f *taskWorkflowFixture, id string) {
+	t.Helper()
+	view := inspectTaskRunWorkflow(t, f, id)
+	assert.Equal(t, "review_follow_up", view.Next.Action)
+	assert.Equal(t, 1, view.Next.Attempt, "action identifies the originating review")
+	assert.Empty(t, view.Findings, "generic follow-up does not target findings")
+}
 
-	loaded, finalTask := fixture.loadFinalTask(taskID)
-	finalTaskIDs := fixture.loadFinalTaskIDs()
-	require.Len(t, loaded.Runs, 2)
-	is.Equal(taskstate.RunStatusSucceeded, loaded.Runs[0].Status)
-	is.Equal(taskstate.RunStatusSucceeded, loaded.Runs[1].Status)
-	assertCompletionRecorded(t, implementation, loaded.Runs[0].Completion)
-	assertCompletionRecorded(t, repair, loaded.Runs[1].Completion)
-	require.NotNil(t, loaded.Work.Workflows[0].Publication)
-	is.Equal(implementation.CommitSubject, loaded.Work.Workflows[0].Publication.CommitSubject)
-	is.Equal(implementation.CommitBody, loaded.Work.Workflows[0].Publication.CommitBody)
-	is.Equal(implementation.PRDescription, loaded.Work.Workflows[0].Publication.PRDescription)
-	require.Len(t, loaded.Reviews, 2)
-	blocked := loaded.Reviews[0]
-	is.Equal(taskstate.ReviewStatusBlocked, blocked.Status)
-	require.Len(t, blocked.Steps, 2, "the manual step cannot run before repair")
-	require.Len(t, blocked.Findings, 1)
-	is.Equal(taskstate.FindingTypeBlocking, blocked.Findings[0].Type)
-	is.False(blocked.AutomatedBlockerDecisionKept, "no operator keep decision was made")
-	commit := loaded.Runs[1].Completion.Commit
-	is.Equal(baselineReview, checkout.commits[commit].parent)
-	is.Equal("fix: handle missing repositories\n\nReturn an empty result for unknown repositories.", checkout.commits[commit].message)
-	require.Len(t, fixture.agent.contexts, 2)
-	is.Contains(fixture.agent.contexts[1], "orpheus task show "+taskID+" --json")
-	is.Contains(fixture.agent.contexts[1], "orpheus task show review "+taskID+" 1 1 --workflow 1 --json")
-	is.NotContains(fixture.agent.contexts[1], implementation.CommitBody)
-	is.Equal(4244, loaded.Runs[1].Execution.ChildPID, "repair child PID")
-	followUp := loaded.Runs[1].ReviewFollowUp
-	require.NotNil(t, followUp)
-	is.Equal(1, followUp.ReviewAttempt)
-	is.Equal([]int{0}, followUp.FindingIndexes)
-	fixture.assertRepairContextContainsFinding(finding)
-	is.Equal("Resolving issues in "+taskID+" An open task", loaded.Runs[1].Execution.SessionName)
-	is.Equal(checkout.dir, fixture.agent.launches[2].dir)
-	latest, ok := taskstate.LatestReview(loaded)
-	require.True(t, ok, "review after repair")
-	is.Equal(taskstate.ReviewStatusWaitingForManual, latest.Status)
-	is.Equal(taskmodel.StatusInProgress, finalTask.Status)
-	is.Equal([]string{taskID}, finalTaskIDs, "repair must not create another task")
-	assertTaskNotPublished(t, loaded, finalTask)
+func readThreadFixture(t *testing.T, f *taskWorkflowFixture, id string) taskstate.ThreadView {
+	t.Helper()
+	output, _ := f.mustExecute("task", "show", "thread", id, "T-01", "--json")
+	var thread taskstate.ThreadView
+	require.NoError(t, json.Unmarshal([]byte(output), &thread))
+	return thread
 }

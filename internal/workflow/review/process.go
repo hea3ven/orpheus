@@ -12,11 +12,12 @@ import (
 // ProcessObservation records actual reviewer process facts, independently of
 // findings and the separately attempted usage capture.
 type ProcessObservation struct {
-	Address          work.AttemptRef
-	Process          work.ProcessResult
-	ChildPID         int
-	ExecutionFailure *work.ReviewExecutionFailure
-	ReadOnlyFailure  *work.ReadOnlyFailure
+	Address            work.AttemptRef
+	Process            work.ProcessResult
+	ChildPID           int
+	CheckoutVerifiedAt *time.Time
+	ExecutionFailure   *work.ReviewExecutionFailure
+	ReadOnlyFailure    *work.ReadOnlyFailure
 }
 
 func currentReview(current *work.State, owner work.AttemptRef) (*work.Workflow, *work.ReviewPhase, error) {
@@ -93,6 +94,7 @@ func ProcessChange(attempt int, stepName string, observed ProcessObservation) ph
 			step.Execution.ChildPID = observed.ChildPID
 		}
 		step.Execution.Process = observed.Process
+		step.CheckoutVerifiedAt = observed.CheckoutVerifiedAt
 		step.ExecutionFailure = observed.ExecutionFailure
 		if observed.ReadOnlyFailure != nil {
 			step.ReadOnlyFailures = append(step.ReadOnlyFailures, *observed.ReadOnlyFailure)

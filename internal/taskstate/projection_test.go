@@ -100,6 +100,31 @@ func TestProjectFollowsWorkflowOwnershipWithoutReplacingFeatureIntentWithRepairO
 	assert.True(t, view.WorkDirectory.IsZero())
 }
 
+func TestProjectDatesVerifiedReviewSeparatelyFromReviewerExit(t *testing.T) {
+	snapshot := testutil.ReviewableWork("repo", "task", "/fixture/task", "task-branch")
+	w := &snapshot.Workflows[0]
+	w.ReviewContracts = []work.ReviewContract{{PipelineKey: "review", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "reviewer"}}}}
+	exitAt, verifiedAt := projectionAt(32), projectionAt(33)
+	w.Phases = append(w.Phases, &work.ReviewPhase{StartedAt: projectionAt(30), Scope: projectionScope(1), Steps: []work.ReviewStep{
+		&work.AgentReviewStep{
+			RequiresVerdict:    true,
+			Verdict:            &work.ReviewVerdict{Decision: work.VerdictApprove, At: projectionAt(31)},
+			Execution:          work.AgentExecution{StartedAt: projectionAt(30), Process: &work.ExitedProcess{At: exitAt, Code: new(0)}},
+			CheckoutVerifiedAt: &verifiedAt,
+		},
+	}})
+
+	view, err := taskstate.Project(snapshot)
+
+	require.NoError(t, err)
+	require.Len(t, view.Reviews, 1)
+	review := view.Reviews[0]
+	assert.Equal(t, taskstate.ReviewStatusPassed, review.Status)
+	assert.Equal(t, &verifiedAt, review.LastResultObservedAt)
+	assert.Equal(t, &verifiedAt, review.FinishedAt)
+	assert.Equal(t, &exitAt, review.Steps[0].Execution.FinishedAt)
+}
+
 func TestProjectFinalizationFollowsItsOwnPredecessorAcrossWorkflows(t *testing.T) {
 	snapshot, err := testutil.DeliveredPRWork("repo", "task", "/fixture/old", "old-branch", "https://example.test/pull/1")
 	require.NoError(t, err)

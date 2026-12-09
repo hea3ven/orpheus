@@ -25,6 +25,7 @@ type Workflow struct {
 	Experiments     map[string]string
 	Publication     *PublicationContent
 	ReviewContracts []ReviewContract
+	Threads         []ReviewThread
 	Phases          []Phase
 }
 

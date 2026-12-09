@@ -94,9 +94,8 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
 	is.Empty(latest.Findings)
 	assertUnconsentedPublication(t, state)
-	show, _ := fixture.mustExecute("task", "show", "review", taskID, "1", "1")
-	is.Contains(show, "Authoritative finding 1/1:")
-	is.Contains(show, "Status: fixed\n  Status reason: Verified direct repair.")
+	show, _ := fixture.mustExecute("task", "show", "review", taskID, "1")
+	is.Contains(show, "Outcome: passed_with_waivers")
 }
 
 func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSession(t *testing.T) {
@@ -152,9 +151,9 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		semanticAgentOutcome{completion: &implementation, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "initial implementation\n") })},
 		semanticAgentOutcome{completion: &repair, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "repaired\n") }),
 			runCommands: func(options cli.CommandOptions) error {
-				finding, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "task", "show", "review", taskID, "1", "1", "--workflow", "1", "--json")
+				finding, _, err := executeRootCommand(cli.NewRootCommandWithOptions(options), "task", "show", "review", taskID, "1", "--workflow", "1", "--json")
 				must.NoError(err)
-				is.Contains(finding, "exited with status 7.")
+				is.Contains(finding, `"exit_code":7`)
 				is.NotContains(fixture.agent.contexts[1], "exited with status 7.")
 				return nil
 			}},
@@ -174,8 +173,8 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Contains(resumed, "- **Implementation attempt:** 2")
 	is.Contains(resumed, "- **Handoff for this attempt:** not recorded")
 	is.Contains(resumed, "- **Publication content:** initialized and editable")
-	is.Contains(resumed, "## Repair assignment")
-	is.Contains(resumed, "orpheus task show review "+taskID+" 1 1 --workflow 1 --json")
+	is.Contains(resumed, "## Review follow-up")
+	is.Contains(resumed, "orpheus task show review "+taskID+" 1 --workflow 1 --json")
 	is.Contains(resumed, "An earlier effort's handoff does not satisfy this attempt")
 	is.Contains(resumed, "Omit publication fields unless deliberately updating")
 	is.NotContains(resumed, "The first handoff also requires")

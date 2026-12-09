@@ -5,7 +5,6 @@ package cli_test
 import (
 	"encoding/base64"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,58 +63,6 @@ func assertDelimiterSurvivesTransport(t *testing.T, example, filename string) {
 	assert.Contains(t, string(decoded), "\nEOF\n")
 }
 
-func assertSafeFindingExample(t *testing.T, output string) {
-	t.Helper()
-	assertSafeReportingGuidance(t, output)
-
-	for _, want := range []string{
-		"Always use `--description-file` for a generated finding description.",
-		"`--task-description-file` and `--task-acceptance-criteria-file`",
-		"outside the candidate worktree",
-		"printf '%s' '",
-		"| base64 --decode >\"$report_dir/finding.md\"",
-		"--title 'Missing validation for O'\\''Brien IDs'",
-		"--suggested-action 'Validate O'\\''Brien IDs before saving'",
-		"--task-title 'Extract O'\\''Brien validation helper'",
-		"do not blindly retry a finding",
-	} {
-		assert.Contains(t, output, want)
-	}
-	for _, unsafe := range []string{
-		"--title \"",
-		"--suggested-action \"",
-		"--task-title \"",
-	} {
-		assert.NotContains(t, output, unsafe)
-	}
-
-	separateTaskExample := renderedSeparateTaskExample(t, output)
-	for _, want := range []string{
-		"report_dir=$(mktemp -d /tmp/orpheus-review.XXXXXX)", // orpheus:allow-absolute-tmp-path -- verifies the operator-visible completion command, not a fixture path.
-		"printf '%s' '",
-		"| base64 --decode >\"$report_dir/finding.md\"",
-		"| base64 --decode >\"$report_dir/task-description.md\"",
-		"| base64 --decode >\"$report_dir/acceptance.md\"",
-		"--description-file \"$report_dir/finding.md\"",
-	} {
-		assert.Contains(t, separateTaskExample, want)
-	}
-	assertDelimiterSurvivesTransport(t, separateTaskExample, "finding.md")
-}
-
-func renderedSeparateTaskExample(t *testing.T, output string) string {
-	t.Helper()
-
-	findingOffset := strings.Index(output, "  --type separate-task \\\n")
-	require.GreaterOrEqual(t, findingOffset, 0)
-	startOffset := strings.LastIndex(output[:findingOffset], "```bash\n")
-	require.GreaterOrEqual(t, startOffset, 0)
-	endOffset := strings.Index(output[findingOffset:], "```\n")
-	require.GreaterOrEqual(t, endOffset, 0)
-
-	return output[startOffset : findingOffset+endOffset+len("```\n")]
-}
-
 type reviewWorkflowHelpCase struct {
 	name string
 	args []string
@@ -137,7 +84,7 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 		want: []string{
 			"selects the next safe transition",
 			"Configured pipelines may include check, manual, and agent_review steps.",
-			"Use `task show review` to inspect review findings",
+			"Use `task show review` for outcomes and check results",
 			"Direct delivery closes the task and attempts safe cleanup in the same run",
 			"PR delivery stops for external review",
 			"`task sync` to reconcile PRs or retry unfinished finalization",
@@ -153,30 +100,11 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 			"without advancing the workflow",
 			"--step 3",
 			"--workflow 1 --json",
-			"Audit-only reports are available through --step",
+			"including its decision or check result",
 		},
 	},
-	{
-		name: "agent review add",
-		args: []string{"agent", "review", "add", "--help"},
-		want: []string{
-			"Record one finding from an attached agent_review pipeline step.",
-			"Review is strictly read-only", "Use one call per distinct finding",
-			"Exit 0 after a completed review", "exit nonzero only for an operational review failure",
-			"audit-only", "inspect them by step occurrence with task show review",
-			"The operator owns manual review", "workflow advancement, and publication", "Do not call `orpheus agent done`",
-			"trigger targeted repair without a per-finding prompt",
-			"At the autonomous repair limit, Orpheus requires a manual assessment before another repair",
-			"`--type` must be exactly one of `blocking`, `advisory`, or `separate-task`",
-			"`--title` is required", "exactly one of `--description` or `--description-file`",
-			"Blocking findings require `--suggested-action`", "Separate-task findings require `--task-title`",
-			"exactly one of `--task-description` or `--task-description-file`",
-			"exactly one of `--task-acceptance-criteria` or `--task-acceptance-criteria-file`",
-			"outside the candidate worktree", "Never place generated prose inside a double-quoted shell argument",
-			"base64 --decode", "`'O'\\''Brien'`", "do not blindly retry a finding",
-			"--type blocking", "--type separate-task", `--description-file "$report_dir/finding.md"`,
-		},
-	},
+	{name: "agent thread open", args: []string{"agent", "thread", "open", "--help"}, want: []string{"--body-file", "outside the checkout"}},
+	{name: "agent review verdict", args: []string{"agent", "review", "verdict", "--help"}, want: []string{"approve|send-back", "active reviewer's final decision"}},
 }
 
 func TestIntegrationWorkflowReviewWorkflowCommandHelpExplainsResponsibilitiesAndNextCommands(t *testing.T) {
@@ -191,9 +119,6 @@ func TestIntegrationWorkflowReviewWorkflowCommandHelpExplainsResponsibilitiesAnd
 			is.Empty(stderr)
 			for _, want := range test.want {
 				is.Contains(stdout, want)
-			}
-			if test.name == "agent review add" {
-				assertSafeFindingExample(t, stdout)
 			}
 			if test.name == "root" {
 				is.NotRegexp(`(?m)^  eval\b`, stdout)

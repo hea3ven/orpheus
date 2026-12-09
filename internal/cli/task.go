@@ -162,9 +162,9 @@ func newTaskRunCommand(opts *rootOptions) *cobra.Command {
 			"By default, implementation runs use a deterministic task branch and worktree. " +
 			"Use --repo-root to run from the registered repository root. Both directory modes prepare a task-specific branch before implementation; the integration flow is independent of directory selection.\n\n" +
 			"Review pipeline selection uses --pipeline, then the repo registry review_pipeline, reviews.default_pipeline, and finally the built-in manual local-review step. --pipeline accepts configured global pipeline names and repo-local aliases. Configured pipelines may include check, manual, and agent_review steps. A pipeline override cannot replace the pipeline stored on a paused attempt. Approval records a passed review attempt and prepares publication without granting delivery consent.\n\n" +
-			"Blockers from a successful agent_review trigger targeted repair without a prompt. Failed checks still require an explicit keep, downgrade, or waive/cancel decision, and offer restart or pause. Restart reruns only the failed check, while pause resumes through task run. A completed repair starts a fresh review from step 1. After the limit on consecutive completed repair-and-review loops, another repair requires a manual assessment on the current review, even in an automated-only pipeline. Rerunning task run resumes an unanswered assessment; it does not authorize another repair. Manual steps are persisted and resumed without rerunning completed review steps; q pauses the current assessment and retains its findings. If decision input disappears, the unanswered decision is retained for resumption without replaying completed steps.\n\n" +
+			"A reviewer must submit an explicit verdict. Send back starts a generic follow-up; at the autonomous limit, an agent send-back stops without another launch. A completed follow-up starts fresh review at step one, even if the commit is unchanged. Failed checks retain their separate decision path, including restart or pause. In manual review, Finish submits thread edits and the step decision together. Pausing discards draft edits and retains the unanswered assessment.\n\n" +
 			"Operator decisions require interactive stdin; redirected stdout/stderr remain supported. Noninteractive input returns an actionable error and preserves pending work. Publication authorization continues delivery in this invocation.\n\n" +
-			"Fix operational review failures, then rerun task run. Use `task show review` to inspect review findings and created follow-up tasks. Rerun `task run <task-id>` to retry interrupted publication. Direct delivery closes the task and attempts safe cleanup in the same run. PR delivery stops for external review. Use `task sync` to reconcile PRs or retry unfinished finalization.",
+			"Fix operational review failures, then rerun task run. Use `task show review` for outcomes and check results, and `task show thread` for conversations. Rerun `task run <task-id>` to retry interrupted publication. Direct delivery closes the task and attempts safe cleanup in the same run. PR delivery stops for external review. Use `task sync` to reconcile PRs or retry unfinished finalization.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return runTaskRun(command, opts, args[0], agentName, pipelineName, repoRootMode)
@@ -604,9 +604,10 @@ func runTaskStats(command *cobra.Command, opts *rootOptions, taskID string, stat
 	if err != nil {
 		return err
 	}
-	taskState, err := deps.taskStateStore.Load(
+	taskState, err := deps.taskStateStore.LoadForInspection(
 		resolvedCtx.Resolved.Source.Repository.ID,
 		resolvedCtx.Resolved.TaskID,
+		resolvedCtx.Task.Status.Terminal(),
 	)
 	if err != nil {
 		return fmt.Errorf(
@@ -927,6 +928,8 @@ func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunR
 		message = fmt.Sprintf("Task %s: launching implementation work.\n", taskID)
 	case workflow.TaskRunActionTargetedRepair:
 		message = fmt.Sprintf("Task %s: launching targeted repair for review attempt %d.\n", taskID, route.Attempt)
+	case workflow.TaskRunActionReviewFollowUp:
+		message = fmt.Sprintf("Task %s: launching follow-up for review attempt %d.\n", taskID, route.Attempt)
 	case workflow.TaskRunActionFinishImplementation:
 		message = fmt.Sprintf("Task %s: recording completed implementation output.\n", taskID)
 	case workflow.TaskRunActionStartReview:
@@ -1089,31 +1092,17 @@ func attachInteractiveReviewHooks(
 		_, err = fmt.Fprintf(command.ErrOrStderr(), "Review aborted for %s.\n", start.taskID())
 		return false, err
 	}
+	presentation.ManualSubmitted = func(receipt review.ManualReceipt) error {
+		return renderManualReceipt(command.ErrOrStderr(), receipt)
+	}
 	presentation.PromptManualStep = func(prompt review.ManualStepPrompt) (review.ManualResult, error) {
 		if err := requireOperatorInput(command, opts.terminal, prompt.TaskID()); err != nil {
 			return review.ManualResult{}, err
 		}
-		outcome, err := runManualReviewPrompt(
-			command,
-			reviewInput,
-			prompt.Draft,
-			prompt.TaskID(),
-			prompt.Step.Name,
-			prompt.HunkNotes,
-		)
-		if err != nil {
-			if errors.Is(err, review.ErrManualInputUnavailable) {
-				return review.ManualResult{}, renderManualReviewHandoff(command, prompt.TaskID(), prompt.Step.Name)
-			}
-			return review.ManualResult{}, err
+		if opts.terminal.AssessReview != nil {
+			return opts.terminal.AssessReview(reviewInput.buffered, prompt)
 		}
-		if outcome.result == manualReviewApproved {
-			return review.ManualResult{}, nil
-		}
-		return review.ManualResult{
-			Status: outcome.status,
-			Stop:   true,
-		}, nil
+		return runThreadBrowser(command, reviewInput, prompt, opts.terminal.withDefaults(), opts.noColor)
 	}
 	presentation.PromptAutomatedBlockers = func(blockers review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error) {
 		if err := requireOperatorInput(command, opts.terminal, start.taskID()); err != nil {
@@ -1172,19 +1161,6 @@ func (s taskReviewStart) taskID() string {
 	return s.resolvedCtx.Resolved.TaskID
 }
 
-type manualReviewOutcome struct {
-	result manualReviewResult
-	status taskstate.ReviewStatus
-}
-
-type manualReviewResult int
-
-const (
-	manualReviewApproved manualReviewResult = iota
-	manualReviewBlocked
-	manualReviewPaused
-)
-
 func renderManualReviewContext(output io.Writer, style manualReviewStyle, ctx review.ManualStepContext) error {
 	completions, err := manualReviewCompletions(ctx.TaskState)
 	if err != nil {
@@ -1210,13 +1186,7 @@ func renderManualReviewContext(output io.Writer, style manualReviewStyle, ctx re
 	if _, err := fmt.Fprintln(output); err != nil {
 		return err
 	}
-	if err := renderCurrentManualStepFindings(output, style, ctx.TaskState, ctx.Review.Attempt, ctx.Step.Name); err != nil {
-		return err
-	}
-	if err := renderPriorReviewBlockers(output, style, ctx.TaskState, ctx.Review.Attempt, ctx.Step.Name); err != nil {
-		return err
-	}
-	return renderPriorReviewAdvisories(output, style, ctx.TaskState, ctx.Review.Attempt, ctx.Step.Name)
+	return nil
 }
 
 type manualReviewStyle struct {
@@ -1297,382 +1267,6 @@ func renderManualReviewCompletion(
 	return nil
 }
 
-func runManualReviewPrompt(
-	command *cobra.Command,
-	reader *promptInput,
-	draft *review.ManualDraft,
-	taskID string,
-	stepName string,
-	hunkNotes []review.HunkNote,
-) (manualReviewOutcome, error) {
-	session := manualReviewSession{
-		command:  command,
-		draft:    draft,
-		taskID:   taskID,
-		stepName: stepName,
-	}
-	if err := session.importHunkNotes(reader, hunkNotes); err != nil {
-		return manualReviewOutcome{}, err
-	}
-	for {
-		actions := session.availableActions()
-		action, err := promptManualReviewAction(command, reader, actions)
-		if err != nil {
-			return manualReviewOutcome{}, fmt.Errorf("task run %s: %w", taskID, err)
-		}
-
-		result, done, err := session.handleManualReviewAction(action, reader, actions)
-		if err != nil || done {
-			return result, err
-		}
-	}
-}
-
-type manualReviewSession struct {
-	command  *cobra.Command
-	draft    *review.ManualDraft
-	taskID   string
-	stepName string
-}
-
-func (s manualReviewSession) importHunkNotes(reader *promptInput, notes []review.HunkNote) error {
-	if len(notes) == 0 {
-		return nil
-	}
-	if _, err := fmt.Fprintf(s.command.ErrOrStderr(), "\nCaptured %d Hunk note(s). Classify notes to import them as review findings.\n", len(notes)); err != nil {
-		return err
-	}
-	for index, note := range notes {
-		if err := renderHunkNoteForImport(s.command.ErrOrStderr(), index, note); err != nil {
-			return err
-		}
-		finding, importNote, err := promptHunkNoteFinding(s.command, reader, note)
-		if err != nil {
-			return fmt.Errorf("task run %s: import Hunk note %s: %w", s.taskID, hunkNoteID(note), err)
-		}
-		if !importNote {
-			continue
-		}
-		if err := s.draft.Add(review.FindingInputFromView(finding)); err != nil {
-			return fmt.Errorf("task run %s: stage Hunk note finding: %w", s.taskID, err)
-		}
-		if _, err := fmt.Fprintf(s.command.ErrOrStderr(), "Imported Hunk note %s as %s finding.\n", hunkNoteID(note), hunkNoteFindingTypeLabel(finding.Type)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *manualReviewSession) handleManualReviewAction(
-	action string,
-	reader *promptInput,
-	actions manualReviewActions,
-) (manualReviewOutcome, bool, error) {
-	switch action {
-	case "a", "approve":
-		if !actions.hasOpenBlockers {
-			return s.approve()
-		}
-	case "f", "finish", "finish/block":
-		if actions.hasOpenBlockers {
-			return s.approve()
-		}
-	case "b", "block":
-		return s.block(reader)
-	case "p", "promote", "prior", "advisories":
-		if actions.hasPromotableAdvisories {
-			return s.reviewPriorAdvisories(reader)
-		}
-	case "v", "advisory":
-		return s.recordFinding(reader, taskstate.FindingTypeAdvisory, "advisory")
-	case "t", "task":
-		return s.recordFinding(reader, taskstate.FindingTypeSeparateTask, "separate-task")
-	case "q", "quit", "pause":
-		return s.pause()
-	}
-	err := s.writeInvalidAction(actions)
-	return manualReviewOutcome{}, false, err
-}
-
-func (s manualReviewSession) availableActions() manualReviewActions {
-	view := s.draft.View()
-	return manualReviewActions{hasOpenBlockers: view.HasOpenBlockers, hasPromotableAdvisories: view.HasPromotableAdvisories}
-}
-
-type manualReviewActions struct {
-	hasOpenBlockers         bool
-	hasPromotableAdvisories bool
-}
-
-func (s manualReviewSession) approve() (manualReviewOutcome, bool, error) {
-	if s.draft.View().HasOpenBlockers {
-		_, err := fmt.Fprintf(s.command.ErrOrStderr(), "Review blocked for %s.\n", s.taskID)
-		return manualReviewOutcome{
-			result: manualReviewBlocked,
-			status: taskstate.ReviewStatusBlocked,
-		}, true, err
-	}
-	return manualReviewOutcome{
-		result: manualReviewApproved,
-		status: taskstate.ReviewStatusPassed,
-	}, true, nil
-}
-
-func (s manualReviewSession) block(reader *promptInput) (manualReviewOutcome, bool, error) {
-	return s.recordFinding(reader, taskstate.FindingTypeBlocking, "blocking")
-}
-
-func (s manualReviewSession) recordFinding(
-	reader *promptInput,
-	findingType taskstate.FindingType,
-	label string,
-) (manualReviewOutcome, bool, error) {
-	finding, err := promptReviewFinding(s.command, reader, findingType)
-	if err != nil {
-		return manualReviewOutcome{}, true, fmt.Errorf("task run %s: %w", s.taskID, err)
-	}
-	if err := s.draft.Add(review.FindingInputFromView(finding)); err != nil {
-		return manualReviewOutcome{}, true, fmt.Errorf("task run %s: stage %s finding: %w", s.taskID, label, err)
-	}
-	return manualReviewOutcome{}, false, nil
-}
-
-func (s manualReviewSession) reviewPriorAdvisories(reader *promptInput) (manualReviewOutcome, bool, error) {
-	latest := taskstate.ReviewAttempt{Findings: s.draft.View().Findings}
-	advisories := unresolvedPriorReviewAdvisories(latest, s.stepName)
-	if len(advisories) == 0 {
-		_, err := fmt.Fprintln(s.command.ErrOrStderr(), "No unresolved prior advisories to review.")
-		return manualReviewOutcome{}, false, err
-	}
-
-	for _, advisory := range advisories {
-		if err := renderPriorReviewAdvisory(s.command.ErrOrStderr(), advisory); err != nil {
-			return manualReviewOutcome{}, true, err
-		}
-		decision, err := promptReviewAdvisoryDecision(s.command, reader, advisory.index)
-		if err != nil {
-			return manualReviewOutcome{}, true, fmt.Errorf("task run %s: %w", s.taskID, err)
-		}
-		switch decision {
-		case reviewAdvisoryDecisionKeep:
-			continue
-		case reviewAdvisoryDecisionReturn:
-			return manualReviewOutcome{}, false, nil
-		case reviewAdvisoryDecisionPromote:
-			if latest.Findings[advisory.index].Address == nil {
-				return manualReviewOutcome{}, true, errors.New("advisory has no retained address")
-			}
-			if err := s.draft.Promote(*latest.Findings[advisory.index].Address); err != nil {
-				return manualReviewOutcome{}, true, fmt.Errorf("task run %s: promote advisory finding %d: %w", s.taskID, advisory.index+1, err)
-			}
-			if _, err := fmt.Fprintf(s.command.ErrOrStderr(), "Promoted advisory finding %d to blocking.\n", advisory.index+1); err != nil {
-				return manualReviewOutcome{}, true, err
-			}
-		}
-	}
-	return manualReviewOutcome{}, false, nil
-}
-
-func (s manualReviewSession) pause() (manualReviewOutcome, bool, error) {
-	_, err := fmt.Fprintf(s.command.ErrOrStderr(), "Review paused for %s. Resume with `orpheus task run %s`. Unsubmitted draft edits were discarded.\n", s.taskID, s.taskID)
-	return manualReviewOutcome{
-		result: manualReviewPaused,
-		status: taskstate.ReviewStatusWaitingForManual,
-	}, true, err
-}
-
-func (s manualReviewSession) writeInvalidAction(actions manualReviewActions) error {
-	_, err := fmt.Fprintf(s.command.ErrOrStderr(), "Choose %s.\n", actions.invalidActionChoices())
-	return err
-}
-
-func (a manualReviewActions) promptChoices() string {
-	choices := make([]string, 0, 6)
-	if a.hasOpenBlockers {
-		choices = append(choices, "f=finish/block")
-	} else {
-		choices = append(choices, "a=approve")
-	}
-	choices = append(choices, "b=block")
-	if a.hasPromotableAdvisories {
-		choices = append(choices, "p=review advisories")
-	}
-	choices = append(choices, "v=advisory", "t=task", "q=pause")
-	return strings.Join(choices, ", ")
-}
-
-func (a manualReviewActions) invalidActionChoices() string {
-	choices := make([]string, 0, 6)
-	if a.hasOpenBlockers {
-		choices = append(choices, "finish/block")
-	} else {
-		choices = append(choices, "approve")
-	}
-	choices = append(choices, "block")
-	if a.hasPromotableAdvisories {
-		choices = append(choices, "review advisories")
-	}
-	choices = append(choices, "advisory", "task", "pause")
-	return joinReviewChoiceLabels(choices)
-}
-
-func joinReviewChoiceLabels(choices []string) string {
-	switch len(choices) {
-	case 0:
-		return ""
-	case 1:
-		return choices[0]
-	case 2:
-		return choices[0] + " or " + choices[1]
-	default:
-		return strings.Join(choices[:len(choices)-1], ", ") + ", or " + choices[len(choices)-1]
-	}
-}
-
-func renderHunkNoteForImport(output io.Writer, index int, note review.HunkNote) error {
-	lines := []string{
-		fmt.Sprintf("\nHunk note %d: %s", index+1, hunkNoteID(note)),
-		fmt.Sprintf("  File: %s", formatReviewValue(strings.TrimSpace(note.FilePath))),
-		fmt.Sprintf("  Location: %s", formatReviewValue(formatHunkNoteLocation(note))),
-	}
-	if strings.TrimSpace(note.Title) != "" {
-		lines = append(lines, fmt.Sprintf("  Title: %s", strings.TrimSpace(note.Title)))
-	}
-	lines = append(lines, fmt.Sprintf("  Body: %s", formatReviewValue(strings.TrimSpace(note.Body))))
-	for _, line := range lines {
-		if _, err := fmt.Fprintln(output, line); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func promptHunkNoteFinding(
-	command *cobra.Command,
-	reader *promptInput,
-	note review.HunkNote,
-) (taskstate.ReviewFinding, bool, error) {
-	for {
-		if err := reader.showPrompt(command.ErrOrStderr(), "Classify Hunk note %s [b=blocking, v=advisory, t=task, s=skip]: ", hunkNoteID(note)); err != nil {
-			return taskstate.ReviewFinding{}, false, err
-		}
-		line, err := reader.readLine()
-		if err != nil {
-			return taskstate.ReviewFinding{}, false, manualInputReadError("read Hunk note classification", err)
-		}
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "b", "blocking":
-			return buildHunkNoteFinding(note, taskstate.FindingTypeBlocking, taskstate.ReviewTaskProposal{}), true, nil
-		case "v", "advisory":
-			return buildHunkNoteFinding(note, taskstate.FindingTypeAdvisory, taskstate.ReviewTaskProposal{}), true, nil
-		case "t", "task", "separate-task":
-			proposal, err := promptHunkNoteTaskProposal(command, reader)
-			if err != nil {
-				return taskstate.ReviewFinding{}, false, err
-			}
-			return buildHunkNoteFinding(note, taskstate.FindingTypeSeparateTask, proposal), true, nil
-		case "s", "skip":
-			return taskstate.ReviewFinding{}, false, nil
-		default:
-			if _, err := fmt.Fprintln(command.ErrOrStderr(), "Choose blocking, advisory, task, or skip."); err != nil {
-				return taskstate.ReviewFinding{}, false, err
-			}
-		}
-	}
-}
-
-func promptHunkNoteTaskProposal(command *cobra.Command, reader *promptInput) (taskstate.ReviewTaskProposal, error) {
-	taskTitle, err := promptReviewLine(command, reader, "Separate task title")
-	if err != nil {
-		return taskstate.ReviewTaskProposal{}, err
-	}
-	taskDescription, err := promptReviewLine(command, reader, "Separate task description")
-	if err != nil {
-		return taskstate.ReviewTaskProposal{}, err
-	}
-	taskAcceptanceCriteria, err := promptReviewLine(command, reader, "Separate task acceptance criteria")
-	if err != nil {
-		return taskstate.ReviewTaskProposal{}, err
-	}
-	return taskstate.ReviewTaskProposal{
-		Title:              taskTitle,
-		Description:        taskDescription,
-		AcceptanceCriteria: taskAcceptanceCriteria,
-	}, nil
-}
-
-func buildHunkNoteFinding(
-	note review.HunkNote,
-	findingType taskstate.FindingType,
-	proposal taskstate.ReviewTaskProposal,
-) taskstate.ReviewFinding {
-	return taskstate.ReviewFinding{
-		Type:         findingType,
-		Title:        hunkNoteFindingTitle(note),
-		Description:  hunkNoteFindingDescription(note),
-		TaskProposal: proposal,
-	}
-}
-
-func hunkNoteFindingTypeLabel(findingType taskstate.FindingType) string {
-	if findingType == taskstate.FindingTypeSeparateTask {
-		return "separate-task"
-	}
-	return string(findingType)
-}
-
-func hunkNoteFindingTitle(note review.HunkNote) string {
-	if title := strings.TrimSpace(note.Title); title != "" {
-		return "Hunk note: " + abbreviateReviewTitle(title)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(note.Body), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			return "Hunk note: " + abbreviateReviewTitle(line)
-		}
-	}
-	if filePath := strings.TrimSpace(note.FilePath); filePath != "" {
-		return "Hunk note on " + filePath
-	}
-	return "Hunk note " + hunkNoteID(note)
-}
-
-func abbreviateReviewTitle(value string) string {
-	value = strings.TrimSpace(value)
-	const maxTitleLength = 72
-	runes := []rune(value)
-	if len(runes) <= maxTitleLength {
-		return value
-	}
-	return strings.TrimSpace(string(runes[:maxTitleLength-3])) + "..."
-}
-
-func hunkNoteFindingDescription(note review.HunkNote) string {
-	lines := []string{
-		"Hunk provenance:",
-		"Note ID: " + hunkNoteID(note),
-		"File: " + formatReviewValue(strings.TrimSpace(note.FilePath)),
-		"Location: " + formatReviewValue(formatHunkNoteLocation(note)),
-	}
-	if note.HunkIndex != nil {
-		lines = append(lines, fmt.Sprintf("Hunk index: %d", *note.HunkIndex))
-	}
-	if strings.TrimSpace(note.Source) != "" {
-		lines = append(lines, "Source: "+strings.TrimSpace(note.Source))
-	}
-	if strings.TrimSpace(note.Author) != "" {
-		lines = append(lines, "Author: "+strings.TrimSpace(note.Author))
-	}
-	lines = append(lines, "", "Note body:", strings.TrimSpace(note.Body))
-	return strings.Join(lines, "\n")
-}
-
-func hunkNoteID(note review.HunkNote) string {
-	if id := strings.TrimSpace(note.NoteID); id != "" {
-		return id
-	}
-	return "(unknown)"
-}
-
 func formatHunkNoteLocation(note review.HunkNote) string {
 	locations := make([]string, 0, 2)
 	if location := formatHunkNoteRange("old", note.OldRange); location != "" {
@@ -1700,21 +1294,6 @@ func formatHunkNoteRange(side string, lineRange []int) string {
 		return fmt.Sprintf("%s line %d", side, start)
 	}
 	return fmt.Sprintf("%s lines %d-%d", side, start, end)
-}
-
-func promptManualReviewAction(
-	command *cobra.Command,
-	reader *promptInput,
-	actions manualReviewActions,
-) (string, error) {
-	if err := reader.showPrompt(command.ErrOrStderr(), "\nReview action [%s]: ", actions.promptChoices()); err != nil {
-		return "", err
-	}
-	line, err := reader.readLine()
-	if err != nil {
-		return "", manualInputReadError("read review action", err)
-	}
-	return strings.ToLower(strings.TrimSpace(line)), nil
 }
 
 func promptFreshReviewBlockerDispositions(
@@ -1974,224 +1553,6 @@ func promptRequiredReviewReasonWithReadError(
 	}
 }
 
-type priorReviewAdvisory struct {
-	index   int
-	finding taskstate.ReviewFinding
-}
-
-func renderPriorReviewBlockers(
-	output io.Writer,
-	style manualReviewStyle,
-	taskState taskstate.TaskState,
-	reviewAttempt int,
-	currentStep string,
-) error {
-	latest, ok := taskstate.LatestReview(taskState)
-	if !ok || latest.Attempt != reviewAttempt {
-		return nil
-	}
-	blockers := unresolvedPriorReviewBlockers(latest, currentStep)
-	if len(blockers) == 0 {
-		return nil
-	}
-	if _, err := fmt.Fprintln(output, style.amber("▲ OPEN BLOCKERS FROM EARLIER STEPS")); err != nil {
-		return err
-	}
-	for _, blocker := range blockers {
-		if err := renderManualStepFinding(output, style, blocker); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func renderPriorReviewAdvisories(
-	output io.Writer,
-	style manualReviewStyle,
-	taskState taskstate.TaskState,
-	reviewAttempt int,
-	currentStep string,
-) error {
-	latest, ok := taskstate.LatestReview(taskState)
-	if !ok || latest.Attempt != reviewAttempt {
-		return nil
-	}
-	advisories := unresolvedPriorReviewAdvisories(latest, currentStep)
-	if len(advisories) == 0 {
-		return nil
-	}
-	if _, err := fmt.Fprintln(output, style.amber("▲ PRIOR UNRESOLVED ADVISORIES")); err != nil {
-		return err
-	}
-	for _, advisory := range advisories {
-		if err := renderManualStepFinding(output, style, indexedReviewFinding(advisory)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func renderPriorReviewAdvisory(output io.Writer, advisory priorReviewAdvisory) error {
-	finding := advisory.finding
-	step := strings.TrimSpace(finding.Step)
-	if step == "" {
-		step = "(unspecified)"
-	}
-	if _, err := fmt.Fprintf(output, "\nAdvisory finding %d (%s): %s\n", advisory.index+1, step, finding.Title); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(output, "  Description: %s\n", finding.Description); err != nil {
-		return err
-	}
-	if strings.TrimSpace(finding.SuggestedAction) != "" {
-		if _, err := fmt.Fprintf(output, "  Suggested action: %s\n", finding.SuggestedAction); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func renderCurrentManualStepFindings(
-	output io.Writer,
-	style manualReviewStyle,
-	taskState taskstate.TaskState,
-	reviewAttempt int,
-	currentStep string,
-) error {
-	latest, ok := taskstate.LatestReview(taskState)
-	if !ok || latest.Attempt != reviewAttempt {
-		return nil
-	}
-	findings := currentManualStepFindings(latest, currentStep)
-	if len(findings) == 0 {
-		return nil
-	}
-	if _, err := fmt.Fprintln(output, style.amber("▲ RECORDED FINDINGS FOR THIS STEP")); err != nil {
-		return err
-	}
-	for _, finding := range findings {
-		if err := renderManualStepFinding(output, style, finding); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func currentManualStepFindings(
-	reviewAttempt taskstate.ReviewAttempt,
-	currentStep string,
-) []indexedReviewFinding {
-	currentStep = strings.TrimSpace(currentStep)
-	findings := make([]indexedReviewFinding, 0)
-	for index, finding := range reviewAttempt.Findings {
-		if strings.TrimSpace(finding.Step) != currentStep {
-			continue
-		}
-		findings = append(findings, indexedReviewFinding{index: index, finding: finding})
-	}
-	return findings
-}
-
-type indexedReviewFinding struct {
-	index   int
-	finding taskstate.ReviewFinding
-}
-
-func renderManualStepFinding(output io.Writer, style manualReviewStyle, indexed indexedReviewFinding) error {
-	finding := indexed.finding
-	step := strings.TrimSpace(finding.Step)
-	if step == "" {
-		step = "(unspecified)"
-	}
-	if _, err := fmt.Fprintf(output, "Finding %d · %s · %s\n%s\n\n%s\n%s\n",
-		indexed.index+1,
-		step,
-		formatReviewValue(string(finding.Type)),
-		formatReviewValue(finding.Title),
-		style.dim("DESCRIPTION"),
-		formatReviewValue(finding.Description),
-	); err != nil {
-		return err
-	}
-	if strings.TrimSpace(finding.SuggestedAction) != "" {
-		if _, err := fmt.Fprintf(output, "\n%s\n%s\n", style.dim("SUGGESTED ACTION"), finding.SuggestedAction); err != nil {
-			return err
-		}
-	}
-	_, err := fmt.Fprintln(output)
-	return err
-}
-
-func unresolvedPriorReviewBlockers(review taskstate.ReviewAttempt, currentStep string) []indexedReviewFinding {
-	blockers := make([]indexedReviewFinding, 0)
-	currentStep = strings.TrimSpace(currentStep)
-	for index, finding := range review.Findings {
-		if !taskstate.IsOpenBlockingReviewFinding(finding) {
-			continue
-		}
-		if currentStep != "" && strings.TrimSpace(finding.Step) == currentStep {
-			continue
-		}
-		blockers = append(blockers, indexedReviewFinding{index: index, finding: finding})
-	}
-	return blockers
-}
-
-func unresolvedPriorReviewAdvisories(review taskstate.ReviewAttempt, currentStep string) []priorReviewAdvisory {
-	advisories := make([]priorReviewAdvisory, 0)
-	currentStep = strings.TrimSpace(currentStep)
-	for index, finding := range review.Findings {
-		if !taskstate.IsOpenAdvisoryReviewFinding(finding) {
-			continue
-		}
-		if currentStep != "" && strings.TrimSpace(finding.Step) == currentStep {
-			continue
-		}
-		advisories = append(advisories, priorReviewAdvisory{index: index, finding: finding})
-	}
-	return advisories
-}
-
-type reviewAdvisoryDecision int
-
-const (
-	reviewAdvisoryDecisionKeep reviewAdvisoryDecision = iota
-	reviewAdvisoryDecisionPromote
-	reviewAdvisoryDecisionReturn
-)
-
-func promptReviewAdvisoryDecision(
-	command *cobra.Command,
-	reader *promptInput,
-	findingIndex int,
-) (reviewAdvisoryDecision, error) {
-	for {
-		if err := reader.showPrompt(
-			command.ErrOrStderr(),
-			"Advisory finding %d [k=keep advisory, p=promote, q=return]: ",
-			findingIndex+1,
-		); err != nil {
-			return reviewAdvisoryDecisionReturn, err
-		}
-		line, err := reader.readLine()
-		if err != nil {
-			return reviewAdvisoryDecisionReturn, manualInputReadError("read advisory decision", err)
-		}
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "k", "keep", "keep advisory":
-			return reviewAdvisoryDecisionKeep, nil
-		case "p", "promote":
-			return reviewAdvisoryDecisionPromote, nil
-		case "q", "return":
-			return reviewAdvisoryDecisionReturn, nil
-		default:
-			if _, err := fmt.Fprintln(command.ErrOrStderr(), "Choose keep advisory, promote, or return."); err != nil {
-				return reviewAdvisoryDecisionReturn, err
-			}
-		}
-	}
-}
-
 func promptCheckoutRecovery(output io.Writer, reader *promptInput) (bool, error) {
 	for {
 		if err := reader.showPrompt(output, "[r] Roll back (discard changes), [q] Quit without restoring: "); err != nil {
@@ -2246,56 +1607,6 @@ func commandLineForReviewStep(step review.Step) string {
 		parts = append(parts, strconv.Quote(arg))
 	}
 	return strings.Join(parts, " ")
-}
-
-func promptReviewFinding(
-	command *cobra.Command,
-	reader *promptInput,
-	findingType taskstate.FindingType,
-) (taskstate.ReviewFinding, error) {
-	title, err := promptReviewLine(command, reader, "Finding title")
-	if err != nil {
-		return taskstate.ReviewFinding{}, err
-	}
-	description, err := promptReviewLine(command, reader, "Finding description")
-	if err != nil {
-		return taskstate.ReviewFinding{}, err
-	}
-	suggestedAction, err := promptReviewLine(command, reader, "Suggested action (optional)")
-	if err != nil {
-		return taskstate.ReviewFinding{}, err
-	}
-
-	finding := taskstate.ReviewFinding{
-		Type:            findingType,
-		Title:           title,
-		Description:     description,
-		SuggestedAction: suggestedAction,
-	}
-	if findingType == taskstate.FindingTypeSeparateTask {
-		taskTitle, err := promptReviewLine(command, reader, "Separate task title")
-		if err != nil {
-			return taskstate.ReviewFinding{}, err
-		}
-		taskDescription, err := promptReviewLine(command, reader, "Separate task description")
-		if err != nil {
-			return taskstate.ReviewFinding{}, err
-		}
-		taskAcceptanceCriteria, err := promptReviewLine(command, reader, "Separate task acceptance criteria")
-		if err != nil {
-			return taskstate.ReviewFinding{}, err
-		}
-		finding.TaskProposal = taskstate.ReviewTaskProposal{
-			Title:              taskTitle,
-			Description:        taskDescription,
-			AcceptanceCriteria: taskAcceptanceCriteria,
-		}
-	}
-	return finding, nil
-}
-
-func promptReviewLine(command *cobra.Command, reader *promptInput, label string) (string, error) {
-	return promptReviewLineWithReadError(command, reader, label, manualInputReadError)
 }
 
 func promptReviewLineWithReadError(
@@ -3276,7 +2587,6 @@ func taskStatsAggregateViewRows(report taskstats.AggregateReport) ([]string, [][
 			"REPAIR_COVERAGE",
 			"FIRST_PASS",
 			"REPAIRED",
-			"BLOCKING_FINDINGS",
 			"OP_FAIL",
 			"ABORTED",
 			"PAUSED",
@@ -3358,7 +2668,6 @@ func taskStatsAggregateReviewRows(periods []taskstats.AggregatePeriod) [][]strin
 			formatTaskStatsCoverage(period.RepairCycles.Known, period.RepairCycles.Samples),
 			strconv.Itoa(period.FirstPassApprovals),
 			strconv.Itoa(period.RepairTasks),
-			strconv.Itoa(period.BlockingFindings),
 			strconv.Itoa(period.OperationalFailures),
 			strconv.Itoa(period.AbortedReviews),
 			strconv.Itoa(period.PausedReviews),
@@ -3402,7 +2711,6 @@ func taskStatsAggregateModelMetricHeaders() []string {
 		"FIRST_PASS",
 		"REPAIRED",
 		"BLOCKED_REVIEWS",
-		"BLOCKING_FINDINGS",
 		"OP_FAIL",
 		"TOTAL_TOKENS",
 		"TOKEN_MEDIAN",
@@ -3439,7 +2747,6 @@ func taskStatsAggregateModelMetricRow(cohort taskstats.AggregateModelCohort) []s
 		strconv.Itoa(cohort.FirstPassApprovals),
 		strconv.Itoa(cohort.RepairTasks),
 		strconv.Itoa(cohort.BlockedReviews),
-		strconv.Itoa(cohort.BlockingFindings),
 		strconv.Itoa(cohort.OperationalFailures),
 		formatTaskStatsTotalTokens(cohort.Tokens),
 		formatTaskStatsOptionalTokenCount(cohort.Tokens.Median, cohort.Tokens.Known > 0),

@@ -71,10 +71,8 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 	later, _ := f.run("", "task", "show", "review", taskID, "2")
 	assert.Contains(t, later, "Full-task comparison: "+checkout.initial+" -> "+repaired+"\n")
 	assert.Contains(t, later, "Repair-delta comparison: "+selected+" -> "+repaired+"\n")
-	priorFinding := readReviewInspectionJSON(t, f.workflowFixture, taskID, "1", "1")
-	assert.Equal(t, "open", priorFinding["status"], "successful repair and a passing review are not an addressed decision")
-	assert.JSONEq(t, `[{"attempt":2,"status":"succeeded","completion_recorded":true,"required_findings":[1],"advisory_findings":[]}]`,
-		reviewInspectionJSON(t, priorFinding["follow_up_runs"]))
+	prior := readReviewInspectionJSON(t, f.workflowFixture, taskID, "1")
+	assert.JSONEq(t, `[{"attempt":2,"status":"succeeded","completion_recorded":true}]`, reviewInspectionJSON(t, prior["follow_up_runs"]))
 	assertUnconsentedPublication(t, state)
 	assert.Equal(t, repaired, w.LastPhase().(*work.PublicationPhase).Input.Code.Commit)
 }

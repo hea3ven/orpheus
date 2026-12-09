@@ -172,7 +172,9 @@ type semanticAgentOutcome struct {
 	mutateCandidate       func()
 	review                bool
 	stdout, stderr        string
-	findings              []taskstate.ReviewFinding
+	findings              []taskstate.ReviewFinding // legacy fixture shorthand for a review thread and verdict
+	verdict               string
+	noVerdict             bool
 	completion            *agent.CompleteOptions
 	startFailure          error
 	captureContext        bool
@@ -218,6 +220,10 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 			code := 0
 			if runErr != nil {
 				code = 1
+				var exit interface{ ExitCode() int }
+				if errors.As(runErr, &exit) {
+					code = exit.ExitCode()
+				}
 			}
 			opts.OnExit(agentexec.ProcessExit{PID: pid, Code: code, At: time.Now().UTC()})
 		}
@@ -252,15 +258,26 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 			return err
 		}
 	}
-	if outcome.review {
-		for _, finding := range outcome.findings {
-			if err := l.recordFinding(opts, environment, finding); err != nil {
-				return err
-			}
+	options := l.childOptions(opts.Dir, environment)
+	if outcome.runCommands != nil {
+		if err := outcome.runCommands(options); err != nil {
+			return err
 		}
 	}
-	if outcome.runCommands != nil {
-		if err := outcome.runCommands(l.childOptions(opts.Dir, environment)); err != nil {
+	if outcome.review && !outcome.noVerdict {
+		verdict := outcome.verdict
+		if verdict == "" {
+			verdict = "approve"
+		}
+		for _, finding := range outcome.findings {
+			if err := recordThreadFixture(options, finding.Title+"\n\n"+finding.Description); err != nil {
+				return err
+			}
+			if finding.Type == taskstate.FindingTypeBlocking {
+				verdict = "send-back"
+			}
+		}
+		if _, err := agentSubcommand(options, "agent", "review", "verdict", verdict); err != nil {
 			return err
 		}
 	}
@@ -324,19 +341,8 @@ func parseEnvironment(entries []string) map[string]string {
 	return values
 }
 
-func (l *semanticAgentLauncher) recordFinding(opts agentexec.LaunchOptions, environment map[string]string, finding taskstate.ReviewFinding) error {
-	command := cli.NewRootCommandWithOptions(l.childOptions(opts.Dir, environment))
-	command.SetIn(opts.Stdin)
-	command.SetOut(opts.Stdout)
-	command.SetErr(opts.Stderr)
-	kind := string(finding.Type)
-	if finding.Type == taskstate.FindingTypeSeparateTask {
-		kind = "separate-task"
-	}
-	args := []string{"agent", "review", "add", "--type", kind, "--title", finding.Title, "--description", finding.Description, "--suggested-action", finding.SuggestedAction}
-	if !finding.TaskProposal.IsZero() {
-		args = append(args, "--task-title", finding.TaskProposal.Title, "--task-description", finding.TaskProposal.Description, "--task-acceptance-criteria", finding.TaskProposal.AcceptanceCriteria)
-	}
-	command.SetArgs(args)
-	return command.Execute()
+func recordThreadFixture(options cli.CommandOptions, body string) error {
+	options.Dependencies.ReadAgentInputFile = func(string) ([]byte, error) { return []byte(body), nil }
+	_, err := agentSubcommand(options, "agent", "thread", "open", "--body-file", "/fixture/report/thread.md")
+	return err
 }

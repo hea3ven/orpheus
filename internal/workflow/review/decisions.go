@@ -89,12 +89,10 @@ func PendingDecision(current work.State) (*DecisionRequest, error) {
 			return nil, nil
 		}
 		request.ID.Kind = ManualInputKind
-		request.Actions = []DecisionAction{DecisionPause, DecisionAbort}
-		action := DecisionApprove
-		if taskstate.ReviewHasOpenBlockers(latest) {
-			action = DecisionRequestChanges
+		request.Actions = []DecisionAction{DecisionPause, DecisionAbort, DecisionRequestChanges}
+		if !w.ReviewContracts[phase.Contract].Slots[step.Slot].RepairAssessment {
+			request.Actions = []DecisionAction{DecisionPause, DecisionAbort, DecisionApprove, DecisionRequestChanges}
 		}
-		request.Actions = append(request.Actions, action)
 		return request, nil
 	}
 	if latest.Status != taskstate.ReviewStatusWaitingForAutomatedDecision {
@@ -163,21 +161,6 @@ func applyFindingAnswers(current *work.State, pending DecisionRequest, answer Fi
 		finding.Dispositions = append(finding.Dispositions, disposition)
 	}
 	return true, nil
-}
-
-// Decision translates the pipeline's manual result convention into an explicit
-// assessment decision. Empty status is the existing explicit-approval result.
-func (result ManualResult) Decision() (ManualDecision, error) {
-	switch result.Status {
-	case "", taskstate.ReviewStatusPassed:
-		return ManualApprove, nil
-	case taskstate.ReviewStatusBlocked:
-		return ManualRequestChanges, nil
-	case taskstate.ReviewStatusAborted:
-		return ManualAbort, nil
-	default:
-		return "", fmt.Errorf("%w: invalid manual response", ErrInvalidExecution)
-	}
 }
 
 // FindingAnswers resolves presentation indexes to their stable retained owners.

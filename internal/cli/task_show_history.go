@@ -28,7 +28,6 @@ type taskShowHistoryEvent struct {
 	InterruptionTrigger string                 `json:"interruption_trigger,omitempty"`
 	Launch              *taskShowHistoryLaunch `json:"launch,omitempty"`
 	BranchSync          *taskShowHistorySync   `json:"branch_sync,omitempty"`
-	FindingNumber       int                    `json:"finding_number,omitempty"`
 	ReviewStep          int                    `json:"review_step,omitempty"`
 	FollowUpTaskID      string                 `json:"follow_up_task_id,omitempty"`
 	BudgetExhausted     bool                   `json:"budget_exhausted,omitempty"`
@@ -136,19 +135,11 @@ func appendReviewHistory(history []taskShowHistoryEvent, review taskstate.Review
 }
 
 func appendReviewFollowUpHistory(history []taskShowHistoryEvent, review taskstate.ReviewAttempt) []taskShowHistoryEvent {
-	for _, entry := range reviewReadFindingEntries(review) {
-		receipt := entry.createdTask()
-		if receipt == nil || receipt.RecordedAt == nil {
-			continue
-		}
-		origin := fmt.Sprintf("finding %d", receipt.Finding)
-		if receipt.Finding == 0 {
-			origin = fmt.Sprintf("audit-only report in step %d", receipt.Step)
-		}
+	for _, receipt := range review.CreatedTasks {
 		history = append(history, taskShowHistoryEvent{
-			At: *receipt.RecordedAt, Kind: "review_follow_up_created", WorkflowIndex: review.Address.Workflow, Attempt: review.Attempt,
-			FindingNumber: receipt.Finding, ReviewStep: receipt.Step, FollowUpTaskID: receipt.TaskID,
-			Summary: fmt.Sprintf("Review attempt %d %s (workflow %d) created follow-up task %s", review.Attempt, origin, review.Address.Workflow+1, receipt.TaskID),
+			At: receipt.RecordedAt, Kind: "review_follow_up_created", WorkflowIndex: review.Address.Workflow, Attempt: review.Attempt,
+			ReviewStep: receipt.Step, FollowUpTaskID: receipt.TaskID,
+			Summary: fmt.Sprintf("Review attempt %d step %d (workflow %d) created follow-up task %s", review.Attempt, receipt.Step, review.Address.Workflow+1, receipt.TaskID),
 		})
 	}
 	return history

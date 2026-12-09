@@ -85,19 +85,11 @@ for a workflow. For available settings, run `orpheus repo config get --help`.
 
 ## Local workflow state
 
-Existing format-2 workflow files need no conversion. Orpheus ignores retired
-fields when reading and removes them from a file only on its next successful save.
-
-Files in other formats are rejected, never imported or converted. Before
-adopting format 2 from an unsupported format, stop old Orpheus
-processes and archive outside the data root or discard only the old YAML files
-in `$XDG_DATA_HOME/orpheus/repos/<repo-id>/tasks/` (default
-`~/.local/share/orpheus/repos/<repo-id>/tasks/`). New work starts with empty local
-workflow history. Existing checkouts and Git branches are not reset or removed.
-
-Task definitions and lifecycle in Beads/Gig are unchanged. Do not delete the
-repository data directory: it may contain managed task-source storage and
-worktrees. The application does not perform this archival or deletion for you.
+Before switching to format 3, follow the
+[threaded review upgrade instructions](reviews.md#upgrade-to-threaded-review).
+Finish active workflows and stop older Orpheus processes before upgrading.
+Leave historical workflow files in place for inspection. This upgrade does not
+change task-source data, checkouts, or Git branches.
 
 ## Remove a repository
 
@@ -198,7 +190,8 @@ and PR facts when available. A recorded path may no longer exist, and the workfl
 next action is informational.
 
 Add `--history` to either format for chronological retained task events. Use
-`task show review` for findings and `task show workflow` for workflow decisions.
+`task show review` for outcomes, `task show thread` for conversations, and
+`task show workflow` for workflow decisions.
 
 On partial repository failures, list and status retain successful task rows,
 report repository-attributed errors to stderr regardless of diagnostic flags,
@@ -414,7 +407,7 @@ to ignore files.
 Fetch failures leave the checkout untouched. Once Preparation records its target,
 partial failures retry that commit rather than a newer remote tip. Successful
 Preparation consumes the authorization; later runs preserve normal unfinished work.
-Earlier executions, revisions, findings, and publication decisions remain history,
+Earlier executions, revisions, threads, and publication decisions remain history,
 but the new workflow inherits no completion, approval, or publication consent.
 Reset never rewrites remote branches or closes PRs. Live or unverifiable Orpheus
 executions prevent reset. Workflow numbers appear in headers only after a restart.
@@ -471,7 +464,7 @@ Aggregate views exclude epics. `--group` accepts `day`, `week`, or `month`;
 | --- | --- |
 | `throughput` | Resolution date; workflow duration from first implementation launch to resolution. |
 | `implementation` | First implementation launch; completed launch-to-`agent done` work, usage, and failures. |
-| `review` | First review activity; duration, repair cycles, findings, and distinct review outcomes. |
+| `review` | First review activity; duration, repair cycles, and distinct review outcomes. |
 | `consumption` | Execution launch; usage and cost attributed to when each execution ran. |
 
 Durations report median, p75, sample size, and known-data coverage. Token and
@@ -619,8 +612,8 @@ reconciling state, launching an agent, or capturing output. Its JSON form includ
   revision capture remain blocked while execution is uncertain.
 - **Recoverable** means the recorded process observations permit interruption
   recovery. `task run` reconciles the attempt and uses the existing retry/repair
-  policy, preserving handoffs, findings, process history, and usage. For interrupted
-  review, inspect the checkout and audit findings before starting fresh review.
+  policy, preserving handoffs, submitted comments, process history, and usage. For
+  interrupted review, inspect the checkout and retained verdict before starting fresh review.
 
 A completion handoff does not establish process success. If that attempt's
 successful exit and handoff are both already persisted, `task run` finishes

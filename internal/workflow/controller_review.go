@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -51,16 +50,6 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 		},
 		PriorFindings: func(blockers []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error) {
 			return s.Frontend.PromptFreshReviewBlockerDispositions(base, blockers)
-		},
-		CreateBackend: func() (task.CreateMutator, error) { return s.BackendFactory(base.Source) },
-		SelectFollowUps: func(r review.AdmittedReview, candidates []review.SeparateTaskCandidate) ([]review.SeparateTaskCandidate, error) {
-			return s.Frontend.SelectSeparateTaskCandidates(reviewAttemptContext(base, r), candidates)
-		},
-		FollowUpFailure: func(r review.AdmittedReview, candidate review.SeparateTaskCandidate, err error) (bool, error) {
-			return s.Frontend.ContinueAfterFollowUpCreationFailure(reviewAttemptContext(base, r), candidate, err)
-		},
-		FollowUpCreated: func(r review.AdmittedReview, candidate review.SeparateTaskCandidate, item task.Task) error {
-			return s.Frontend.SeparateTaskCreated(reviewAttemptContext(base, r), candidate, item)
 		},
 		CheckoutOptions: func(current work.State, latest taskstate.ReviewAttempt) (review.CheckoutRecoveryOptions, error) {
 			checkout := base

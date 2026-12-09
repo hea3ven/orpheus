@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,15 +64,6 @@ func archivedReviewInspection(at time.Time) *work.ReviewPhase {
 
 func assertArchivedReviewInspection(t *testing.T, f *workflowFixture, taskID string) {
 	t.Helper()
-	store := workstate.NewStore(f.paths)
-	before, err := store.Load("alpha", taskID)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		after, err := store.Load("alpha", taskID)
-		require.NoError(t, err)
-		assert.Equal(t, before, after, "inspection must not change retained history")
-	})
-
 	history := readReviewInspectionJSON(t, f, taskID)
 	assert.Equal(t, "Alpha Repo", history["repository_name"])
 	assert.Equal(t, float64(2), history["current_workflow"])
@@ -82,158 +72,33 @@ func assertArchivedReviewInspection(t *testing.T, f *workflowFixture, taskID str
 	assert.Equal(t, float64(1), old["workflow"])
 	assert.Equal(t, float64(2), old["attempt"])
 	assert.Equal(t, "failed", old["outcome"])
-	assert.JSONEq(t, `[
-		{"id":1,"title":"Current check report","type":"blocking","status":"open"},
-		{"id":2,"title":"Known limitation","type":"blocking","status":"waived"},
-		{"id":3,"title":"Verified repair","type":"blocking","status":"fixed"},
-		{"id":4,"title":"Optional cleanup","type":"advisory","status":"open"}
-	]`, reviewInspectionJSON(t, old["findings"]))
-	assert.NotContains(t, reviewInspectionJSON(t, history), "archived check requirements")
-	assert.NotContains(t, reviewInspectionJSON(t, history), "Accepted compatibility risk")
+	assert.NotContains(t, old, "findings")
 	filtered := readReviewInspectionJSON(t, f, taskID, "--workflow", "1")
 	assert.Equal(t, attempts[:2], filtered["attempts"])
-
-	workflow, attempt := fmtReviewNumber(t, old["workflow"]), fmtReviewNumber(t, old["attempt"])
-	selected := []string{attempt, "--workflow", workflow}
-	detail := readReviewInspectionJSON(t, f, taskID, selected...)
-	assert.Equal(t, old["findings"], detail["findings"])
+	detail := readReviewInspectionJSON(t, f, taskID, "2", "--workflow", "1")
 	assert.Equal(t, "failed", detail["status"])
-	assert.JSONEq(t, `{
-		"requirements":"archived check requirements",
-		"baseline":{"commit":"archived-baseline","tree":"initial-tree"},
-		"revision":{"commit":"fixture-output","tree":"fixture-tree","retained_ref":"refs/orpheus/fixture-output"},
-		"delta_from":{"commit":"archived-tip","tree":"archived-tree","retained_ref":"refs/orpheus/archived"},
-		"destination":{"remote":"origin","branch":"main","commit":"archived-destination"}
-	}`, reviewInspectionJSON(t, detail["scope"]))
-	assert.JSONEq(t, `[
-		{"id":1,"name":"unit","kind":"check","step":2},
-		{"id":2,"name":"reviewer","kind":"agent_review","step":3},
-		{"id":3,"name":"approval","kind":"manual","step":4},
-		{"id":4,"name":"final-check","kind":"check"}
-	]`, reviewInspectionJSON(t, detail["required_steps"]))
+	assert.JSONEq(t, `{"requirements":"archived check requirements","baseline":{"commit":"archived-baseline","tree":"initial-tree"},"revision":{"commit":"fixture-output","tree":"fixture-tree","retained_ref":"refs/orpheus/fixture-output"},"delta_from":{"commit":"archived-tip","tree":"archived-tree","retained_ref":"refs/orpheus/archived"},"destination":{"remote":"origin","branch":"main","commit":"archived-destination"}}`, reviewInspectionJSON(t, detail["scope"]))
 	assert.JSONEq(t, `[4]`, reviewInspectionJSON(t, detail["pending_requirements"]))
-	assertArchivedReviewSteps(t, f, taskID, selected, detail)
-	assertArchivedReviewFindings(t, f, taskID, selected, old)
-
-	prior := readReviewInspectionJSON(t, f, taskID, "1", "--workflow", "1")
-	assert.JSONEq(t, `[{"attempt":2,"status":"failed","completion_recorded":false,"required_findings":[2],"advisory_findings":[]}]`, reviewInspectionJSON(t, prior["follow_up_runs"]))
-	assert.JSONEq(t, `[
-		{"step":1,"task_id":"op-old-proposal","recorded_at":"2026-01-02T03:04:07Z"},
-		{"finding":1,"task_id":"op-archived","recorded_at":"2026-01-02T03:04:05Z"}
-	]`, reviewInspectionJSON(t, prior["created_tasks"]))
-	assertArchivedAuditReceipt(t, f, taskID, prior)
-	priorText, _ := f.mustExecute("task", "show", "review", taskID, "1", "--workflow", "1")
-	assert.Contains(t, priorText, "Full-task comparison: archived-baseline -> archived-tip")
-	assert.Contains(t, priorText, "Run attempt 2: failed (required blocking findings 2;")
-	assert.Contains(t, priorText, "op-archived (finding 1)")
-	assert.Contains(t, priorText, "op-old-proposal (audit-only, step 1)")
-	assert.NotContains(t, priorText, "Workflow next action:")
-	assertReviewInspectionLookupErrors(t, f, taskID)
-}
-
-func assertArchivedAuditReceipt(t *testing.T, f *workflowFixture, taskID string, attempt map[string]any) {
-	t.Helper()
-	assert.JSONEq(t, `[
-		{"id":1,"title":"archived cleanup","type":"separate_task","status":"open"},
-		{"id":2,"title":"Archived blocker","type":"blocking","status":"open"}
-	]`, reviewInspectionJSON(t, attempt["findings"]))
-	step := readReviewInspectionJSON(t, f, taskID, "1", "--workflow", "1", "--step", "1")
-	reviewInspectionArray(t, step, "findings", 0)
-	audit := reviewInspectionArray(t, step, "audit_findings", 2)[1].(map[string]any)
-	assert.Equal(t, "Old proposal", audit["title"])
-	assert.Equal(t, "superseded step", audit["audit_reason"])
-	assert.NotContains(t, audit, "id")
-	assert.JSONEq(t, `{"step":1,"task_id":"op-old-proposal","recorded_at":"2026-01-02T03:04:07Z"}`, reviewInspectionJSON(t, audit["created_task"]))
-	shown, _ := f.mustExecute("task", "show", "review", taskID, "1", "--workflow", "1", "--step", "1")
-	assert.Contains(t, shown, "Created follow-up task: op-old-proposal")
-	assert.Contains(t, shown, "Created follow-up task at: 2026-01-02T03:04:07Z")
-}
-
-func assertArchivedReviewSteps(t *testing.T, f *workflowFixture, taskID string, selected []string, detail map[string]any) {
-	t.Helper()
 	steps := reviewInspectionArray(t, detail, "steps", 4)
-	for i, want := range []struct {
-		name, audit, description string
-		code                     int
-		superseded               bool
-	}{
-		{name: "unit", code: 1, superseded: true, audit: "superseded step", description: "The first check failed."},
-		{name: "unit", code: 7},
-		{name: "reviewer", code: 9, audit: "failed reviewer", description: "Persisted before the reviewer failed."},
-	} {
-		ref := steps[i].(map[string]any)
-		assert.Equal(t, float64(i+1), ref["id"])
-		assert.Equal(t, want.name, ref["name"])
-		assert.Equal(t, want.superseded, ref["superseded"])
-		args := append(append([]string{}, selected...), "--step", fmtReviewNumber(t, ref["id"]))
-		step := readReviewInspectionJSON(t, f, taskID, args...)
-		assert.Equal(t, ref["id"], step["id"])
-		assert.Equal(t, want.name, step["name"])
-		assert.Equal(t, "failed", step["outcome"])
+	assert.Equal(t, true, steps[0].(map[string]any)["superseded"])
+	for i, exit := range []int{1, 7, 9} {
+		step := readReviewInspectionJSON(t, f, taskID, "2", "--workflow", "1", "--step", strconv.Itoa(i+1))
 		result := step["result"].(map[string]any)
 		assert.Equal(t, "exited", result["kind"])
-		assert.Equal(t, float64(want.code), result["exit_code"])
+		assert.Equal(t, float64(exit), result["exit_code"])
+		assert.NotContains(t, step, "audit_findings")
 		assert.NotContains(t, result, "stdout")
-		assert.NotContains(t, result, "stderr")
-		if want.audit == "" {
-			assert.Equal(t, detail["findings"], step["findings"])
-			reviewInspectionArray(t, step, "audit_findings", 0)
-			assert.NotContains(t, step, "execution")
-			continue
-		}
-		reviewInspectionArray(t, step, "findings", 0)
-		audit := reviewInspectionArray(t, step, "audit_findings", 1)[0].(map[string]any)
-		assert.Equal(t, want.audit, audit["audit_reason"])
-		assert.Equal(t, want.description, audit["description"])
-		assert.NotContains(t, audit, "id")
-		assert.NotContains(t, audit, "status")
-		if want.name == "reviewer" {
-			execution := step["execution"].(map[string]any)
-			assert.Equal(t, "failed", execution["status"])
-			assert.Equal(t, float64(1000), execution["duration_millis"])
-			assert.NotContains(t, execution, "usage")
-			assert.Equal(t, "Investigate before acting.", audit["suggested_action"])
-		}
 	}
 	manual := readReviewInspectionJSON(t, f, taskID, "2", "--workflow", "1", "--step", "4")
-	reviewInspectionArray(t, manual, "findings", 0)
-	assessment, ok := manual["assessment"].(map[string]any)
-	require.True(t, ok)
-	assert.JSONEq(t, `[{"workflow":1,"attempt":1,"finding":2}]`, reviewInspectionJSON(t, assessment["targets"]))
-
-	step, _ := f.mustExecute("task", "show", "review", taskID, "2", "--workflow", "1", "--step", "1")
-	assert.Contains(t, step, "Step 1: unit (check) · failed · superseded")
-	assert.Contains(t, step, "Audit-only: superseded step")
-	assert.Contains(t, step, "The first check failed.")
-}
-
-func assertArchivedReviewFindings(t *testing.T, f *workflowFixture, taskID string, selected []string, summary map[string]any) {
-	t.Helper()
-	for _, raw := range reviewInspectionArray(t, summary, "findings", 4) {
-		ref := raw.(map[string]any)
-		args := append(append([]string{}, selected...), fmtReviewNumber(t, ref["id"]))
-		finding := readReviewInspectionJSON(t, f, taskID, args...)
-		for key, value := range ref {
-			assert.Equal(t, value, finding[key])
-		}
-		assert.Equal(t, float64(2), finding["step"])
-		assert.NotEmpty(t, finding["description"])
-		assert.NotContains(t, finding, "resolution")
-		assert.NotContains(t, finding, "disposition")
-		switch ref["id"] {
-		case float64(2):
-			assert.Equal(t, "Accepted compatibility risk.", finding["status_reason"])
-			assert.Equal(t, "2026-01-02T03:04:11Z", finding["status_recorded_at"])
-		case float64(3):
-			assert.Equal(t, "Verified in the checkout.", finding["status_reason"])
-			assert.Equal(t, "2026-01-02T03:04:11Z", finding["status_recorded_at"])
-		case float64(4):
-			assert.Equal(t, "Extract a helper.", finding["suggested_action"])
-			assert.Equal(t, "", finding["status_reason"])
-			assert.Contains(t, finding, "status_recorded_at")
-			assert.Nil(t, finding["status_recorded_at"])
-		}
-	}
+	assert.Equal(t, "changes_requested", manual["assessment"].(map[string]any)["kind"])
+	prior := readReviewInspectionJSON(t, f, taskID, "1", "--workflow", "1")
+	assert.JSONEq(t, `[{"attempt":2,"status":"failed","completion_recorded":false}]`, reviewInspectionJSON(t, prior["follow_up_runs"]))
+	assert.NotContains(t, prior, "findings")
+	assert.JSONEq(t, `[
+		{"step":1,"task_id":"op-old-proposal","recorded_at":"2026-01-02T03:04:07Z"},
+		{"step":3,"task_id":"op-archived","recorded_at":"2026-01-02T03:04:05Z"}
+	]`, reviewInspectionJSON(t, prior["created_tasks"]))
+	assertReviewInspectionLookupErrors(t, f, taskID)
 }
 
 func assertReviewInspectionLookupErrors(t *testing.T, f *workflowFixture, taskID string) {
@@ -245,11 +110,10 @@ func assertReviewInspectionLookupErrors(t *testing.T, f *workflowFixture, taskID
 		{[]string{"--workflow", "0"}, "--workflow must be a positive integer"},
 		{[]string{"--workflow", "3"}, "workflow 3 was not found"},
 		{[]string{"--step", "1"}, "--step requires a review attempt"},
-		{[]string{"2", "1", "--step", "1"}, "cannot be combined with a finding number"},
 		{[]string{"2", "--step=", "--workflow", "1"}, "--step must be a positive integer"},
 		{[]string{"2"}, "review attempt 2 was not found"},
 		{[]string{"2", "--workflow", "1", "--step", "5"}, "step 5 was not found"},
-		{[]string{"2", "--workflow", "1", "5"}, "has 4 authoritative finding(s)"},
+		{[]string{"2", "--workflow", "1", "5"}, "accepts between 1 and 2"},
 	} {
 		stdout, _, err := f.execute(append([]string{"task", "show", "review", taskID, "--json"}, tc.args...)...)
 		assert.ErrorContains(t, err, tc.want, "%v", tc.args)

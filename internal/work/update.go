@@ -69,6 +69,7 @@ func (g *changeGuard) workflow(before, after *Workflow, active bool) {
 		g.same(before.Publication, after.Publication, "publication content after consent")
 	}
 	g.prefix(before.ReviewContracts, after.ReviewContracts, "review contracts")
+	g.threads(before.Threads, after.Threads, active)
 	if !active {
 		g.same(len(before.Phases), len(after.Phases), "inactive workflow history")
 		g.same(len(before.ReviewContracts), len(after.ReviewContracts), "inactive workflow contracts")
@@ -142,6 +143,7 @@ func (g *changeGuard) phase(before, after Phase) {
 	case *ImplementationPhase:
 		next := after.(*ImplementationPhase)
 		g.same(before.Input, next.Input, "implementation input")
+		g.same(before.FollowUp, next.FollowUp, "originating review")
 		g.same(before.TargetFindings, next.TargetFindings, "repair targets")
 		g.same(before.AdvisoryFindings, next.AdvisoryFindings, "selected advisory opportunities")
 		g.execution(before.Execution, next.Execution)
@@ -281,6 +283,7 @@ func (g *changeGuard) step(before, after ReviewStep, active bool) {
 	switch before := before.(type) {
 	case *CheckStep:
 		next := after.(*CheckStep)
+		g.same(before.Command, next.Command, "check command")
 		if active {
 			g.assigned(before.StartFailure, next.StartFailure, "check start failure")
 			g.assigned(before.Result, next.Result, "check result")
@@ -291,14 +294,7 @@ func (g *changeGuard) step(before, after ReviewStep, active bool) {
 		}
 		g.findings(before.Findings, next.Findings)
 	case *AgentReviewStep:
-		next := after.(*AgentReviewStep)
-		if active {
-			g.assigned(before.ExecutionFailure, next.ExecutionFailure, "review execution failure")
-		} else {
-			g.same(before.ExecutionFailure, next.ExecutionFailure, "historical review execution failure")
-		}
-		g.execution(before.Execution, next.Execution)
-		g.report(before.Report, next.Report, active && running(&before.Execution))
+		g.reviewerStep(before, after.(*AgentReviewStep), active)
 	case *ManualReviewStep:
 		next := after.(*ManualReviewStep)
 		g.prefix(before.CommandInterruptions, next.CommandInterruptions, "manual command interruptions")
@@ -320,6 +316,24 @@ func (g *changeGuard) step(before, after ReviewStep, active bool) {
 		}
 		g.assessment(before.Decision, next.Decision, active)
 	}
+}
+
+func (g *changeGuard) reviewerStep(before, next *AgentReviewStep, active bool) {
+	g.same(before.RequiresVerdict, next.RequiresVerdict, "review verdict requirement")
+	if active && running(&before.Execution) {
+		g.assigned(before.Verdict, next.Verdict, "review verdict")
+		g.assigned(before.CheckoutVerifiedAt, next.CheckoutVerifiedAt, "reviewer checkout verification")
+	} else {
+		g.same(before.Verdict, next.Verdict, "review verdict")
+		g.same(before.CheckoutVerifiedAt, next.CheckoutVerifiedAt, "reviewer checkout verification")
+	}
+	if active {
+		g.assigned(before.ExecutionFailure, next.ExecutionFailure, "review execution failure")
+	} else {
+		g.same(before.ExecutionFailure, next.ExecutionFailure, "historical review execution failure")
+	}
+	g.execution(before.Execution, next.Execution)
+	g.report(before.Report, next.Report, active && running(&before.Execution))
 }
 
 func (g *changeGuard) assessment(before, after ManualAssessment, active bool) {

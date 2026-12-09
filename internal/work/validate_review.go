@@ -121,6 +121,15 @@ func (v *validator) reviewStep(step ReviewStep, phase *ReviewPhase, lastStep boo
 			v.text(failure.Reason, "review execution failure")
 			v.check(!failure.At.IsZero() && !failure.At.Before(step.Execution.StartedAt), "review execution failure requires observation time after start")
 		}
+		if at := step.CheckoutVerifiedAt; at != nil {
+			exit, ok := step.Execution.Process.(*ExitedProcess)
+			v.check(ok && exit != nil && !at.IsZero() && !at.Before(exit.At), "checkout verification requires an observed reviewer exit")
+		}
+		if verdict := step.Verdict; verdict != nil {
+			v.check(verdict.Decision.Valid() && !verdict.At.IsZero() && !verdict.At.Before(step.Execution.StartedAt), "review verdict requires a decision and recording time")
+			_, notStarted := step.Execution.Process.(*StartFailedProcess)
+			v.check(!notStarted, "start-failed reviewer cannot own a verdict")
+		}
 		if step.Report != nil {
 			_, notStarted := step.Execution.Process.(*StartFailedProcess)
 			v.check(!notStarted, "start-failed reviewer cannot own a report")
@@ -184,7 +193,6 @@ func (v *validator) manualStep(step *ManualReviewStep, mayRemainUnanswered bool)
 		}
 	case *RequestedChanges:
 		if decision != nil {
-			v.check(len(step.Findings) > 0 || len(decision.Targets) > 0, "requested changes require owned findings or explicit earlier targets")
 			for _, target := range decision.Targets {
 				v.manualTarget(target)
 			}

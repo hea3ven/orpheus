@@ -46,7 +46,7 @@ type modelCohortKey struct {
 
 // StateLoader loads local Orpheus task state for aggregate projection.
 type StateLoader interface {
-	Load(repoID, taskID string) (taskstate.TaskState, error)
+	LoadForInspection(repoID, taskID string, sourceTerminal bool) (taskstate.TaskState, error)
 }
 
 // AggregateReportOptions controls time-based aggregate projection.
@@ -95,7 +95,6 @@ type AggregatePeriod struct {
 	FirstPassApprovals  int
 	RepairTasks         int
 	BlockedReviews      int
-	BlockingFindings    int
 	OperationalFailures int
 	AbortedReviews      int
 	PausedReviews       int
@@ -129,7 +128,6 @@ type AggregateModelCohort struct {
 	FirstPassApprovals  int
 	RepairTasks         int
 	BlockedReviews      int
-	BlockingFindings    int
 	OperationalFailures int
 }
 
@@ -346,7 +344,7 @@ func (p *aggregateReportProjection) projectRepository(
 			continue
 		}
 
-		state, err := stateLoader.Load(repoSnapshot.Repository.ID, taskItem.ID)
+		state, err := stateLoader.LoadForInspection(repoSnapshot.Repository.ID, taskItem.ID, taskItem.Status.Terminal())
 		if err != nil {
 			p.failures = append(p.failures, taskmodel.RepoFailure{
 				Repository: repoSnapshot.Repository,
@@ -741,7 +739,6 @@ func (p *AggregatePeriod) addReviewTask(state taskstate.TaskState) {
 	p.AbortedReviews += reviewStatusCount(state, taskstate.ReviewStatusAborted)
 	p.PausedReviews += reviewStatusCount(state, taskstate.ReviewStatusWaitingForManual)
 	p.PausedReviews += reviewStatusCount(state, taskstate.ReviewStatusWaitingForAutomatedDecision)
-	p.BlockingFindings += blockingFindingCount(state)
 }
 
 func (p *AggregatePeriod) addConsumptionRecords(records []executionRecord) {
@@ -776,7 +773,6 @@ func (c *AggregateModelCohort) addModelOutcomeTask(taskItem taskmodel.Task, stat
 	}
 	c.BlockedReviews += reviewStatusCount(state, taskstate.ReviewStatusBlocked)
 	c.OperationalFailures += reviewStatusCount(state, taskstate.ReviewStatusFailed)
-	c.BlockingFindings += blockingFindingCount(state)
 }
 
 func (c *AggregateModelCohort) addUsageRecords(records []executionRecord) {
@@ -1194,18 +1190,6 @@ func reviewStatusCount(state taskstate.TaskState, status taskstate.ReviewStatus)
 	for _, review := range state.Reviews {
 		if review.Status == status {
 			count++
-		}
-	}
-	return count
-}
-
-func blockingFindingCount(state taskstate.TaskState) int {
-	count := 0
-	for _, review := range state.Reviews {
-		for _, finding := range review.Findings {
-			if finding.Type == taskstate.FindingTypeBlocking {
-				count++
-			}
 		}
 	}
 	return count

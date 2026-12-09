@@ -18,6 +18,7 @@ type PreparationPhase struct {
 // A new agent attempt appends another occurrence; it cannot overwrite this one.
 type ImplementationPhase struct {
 	Input          *OutputRef
+	FollowUp       *ReviewRef
 	TargetFindings []FindingRef
 	// AdvisoryFindings are selected best-effort input, not repair claims.
 	AdvisoryFindings []FindingRef
@@ -103,6 +104,7 @@ type ReviewStep interface{ reviewStep() }
 // CheckStep retains the configured check's result and any reported findings.
 type CheckStep struct {
 	Slot             int
+	Command          string
 	Result           *CheckResult
 	StartFailure     *StartFailedProcess
 	Findings         []Finding
@@ -125,12 +127,15 @@ type Waiver struct {
 // AgentReviewStep owns a process and any reported findings. Successful exit
 // satisfies this slot only when its recorded findings do not require changes.
 type AgentReviewStep struct {
-	ExecutionFailure *ReviewExecutionFailure
-	Slot             int
-	Execution        AgentExecution
-	Report           *ReviewReport
-	ReadOnlyFailures []ReadOnlyFailure
-	DecisionPauses   []AutomatedDecisionPause
+	ExecutionFailure   *ReviewExecutionFailure
+	Slot               int
+	Execution          AgentExecution
+	RequiresVerdict    bool
+	CheckoutVerifiedAt *time.Time
+	Verdict            *ReviewVerdict
+	Report             *ReviewReport
+	ReadOnlyFailures   []ReadOnlyFailure
+	DecisionPauses     []AutomatedDecisionPause
 }
 
 // ManualReviewStep retains submitted findings and its Manual Assessment.
