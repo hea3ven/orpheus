@@ -38,6 +38,7 @@ type ReviewPhase struct {
 	AdmissionFailure  *ReadOnlyFailure
 	CheckoutRecovery  *CheckoutRecovery
 	RepairBudgetStops []RepairBudgetStop
+	AgentHandoff      *AgentReviewHandoff
 	Steps             []ReviewStep
 }
 

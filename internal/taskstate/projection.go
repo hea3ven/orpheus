@@ -187,7 +187,7 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 	for si, step := range p.Steps {
 		ref := address
 		ref.Step = &si
-		view.Steps = append(view.Steps, projectReviewStep(w, contract, step, ref))
+		view.Steps = append(view.Steps, projectReviewStep(w, contract, step, ref, p.StepOutcome(si)))
 		view.Step = view.Steps[len(view.Steps)-1].Name
 		for fi := range ownedStepFindings(step) {
 			findingRef := work.FindingRef{Phase: address.Phase, Step: si, Finding: fi}
@@ -204,6 +204,13 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 	repairAssessment := len(view.Steps) > 0 && view.Steps[len(view.Steps)-1].RepairAssessment
 	view.Status = projectReviewStatus(view.Outcome, p, repairAssessment)
 	view.AutonomousBudgetExhausted = len(p.RepairBudgetStops) > 0
+	if p.AgentHandoff != nil {
+		view.AgentHandoff = &ReviewHandoff{AgentReviewHandoff: *p.AgentHandoff}
+		for _, index := range p.SkippedSlots() {
+			slot := contract.Slots[index]
+			view.AgentHandoff.Skipped = append(view.AgentHandoff.Skipped, SkippedReviewStep{Slot: index, Name: slot.ConfigKey, Kind: slot.Kind})
+		}
+	}
 	projectCheckDecisions(&view, p)
 	view.LastResultObservedAt = reviewObservedBoundary(p)
 	if view.Status == ReviewStatusPassed || view.Status == ReviewStatusFailed || view.Status == ReviewStatusBlocked || view.Status == ReviewStatusAborted {
@@ -212,8 +219,8 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 	return view
 }
 
-func projectReviewStep(w *work.Workflow, contract *work.ReviewContract, step work.ReviewStep, address work.AttemptRef) ReviewStep {
-	view := ReviewStep{Address: address, Slot: stepSlot(step), Outcome: work.ReviewStepOutcome(step)}
+func projectReviewStep(w *work.Workflow, contract *work.ReviewContract, step work.ReviewStep, address work.AttemptRef, outcome work.StepOutcome) ReviewStep {
+	view := ReviewStep{Address: address, Slot: stepSlot(step), Outcome: outcome}
 	switch step := step.(type) {
 	case *work.CheckStep:
 		view.Kind = ReviewStepKindCheck
@@ -604,6 +611,9 @@ func reviewObservedBoundary(phase *work.ReviewPhase) *time.Time {
 	}
 	if phase.Abort != nil {
 		observe(phase.Abort.At)
+	}
+	if phase.AgentHandoff != nil {
+		observe(phase.AgentHandoff.At)
 	}
 	if phase.AdmissionFailure != nil {
 		observe(phase.AdmissionFailure.At)

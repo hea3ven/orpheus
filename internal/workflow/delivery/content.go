@@ -115,7 +115,12 @@ func appendReviewAttempt(builder *strings.Builder, review taskstate.ReviewAttemp
 	builder.WriteString(reviewProcessStatus(review.Status))
 	builder.WriteString("\n\n")
 
-	for _, step := range review.Steps {
+	for i, step := range review.Steps {
+		if h := review.AgentHandoff; h != nil && i == h.ManualStep {
+			for _, skipped := range h.Skipped {
+				fmt.Fprintf(builder, "- `%s`: skipped (not run: autonomous follow-up limit)\n", skipped.Name)
+			}
+		}
 		fmt.Fprintf(builder, "- `%s`: %s", step.Name, reviewProcessStatus(taskstate.ReviewStatus(step.Outcome)))
 		if step.Verdict != nil {
 			fmt.Fprintf(builder, " (verdict: %s)", step.Verdict.Decision)

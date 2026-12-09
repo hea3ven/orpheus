@@ -258,6 +258,7 @@ func (g *changeGuard) review(before, after *ReviewPhase) {
 	}
 	g.assigned(before.Abort, after.Abort, "operator review stop")
 	g.prefix(before.RepairBudgetStops, after.RepairBudgetStops, "repair budget observations")
+	g.assigned(before.AgentHandoff, after.AgentHandoff, "agent review handoff")
 	if len(after.Steps) < len(before.Steps) {
 		g.errors = append(g.errors, fmt.Errorf("review attempts are append-only"))
 		return
@@ -399,13 +400,17 @@ func (g *changeGuard) reviewContract(before, after *Workflow, old, next *ReviewP
 	prior, current := before.ReviewContracts[old.Contract], after.ReviewContracts[next.Contract]
 	g.same(prior.PipelineKey, current.PipelineKey, "review pipeline identity")
 	g.same(prior.BuiltinManual, current.BuiltinManual, "review pipeline source")
+	slots := old.SkippedSlots()
 	for _, step := range old.Steps {
 		slot, _ := reviewSlot(step)
+		slots = append(slots, slot)
+	}
+	for _, slot := range slots {
 		if slot >= len(current.Slots) {
-			g.errors = append(g.errors, errors.New("started review slot cannot be removed"))
+			g.errors = append(g.errors, errors.New("recorded review slot cannot be removed"))
 			continue
 		}
-		g.same(prior.Slots[slot], current.Slots[slot], "started review slot definition")
+		g.same(prior.Slots[slot], current.Slots[slot], "recorded review slot definition")
 	}
 }
 

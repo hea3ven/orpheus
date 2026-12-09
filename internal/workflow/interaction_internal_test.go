@@ -26,26 +26,24 @@ import (
 )
 
 func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *testing.T) {
-	for _, kind := range []InteractionKind{InteractionManualReview, InteractionFindings, InteractionPublication} {
-		t.Run(string(kind), func(t *testing.T) {
-			snapshot := testutil.ReviewableWork("alpha", "op-review", "/fixture/task", "orpheus/op-review")
-			switch kind {
-			case InteractionManualReview:
-				phase := appendRouteReview(&snapshot.Workflows[0], true)
-				phase.Steps = []work.ReviewStep{&work.ManualReviewStep{Slot: 0}}
-			case InteractionFindings:
-				phase := appendRouteReview(&snapshot.Workflows[0], false)
-				phase.Steps = []work.ReviewStep{&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: routeNumber(7), FinishedAt: routeAt(7)}, Findings: []work.Finding{routeFinding(), routeFinding()}}}
-			case InteractionPublication:
-				var err error
-				snapshot, err = testutil.DeliveredPRWork("alpha", "op-review", "/fixture/task", "orpheus/op-review", "https://example.test/pr/1")
-				require.NoError(t, err)
-				snapshot.Workflows[0].Phases = snapshot.Workflows[0].Phases[:4]
-				publication := snapshot.Workflows[0].Phases[3].(*work.PublicationPhase)
-				publication.Consent = nil
-				publication.Delivery = nil
-				snapshot.Workflows[0].Phases[2].(*work.ReviewPhase).Scope.Requirements = "Task intent\n\n\n\n"
-			}
+	for _, tc := range []struct {
+		name     string
+		kind     InteractionKind
+		manual   review.ManualDecision
+		rejected review.ManualDecision
+		wantNext TaskRunAction
+		setup    func(*work.Workflow, *work.ReviewPhase)
+	}{
+		{"manual review", InteractionManualReview, review.ManualApprove, review.ManualContinue, TaskRunActionPreparePublication, nil},
+		{"manual handoff", InteractionManualReview, review.ManualContinue, review.ManualApprove, TaskRunActionPreparePublication, seedCappedInteraction},
+		{"sign-off after handoff", InteractionManualReview, review.ManualApprove, review.ManualContinue, TaskRunActionPreparePublication, seedPostHandoffSignOff},
+		{"kept-check assessment", InteractionManualReview, review.ManualRequestChanges, review.ManualApprove, TaskRunActionTargetedRepair, seedKeptCheckAssessment},
+		{"failed check", InteractionFindings, "", "", TaskRunActionPreparePublication, nil},
+		{"publication", InteractionPublication, "", "", TaskRunActionPublish, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.kind
+			snapshot := interactionSnapshot(t, kind, tc.setup)
 			closedView, err := interactionView(task.Task{ID: "op-review", Status: task.StatusClosed}, snapshot)
 			require.NoError(t, err)
 			assert.Nil(t, closedView.Pending, "closed tasks cannot request workflow decisions")
@@ -100,8 +98,10 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			require.NoError(t, err)
 			assert.Equal(t, before, preserved)
 
-			var response any = review.ManualSubmission{Decision: review.ManualApprove}
-			wantNext := TaskRunActionPreparePublication
+			var response any
+			if kind == InteractionManualReview {
+				response = assertManualResponseRejected(t, controller, store, boundary, *view.Pending, before, tc.manual, tc.rejected)
+			}
 			if kind == InteractionFindings {
 				decisions := []review.FindingDecision{{Ref: view.Pending.Findings[0].Ref, Action: review.DecisionWaive, Reason: "Accepted risk"}, {Ref: view.Pending.Findings[1].Ref, Action: review.DecisionDowngrade}}
 				_, err = controller.Respond(context.Background(), originalID, review.FindingsAnswer{Decisions: decisions})
@@ -114,9 +114,8 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			}
 			if kind == InteractionPublication {
 				response = delivery.ConsentAnswer{Evidence: "Operator accepts this exact displayed plan"}
-				wantNext = TaskRunActionPublish
 			}
-			if kind != InteractionPublication {
+			if kind != InteractionPublication && tc.manual != review.ManualRequestChanges {
 				// The interaction version cannot detect operator configuration edits
 				// made while its prompt was attached. Keep state storage fixed while
 				// resolving an empty, isolated configuration at the response boundary.
@@ -141,17 +140,107 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			accepted, err := controller.Respond(context.Background(), originalID, response)
 			require.NoError(t, err)
 			assert.Nil(t, accepted.Pending)
-			assert.Equal(t, wantNext, accepted.Next.Action)
+			assert.Equal(t, tc.wantNext, accepted.Next.Action)
 			retained, err := store.Load("alpha", "op-review")
 			require.NoError(t, err)
 			assert.Equal(t, before.Version+1, retained.Version, "a complete answer is committed once")
 			assert.Len(t, retained.Workflows[0].Phases, len(before.Workflows[0].Phases), "responding never advances phases")
+			if kind == InteractionManualReview {
+				threads := retained.ActiveWorkflow().Threads
+				require.Len(t, threads, 1)
+				assert.Equal(t, "Keep this assessment note", threads[0].Comments[0].Body)
+			}
 			_, err = controller.Respond(context.Background(), originalID, response)
 			require.ErrorIs(t, err, phaseexec.ErrStaleInput)
 			after, err := store.Load("alpha", "op-review")
 			require.NoError(t, err)
 			assert.Equal(t, retained, after)
 		})
+	}
+}
+
+func assertManualResponseRejected(t *testing.T, controller Controller, store workstate.Store, boundary *candidateReadinessGit, pending Interaction, before work.State, accepted, rejected review.ManualDecision) review.ManualSubmission {
+	t.Helper()
+	actions := []DecisionAction{DecisionPause, "abort", "request_changes"}
+	if accepted != review.ManualRequestChanges {
+		actions = append(actions, DecisionAction(accepted))
+	}
+	assert.ElementsMatch(t, actions, pending.Actions)
+	draft := review.ThreadEdits{Openings: [][]string{{"Keep this assessment note"}}}
+	_, err := controller.Respond(t.Context(), pending.ID, review.ManualSubmission{Decision: rejected, Threads: draft})
+	require.ErrorContains(t, err, "not available for this assessment")
+	preserved, err := store.Load("alpha", "op-review")
+	require.NoError(t, err)
+	assert.Equal(t, before, preserved, "a wrong decision cannot save the assessment or its draft")
+	assert.Empty(t, boundary.dir, "the wrong decision is refused before checking the revision")
+	return review.ManualSubmission{Decision: accepted, Threads: draft}
+}
+
+func interactionSnapshot(t *testing.T, kind InteractionKind, setupManual func(*work.Workflow, *work.ReviewPhase)) work.State {
+	t.Helper()
+	snapshot := testutil.ReviewableWork("alpha", "op-review", "/fixture/task", "orpheus/op-review")
+	switch kind {
+	case InteractionManualReview:
+		phase := appendRouteReview(&snapshot.Workflows[0], true)
+		phase.Steps = []work.ReviewStep{&work.ManualReviewStep{Slot: 0}}
+		if setupManual != nil {
+			setupManual(snapshot.ActiveWorkflow(), phase)
+		}
+	case InteractionFindings:
+		phase := appendRouteReview(&snapshot.Workflows[0], false)
+		phase.Steps = []work.ReviewStep{&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: routeNumber(7), FinishedAt: routeAt(7)}, Findings: []work.Finding{routeFinding(), routeFinding()}}}
+	case InteractionPublication:
+		var err error
+		snapshot, err = testutil.DeliveredPRWork("alpha", "op-review", "/fixture/task", "orpheus/op-review", "https://example.test/pr/1")
+		require.NoError(t, err)
+		snapshot.Workflows[0].Phases = snapshot.Workflows[0].Phases[:4]
+		publication := snapshot.Workflows[0].Phases[3].(*work.PublicationPhase)
+		publication.Consent = nil
+		publication.Delivery = nil
+		snapshot.Workflows[0].Phases[2].(*work.ReviewPhase).Scope.Requirements = "Task intent\n\n\n\n"
+	}
+	return snapshot
+}
+
+func seedCappedInteraction(w *work.Workflow, phase *work.ReviewPhase) {
+	w.ReviewContracts[phase.Contract].Slots = []work.ReviewSlot{
+		{Kind: work.ReviewAgent, ConfigKey: "reviewer"},
+		{Kind: work.ReviewCheck, ConfigKey: "unrun"},
+		{Kind: work.ReviewManual, ConfigKey: "inspect"},
+	}
+	at := routeAt(7)
+	phase.Steps = []work.ReviewStep{
+		&work.AgentReviewStep{Slot: 0, CheckoutVerifiedAt: &at,
+			Execution: work.AgentExecution{StartedAt: routeAt(6), Process: &work.ExitedProcess{At: at, Code: new(0)}},
+			Verdict:   &work.ReviewVerdict{At: routeAt(6), Decision: work.VerdictSendBack}},
+		&work.ManualReviewStep{Slot: 2},
+	}
+	phase.RepairBudgetStops = []work.RepairBudgetStop{{At: at, Used: 1, Maximum: 1}}
+	phase.AgentHandoff = &work.AgentReviewHandoff{At: at, ReviewerStep: 0, ManualStep: 1}
+}
+
+func seedPostHandoffSignOff(w *work.Workflow, phase *work.ReviewPhase) {
+	seedCappedInteraction(w, phase)
+	contract := &w.ReviewContracts[phase.Contract]
+	contract.Slots = append(contract.Slots,
+		work.ReviewSlot{Kind: work.ReviewCheck, ConfigKey: "final-check"},
+		work.ReviewSlot{Kind: work.ReviewManual, ConfigKey: "sign-off"})
+	phase.Steps[1].(*work.ManualReviewStep).Decision = &work.ApprovedReview{At: routeAt(8)}
+	phase.Steps = append(phase.Steps,
+		&work.CheckStep{Slot: 3, Result: &work.CheckResult{ExitCode: new(0), FinishedAt: routeAt(9)}},
+		&work.ManualReviewStep{Slot: 4})
+}
+
+func seedKeptCheckAssessment(w *work.Workflow, phase *work.ReviewPhase) {
+	w.ReviewContracts[phase.Contract].Slots = []work.ReviewSlot{
+		{Kind: work.ReviewCheck, ConfigKey: "inspect"},
+		{Kind: work.ReviewManual, ConfigKey: "repair-assessment", RepairAssessment: true},
+	}
+	finding := routeFinding()
+	finding.Dispositions = append(finding.Dispositions, &work.RepairRequired{At: routeAt(8)})
+	phase.Steps = []work.ReviewStep{
+		&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: routeNumber(7), FinishedAt: routeAt(7)}, Findings: []work.Finding{finding}},
+		&work.ManualReviewStep{Slot: 1},
 	}
 }
 
@@ -162,9 +251,16 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 	paths, err := state.NewPaths(configDir, filepath.Join(root, "data"))
 	require.NoError(t, err)
 	if phase, ok := snapshot.Workflows[0].LastPhase().(*work.ReviewPhase); ok {
-		kind := snapshot.Workflows[0].ReviewContracts[phase.Contract].Slots[0].Kind
+		var steps []map[string]string
+		for _, slot := range snapshot.Workflows[0].ReviewContracts[phase.Contract].Slots {
+			step := map[string]string{"name": slot.ConfigKey, "kind": string(slot.Kind)}
+			if slot.Kind == work.ReviewCheck {
+				step["command"] = "unused-check"
+			}
+			steps = append(steps, step)
+		}
 		config, err := json.Marshal(map[string]any{
-			"reviews": map[string]any{"pipelines": map[string]any{"quality": map[string]any{"steps": []map[string]any{{"name": "inspect", "kind": kind, "command": "unused-check"}}}}},
+			"reviews": map[string]any{"pipelines": map[string]any{"quality": map[string]any{"steps": steps}}},
 			"agents": map[string]any{
 				"defaults": map[string]any{"implementer": "fixture", "reviewer": "fixture"},
 				"profiles": map[string]any{"fixture": map[string]any{"harness": "pi", "model": "fixture-model", "interactive": false}},

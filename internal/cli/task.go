@@ -1170,6 +1170,9 @@ func renderManualReviewContext(output io.Writer, style manualReviewStyle, ctx re
 	if err := renderManualReviewCompletions(output, style, completions); err != nil {
 		return err
 	}
+	if err := renderAgentHandoff(output, ctx.Review); err != nil {
+		return err
+	}
 	stat := strings.TrimRight(ctx.GitDiffStat, "\n")
 	if strings.TrimSpace(stat) == "" {
 		stat = "(no changes against baseline)"
@@ -1187,6 +1190,24 @@ func renderManualReviewContext(output io.Writer, style manualReviewStyle, ctx re
 		return err
 	}
 	return nil
+}
+
+func renderAgentHandoff(output io.Writer, attempt taskstate.ReviewAttempt) error {
+	h := attempt.AgentHandoff
+	if h == nil || h.ManualStep != len(attempt.Steps)-1 {
+		return nil
+	}
+	reviewer := attempt.Steps[h.ReviewerStep]
+	if _, err := fmt.Fprintf(output, "Autonomous follow-up limit reached: reviewer %q submitted Send back.\n", reviewer.Name); err != nil {
+		return err
+	}
+	for _, step := range h.Skipped {
+		if _, err := fmt.Fprintf(output, "  Skipped %q (%s) at the autonomous follow-up limit; not run.\n", step.Name, step.Kind); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintln(output)
+	return err
 }
 
 type manualReviewStyle struct {

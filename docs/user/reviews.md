@@ -241,10 +241,9 @@ continuation stops before dependent effects. Restore the named entry and kind
 in `config.yaml`, then rerun `orpheus task run <task-id>`. Orpheus does not guess
 another position or repair the configuration automatically.
 
-The built-in assessment after a kept check reaches the repair limit is an exception.
-It is saved in the review, not defined in `config.yaml`. You can answer it even
-if the recorded pipeline is missing. Restore that pipeline before dispatching
-the next repair.
+Built-in assessments at the repair limit are exceptions. They are saved in the
+review, not defined in `config.yaml`. You can answer one even if the recorded
+pipeline is missing. Restore that pipeline before dispatching the next repair.
 
 Operators own the consequences of editing active configuration. Configuration
 edits alone do not invalidate an accepted publication selection or rerun earlier
@@ -284,7 +283,13 @@ capture, the full pipeline starts again at step one, even on the same commit.
 Incomplete follow-ups do not launch review. The autonomous limit defaults to
 four completed repair-and-review loops; unchanged follow-ups count, incomplete
 retries do not. A submitted manual approval or send-back resets the streak.
-An agent send-back at the limit is retained without dispatching more work.
+At the limit, an agent's Send back opens the next manual step in the same pass,
+or the built-in `local-review` if none follows. Intervening steps are recorded
+as skipped, not run. In **Finish**, `c` (**Continue**) overrides that reviewer
+verdict for the retained revision, accepts the skips, and runs only the steps
+that follow the assessment. `b` (**Send back**) starts a follow-up whose next
+review runs from step one. Pausing preserves the unanswered assessment and the
+skip list without accepting either the override or the skips.
 
 A failed **check** is not a thread or a verdict. Its existing decisions remain:
 keep for follow-up, waive or downgrade with a reason, restart only the check,

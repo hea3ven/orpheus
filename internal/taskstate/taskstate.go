@@ -483,6 +483,7 @@ type ReviewAttempt struct {
 	Steps        []ReviewStep        `yaml:"steps,omitempty"`
 	Findings     []ReviewFinding     `yaml:"findings,omitempty"`
 	CreatedTasks []ReviewCreatedTask `yaml:"-" json:"-"`
+	AgentHandoff *ReviewHandoff      `yaml:"-" json:"-"`
 
 	// LastResultObservedAt can be known while the review is still in progress.
 	LastResultObservedAt *time.Time `yaml:"-" json:"-"`
@@ -490,6 +491,19 @@ type ReviewAttempt struct {
 	AutonomousBudgetExhausted           bool `yaml:"autonomous_budget_exhausted,omitempty"`
 	AutomatedBlockerDecisionKept        bool `yaml:"automated_blocker_decision_kept,omitempty"`
 	AutomatedBlockerDecisionInterrupted bool `yaml:"automated_blocker_decision_interrupted,omitempty"`
+}
+
+// ReviewHandoff identifies the capped reviewer, manual successor and unrun slots.
+type ReviewHandoff struct {
+	work.AgentReviewHandoff
+	Skipped []SkippedReviewStep
+}
+
+// SkippedReviewStep is a retained requirement, not a process or an assessment.
+type SkippedReviewStep struct {
+	Slot int
+	Name string
+	Kind work.ReviewStepKind
 }
 
 // ReviewCreatedTask is a retained task creation receipt, not a finding or proposal.

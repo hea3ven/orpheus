@@ -67,6 +67,8 @@ const (
 	StepChangesRequired StepOutcome = "changes_required"
 	StepPassed          StepOutcome = "passed"
 	StepWaived          StepOutcome = "waived"
+	StepOverridden      StepOutcome = "overridden"
+	StepSkipped         StepOutcome = "skipped"
 )
 
 // ReviewOutcome validates the occurrence and derives its requirements' last attempts.
@@ -104,27 +106,27 @@ func (w *Workflow) reviewOutcome(ref ReviewRef, cutoff time.Time) (ReviewOutcome
 	if p.AdmissionFailure != nil && observedBy(p.AdmissionFailure.At, cutoff) {
 		return ReviewFailed, nil
 	}
-	return aggregateReview(p.Steps, len(contract.Slots), cutoff), nil
+	return p.aggregateReview(len(contract.Slots), cutoff), nil
 }
 
-func effectiveSteps(steps []ReviewStep, required int) []ReviewStep {
-	latest := make([]ReviewStep, required)
-	for _, step := range steps {
-		slot, _ := reviewSlot(step)
-		latest[slot] = step
-	}
-	return latest
-}
-
-func aggregateReview(steps []ReviewStep, required int, cutoff time.Time) ReviewOutcome {
+func (p *ReviewPhase) aggregateReview(required int, cutoff time.Time) ReviewOutcome {
 	outcomes := make([]StepOutcome, required)
-	for i, step := range effectiveSteps(steps, required) {
-		outcomes[i] = stepOutcome(step, cutoff)
+	for i := range outcomes {
+		outcomes[i] = StepPending
+	}
+	for i, step := range p.Steps {
+		slot, _ := reviewSlot(step)
+		outcomes[slot] = p.stepOutcomeAt(i, cutoff)
+	}
+	if p.handoffAccepted(cutoff) {
+		for _, slot := range p.SkippedSlots() {
+			outcomes[slot] = StepSkipped
+		}
 	}
 	for _, pair := range []struct {
 		step   StepOutcome
 		review ReviewOutcome
-	}{{StepFailed, ReviewFailed}, {StepChangesRequired, ReviewChangesRequired}, {StepPending, ReviewPending}, {StepWaived, ReviewPassedWithWaivers}} {
+	}{{StepFailed, ReviewFailed}, {StepChangesRequired, ReviewChangesRequired}, {StepPending, ReviewPending}, {StepWaived, ReviewPassedWithWaivers}, {StepOverridden, ReviewPassedWithWaivers}} {
 		for _, outcome := range outcomes {
 			if outcome == pair.step {
 				return pair.review
@@ -152,10 +154,27 @@ func reviewSlot(step ReviewStep) (int, ReviewStepKind) {
 	return 0, ""
 }
 
-// ReviewStepOutcome derives the outcome of one recorded occurrence, even if a later
-// retry superseded it. Only effective occurrences contribute to ReviewOutcome.
-func ReviewStepOutcome(step ReviewStep) StepOutcome {
-	return stepOutcome(step, time.Time{})
+// StepOutcome derives the outcome of one recorded attempt, even if a later
+// retry superseded it. Skipped requirements have no attempt.
+func (p *ReviewPhase) StepOutcome(index int) StepOutcome {
+	return p.stepOutcomeAt(index, time.Time{})
+}
+
+func (p *ReviewPhase) stepOutcomeAt(index int, cutoff time.Time) StepOutcome {
+	outcome := stepOutcome(p.Steps[index], cutoff)
+	if h := p.AgentHandoff; h != nil && h.ReviewerStep == index && outcome == StepChangesRequired && p.handoffAccepted(cutoff) {
+		return StepOverridden
+	}
+	return outcome
+}
+
+func (p *ReviewPhase) handoffAccepted(cutoff time.Time) bool {
+	h := p.AgentHandoff
+	if h == nil || !observedBy(h.At, cutoff) {
+		return false
+	}
+	decision, ok := p.Steps[h.ManualStep].(*ManualReviewStep).Decision.(*ApprovedReview)
+	return ok && decision != nil && observedBy(decision.At, cutoff)
 }
 
 func stepOutcome(step ReviewStep, cutoff time.Time) StepOutcome {
@@ -215,7 +234,7 @@ func agentReviewOutcome(step *AgentReviewStep, cutoff time.Time) StepOutcome {
 	}
 	if step.RequiresVerdict || step.Verdict != nil {
 		exit, ok := step.Execution.Process.(*ExitedProcess)
-		if !ok || exit.Code == nil || *exit.Code < 0 || step.CheckoutVerifiedAt == nil || step.Verdict == nil || !observedBy(*step.CheckoutVerifiedAt, cutoff) || !observedBy(step.Verdict.At, cutoff) {
+		if !ok || exit == nil || exit.Code == nil || *exit.Code < 0 || step.CheckoutVerifiedAt == nil || step.Verdict == nil || !observedBy(*step.CheckoutVerifiedAt, cutoff) || !observedBy(step.Verdict.At, cutoff) {
 			return StepFailed
 		}
 		if step.Verdict.Decision == VerdictSendBack {

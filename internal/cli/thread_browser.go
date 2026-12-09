@@ -59,10 +59,11 @@ type threadBrowser struct {
 	decision               review.ManualDecision
 	color                  bool
 	checkFollowUp          bool
+	agentHandoff           bool
 }
 
 func newThreadBrowser(prompt review.ManualStepPrompt, color bool) *threadBrowser {
-	m := &threadBrowser{width: 80, height: 24, color: color, checkFollowUp: prompt.CheckFollowUp}
+	m := &threadBrowser{width: 80, height: 24, color: color, checkFollowUp: prompt.CheckFollowUp, agentHandoff: prompt.Review.AgentHandoff != nil && prompt.Review.AgentHandoff.ManualStep == len(prompt.Review.Steps)-1}
 	for _, t := range prompt.Threads {
 		thread := browserThread{id: t.ID, pass: t.OpenedBy.Pass, revision: t.Revision, resolved: t.Status == "resolved"}
 		for _, c := range t.Comments {
@@ -290,11 +291,14 @@ func (m *threadBrowser) navigate(key string) tea.Cmd {
 		}
 	case browserFinish:
 		switch key {
-		case "a":
-			if m.checkFollowUp {
+		case "a", "c":
+			if m.checkFollowUp || (key == "c") != m.agentHandoff {
 				return nil
 			}
 			m.decision = review.ManualApprove
+			if key == "c" {
+				m.decision = review.ManualContinue
+			}
 			return tea.Quit
 		case "b":
 			m.decision = review.ManualRequestChanges
@@ -485,8 +489,11 @@ func (m *threadBrowser) View() tea.View {
 		content = m.conversationView()
 	case browserFinish:
 		choices := "a Approve   b Send back   Esc keep reviewing"
-		if m.checkFollowUp {
+		switch {
+		case m.checkFollowUp:
 			choices = "Kept check failure requires follow-up.\nb Send back   Esc keep reviewing"
+		case m.agentHandoff:
+			choices = "Continue overrides the reviewer’s send-back and accepts any displayed skips.\nc Continue   b Send back   Esc keep reviewing"
 		}
 		content = m.paint(34, "Finish review") + " · " + m.counts() + "\n" + m.paint(36, choices)
 	case browserPause:

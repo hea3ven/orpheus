@@ -111,6 +111,8 @@ func appendReviewAttemptSteps(text *strings.Builder, v reviewReadAttempt) {
 		fmt.Fprintf(text, "  - %d: %s (%s)", required.ID, compactReviewText(required.Name), required.Kind)
 		if required.Step > 0 {
 			fmt.Fprintf(text, " · step %d", required.Step)
+		} else if required.SkipReason != "" {
+			fmt.Fprintf(text, " · skipped (not run: %s)", required.SkipReason)
 		}
 		fmt.Fprintln(text)
 	}

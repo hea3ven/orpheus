@@ -248,6 +248,21 @@ func TestStateRejectsInvalidStructuralOwnershipAndReferences(t *testing.T) {
 			require.ErrorContains(t, s.Validate(), tc.want)
 		})
 	}
+	t.Run("recorded failure in a skipped slot", func(t *testing.T) {
+		snapshot := continuedCappedReviewState(t)
+		w := snapshot.ActiveWorkflow()
+		phase := w.LastPhase().(*work.ReviewPhase)
+		w.ReviewContracts[phase.Contract].Slots[2] = work.ReviewSlot{Kind: work.ReviewCheck, ConfigKey: "intervening-check"}
+		require.NoError(t, snapshot.Validate(), "the handoff is valid while the check has not run")
+
+		phase.Steps = append(phase.Steps, &work.CheckStep{
+			Slot: 2, Command: "intervening-check",
+			Result: &work.CheckResult{ExitCode: exitValue(1), FinishedAt: at(25)},
+		})
+
+		require.ErrorContains(t, snapshot.Validate(), "a slot skipped at the agent review handoff cannot have run")
+	})
+
 	s := repairHistory(t)
 	require.NoError(t, s.Validate())
 	_, err := s.Workflows[0].Finding(work.FindingRef{Phase: 6, Step: 0, Finding: 0})

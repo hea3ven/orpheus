@@ -50,6 +50,9 @@ func captureForwardRequirements(paths state.Paths, current *work.State, owner wo
 	if _, forced := repairAssessmentStep(paused); forced {
 		return phaseexec.Result{}
 	}
+	if _, fallback := handoffFallbackStep(paused); fallback {
+		return phaseexec.Result{}
+	}
 	pipeline, err := resolveRecordedTaskReviewPipeline(paths, paused)
 	if err != nil {
 		return phaseexec.Result{Err: err}
