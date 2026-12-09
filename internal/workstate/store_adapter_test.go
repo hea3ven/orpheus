@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationAdapterContractStoreLoadsFormatTwoWithRetiredFieldsAndOmitsThemOnNormalSave(t *testing.T) {
+func TestIntegrationAdapterContractStoreIgnoresUnknownFieldsInCurrentFormat(t *testing.T) {
 	for _, tc := range []struct {
 		name, duration, waiver, narrative, verifications string
 	}{
@@ -73,13 +73,44 @@ func TestIntegrationAdapterContractStoreLoadsFormatTwoWithRetiredFieldsAndOmitsT
 			assert.NotRegexp(t, `(?m)^\s*(duration|waiver|verifications|retired_envelope_field|retired_document_field):`, string(saved))
 			assert.NotContains(t, string(saved), "Legacy reviewer narrative")
 			assert.NotRegexp(t, `(?m)^\s*report:\n\s+evidence:`, string(saved))
-			assert.Contains(t, string(saved), "format_version: 2")
+			assert.Contains(t, string(saved), "format_version: 3")
 			reloaded, err := store.Load("repo", "task")
 			require.NoError(t, err)
 			loaded.Version = 2
 			assert.Equal(t, loaded, reloaded, "retained facts, including consent and its digest, survive the save")
 		})
 	}
+}
+
+func TestIntegrationAdapterContractStoreInspectsClosedPreThreadStateWithoutAllowingWrites(t *testing.T) {
+	store, _ := newStore(t)
+	snapshot := retainedHistory(t)
+	snapshot.Version = 1
+	snapshot.Workflows = snapshot.Workflows[:2] // Retain the completed direct delivery as the last workflow.
+	encoded, err := workstate.Encode(snapshot)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "format_version: 3\n", "the old decoder accepts only version 2")
+	legacy := []byte(strings.Replace(string(encoded), "format_version: 3\n", "format_version: 2\n", 1))
+	path, err := store.Path("repo", "task")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, legacy, 0o600))
+
+	loaded, historical, err := store.LoadHistory("repo", "task", false)
+	require.NoError(t, err)
+	require.True(t, historical)
+	require.Nil(t, loaded.ActiveWorkflow())
+	require.Empty(t, loaded.Workflows[1].Threads, "finding evidence is never converted into threads")
+	delivered := loaded.Workflows[1].Phases[3].(*work.PublicationPhase)
+	assert.IsType(t, &work.DirectDelivery{}, delivered.Delivery)
+	assert.NotNil(t, delivered.Consent)
+	_, err = store.Load("repo", "task")
+	require.ErrorContains(t, err, "unsupported workflow serialization format 2")
+	_, err = store.Save(loaded, loaded.Version)
+	require.ErrorContains(t, err, "unsupported workflow serialization format 2")
+	unchanged, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, legacy, unchanged)
 }
 
 func TestIntegrationAdapterContractStoreLoadsBaselinePublicationConsentWithoutRewriting(t *testing.T) {
@@ -89,6 +120,7 @@ func TestIntegrationAdapterContractStoreLoadsBaselinePublicationConsentWithoutRe
 	path, err := store.Path("repo", "task")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	baseline = []byte(strings.Replace(string(baseline), "format_version: 2", "format_version: 3", 1))
 	require.NoError(t, os.WriteFile(path, baseline, 0o644))
 
 	loaded, err := store.Load("repo", "task")

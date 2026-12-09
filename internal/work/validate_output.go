@@ -16,6 +16,10 @@ func (v *validator) implementation(p *ImplementationPhase) {
 	if p.Input != nil {
 		v.outputRef(*p.Input, "implementation input")
 	}
+	if p.FollowUp != nil && v.prior(p.FollowUp.Phase, "follow-up review") {
+		_, err := phaseAs[*ReviewPhase](v.w, p.FollowUp.Phase)
+		v.check(err == nil, "follow-up must refer to a review: %v", err)
+	}
 	for i, target := range p.TargetFindings {
 		v.findingRef(target, "repair target")
 		for _, earlier := range p.TargetFindings[:i] {

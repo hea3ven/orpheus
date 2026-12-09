@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -36,13 +35,13 @@ type pipelineStep struct {
 	manual          manualCommand
 	commandDone     bool
 	commandChecked  bool
-	manualPrompt    *ManualStepPrompt
 	inputID         phaseexec.InputID
 	checkCommand    *checkCommand
 	reviewer        *reviewerCommand
 	ran             bool
 	decisionDone    bool
 	terminal        *stepOutcome
+	submitted       *ManualSubmission
 	safetyVersion   *work.StateVersion
 	verified        bool
 	outputFinished  bool
@@ -248,14 +247,16 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
 	}
 	blocked := latest.Status == taskstate.ReviewStatusBlocked
+	failed := latest.Status == taskstate.ReviewStatusFailed
 	if !a.outputFinished {
 		mode := OutputClear
-		if blocked {
+		if blocked || failed {
 			mode = OutputExpanded
-		} else if slices.ContainsFunc(latest.Findings, func(f taskstate.ReviewFinding) bool { return f.Step == a.step.Name }) {
-			mode = OutputTail
 		}
 		return pipelineOperation(s.noticeOperation(func() error { a.reviewer.output.finish(mode); return nil }, func() { a.outputFinished = true })), nil
+	}
+	if failed {
+		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, fmt.Errorf("reviewer %q did not complete with a usable verdict; submit one with `orpheus agent review verdict`", a.step.Name)
 	}
 	if blocked {
 		a.terminal = &stepOutcome{status: taskstate.ReviewStatusBlocked, stop: true}
@@ -346,7 +347,7 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	if err != nil {
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
 	}
-	a.manualPrompt, a.inputID = &prompt, id
+	a.inputID = id
 	return s.await(ManualAssessmentRequest{ID: id, Prompt: prompt}), nil
 }
 
@@ -450,6 +451,15 @@ func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[
 	if a.check != nil && !a.verified {
 		return pipelineOperation(s.verifyOperation(func() { a.verified = true }, true)), nil
 	}
+	if a.submitted != nil && s.opts.ManualSubmitted != nil {
+		receipt := manualReceipt(current.ActiveWorkflow(), a.step.Name, *a.submitted)
+		return pipelineOperation(s.noticeOperation(func() error {
+			if err := s.opts.ManualSubmitted(receipt); err != nil {
+				return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
+			}
+			return nil
+		}, func() { a.submitted = nil })), nil
+	}
 	result := *a.terminal
 	if result.stop {
 		s.outcome = &PipelineOutcome{Status: result.status}
@@ -532,21 +542,22 @@ func (s *PipelineExecution) manualAnswer(id phaseexec.InputID, answer ManualAsse
 		return s.manualInputFailure(fmt.Errorf("%w: %w", ErrPresentationUnavailable, answer.Err))
 	}
 	result := answer.Result
-	if result.Status == taskstate.ReviewStatusWaitingForManual {
-		return s.terminalOperation(stepOutcome{status: result.Status, stop: true}), nil
+	if result.Submission == nil {
+		return s.noticeOperation(func() error { return reportNotice(s.opts, NoticeManualPending, s.active.step) }, func() {
+			s.active.terminal = &stepOutcome{status: taskstate.ReviewStatusWaitingForManual, stop: true}
+		}), nil
 	}
-	if s.active.manualPrompt == nil || (s.active.inputID.Version != id.Version || s.active.inputID.Kind != id.Kind || !s.active.inputID.Owner.Equal(id.Owner)) {
+	if s.active.inputID.Version != id.Version || s.active.inputID.Kind != id.Kind || !s.active.inputID.Owner.Equal(id.Owner) {
 		return phaseexec.Operation{}, phaseexec.ErrStaleInput
 	}
-	decision, err := result.Decision()
-	if err != nil {
-		return phaseexec.Operation{}, err
+	outcome := stepOutcome{}
+	switch result.Submission.Decision {
+	case ManualRequestChanges:
+		outcome = stepOutcome{status: taskstate.ReviewStatusBlocked, stop: true}
+	case ManualAbort:
+		outcome = stepOutcome{status: taskstate.ReviewStatusAborted, stop: true}
 	}
-	submission, err := s.active.manualPrompt.Draft.Submit(decision)
-	if err != nil {
-		return phaseexec.Operation{}, err
-	}
-	return s.responseOperation(id, submission, stepOutcome{status: result.Status, stop: result.Stop})
+	return s.responseOperation(id, *result.Submission, outcome)
 }
 
 func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answer, outcome stepOutcome) (phaseexec.Operation, error) {
@@ -586,6 +597,9 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 				a.decisionDone = true
 			} else {
 				a.terminal = &outcome
+				if manual, ok := answer.(ManualSubmission); ok && manual.Decision != ManualAbort {
+					a.submitted = &manual
+				}
 			}
 			return result
 		}

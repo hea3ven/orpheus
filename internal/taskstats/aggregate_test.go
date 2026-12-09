@@ -614,7 +614,6 @@ func TestAggregateReviewViewSumsReviewActivityWithoutFollowUpGap(t *testing.T) {
 	is.Equal(1, period.RepairCycles.Median)
 	is.Equal(1, period.RepairTasks)
 	is.Equal(1, period.BlockedReviews)
-	is.Equal(1, period.BlockingFindings)
 }
 
 func TestAggregateReviewViewSeparatesRepairCyclesAndOperationalOutcomes(t *testing.T) {
@@ -667,7 +666,6 @@ func TestAggregateReviewViewSeparatesRepairCyclesAndOperationalOutcomes(t *testi
 	is.Equal(1, period.RepairCycles.Median)
 	is.Equal(1, period.RepairTasks)
 	is.Equal(1, period.BlockedReviews)
-	is.Equal(1, period.BlockingFindings)
 	is.Equal(1, period.OperationalFailures)
 	is.Equal(1, period.AbortedReviews)
 	is.Equal(2, period.PausedReviews)
@@ -764,7 +762,6 @@ func TestAggregateImplementationModelViewSeparatesOutcomesAndUsageAttribution(t 
 	is.Equal(1, mixed.Tasks)
 	is.Equal(1, mixed.RepairCycles.Median)
 	is.Equal(1, mixed.RepairTasks)
-	is.Equal(1, mixed.BlockingFindings)
 	is.Zero(mixed.Tokens.Samples)
 
 	claude := modelCohortByKey(t, got.Cohorts, "claude-sonnet")
@@ -965,7 +962,6 @@ func TestAggregateReviewerModelViewKeepsManualOnlyAndMixedCohortsVisible(t *test
 
 	mixed := modelCohortByKey(t, got.Cohorts, "mixed")
 	is.Equal(1, mixed.Tasks)
-	is.Equal(1, mixed.BlockingFindings)
 	is.Zero(mixed.Tokens.Samples)
 
 	claude := modelCohortByKey(t, got.Cohorts, "reviewer-claude")
@@ -994,7 +990,6 @@ func TestAggregateReviewerViewsPreserveUnknownIdentityAndKnownSparseUsage(t *tes
 			assert.Equal(t, tt.unknownTokens, unknown.Tokens.Total)
 			mixed := modelCohortByKey(t, got.Cohorts, tt.prefix+"mixed")
 			assert.Equal(t, 1, mixed.Tasks)
-			assert.Equal(t, 1, mixed.BlockingFindings)
 			assert.Equal(t, tt.mixedTokens, mixed.Tokens.Total)
 			sparse := modelCohortByKey(t, got.Cohorts, tt.prefix+"reviewer-gpt")
 			assert.Zero(t, sparse.Tasks)
@@ -1398,7 +1393,7 @@ type recordingStateLoader struct {
 	loaded []string
 }
 
-func (l *recordingStateLoader) Load(repoID, taskID string) (taskstate.TaskState, error) {
+func (l *recordingStateLoader) LoadForInspection(repoID, taskID string, _ bool) (taskstate.TaskState, error) {
 	l.loaded = append(l.loaded, repoID+"/"+taskID)
 	return taskstate.TaskState{}, nil
 }
@@ -1407,7 +1402,7 @@ type fakeStateLoader struct {
 	states map[string]taskstate.TaskState
 }
 
-func (l fakeStateLoader) Load(repoID, taskID string) (taskstate.TaskState, error) {
+func (l fakeStateLoader) LoadForInspection(repoID, taskID string, _ bool) (taskstate.TaskState, error) {
 	state, ok := l.states[repoID+"/"+taskID]
 	if !ok {
 		return taskstate.TaskState{}, nil

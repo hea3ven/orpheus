@@ -1047,6 +1047,22 @@ func classifyRetainedWorkflow(lifecycle task.Status, local *LocalTaskState) (pol
 	return result, lifecycle != task.StatusBlocked || (result.state != readinessIdle && result.state != readinessWorking)
 }
 
+func classifyWorkflowAttention(local *LocalTaskState) policyResult {
+	next := local.Workflow.Next
+	detail := Detail{Kind: DetailUnknownTaskStatus, State: "workflow"}
+	switch next.AttentionReason {
+	case workflow.TaskRunAttentionSourceConflict:
+		if local.LatestRun != nil {
+			detail = lifecycleRunConflictDetail(*local.LatestRun)
+		}
+	case workflow.TaskRunAttentionPRClosedUnmerged:
+		detail = Detail{Kind: DetailPRClosedUnmerged}
+	case workflow.TaskRunAttentionReviewBudgetSpent:
+		detail = Detail{Kind: DetailReviewBudgetSpent}
+	}
+	return newPolicyResult(readinessAttention, next.Advice, detail)
+}
+
 // classifyWorkflow uses controller-selected actions before task-wide metadata.
 // Retained historical PR URLs cannot hide a new local review or decision.
 func classifyWorkflow(local *LocalTaskState) policyResult {
@@ -1055,17 +1071,13 @@ func classifyWorkflow(local *LocalTaskState) policyResult {
 		return newPolicyResult(readinessReview, "review continuation ready; run task run", Detail{Kind: DetailReviewContinuation, Step: view.Next.Step})
 	}
 	switch view.Next.Action {
-	case workflow.TaskRunActionNeedsAttention:
-		detail := Detail{Kind: DetailUnknownTaskStatus, State: "workflow"}
-		switch view.Next.AttentionReason {
-		case workflow.TaskRunAttentionSourceConflict:
-			if local.LatestRun != nil {
-				detail = lifecycleRunConflictDetail(*local.LatestRun)
-			}
-		case workflow.TaskRunAttentionPRClosedUnmerged:
-			detail = Detail{Kind: DetailPRClosedUnmerged}
+	case workflow.TaskRunActionReviewFollowUp:
+		if view.Phase == workflow.PhaseImplementation {
+			return classifyInProgress(local.LatestRun)
 		}
-		return newPolicyResult(readinessAttention, view.Next.Advice, detail)
+		return newPolicyResult(readinessReview, "review follow-up ready; run task run", Detail{Kind: DetailReviewFollowUpReady})
+	case workflow.TaskRunActionNeedsAttention:
+		return classifyWorkflowAttention(local)
 	case workflow.TaskRunActionAwaitDecision:
 		return newPolicyResult(readinessReview, "publication decision pending; run task run", Detail{Kind: DetailPublicationDecision, State: string(view.Phase)})
 	case workflow.TaskRunActionPublish:

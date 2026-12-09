@@ -25,8 +25,6 @@ func renderTaskShowReview(output io.Writer, repoName string, item task.Task, sta
 		appendReviewAttempt(&text, v)
 	case reviewReadStep:
 		appendReviewStep(&text, v)
-	case reviewReadFinding:
-		appendReviewFinding(&text, v)
 	}
 	if err := appendReviewGuidance(&text, item, state, scope); err != nil {
 		return err
@@ -51,12 +49,10 @@ func appendReviewHistoryText(text *strings.Builder, view reviewReadHistory) {
 			workflow = attempt.Workflow
 			fmt.Fprintf(text, "  Workflow %d (--workflow %d):\n", workflow, workflow)
 		}
-		fmt.Fprintf(text, "  Attempt %d: %s (%d authoritative finding(s))\n", attempt.Attempt, formatReviewValue(string(attempt.Status)), len(attempt.Findings))
-		for _, f := range attempt.Findings {
-			fmt.Fprintf(text, "    - %d/%d · %s · %s · %s\n", attempt.Attempt, f.ID, f.Type, f.Status, f.Title)
-		}
+		fmt.Fprintf(text, "  Attempt %d: %s\n", attempt.Attempt, formatReviewValue(string(attempt.Status)))
+
 	}
-	fmt.Fprintln(text, "\nInspect an attempt with `orpheus task show review <task-id> <review-attempt> --workflow <workflow>` or a finding with `orpheus task show review <task-id> <review-attempt> <finding-number> --workflow <workflow>`. Use the workflow shown for that attempt.")
+	fmt.Fprintln(text, "\nInspect an attempt with `orpheus task show review <task-id> <review-attempt> --workflow <workflow>`. Use the workflow shown for that attempt.")
 }
 
 func appendReviewAttempt(text *strings.Builder, v reviewReadAttempt) {
@@ -71,7 +67,7 @@ func appendReviewAttempt(text *strings.Builder, v reviewReadAttempt) {
 		fmt.Fprintf(text, "  Last result observed: %s\n", v.LastResultObservedAt.Format(time.RFC3339))
 	}
 	if v.AutonomousBudgetExhausted {
-		fmt.Fprintln(text, "  Historical autonomous review: invocation budget exhausted")
+		fmt.Fprintln(text, "  Autonomous follow-up limit reached")
 	}
 	if v.AutomatedBlockerDecisionKept {
 		fmt.Fprintln(text, "  Automated blocker decisions: kept")
@@ -85,24 +81,15 @@ func appendReviewAttempt(text *strings.Builder, v reviewReadAttempt) {
 	appendReviewObservation(text, "Review observation", v.Failure)
 	appendReviewScope(text, v)
 	appendReviewAttemptSteps(text, v)
-	appendReviewFindingRefs(text, v.Attempt, v.Findings)
-	appendReviewFollowUpRuns(text, "Follow-up runs", v.FollowUpRuns, false)
+	appendReviewFollowUpRuns(text, v.FollowUpRuns)
 	if len(v.CreatedTasks) > 0 {
 		fmt.Fprintln(text, "\nCreated follow-up tasks:")
-		for _, link := range v.CreatedTasks {
-			if link.Finding > 0 {
-				fmt.Fprintf(text, "  - %s (finding %d)", link.TaskID, link.Finding)
-			} else {
-				fmt.Fprintf(text, "  - %s (audit-only, step %d)", link.TaskID, link.Step)
-			}
-			if link.RecordedAt != nil {
-				fmt.Fprintf(text, " at %s", link.RecordedAt.Format(time.RFC3339))
-			}
-			fmt.Fprintln(text)
+		for _, receipt := range v.CreatedTasks {
+			fmt.Fprintf(text, "  %s (step %d, %s)\n", receipt.TaskID, receipt.Step, receipt.RecordedAt.Format(time.RFC3339))
 		}
 	}
 	fmt.Fprintf(text, "\nInspect a step with `orpheus task show review %s %d --step <step-id> --workflow %d`.\n", v.TaskID, v.Attempt, v.Workflow)
-	fmt.Fprintf(text, "Inspect a finding with `orpheus task show review %s %d <finding-number> --workflow %d`.\n", v.TaskID, v.Attempt, v.Workflow)
+	fmt.Fprintf(text, "List threads with `orpheus task show thread %s --workflow %d`.\n", v.TaskID, v.Workflow)
 }
 
 func appendReviewScope(text *strings.Builder, v reviewReadAttempt) {
@@ -131,6 +118,20 @@ func appendReviewAttemptSteps(text *strings.Builder, v reviewReadAttempt) {
 	fmt.Fprintln(text, "\nRecorded steps:")
 	for _, step := range v.Steps {
 		fmt.Fprintf(text, "  - %d: %s (%s) · %s%s\n", step.ID, compactReviewText(step.Name), step.Kind, formatReviewValue(string(step.Outcome)), reviewStepSuffix(step))
+		appendStepDecisionAndCheck(text, step)
+	}
+}
+
+func appendStepDecisionAndCheck(text *strings.Builder, step reviewReadStepRef) {
+	if step.Verdict != nil {
+		fmt.Fprintf(text, "    Verdict: %s\n", step.Verdict.Decision)
+	}
+	if step.Kind == taskstate.ReviewStepKindCheck && step.Command != "" {
+		fmt.Fprintf(text, "    Command: %s", step.Command)
+		if step.ExitCode != nil {
+			fmt.Fprintf(text, " (exit %d)", *step.ExitCode)
+		}
+		fmt.Fprintln(text)
 	}
 }
 
@@ -144,9 +145,13 @@ func reviewStepSuffix(step reviewReadStepRef) string {
 func appendReviewStep(text *strings.Builder, v reviewReadStep) {
 	fmt.Fprintf(text, "\nStep %d: %s (%s) · %s%s\n", v.ID, formatReviewValue(v.Name), v.Kind, formatReviewValue(string(v.Outcome)), reviewStepSuffix(v.reviewReadStepRef))
 	fmt.Fprintf(text, "  Workflow: %d\n  Attempt: %d\n  Requirement: %d\n", v.Workflow, v.Attempt, v.Requirement)
+	appendStepDecisionAndCheck(text, v.reviewReadStepRef)
 	appendReviewResult(text, "Result", v.Result)
 	appendReviewExecution(text, v.Execution)
-	appendReviewAssessment(text, v.TaskID, v.Assessment)
+	appendReviewObservation(text, "Assessment", v.Assessment)
+	for i := range v.CheckDecisions {
+		appendReviewObservation(text, "Check decision", &v.CheckDecisions[i])
+	}
 	appendReviewObservation(text, "Failure", v.Failure)
 	for _, failure := range v.ReadOnlyFailures {
 		appendReviewObservation(text, "Read-only verification", &failure)
@@ -159,33 +164,6 @@ func appendReviewStep(text *strings.Builder, v reviewReadStep) {
 	}
 	for i := range v.InspectionInterruptions {
 		appendReviewResult(text, "Canceled inspection command", &v.InspectionInterruptions[i])
-	}
-	appendReviewFindingRefs(text, v.Attempt, v.Findings)
-	if len(v.AuditFindings) > 0 {
-		fmt.Fprintln(text, "\nAudit-only findings:")
-		for _, f := range v.AuditFindings {
-			fmt.Fprintf(text, "\n  Title: %s\n  Type: %s\n  Audit-only: %s\n", f.Title, f.Type, f.AuditReason)
-			appendReviewFindingContent(text, f.reviewReadFindingContent)
-			appendReviewCreatedTask(text, f.CreatedTask)
-		}
-	}
-}
-
-func appendReviewAssessment(text *strings.Builder, taskID string, assessment *reviewReadAssessment) {
-	if assessment == nil {
-		return
-	}
-	appendReviewObservation(text, "Assessment", &assessment.reviewReadObservation)
-	if len(assessment.Targets) == 0 {
-		return
-	}
-	fmt.Fprintln(text, "  Assessment targets:")
-	for _, target := range assessment.Targets {
-		if target.Finding > 0 {
-			fmt.Fprintf(text, "    - Finding %d/%d (workflow %d): orpheus task show review %s %d %d --workflow %d\n", target.Attempt, target.Finding, target.Workflow, taskID, target.Attempt, target.Finding, target.Workflow)
-			continue
-		}
-		fmt.Fprintf(text, "    - %s (audit-only: %s): orpheus task show review %s %d --step %d --workflow %d\n", compactReviewText(target.Title), target.AuditReason, taskID, target.Attempt, target.Step, target.Workflow)
 	}
 }
 
@@ -258,69 +236,17 @@ func appendReviewExecution(text *strings.Builder, e *reviewReadExecution) {
 	}
 }
 
-func appendReviewFindingRefs(text *strings.Builder, attempt int, findings []reviewReadFindingRef) {
-	fmt.Fprintln(text, "\nAuthoritative findings:")
-	if len(findings) == 0 {
-		fmt.Fprintln(text, "  (none recorded)")
-	}
-	for _, f := range findings {
-		fmt.Fprintf(text, "  - %d/%d · %s · %s · %s\n", attempt, f.ID, f.Type, f.Status, f.Title)
-	}
-}
-
-func appendReviewFinding(text *strings.Builder, v reviewReadFinding) {
-	fmt.Fprintf(text, "\nAuthoritative finding %d/%d:\n  Workflow: %d\n", v.Attempt, v.ID, v.Workflow)
-	if v.Step > 0 {
-		fmt.Fprintf(text, "  Step: %d (`orpheus task show review %s %d --step %d --workflow %d`)\n", v.Step, v.TaskID, v.Attempt, v.Step, v.Workflow)
-	}
-	fmt.Fprintf(text, "  Type: %s\n  Title: %s\n  Status: %s\n", v.Type, v.Title, v.Status)
-	appendReviewField(text, "  Status reason", v.StatusReason)
-	if v.StatusRecordedAt != nil {
-		fmt.Fprintf(text, "  Status recorded at: %s\n", v.StatusRecordedAt.Format(time.RFC3339))
-	}
-	if c := v.TypeChange; c != nil {
-		fmt.Fprintf(text, "  Type change: %s -> %s at %s\n", c.From, c.To, c.RecordedAt.Format(time.RFC3339))
-		appendReviewField(text, "  Type change reason", c.Reason)
-	}
-	appendReviewFindingContent(text, v.reviewReadFindingContent)
-	appendReviewCreatedTask(text, v.CreatedTask)
-	appendReviewFollowUpRuns(text, "Associated follow-up runs", v.FollowUpRuns, true)
-}
-
-func appendReviewCreatedTask(text *strings.Builder, receipt *reviewReadCreatedTask) {
-	if receipt == nil {
+func appendReviewFollowUpRuns(text *strings.Builder, runs []reviewReadFollowUpRun) {
+	if len(runs) == 0 {
 		return
 	}
-	fmt.Fprintf(text, "  Created follow-up task: %s\n", receipt.TaskID)
-	if receipt.RecordedAt != nil {
-		fmt.Fprintf(text, "  Created follow-up task at: %s\n", receipt.RecordedAt.Format(time.RFC3339))
-	}
-}
-
-func appendReviewFindingContent(text *strings.Builder, v reviewReadFindingContent) {
-	fmt.Fprintf(text, "  Description: %s\n", v.Description)
-	appendReviewField(text, "  Suggested action", v.SuggestedAction)
-	if p := v.TaskProposal; p != nil {
-		fmt.Fprintf(text, "  Proposed task title: %s\n  Proposed task description: %s\n  Proposed task acceptance criteria: %s\n", p.Title, p.Description, p.AcceptanceCriteria)
-	}
-}
-
-func appendReviewFollowUpRuns(text *strings.Builder, label string, runs []reviewReadFollowUpRun, findingDetail bool) {
-	fmt.Fprintf(text, "\n%s:\n", label)
-	if len(runs) == 0 {
-		fmt.Fprintln(text, "  (none recorded)")
-	}
+	fmt.Fprintln(text, "\nFollow-up runs:")
 	for _, run := range runs {
 		fmt.Fprintf(text, "  - Run attempt %d: %s", run.Attempt, run.Status)
-		if findingDetail {
-			if run.Completion {
-				fmt.Fprintln(text, " (completion recorded)")
-			} else {
-				fmt.Fprintln(text, " (no completion)")
-			}
-			continue
+		if run.Completion {
+			fmt.Fprint(text, " (completion recorded)")
 		}
-		fmt.Fprintf(text, " (required blocking findings %s; advisory opportunities %s)\n", formatReviewIDs(run.RequiredFindings), formatReviewIDs(run.AdvisoryFindings))
+		fmt.Fprintln(text)
 	}
 }
 
@@ -339,7 +265,7 @@ func appendReviewField(text *strings.Builder, label, value string) {
 }
 
 func appendReviewGuidance(text *strings.Builder, item task.Task, state taskstate.TaskState, scope reviewShowScope) error {
-	if scope.stepNumber > 0 || scope.findingNumber > 0 || (scope.workflow > 0 && scope.workflow != state.CurrentWorkflow+1) {
+	if scope.stepNumber > 0 || (scope.workflow > 0 && scope.workflow != state.CurrentWorkflow+1) {
 		return nil
 	}
 	if latest, ok := taskstate.LatestReview(state); ok {

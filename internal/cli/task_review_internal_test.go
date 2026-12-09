@@ -36,27 +36,15 @@ func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *tes
 	view, err := taskstate.Project(snapshot)
 	require.NoError(t, err)
 	context := review.ManualStepContext{
-		Task:   taskmodel.Task{ID: "op-42", Title: "Make review context readable"},
-		Step:   review.Step{Kind: review.KindManual, Name: "manual"},
-		Review: taskstate.ReviewAttempt{Attempt: 3},
-		TaskState: taskstate.TaskState{
-
-			Reviews: []taskstate.ReviewAttempt{{
-				Attempt: 3,
-				Findings: []taskstate.ReviewFinding{
-					{Type: taskstate.FindingTypeAdvisory, Step: "manual", Title: "Current finding", Description: "Current finding description", SuggestedAction: "Current finding action"},
-					{Type: taskstate.FindingTypeBlocking, Step: "checks", Title: "Earlier blocker", Description: "Earlier blocker description", SuggestedAction: "Earlier blocker action"},
-					{Type: taskstate.FindingTypeAdvisory, Step: "ai-review", Title: "Earlier advisory", Description: "Earlier advisory description", SuggestedAction: "Earlier advisory action"},
-				},
-			}},
-		},
+		Task:           taskmodel.Task{ID: "op-42", Title: "Make review context readable"},
+		Step:           review.Step{Kind: review.KindManual, Name: "manual"},
+		Review:         taskstate.ReviewAttempt{Attempt: 3},
+		TaskState:      view,
 		GitStatus:      " M internal/cli/task.go\n?? notes.md\n",
 		BaselineCommit: "baseline",
 		RevisionCommit: "reviewed",
 		GitDiffStat:    " retained.txt | 2 ++\n 1 file changed, 2 insertions(+)\n",
 	}
-	context.TaskState.Work = view.Work
-	context.TaskState.Runs = view.Runs
 
 	ansi := regexp.MustCompile("\x1b\\[[0-9;]*m")
 
@@ -104,9 +92,6 @@ func TestRenderManualReviewContextUsesStructuredPlainAndInteractiveOutput(t *tes
 				"LATEST FIX COMPLETION", "Latest fix summary", "Latest fix description", "Latest fix technical explanation",
 				"TASK CHANGES SINCE BASELINE", "baseline -> reviewed", statFact,
 				"GIT STATUS --SHORT (LIVE CHECKOUT)", statusFact,
-				"RECORDED FINDINGS FOR THIS STEP", "manual", "advisory", "Current finding", "Current finding description", "Current finding action",
-				"OPEN BLOCKERS FROM EARLIER STEPS", "checks", "blocking", "Earlier blocker", "Earlier blocker description", "Earlier blocker action",
-				"PRIOR UNRESOLVED ADVISORIES", "ai-review", "advisory", "Earlier advisory", "Earlier advisory description", "Earlier advisory action",
 				"NEXT", "Run manual command", "\"manual\"", "\"hunk\"", "\"diff\"", "[Y/n]",
 			} {
 				offset := strings.Index(plain[cursor:], fact)

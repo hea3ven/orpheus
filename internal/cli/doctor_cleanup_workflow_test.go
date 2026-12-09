@@ -45,6 +45,16 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 		tasks = append(tasks, taskmodel.Task{ID: id, Title: id, Status: taskmodel.StatusClosed, IssueType: taskmodel.IssueTypeTask, Metadata: taskmodel.Metadata{taskmodel.MetadataBranch: "orpheus/" + id, taskmodel.MetadataWorktree: path}})
 		git.states[path] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: path}
 	}
+	const historicalID = "op-doctor-before-cutover"
+	historicalPath, err := paths.DataPath("repos/alpha/worktrees/" + historicalID)
+	require.NoError(t, err)
+	history := readerDeliveredHistory(t, "alpha", historicalID, historicalPath, "orpheus/"+historicalID, workflowTime("2026-07-07T10:00:00Z"))
+	workflow := &history.Workflows[0]
+	closedAt := workflowTime("2026-07-07T10:30:00Z")
+	workflow.LastPhase().(*workmodel.ExternalReviewPhase).Outcome = &workmodel.PROutcome{State: workmodel.PRMerged, ObservedAt: closedAt}
+	workflow.Phases = append(workflow.Phases, &workmodel.FinalizationPhase{ClosureIntentAt: &closedAt, Closure: &workmodel.TaskClosure{At: closedAt, Reason: taskstate.CloseReasonPRMerged}})
+	seedPreThreadHistory(t, fixture, history)
+	git.states[historicalPath] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: historicalPath}
 	worktree := tasks[0].Metadata[taskmodel.MetadataWorktree]
 	locked := tasks[1].Metadata[taskmodel.MetadataWorktree]
 	git.states[locked] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeUnsafe, Worktree: locked, Reason: "locked by operator"}
@@ -125,6 +135,7 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	assert.Contains(t, output, "No lingering closed-task worktrees found.")
 	assert.Equal(t, []string{worktree, worktree, locked}, git.attempted)
 	assert.Equal(t, []string{worktree, locked}, git.removed)
+	assert.NotContains(t, git.attempted, historicalPath)
 	for _, item := range tasks {
 		loaded, err := store.Load("alpha", item.ID)
 		require.NoError(t, err)

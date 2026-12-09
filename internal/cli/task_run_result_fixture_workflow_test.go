@@ -56,8 +56,10 @@ type workflowInspection struct {
 			Tree   string `json:"tree"`
 		} `json:"code"`
 	} `json:"revision"`
-	Next struct {
+	Findings []json.RawMessage `json:"findings"`
+	Next     struct {
 		Action   string `json:"action"`
+		Attempt  int    `json:"attempt"`
 		Advice   string `json:"advice"`
 		Recovery *struct {
 			Condition string `json:"condition"`

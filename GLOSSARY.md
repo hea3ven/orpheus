@@ -91,8 +91,8 @@ The operator's submitted approval, request for changes, or final abort for one m
 _Avoid_: Review approval, publication consent, draft, pause
 
 **Manual Review Draft**:
-The unsubmitted findings and proposed finding decisions being edited for one Manual Assessment.
-_Avoid_: Saved findings, completed assessment, agent report
+Unsubmitted openings, replies, and status changes being edited for one Manual Assessment.
+_Avoid_: Submitted discussion, completed assessment, review verdict
 
 **Step Attempt**:
 One effort to perform a review step. Retrying retains the earlier result as history.
@@ -224,13 +224,13 @@ _Avoid_: Local review, PR review, code review, task approval, approval
 The operator's submitted decision for a manual review step, approving its result, requesting changes, or deliberately ending the review.
 _Avoid_: Publication consent, review draft, task completion
 
-**Manual Review Draft**:
-The operator's unsubmitted findings and proposed decisions for one manual assessment. It remains separate from completed review evidence.
-_Avoid_: Review result, approval, finding history
+**Review Thread**:
+A workflow-local conversation with a stable ID, ordered comments, and explicit open or resolved status. Thread status is independent of the review decision.
+_Avoid_: Finding, blocker, task proposal, PR comment
 
-**Review Finding**:
-An issue identified during task review, with the reported problem and its disposition retained. It may require changes to task output before work can proceed.
-_Avoid_: PR comment, task, bug
+**Review Verdict**:
+An AI reviewer’s explicit Approve or Send back for one step attempt. Orpheus acts on it only after observing process exit and verifying the checkout.
+_Avoid_: Exit code, thread resolution, publication consent
 
 **Publication**:
 The delivery of reviewed task work beyond the task review boundary to the remote repository, through a pull request or a direct merge.

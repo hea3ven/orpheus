@@ -29,7 +29,7 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 		if resolved.Task.ID != taskID {
 			return fmt.Errorf("task show workflow %s: task source returned a different task identity", taskID)
 		}
-		state, err := loadTaskShowState(command.Context(), deps, operation, repo.ID, taskID)
+		state, err := loadTaskShowState(command.Context(), deps, operation, repo.ID, resolved.Task)
 		if err != nil {
 			return err
 		}

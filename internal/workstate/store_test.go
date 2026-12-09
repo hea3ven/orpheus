@@ -91,13 +91,13 @@ func rejectedWorkflowFiles() map[string]string {
 		"null document":          "null\n",
 		"previous format":        "format_version: 1\nstate: {}\n",
 		"wrong format":           "format_version: 99\nstate: {}\n",
-		"missing state version":  "format_version: 2\nstate: {repository_id: repo, task_id: task}\n",
-		"null state version":     "format_version: 2\nstate: {version: null, repository_id: repo, task_id: task}\n",
-		"stored zero version":    "format_version: 2\nstate: {version: 0, repository_id: repo, task_id: task}\n",
-		"foreign task":           "format_version: 2\nstate: {version: 1, repository_id: repo, task_id: other}\n",
-		"malformed YAML":         "format_version: 2\nstate: {version: 1, repository_id: repo, task_id: task}\nignored: [\n",
-		"duplicate envelope key": "format_version: 2\nstate: {version: 1, repository_id: repo, task_id: task}\nignored: a\nignored: b\n",
-		"trailing document":      "format_version: 2\nstate: {version: 1, repository_id: repo, task_id: task}\n---\nstate: {}\n",
+		"missing state version":  "format_version: 3\nstate: {repository_id: repo, task_id: task}\n",
+		"null state version":     "format_version: 3\nstate: {version: null, repository_id: repo, task_id: task}\n",
+		"stored zero version":    "format_version: 3\nstate: {version: 0, repository_id: repo, task_id: task}\n",
+		"foreign task":           "format_version: 3\nstate: {version: 1, repository_id: repo, task_id: other}\n",
+		"malformed YAML":         "format_version: 3\nstate: {version: 1, repository_id: repo, task_id: task}\nignored: [\n",
+		"duplicate envelope key": "format_version: 3\nstate: {version: 1, repository_id: repo, task_id: task}\nignored: a\nignored: b\n",
+		"trailing document":      "format_version: 3\nstate: {version: 1, repository_id: repo, task_id: task}\n---\nstate: {}\n",
 	}
 }
 

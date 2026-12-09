@@ -16,7 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const formatVersion = 2
+const formatVersion = 3
 
 // Encode serializes a validated snapshot without advancing its persistence
 // version. Save, not this codec, owns atomic expected-version storage.
@@ -27,7 +27,7 @@ func Encode(snapshot work.State) ([]byte, error) {
 	return yaml.Marshal(document{State: snapshot})
 }
 
-// Decode reads exactly one format-2 document, ignoring unknown fields, and
+// Decode reads exactly one current-format document, ignoring unknown fields, and
 // validates the retained domain tree.
 func Decode(data []byte) (work.State, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -50,7 +50,11 @@ func Decode(data []byte) (work.State, error) {
 
 // document keeps serialization versioning separate from State.Version.
 // The codec walks domain values directly: it has no second ownership tree.
-type document struct{ State work.State }
+type document struct {
+	State          work.State
+	inspectHistory bool
+	preThread      bool
+}
 
 func (d document) MarshalYAML() (any, error) {
 	state, err := encodeValue(reflect.ValueOf(d.State))
@@ -76,8 +80,8 @@ func (d *document) UnmarshalYAML(node *yaml.Node) error {
 	if err := fields["format_version"].Decode(&version); err != nil {
 		return err
 	}
-	if version != formatVersion {
-		return fmt.Errorf("unsupported workflow serialization format %d; preserve this record and explicitly adopt the current workflow content/phase shape before use (no automatic migration)", version)
+	if version != formatVersion && (version != 2 || !d.inspectHistory) {
+		return fmt.Errorf("unsupported workflow serialization format %d; preserve this record (no automatic migration)", version)
 	}
 	var decoded work.State
 	if err := decodeValue(fields["state"], reflect.ValueOf(&decoded).Elem()); err != nil {
@@ -86,7 +90,7 @@ func (d *document) UnmarshalYAML(node *yaml.Node) error {
 	if err := decoded.Validate(); err != nil {
 		return fmt.Errorf("invalid workflow state: %w", err)
 	}
-	d.State = decoded
+	d.State, d.preThread = decoded, version == 2
 	return nil
 }
 
@@ -134,6 +138,7 @@ var requiredFields = map[reflect.Type][]string{
 	reflect.TypeFor[work.PublicationRef]():   {"Phase"},
 	reflect.TypeFor[work.ExecutionRef]():     {"Phase"},
 	reflect.TypeFor[work.FindingRef]():       {"Phase", "Step", "Finding"},
+	reflect.TypeFor[work.ThreadActor]():      {"Phase"},
 	reflect.TypeFor[work.AttemptRef]():       {"Workflow", "Phase"},
 	reflect.TypeFor[work.ReviewPhase]():      {"Contract"},
 	reflect.TypeFor[work.CheckStep]():        {"Slot"},

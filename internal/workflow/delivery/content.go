@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -114,19 +115,25 @@ func appendReviewAttempt(builder *strings.Builder, review taskstate.ReviewAttemp
 	builder.WriteString(reviewProcessStatus(review.Status))
 	builder.WriteString("\n\n")
 
-	for _, stepName := range reviewStepNames(review) {
-		builder.WriteString("- ")
-		builder.WriteString(reviewStepIcon(review, stepName))
-		builder.WriteString(" `")
-		builder.WriteString(stepName)
-		builder.WriteString("`\n")
-		for _, finding := range review.Findings {
-			if findingStepName(finding, review.Step) == stepName {
-				appendReviewFinding(builder, finding)
+	for _, step := range review.Steps {
+		fmt.Fprintf(builder, "- `%s`: %s", step.Name, reviewProcessStatus(taskstate.ReviewStatus(step.Outcome)))
+		if step.Verdict != nil {
+			fmt.Fprintf(builder, " (verdict: %s)", step.Verdict.Decision)
+		}
+		builder.WriteByte('\n')
+	}
+	if review.AutonomousBudgetExhausted {
+		builder.WriteString("- Autonomous follow-up limit reached.\n")
+	}
+	for _, run := range runs {
+		if run.Address.Workflow == review.Address.Workflow && run.ReviewFollowUp != nil && run.ReviewFollowUp.ReviewAttempt == review.Attempt {
+			outcome := string(run.Status)
+			if run.Status == taskstate.RunStatusSucceeded && run.Completion == nil {
+				outcome = "incomplete (no handoff recorded)"
 			}
+			fmt.Fprintf(builder, "- Follow-up implementation attempt %d: %s\n", run.Attempt, outcome)
 		}
 	}
-	appendFixRuns(builder, review, runs)
 }
 
 func reviewProcessStatus(status taskstate.ReviewStatus) string {
@@ -135,174 +142,6 @@ func reviewProcessStatus(status taskstate.ReviewStatus) string {
 		return "unknown"
 	}
 	return statusText
-}
-
-func reviewStepNames(review taskstate.ReviewAttempt) []string {
-	names := make([]string, 0, len(review.Steps)+1)
-	seen := map[string]bool{}
-	for _, step := range review.Steps {
-		name := strings.TrimSpace(step.Name)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		names = append(names, name)
-	}
-	for _, finding := range review.Findings {
-		name := findingStepName(finding, review.Step)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		names = append(names, name)
-	}
-	if len(names) == 0 {
-		name := strings.TrimSpace(review.Step)
-		if name == "" {
-			name = "review"
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
-func findingStepName(finding taskstate.ReviewFinding, fallback string) string {
-	name := strings.TrimSpace(finding.Step)
-	if name != "" {
-		return name
-	}
-	return strings.TrimSpace(fallback)
-}
-
-func reviewStepIcon(review taskstate.ReviewAttempt, stepName string) string {
-	for _, finding := range review.Findings {
-		if findingStepName(finding, review.Step) != stepName {
-			continue
-		}
-		if taskstate.IsOpenBlockingReviewFinding(finding) {
-			return "❌"
-		}
-	}
-	if review.Status == taskstate.ReviewStatusFailed {
-		return "⚠️"
-	}
-	return "✅"
-}
-
-func appendReviewFinding(builder *strings.Builder, finding taskstate.ReviewFinding) {
-	title := singleLine(finding.Title)
-	if title == "" {
-		title = "Finding"
-	}
-	builder.WriteString("  - **")
-	builder.WriteString(reviewFindingLabel(finding))
-	builder.WriteString(":** ")
-	builder.WriteString(title)
-	builder.WriteString("\n")
-
-	switch taskstate.ResolveReviewFinding(finding) {
-	case taskstate.ReviewFindingResolutionAddressedManually:
-		builder.WriteString("    - Addressed manually.\n")
-		return
-	case taskstate.ReviewFindingResolutionWaived:
-		builder.WriteString("    - Waived.\n")
-		return
-	case taskstate.ReviewFindingResolutionDowngraded:
-		builder.WriteString("    - Downgraded to advisory.\n")
-		return
-	case taskstate.ReviewFindingResolutionTargetedByRun:
-		appendBlockingFindingResolution(builder, finding)
-		return
-	}
-
-	if taskstate.IsOpenBlockingReviewFinding(finding) {
-		appendBlockingFindingResolution(builder, finding)
-		return
-	}
-
-	if finding.Type == taskstate.FindingTypeSeparateTask {
-		createdTaskID := strings.TrimSpace(finding.CreatedTaskID)
-		if createdTaskID != "" {
-			builder.WriteString("    - Created task: ")
-			builder.WriteString(createdTaskID)
-			builder.WriteString("\n")
-		}
-	}
-}
-
-func appendBlockingFindingResolution(builder *strings.Builder, finding taskstate.ReviewFinding) {
-	switch taskstate.ResolveReviewFinding(finding) {
-	case taskstate.ReviewFindingResolutionTargetedByRun:
-		builder.WriteString("    - Fixed by run attempt ")
-		builder.WriteString(strconv.Itoa(finding.TargetedByRunAttempt))
-		builder.WriteString("\n")
-		return
-	case taskstate.ReviewFindingResolutionOpen:
-		builder.WriteString("    - No targeted fix run recorded.\n")
-	}
-}
-
-func reviewFindingLabel(finding taskstate.ReviewFinding) string {
-	switch taskstate.ResolveReviewFinding(finding) {
-	case taskstate.ReviewFindingResolutionAddressedManually:
-		return "Blocking (addressed manually)"
-	case taskstate.ReviewFindingResolutionWaived:
-		return "Blocking (waived)"
-	case taskstate.ReviewFindingResolutionDowngraded:
-		return "Advisory (downgraded)"
-	}
-
-	switch finding.Type {
-	case taskstate.FindingTypeBlocking:
-		return "Blocking"
-	case taskstate.FindingTypeAdvisory:
-		return "Advisory"
-	case taskstate.FindingTypeSeparateTask:
-		return "Separate task"
-	default:
-		return "Finding"
-	}
-}
-
-func appendFixRuns(builder *strings.Builder, review taskstate.ReviewAttempt, runs []taskstate.RunAttempt) {
-	for _, run := range reviewFixRuns(review, runs) {
-		if run.Completion == nil {
-			continue
-		}
-		builder.WriteString("\n  **Fix run attempt ")
-		builder.WriteString(strconv.Itoa(run.Attempt))
-		builder.WriteString("**\n")
-		builder.WriteString("  - Summary: `")
-		builder.WriteString(singleLine(run.Completion.CommitSubject))
-		builder.WriteString("`\n")
-		builder.WriteString("  - Description: ")
-		builder.WriteString(strings.TrimSpace(run.Completion.CommitBody))
-		builder.WriteString("\n")
-	}
-}
-
-func reviewFixRuns(review taskstate.ReviewAttempt, runs []taskstate.RunAttempt) []taskstate.RunAttempt {
-	attempts := make([]int, 0)
-	seen := map[int]bool{}
-	for _, finding := range review.Findings {
-		attempt := finding.TargetedByRunAttempt
-		if attempt <= 0 || seen[attempt] {
-			continue
-		}
-		seen[attempt] = true
-		attempts = append(attempts, attempt)
-	}
-
-	result := make([]taskstate.RunAttempt, 0, len(attempts))
-	for _, attempt := range attempts {
-		for _, run := range runs {
-			if run.Attempt == attempt {
-				result = append(result, run)
-				break
-			}
-		}
-	}
-	return result
 }
 
 func singleLine(value string) string {

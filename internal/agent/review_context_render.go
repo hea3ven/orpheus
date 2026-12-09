@@ -42,14 +42,13 @@ func appendReviewContract(builder *strings.Builder) {
 	builder.WriteString("\n## Review contract\n\n")
 	builder.WriteString("- Strictly read-only: do not edit files, stage changes, commit, run write-mode formatters, or otherwise mutate the candidate worktree.\n")
 	builder.WriteString("- Preserve your configured reviewer focus and supplemental instructions. Cover the complete change set within that focus, even if you find a defect early.\n")
-	builder.WriteString("- Before reporting, read `orpheus agent review add --help`. Use one call per distinct finding. Use file flags for generated Markdown, keep report files outside the candidate worktree, and check each call succeeded before retrying or exiting.\n")
-	builder.WriteString("- Exit 0 after a completed review, including when you report blocking findings; exit nonzero only for an operational review failure. Do not run `orpheus agent done`, advance the workflow, or publish; advancement and publication belong to the operator.\n")
+	builder.WriteString("- Use `orpheus agent thread --help` to open or reply to a thread. Only your configured step may resolve or reopen threads it started. Keep `--body-file` outside the checkout.\n")
+	builder.WriteString("- Finish with `orpheus agent review verdict approve` or `orpheus agent review verdict send-back`. The first verdict is final and required even when there are no threads. Do not run `orpheus agent done` or publish.\n")
 }
 
 func appendReviewReads(builder *strings.Builder, taskID string, workflow int) {
 	builder.WriteString("\n## Supporting reads (only when relevant)\n\n")
-	fmt.Fprintf(builder, "- Prior decisions and authoritative finding numbers: `orpheus task show review %s --workflow %d --json`. Do not repeat unchanged accepted dispositions; report newly applicable defects or materially changed circumstances.\n", taskID, workflow)
-	fmt.Fprintf(builder, "- For finding details or disposition reasons: `orpheus task show review %s <attempt> <finding-number> --workflow %d --json`. Audit-only reports have no authoritative finding number; read their step with `orpheus task show review %s <attempt> --step <step-id> --workflow %d --json`. Use the referenced workflow number for archived attempts after a reset.\n", taskID, workflow, taskID, workflow)
+	appendThreadReads(builder, taskID, workflow)
 	fmt.Fprintf(builder, "- For supporting current task facts or relationships, read `orpheus task show %s --json`. Current task text is not part of an older captured scope.\n", taskID)
 }
 

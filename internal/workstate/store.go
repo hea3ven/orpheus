@@ -15,6 +15,9 @@ import (
 // ErrConflict means the proposed state is not based on the stored version.
 var ErrConflict = errors.New("workflow persistence version conflict")
 
+// ErrPreThreadActive requires source-terminal evidence before historical inspection.
+var ErrPreThreadActive = errors.New("pre-thread workflow is not closed; preserve this record and complete work with the previous Orpheus version")
+
 // Store loads validated work history and saves validated successors. Its lock is
 // independent of the application's global progression lock, so callers may hold
 // that lock while saving without allowing an unlocked writer to bypass CAS.
@@ -36,24 +39,43 @@ func (s Store) Path(repositoryID, taskID string) (string, error) {
 // Load returns an independently decoded, validated snapshot. A missing document
 // is an empty state at version zero; an empty or old-format file is not absence.
 func (s Store) Load(repositoryID, taskID string) (work.State, error) {
+	loaded, err := s.load(repositoryID, taskID, false)
+	return loaded.State, err
+}
+
+// LoadHistory admits pre-cutover records for inspection only when closure is
+// recorded locally or the task source says the task is terminal.
+// The second result marks pre-cutover records that must not be mutated.
+func (s Store) LoadHistory(repositoryID, taskID string, sourceTerminal bool) (work.State, bool, error) {
+	loaded, err := s.load(repositoryID, taskID, true)
+	if err != nil {
+		return work.State{}, false, err
+	}
+	if loaded.preThread && !sourceTerminal && loaded.State.ActiveWorkflow() != nil {
+		return work.State{}, false, ErrPreThreadActive
+	}
+	return loaded.State, loaded.preThread, nil
+}
+
+func (s Store) load(repositoryID, taskID string, inspectHistory bool) (document, error) {
 	rel, err := relativePath(repositoryID, taskID)
 	if err != nil {
-		return work.State{}, err
+		return document{}, err
 	}
-	var loaded document
+	loaded := document{inspectHistory: inspectHistory}
 	if err := s.paths.ReadDataYAML(rel, &loaded); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return work.State{RepositoryID: repositoryID, TaskID: taskID}, nil
+			return document{State: work.State{RepositoryID: repositoryID, TaskID: taskID}}, nil
 		}
-		return work.State{}, fmt.Errorf("load workflow %s/%s: %w", repositoryID, taskID, err)
+		return document{}, fmt.Errorf("load workflow %s/%s: %w", repositoryID, taskID, err)
 	}
 	if loaded.State.RepositoryID != repositoryID || loaded.State.TaskID != taskID {
-		return work.State{}, fmt.Errorf("workflow document identity does not match %s/%s", repositoryID, taskID)
+		return document{}, fmt.Errorf("workflow document identity does not match %s/%s", repositoryID, taskID)
 	}
 	if loaded.State.Version == 0 {
-		return work.State{}, fmt.Errorf("stored workflow requires a nonzero persistence version")
+		return document{}, fmt.Errorf("stored workflow requires a nonzero persistence version")
 	}
-	return loaded.State, nil
+	return loaded, nil
 }
 
 // Save compares expected against an independent reload while holding an exclusive

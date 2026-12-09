@@ -2,6 +2,7 @@ package taskstate
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/publication"
@@ -88,7 +89,9 @@ func projectImplementation(w *work.Workflow, p *work.ImplementationPhase, addres
 			}
 		}
 	}
-	if len(p.TargetFindings) > 0 {
+	if p.FollowUp != nil {
+		run.ReviewFollowUp = &ReviewFollowUp{ReviewAttempt: phaseNumber(w, p.FollowUp.Phase, true)}
+	} else if len(p.TargetFindings) > 0 {
 		first := p.TargetFindings[0]
 		followUp := &ReviewFollowUp{ReviewAttempt: phaseNumber(w, first.Phase, true)}
 		for _, target := range p.TargetFindings {
@@ -190,6 +193,11 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 			findingRef := work.FindingRef{Phase: address.Phase, Step: si, Finding: fi}
 			finding, _ := w.Finding(findingRef)
 			view.Findings = append(view.Findings, projectFinding(w, finding, findingRef, view.Step, ref))
+			if receipt := finding.CreatedTask; receipt != nil {
+				view.CreatedTasks = append(view.CreatedTasks, ReviewCreatedTask{
+					Step: si + 1, TaskID: strings.TrimSpace(receipt.TaskID), RecordedAt: receipt.ObservedAt.UTC(),
+				})
+			}
 		}
 	}
 	view.Outcome, _ = w.ReviewOutcome(work.ReviewRef{Phase: address.Phase})
@@ -205,15 +213,17 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 }
 
 func projectReviewStep(w *work.Workflow, contract *work.ReviewContract, step work.ReviewStep, address work.AttemptRef) ReviewStep {
-	view := ReviewStep{Address: address, Slot: stepSlot(step)}
+	view := ReviewStep{Address: address, Slot: stepSlot(step), Outcome: work.ReviewStepOutcome(step)}
 	switch step := step.(type) {
 	case *work.CheckStep:
 		view.Kind = ReviewStepKindCheck
+		view.Command = step.Command
 		if step.Result != nil {
 			view.ExitCode = cloneIntPointer(step.Result.ExitCode)
 		}
 	case *work.AgentReviewStep:
 		view.Kind = ReviewStepKindAgentReview
+		view.Verdict = step.Verdict
 		e := projectExecution(w, &step.Execution, AgentExecutionPurposeReview, address)
 		view.Execution = &e
 	case *work.ManualReviewStep:
@@ -542,7 +552,7 @@ func projectSafetyFailure(phase *work.ReviewPhase) bool {
 			}
 		case *work.AgentReviewStep:
 			exit, ok := step.Execution.Process.(*work.ExitedProcess)
-			if !ok || exit.Code == nil || *exit.Code != 0 || len(step.ReadOnlyFailures) > 0 || step.ExecutionFailure != nil {
+			if !ok || exit.Code == nil || *exit.Code < 0 || (*exit.Code != 0 && step.Verdict == nil) || len(step.ReadOnlyFailures) > 0 || step.ExecutionFailure != nil {
 				return true
 			}
 		case *work.ManualReviewStep:
@@ -614,13 +624,7 @@ func reviewObservedBoundary(phase *work.ReviewPhase) *time.Time {
 				observe(failure.At)
 			}
 		case *work.AgentReviewStep:
-			observe(projectProcessFinish(step.Execution.Process))
-			if step.ExecutionFailure != nil {
-				observe(step.ExecutionFailure.At)
-			}
-			for _, failure := range step.ReadOnlyFailures {
-				observe(failure.At)
-			}
+			observe(reviewerObservedBoundary(step))
 		case *work.ManualReviewStep:
 			observe(projectProcessFinish(step.CommandResult))
 			switch assessment := step.Decision.(type) {
@@ -641,6 +645,23 @@ func reviewObservedBoundary(phase *work.ReviewPhase) *time.Time {
 	}
 	return &latest
 }
+
+func reviewerObservedBoundary(step *work.AgentReviewStep) time.Time {
+	latest := projectProcessFinish(step.Execution.Process)
+	if at := step.CheckoutVerifiedAt; at != nil && at.After(latest) {
+		latest = *at
+	}
+	if failure := step.ExecutionFailure; failure != nil && failure.At.After(latest) {
+		latest = failure.At
+	}
+	for _, failure := range step.ReadOnlyFailures {
+		if failure.At.After(latest) {
+			latest = failure.At
+		}
+	}
+	return latest
+}
+
 func projectProcessFinish(result work.ProcessResult) time.Time {
 	switch result := result.(type) {
 	case *work.ExitedProcess:

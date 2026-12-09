@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -57,7 +58,13 @@ func (s RepairAdmission) Next(current work.State) (phaseexec.Selection[DecisionR
 	if err != nil {
 		return none, err
 	}
-	needsAssessment := autonomousRepairStreak(view) >= config.MaxAutonomousReviewAttempts
+	streak := autonomousRepairStreak(view)
+	threaded := threadedReturn(current, latest)
+	atCap := streak >= config.MaxAutonomousReviewAttempts
+	if threaded && atCap && agentSendBack(current) {
+		return phaseexec.Run[DecisionRequest, RepairNeeded](stopAtRepairCap(latest.Address, streak, config.MaxAutonomousReviewAttempts)), nil
+	}
+	needsAssessment := !threaded && atCap
 	// The built-in assessment needs no live pipeline, but an explicit override
 	// must still be valid before advancing the review.
 	if !needsAssessment || s.PipelineName != "" {
@@ -77,6 +84,12 @@ func RepairTargets(view taskstate.TaskState, latest taskstate.ReviewAttempt) (ta
 	if latest.Status != taskstate.ReviewStatusBlocked || latest.AutomatedBlockerDecisionInterrupted {
 		return taskstate.ReviewFollowUp{}, false
 	}
+	if view.Work != nil && threadedReturn(*view.Work, latest) {
+		if latest.AutonomousBudgetExhausted {
+			return taskstate.ReviewFollowUp{}, false
+		}
+		return taskstate.ReviewFollowUp{ReviewAttempt: latest.Attempt}, true
+	}
 	indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(view, latest)
 	if !eligible || len(indexes) == 0 {
 		return taskstate.ReviewFollowUp{}, false
@@ -86,6 +99,40 @@ func RepairTargets(view taskstate.TaskState, latest taskstate.ReviewAttempt) (ta
 		FindingIndexes:         indexes,
 		AdvisoryFindingIndexes: taskstate.EligibleAdvisoryFindingIndexes(latest),
 	}, true
+}
+
+func threadedReturn(current work.State, latest taskstate.ReviewAttempt) bool {
+	if len(latest.Steps) == 0 || current.ActiveWorkflow() == nil {
+		return false
+	}
+	phase := current.ActiveWorkflow().Phases[latest.Address.Phase].(*work.ReviewPhase)
+	switch step := phase.Steps[len(phase.Steps)-1].(type) {
+	case *work.AgentReviewStep:
+		return step.Verdict != nil && step.Verdict.Decision == work.VerdictSendBack
+	case *work.ManualReviewStep:
+		decision, ok := step.Decision.(*work.RequestedChanges)
+		return ok && len(decision.Targets) == 0 && len(step.Findings) == 0
+	}
+	return false
+}
+
+func agentSendBack(current work.State) bool {
+	phase := current.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	step, ok := phase.Steps[len(phase.Steps)-1].(*work.AgentReviewStep)
+	return ok && step.Verdict != nil && step.Verdict.Decision == work.VerdictSendBack
+}
+
+const repairCapOperation = "stop at autonomous review limit"
+
+func stopAtRepairCap(owner work.AttemptRef, used, maximum int) phaseexec.Operation {
+	return phaseexec.Operation{Name: repairCapOperation, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		_, phase, err := currentReview(current, owner)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		phase.RepairBudgetStops = append(phase.RepairBudgetStops, work.RepairBudgetStop{At: time.Now().UTC(), Used: used, Maximum: maximum})
+		return phaseexec.Prepared{Changed: true}, nil
+	}}
 }
 
 func autonomousRepairStreak(view taskstate.TaskState) int {
@@ -107,7 +154,7 @@ func autonomousRepairStreak(view taskstate.TaskState) int {
 		if assessed[output] || (review.Status != taskstate.ReviewStatusBlocked && review.Status != taskstate.ReviewStatusPassed) {
 			continue
 		}
-		if effort := w.Phases[output].(*work.ImplementationPhase); len(effort.TargetFindings) > 0 {
+		if effort := w.Phases[output].(*work.ImplementationPhase); effort.FollowUp != nil || len(effort.TargetFindings) > 0 {
 			streak++
 			assessed[output] = true
 		}

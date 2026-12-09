@@ -28,20 +28,11 @@ func (s Assessments) manualResponse(current work.State, id phaseexec.InputID, an
 	if err := validateManualInput(current, id); err != nil {
 		return phaseexec.Operation{}, err
 	}
-	// Normalize into independent content before retaining the answer in a closure.
-	submission := ManualSubmission{Decision: answer.Decision, Promote: append([]work.FindingRef(nil), answer.Promote...)}
-	for _, input := range answer.Findings {
-		normalized, _, err := input.normalized()
-		if err != nil {
-			return phaseexec.Operation{}, err
-		}
-		submission.Findings = append(submission.Findings, normalized)
-	}
 	return s.decisionOperation(id, "submit manual assessment", false, func(current *work.State, _ DecisionRequest, at time.Time) (bool, error) {
 		if err := validateManualInput(*current, id); err != nil {
 			return false, err
 		}
-		return applyManualSubmission(current, id.Owner, submission, at)
+		return applyManualSubmission(current, id.Owner, answer, at)
 	}), nil
 }
 

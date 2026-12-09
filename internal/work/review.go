@@ -213,6 +213,16 @@ func agentReviewOutcome(step *AgentReviewStep, cutoff time.Time) StepOutcome {
 	if step.ExecutionFailure != nil {
 		return StepFailed
 	}
+	if step.RequiresVerdict || step.Verdict != nil {
+		exit, ok := step.Execution.Process.(*ExitedProcess)
+		if !ok || exit.Code == nil || *exit.Code < 0 || step.CheckoutVerifiedAt == nil || step.Verdict == nil || !observedBy(*step.CheckoutVerifiedAt, cutoff) || !observedBy(step.Verdict.At, cutoff) {
+			return StepFailed
+		}
+		if step.Verdict.Decision == VerdictSendBack {
+			return StepChangesRequired
+		}
+		return StepPassed
+	}
 	if !successful(&step.Execution) {
 		return StepFailed
 	}

@@ -68,6 +68,7 @@ type PipelineRunOptions struct {
 	RenderManualStep        func(ManualStepContext) error
 	ConfirmManualCommand    func(step Step) (bool, error)
 	PromptManualStep        func(ManualStepPrompt) (ManualResult, error)
+	ManualSubmitted         func(ManualReceipt) error
 	PromptAutomatedBlockers func(review AutomatedBlockerReview) ([]AutomatedBlockerDecision, error)
 	PromptCheckoutRecovery  func(CheckoutViolation) (bool, error)
 }
@@ -77,13 +78,8 @@ type PipelineOutcome struct {
 	Status taskstate.ReviewStatus
 }
 
-// ManualResult records the terminal status selected by an interactive manual step.
-type ManualResult struct {
-	Status     taskstate.ReviewStatus
-	Stop       bool
-	Submission *ManualSubmission
-	InputID    *phaseexec.InputID
-}
+// ManualResult contains a finished draft, or no submission when the operator pauses.
+type ManualResult struct{ Submission *ManualSubmission }
 
 // AutomatedBlockerReview carries blocking findings recorded by one automated step.
 type AutomatedBlockerReview struct {
@@ -565,13 +561,20 @@ func finishAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 	case result.Exit != nil:
 		code := result.Exit.Code
 		childPID = result.Exit.PID
-		process = &work.ExitedProcess{At: result.Exit.At, Code: &code}
+		if code < 0 {
+			process = &work.InterruptedProcess{At: result.Exit.At, Reason: "reviewer terminated by signal", Trigger: "reviewer_process"}
+		} else {
+			process = &work.ExitedProcess{At: result.Exit.At, Code: &code}
+		}
 	default:
 		// Leave the execution unresolved/running. Missing exit observations do
 		// not prove absence of a child or authorize another reviewer/capture.
 		return errors.Join(result.Err, errors.New("reviewer exit is unresolved; inspect execution recovery before retrying"))
 	}
 	observation := ProcessObservation{Address: address, Process: process, ChildPID: childPID}
+	if _, exited := process.(*work.ExitedProcess); exited && mutationErr == nil && !phaseexec.IsSaveError(result.Err) {
+		observation.CheckoutVerifiedAt = new(time.Now().UTC())
+	}
 	if mutationErr != nil {
 		observation.ReadOnlyFailure = &work.ReadOnlyFailure{At: time.Now().UTC(), Reason: mutationErr.Error()}
 	}

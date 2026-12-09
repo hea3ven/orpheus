@@ -29,8 +29,9 @@ their configured focus. Before reviewing, run the exact `task show review`
 command in the context. It identifies the workflow and attempt and returns the
 captured requirements and full-task comparison; any repair delta supplements
 that comparison. Original and latest-fix completion explanations stay inline.
-Read historical findings only when relevant, and consult
-`orpheus agent review add --help` before reporting. See [Reviews](reviews.md) for
+Read review threads on demand with `orpheus task show thread`. Consult
+`orpheus agent thread --help` before posting and finish with
+`orpheus agent review verdict approve` or `orpheus agent review verdict send-back`. See [Reviews](reviews.md) for
 finding authority and operator decisions.
 
 ## Structured profiles

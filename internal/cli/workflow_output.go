@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
@@ -40,6 +42,21 @@ func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalD
 	}
 }
 
+func renderManualReceipt(output io.Writer, receipt review.ManualReceipt) error {
+	decision := "Approve"
+	if receipt.Decision == review.ManualRequestChanges {
+		decision = "Send back"
+	}
+	ids := func(values []string) string {
+		if len(values) == 0 {
+			return "none"
+		}
+		return strings.Join(values, ", ")
+	}
+	_, err := fmt.Fprintf(output, "Submitted manual review %q: %s. Opened: %s; updated: %s; %d replies, %d status changes.\n", receipt.Step, decision, ids(receipt.Openings), ids(receipt.Updated), receipt.Replies, receipt.StatusChanges)
+	return err
+}
+
 func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Notice, review.Step) error {
 	return func(notice review.Notice, step review.Step) error {
 		output := command.ErrOrStderr()
@@ -47,6 +64,8 @@ func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Not
 		switch notice {
 		case review.NoticeManualPending:
 			_, err = fmt.Fprintf(output, "Review for %s is waiting for manual step %q. Resume with `orpheus task run %s`.\n", taskID, step.Name, taskID)
+		case review.NoticeRepairCap:
+			_, err = fmt.Fprintf(output, "Autonomous follow-up limit reached for %s at %q; no further implementation was dispatched.\n", taskID, step.Name)
 		case review.NoticeBlocked:
 			_, err = fmt.Fprintf(output, "Review blocked for %s by %s %q.\n", taskID, step.Kind, step.Name)
 		case review.NoticeDecisionPaused:

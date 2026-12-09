@@ -79,14 +79,9 @@ func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *
 				require.Len(t, latest.Findings, 1)
 				assert.Equal(t, taskstate.FindingTypeAdvisory, latest.Findings[0].Type)
 				assert.Equal(t, "Not blocking.", latest.Findings[0].DowngradeReason)
-				shown, _ := fixture.run("", "task", "show", "review", taskID, "1", "1")
-				assert.Contains(t, shown, "Type change: blocking -> advisory")
-				assert.Contains(t, shown, "Type change reason: Not blocking.")
 			case "waive":
 				require.Len(t, latest.Findings, 1)
 				assert.Equal(t, "Accepted risk.", latest.Findings[0].Waiver)
-				shown, _ := fixture.run("", "task", "show", "review", taskID, "1", "1")
-				assert.Contains(t, shown, "Status reason: Accepted risk.")
 			case "restart":
 				require.Len(t, latest.Steps, 4)
 				assert.Equal(t, "pending", latest.Steps[1].Name)

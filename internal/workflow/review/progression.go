@@ -18,7 +18,7 @@ const (
 	ReviewActive
 	ReviewRecoverCheckout
 	ReviewRequestRepair
-	ReviewFollowUpProposals
+	ReviewPassed
 	ReviewBlocked
 )
 
@@ -67,11 +67,11 @@ func ProgressFor(view taskstate.TaskState, latest taskstate.ReviewAttempt, compl
 		if _, ok := RepairTargets(view, latest); ok {
 			return ReviewRequestRepair
 		}
-		if completed {
+		if completed || latest.AutonomousBudgetExhausted {
 			return ReviewBlocked
 		}
 	case taskstate.ReviewStatusPassed:
-		return ReviewFollowUpProposals
+		return ReviewPassed
 	}
 	return ReviewFresh
 }

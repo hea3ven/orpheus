@@ -81,6 +81,10 @@ func (f taskReviewLifecycleFrontend) AutonomousFollowUp(
 	reviewAttempt int,
 	findingIndexes []int,
 ) error {
+	if len(findingIndexes) == 0 {
+		_, err := fmt.Fprintf(f.command.ErrOrStderr(), "Review attempt %d sent %s back for follow-up.\n", reviewAttempt, ctx.TaskID())
+		return err
+	}
 	_, err := fmt.Fprintf(
 		f.command.ErrOrStderr(),
 		"Autonomous review follow-up for %s targets review attempt %d finding(s) %s.\n",
@@ -99,87 +103,6 @@ func (f taskReviewLifecycleFrontend) FollowUpRunIncomplete(ctx workflow.ReviewAt
 		ctx.TaskID(),
 	)
 	return err
-}
-
-func (f taskReviewLifecycleFrontend) SelectSeparateTaskCandidates(
-	ctx workflow.ReviewAttemptContext,
-	candidates []review.SeparateTaskCandidate,
-) ([]review.SeparateTaskCandidate, error) {
-	if err := requireOperatorInput(f.command, f.terminal, ctx.TaskID()); err != nil {
-		return nil, err
-	}
-	output := f.command.ErrOrStderr()
-	if _, err := fmt.Fprintln(output, "\nSeparate-task review findings can be created as standalone tasks:"); err != nil {
-		return nil, err
-	}
-	for displayIndex, candidate := range candidates {
-		if _, err := fmt.Fprintf(
-			output,
-			"%d. %s (review finding %d)\n",
-			displayIndex+1,
-			candidate.Finding.TaskProposal.Title,
-			candidate.Index+1,
-		); err != nil {
-			return nil, err
-		}
-	}
-	if err := f.reader.showPrompt(output, "Create follow-up tasks [numbers, a=all, n=none]: "); err != nil {
-		return nil, err
-	}
-	line, err := f.reader.readLine()
-	if err != nil {
-		return nil, operatorInteractionError(ctx.TaskID(), err)
-	}
-	if answer := strings.ToLower(strings.TrimSpace(line)); answer == "q" || answer == "pause" {
-		return nil, operatorInteractionError(ctx.TaskID(), nil)
-	}
-	return review.SelectSeparateTaskCandidates(candidates, line)
-}
-
-func (f taskReviewLifecycleFrontend) SeparateTaskCreated(
-	_ workflow.ReviewAttemptContext,
-	candidate review.SeparateTaskCandidate,
-	created taskmodel.Task,
-) error {
-	_, err := fmt.Fprintf(
-		f.command.ErrOrStderr(),
-		"Created follow-up task %s for review finding %d.\n",
-		created.ID,
-		candidate.Index+1,
-	)
-	return err
-}
-
-func (f taskReviewLifecycleFrontend) ContinueAfterFollowUpCreationFailure(
-	ctx workflow.ReviewAttemptContext,
-	candidate review.SeparateTaskCandidate,
-	cause error,
-) (bool, error) {
-	if err := requireOperatorInput(f.command, f.terminal, ctx.TaskID()); err != nil {
-		return false, err
-	}
-	output := f.command.ErrOrStderr()
-	if _, err := fmt.Fprintf(
-		output,
-		"Failed to create follow-up task for review finding %d (%s): %v\n",
-		candidate.Index+1,
-		candidate.Finding.TaskProposal.Title,
-		cause,
-	); err != nil {
-		return false, err
-	}
-	if err := f.reader.showPrompt(output, "Continue publication without creating this follow-up task? [y/N]: "); err != nil {
-		return false, err
-	}
-	line, err := f.reader.readLine()
-	if err != nil {
-		return false, operatorInteractionError(ctx.TaskID(), err)
-	}
-	answer := strings.ToLower(strings.TrimSpace(line))
-	if answer == "q" || answer == "pause" {
-		return false, operatorInteractionError(ctx.TaskID(), nil)
-	}
-	return answer == "y" || answer == "yes", nil
 }
 
 func (f taskReviewLifecycleFrontend) PromptFreshReviewBlockerDispositions(

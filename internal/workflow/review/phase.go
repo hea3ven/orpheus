@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -22,10 +21,6 @@ type PhaseOptions struct {
 	ValidateOptions func(reviewControls bool) error
 	PipelineOptions func(context.Context, AdmittedReview) (PipelineRunOptions, error)
 	PriorFindings   func([]FreshReviewBlocker) ([]FreshReviewBlockerDisposition, error)
-	CreateBackend   func() (task.CreateMutator, error)
-	SelectFollowUps func(AdmittedReview, []SeparateTaskCandidate) ([]SeparateTaskCandidate, error)
-	FollowUpFailure func(AdmittedReview, SeparateTaskCandidate, error) (bool, error)
-	FollowUpCreated func(AdmittedReview, SeparateTaskCandidate, task.Task) error
 	CheckoutOptions func(work.State, taskstate.ReviewAttempt) (CheckoutRecoveryOptions, error)
 	Progress        func() error
 	Finished        func(AdmittedReview, taskstate.ReviewStatus)
@@ -50,7 +45,6 @@ type Phase struct {
 	failure           *phaseFailure
 	checkout          *phaseCheckoutRecovery
 	completed         bool
-	followUps         *FollowUps
 	continueMode      *AdmissionMode
 }
 
@@ -71,8 +65,7 @@ type PhaseOutcome interface{ phaseOutcome() }
 
 type Stopped struct{}
 
-// PublicationReady reports that all Review work, including follow-up proposals,
-// is finished. It does not grant consent.
+// PublicationReady reports that review is finished. It does not grant consent.
 type PublicationReady struct{ Review AdmittedReview }
 
 func (Stopped) phaseOutcome()          {}
@@ -97,8 +90,6 @@ func (s *Phase) Next(ctx context.Context, current work.State) (PhaseSelection, e
 		return s.nextPipelineRecovery(ctx, current)
 	case s.pipeline != nil:
 		return s.nextPipeline(ctx, current)
-	case s.followUps != nil:
-		return s.nextFollowUps(ctx, current)
 	}
 	if s.recovery != nil {
 		if selected, handled, err := s.reconcile(ctx, current); err != nil || handled {
@@ -135,7 +126,7 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		return s.nextAdmission(ctx, current)
 	case ReviewRequestRepair:
 		return s.nextRepair(current)
-	case ReviewFollowUpProposals:
+	case ReviewPassed:
 		if err := s.validate(false); err != nil {
 			return PhaseSelection{}, err
 		}
@@ -145,8 +136,15 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		}
 		// A forward contract can finish review without running another step.
 		s.reportReviewOutcome(ctx, latest)
-		return s.startFollowUps(ctx, current, latest)
+		return s.publicationReady(latest)
 	case ReviewBlocked:
+		if latest.AutonomousBudgetExhausted && s.completed {
+			opts, err := s.opts.PipelineOptions(ctx, s.attempt)
+			if err != nil {
+				return PhaseSelection{}, err
+			}
+			return finish(Stopped{}), reportNotice(opts, NoticeRepairCap, Step{Name: latest.Step})
+		}
 		return finish(Stopped{}), nil
 	default:
 		if err := s.validate(true); err != nil {
@@ -177,6 +175,9 @@ func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
 		return PhaseSelection{}, err
 	}
 	if op, ok := selected.Operation(); ok {
+		if op.Name == repairCapOperation {
+			return run(op), nil
+		}
 		// Overrides were admitted for repair, not for the synthetic manual step.
 		s.initial = false
 		s.opts.PipelineName = ""
@@ -317,8 +318,6 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 		}
 		s.failure = &phaseFailure{cause: err}
 		return saved, nil
-	case s.followUps != nil:
-		err = s.recordFailure(ctx, saved, err)
 	case s.admission != nil:
 		// Resume admission can commit a checkout refusal and still return an error.
 		if s.intent.Mode == AdmissionResume && saved.Version > version {

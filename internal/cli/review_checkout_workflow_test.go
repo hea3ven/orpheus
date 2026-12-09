@@ -410,6 +410,8 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			require.Len(t, loaded.Reviews[0].Steps, 1)
 			require.NotNil(t, loaded.Reviews[0].Steps[0].Execution)
 			assert.Equal(t, taskstate.RunStatusSucceeded, loaded.Reviews[0].Steps[0].Execution.Status)
+			assert.Equal(t, work.VerdictSendBack, loaded.Reviews[0].Steps[0].Verdict.Decision)
+			assert.Contains(t, readThreadFixture(t, fixture, taskID).Comments[0].Body, aBlockingFinding().Description)
 			phase := loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 			require.NotNil(t, phase.CheckoutRecovery)
 			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 2, "independent process safety and final step safety retain their separate receipts")
@@ -467,6 +469,18 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.Len(t, checkout.commits, 2)
 			assert.Equal(t, reviewed, checkout.head)
 			assertTaskNotPublished(t, loaded, item)
+			if tc.restored {
+				script := fixture.withReviewCommands()
+				script.check("must-not-run", checkResult{})
+				fixture.reviewers(semanticAgentOutcome{})
+				fixture.run("q\n", "task", "run", taskID)
+				fresh, _ := fixture.loadFinalTask(taskID)
+				require.Len(t, fresh.Reviews, 2)
+				assert.Equal(t, taskstate.ReviewStatusFailed, fresh.Reviews[0].Status)
+				assert.Equal(t, taskstate.ReviewStatusPassed, fresh.Reviews[1].Status)
+				assert.Equal(t, []string{"must-not-run"}, script.checkCalls)
+				assertUnconsentedPublication(t, fresh)
+			}
 		})
 	}
 }
@@ -476,14 +490,14 @@ func TestIntegrationWorkflowTaskReviewMarksFailedWhenCandidateChangesMutateDurin
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout := fixture.withCapturedImplementation()
-	var output, diagnostics bytes.Buffer
-	writer := &publicationConsentMutation{Writer: &diagnostics, trigger: "Review action", mutate: func() { checkout.write("filters.conf", "manual mutation\n") }}
-	err := fixture.runWithWriters("b\nMutating finding\nThe step changed files\nRestore it\nf\nq\n", &output, writer, "task", "run", taskID)
-	stdout, stderr := output.String(), diagnostics.String()
+	fixture.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+		checkout.write("filters.conf", "manual mutation\n")
+		return threadAssessment(review.ManualApprove, review.ThreadEdits{Openings: [][]string{{"Unsubmitted comment"}}}), nil
+	}
+	stdout, stderr, err := fixture.runError("q\n", "task", "run", taskID)
 
 	must.Error(err)
 	is.Empty(stdout)
-	is.Contains(stderr, "Review action")
 	is.ErrorContains(err, "review step changed the checkout")
 	is.Equal("manual mutation\n", checkout.files["filters.conf"])
 	is.Equal("alpha\n", checkout.index["filters.conf"])
@@ -492,7 +506,8 @@ func TestIntegrationWorkflowTaskReviewMarksFailedWhenCandidateChangesMutateDurin
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusFailed, latest.Status)
-	is.Empty(latest.Findings, "failed verification must not submit draft findings")
+	is.Empty(state.Work.ActiveWorkflow().Threads, "failed verification must not submit draft comments")
+	is.NotContains(stderr, "Submitted manual review", "failed verification is not a successful Finish")
 	is.Empty(taskstate.FinalizationFacts(state).Commit)
 }
 

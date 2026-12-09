@@ -13,14 +13,16 @@ import (
 // StepObservation describes an actual reservation or command observation, not
 // an executable plan. Findings and executions retain their existing projections.
 type StepObservation struct {
-	ObservedAt   time.Time
-	Address      work.AttemptRef
-	StartFailure *work.StartFailedProcess
-	Findings     []taskstate.ReviewFinding
-	Kind         string
-	Name         string
-	Execution    *taskstate.AgentExecution
-	ExitCode     *int
+	ObservedAt      time.Time
+	Command         string
+	RequiresVerdict bool
+	Address         work.AttemptRef
+	StartFailure    *work.StartFailedProcess
+	Findings        []taskstate.ReviewFinding
+	Kind            string
+	Name            string
+	Execution       *taskstate.AgentExecution
+	ExitCode        *int
 }
 
 func contractSlot(w *work.Workflow, p *work.ReviewPhase, name, kind string) (int, error) {
@@ -90,7 +92,7 @@ func StepChange(attempt int, observed StepObservation) phaseexec.Change {
 func appendObservedStep(p *work.ReviewPhase, slot int, observed StepObservation) (bool, error) {
 	switch observed.Kind {
 	case KindCheck:
-		step := &work.CheckStep{Slot: slot, StartFailure: observed.StartFailure}
+		step := &work.CheckStep{Slot: slot, Command: observed.Command, StartFailure: observed.StartFailure}
 		if observed.ExitCode != nil {
 			code := *observed.ExitCode
 			step.Result = &work.CheckResult{ExitCode: &code, FinishedAt: observed.ObservedAt}
@@ -111,7 +113,7 @@ func appendObservedStep(p *work.ReviewPhase, slot int, observed StepObservation)
 		if err != nil {
 			return false, err
 		}
-		p.Steps = append(p.Steps, &work.AgentReviewStep{Slot: slot, Execution: execution})
+		p.Steps = append(p.Steps, &work.AgentReviewStep{Slot: slot, Execution: execution, RequiresVerdict: observed.RequiresVerdict})
 	case KindManual:
 		return recordManualCommand(p, slot, observed)
 	default:

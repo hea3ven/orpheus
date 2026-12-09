@@ -31,24 +31,23 @@ type reviewReadSummary struct {
 	Status   taskstate.ReviewStatus `json:"status"`
 	Outcome  work.ReviewOutcome     `json:"outcome,omitempty"`
 	Pipeline string                 `json:"pipeline"`
-	Findings []reviewReadFindingRef `json:"findings"`
 }
 
 type reviewReadAttempt struct {
 	reviewReadIdentity
 	reviewReadSummary
-	StartedAt                           time.Time               `json:"started_at,omitzero"`
-	LastResultObservedAt                *time.Time              `json:"last_result_observed_at,omitempty"`
-	Scope                               *reviewReadScope        `json:"scope,omitempty"`
-	RequiredSteps                       []reviewReadRequirement `json:"required_steps"`
-	Steps                               []reviewReadStepRef     `json:"steps"`
-	PendingRequirements                 []int                   `json:"pending_requirements"`
-	FollowUpRuns                        []reviewReadFollowUpRun `json:"follow_up_runs"`
-	CreatedTasks                        []reviewReadCreatedTask `json:"created_tasks"`
-	AutonomousBudgetExhausted           bool                    `json:"autonomous_budget_exhausted,omitempty"`
-	AutomatedBlockerDecisionKept        bool                    `json:"automated_blocker_decision_kept,omitempty"`
-	AutomatedBlockerDecisionInterrupted bool                    `json:"automated_blocker_decision_interrupted,omitempty"`
-	Failure                             *reviewReadObservation  `json:"failure,omitempty"`
+	StartedAt                           time.Time                     `json:"started_at,omitzero"`
+	LastResultObservedAt                *time.Time                    `json:"last_result_observed_at,omitempty"`
+	Scope                               *reviewReadScope              `json:"scope,omitempty"`
+	RequiredSteps                       []reviewReadRequirement       `json:"required_steps"`
+	Steps                               []reviewReadStepRef           `json:"steps"`
+	PendingRequirements                 []int                         `json:"pending_requirements"`
+	FollowUpRuns                        []reviewReadFollowUpRun       `json:"follow_up_runs"`
+	CreatedTasks                        []taskstate.ReviewCreatedTask `json:"created_tasks,omitempty"`
+	AutonomousBudgetExhausted           bool                          `json:"autonomous_budget_exhausted,omitempty"`
+	AutomatedBlockerDecisionKept        bool                          `json:"automated_blocker_decision_kept,omitempty"`
+	AutomatedBlockerDecisionInterrupted bool                          `json:"automated_blocker_decision_interrupted,omitempty"`
+	Failure                             *reviewReadObservation        `json:"failure,omitempty"`
 }
 
 type reviewReadScope struct {
@@ -79,43 +78,28 @@ type reviewReadRequirement struct {
 }
 
 type reviewReadStepRef struct {
-	ID          int              `json:"id"`
-	Requirement int              `json:"requirement"`
-	Name        string           `json:"name"`
-	Kind        string           `json:"kind"`
-	Outcome     work.StepOutcome `json:"outcome,omitempty"`
-	Superseded  bool             `json:"superseded"`
-}
-
-type reviewReadFindingRef struct {
-	ID     int                   `json:"id"`
-	Title  string                `json:"title"`
-	Type   taskstate.FindingType `json:"type"`
-	Status string                `json:"status"`
-}
-
-type reviewReadCreatedTask struct {
-	Finding    int        `json:"finding,omitempty"`
-	Step       int        `json:"step,omitempty"`
-	TaskID     string     `json:"task_id"`
-	RecordedAt *time.Time `json:"recorded_at,omitempty"`
+	ID          int                 `json:"id"`
+	Requirement int                 `json:"requirement"`
+	Name        string              `json:"name"`
+	Kind        string              `json:"kind"`
+	Command     string              `json:"command,omitempty"`
+	ExitCode    *int                `json:"exit_code,omitempty"`
+	Verdict     *work.ReviewVerdict `json:"verdict,omitempty"`
+	Outcome     work.StepOutcome    `json:"outcome,omitempty"`
+	Superseded  bool                `json:"superseded"`
 }
 
 type reviewReadFollowUpRun struct {
-	Attempt          int                 `json:"attempt"`
-	Status           taskstate.RunStatus `json:"status"`
-	Completion       bool                `json:"completion_recorded"`
-	RequiredFindings []int               `json:"required_findings"`
-	AdvisoryFindings []int               `json:"advisory_findings"`
+	Attempt    int                 `json:"attempt"`
+	Status     taskstate.RunStatus `json:"status"`
+	Completion bool                `json:"completion_recorded"`
 }
 
-// reviewReadSource joins the existing review projection to its validated domain
-// phase. All scopes translate the same authoritative finding indexes to public IDs.
+// reviewReadSource joins a review projection to its validated domain phase.
 type reviewReadSource struct {
 	attempt  taskstate.ReviewAttempt
 	workflow *work.Workflow
 	phase    *work.ReviewPhase
-	findings []reviewReadFindingEntry
 }
 
 func selectReviewRead(identity reviewReadIdentity, state taskstate.TaskState, scope reviewShowScope) (any, error) {
@@ -152,7 +136,7 @@ func readReviewHistory(identity reviewReadIdentity, state taskstate.TaskState, n
 }
 
 func newReviewReadSource(state taskstate.TaskState, attempt taskstate.ReviewAttempt) reviewReadSource {
-	s := reviewReadSource{attempt: attempt, findings: reviewReadFindingEntries(attempt)}
+	s := reviewReadSource{attempt: attempt}
 	if state.Work != nil {
 		s.workflow = &state.Work.Workflows[attempt.Address.Workflow]
 		s.phase = s.workflow.Phases[attempt.Address.Phase].(*work.ReviewPhase)
@@ -161,16 +145,7 @@ func newReviewReadSource(state taskstate.TaskState, attempt taskstate.ReviewAtte
 }
 
 func (s reviewReadSource) summary() reviewReadSummary {
-	summary := reviewReadSummary{
-		reviewReadAttemptRef: s.ref(), Status: s.attempt.Status, Outcome: s.attempt.Outcome,
-		Pipeline: s.attempt.Pipeline, Findings: []reviewReadFindingRef{},
-	}
-	for _, entry := range s.findings {
-		if entry.id > 0 {
-			summary.Findings = append(summary.Findings, entry.ref())
-		}
-	}
-	return summary
+	return reviewReadSummary{reviewReadAttemptRef: s.ref(), Status: s.attempt.Status, Outcome: s.attempt.Outcome, Pipeline: s.attempt.Pipeline}
 }
 
 func (s reviewReadSource) ref() reviewReadAttemptRef {
@@ -185,15 +160,7 @@ func (s reviewReadSource) selectDetail(identity reviewReadIdentity, state taskst
 				scope.stepNumber, s.attempt.Attempt, s.ref().Workflow, len(s.attempt.Steps))
 		}
 		_, steps := s.steps()
-		return s.stepDetail(identity, state, steps[scope.stepNumber-1]), nil
-	case scope.findingNumber > 0:
-		for _, entry := range s.findings {
-			if entry.id == scope.findingNumber {
-				return s.findingDetail(identity, state, entry), nil
-			}
-		}
-		return nil, fmt.Errorf("authoritative finding number %d is out of range for review attempt %d in workflow %d (has %d authoritative finding(s))",
-			scope.findingNumber, s.attempt.Attempt, s.ref().Workflow, len(s.summary().Findings))
+		return s.stepDetail(identity, steps[scope.stepNumber-1]), nil
 	default:
 		return s.attemptDetail(identity, state)
 	}
@@ -205,7 +172,8 @@ func (s reviewReadSource) attemptDetail(identity reviewReadIdentity, state tasks
 		reviewReadIdentity: identity, reviewReadSummary: s.summary(),
 		StartedAt: s.attempt.StartedAt.UTC(), LastResultObservedAt: reviewReadTime(s.attempt.LastResultObservedAt),
 		RequiredSteps: required, Steps: steps, PendingRequirements: []int{},
-		FollowUpRuns: s.followUpRuns(state, 0), CreatedTasks: []reviewReadCreatedTask{},
+		FollowUpRuns:                        s.followUpRuns(state),
+		CreatedTasks:                        s.attempt.CreatedTasks,
 		AutonomousBudgetExhausted:           s.attempt.AutonomousBudgetExhausted,
 		AutomatedBlockerDecisionKept:        s.attempt.AutomatedBlockerDecisionKept,
 		AutomatedBlockerDecisionInterrupted: s.attempt.AutomatedBlockerDecisionInterrupted,
@@ -213,11 +181,6 @@ func (s reviewReadSource) attemptDetail(identity reviewReadIdentity, state tasks
 	for _, requirement := range required {
 		if requirement.Step == 0 || steps[requirement.Step-1].Outcome == work.StepPending {
 			view.PendingRequirements = append(view.PendingRequirements, requirement.ID)
-		}
-	}
-	for _, entry := range s.findings {
-		if receipt := entry.createdTask(); receipt != nil {
-			view.CreatedTasks = append(view.CreatedTasks, *receipt)
 		}
 	}
 	if s.phase != nil {
@@ -239,7 +202,7 @@ func (s reviewReadSource) steps() ([]reviewReadRequirement, []reviewReadStepRef)
 	}
 	steps := make([]reviewReadStepRef, 0, len(s.attempt.Steps))
 	for i, step := range s.attempt.Steps {
-		ref := reviewReadStepRef{ID: i + 1, Name: step.Name, Kind: step.Kind}
+		ref := reviewReadStepRef{ID: i + 1, Name: step.Name, Kind: step.Kind, Command: step.Command, ExitCode: step.ExitCode, Verdict: step.Verdict, Outcome: step.Outcome}
 		if s.phase != nil {
 			owned := s.phase.Steps[i]
 			ref.Requirement = step.Slot + 1
@@ -268,36 +231,15 @@ func readReviewScope(scope work.ResolvedReviewScope) *reviewReadScope {
 	return view
 }
 
-func (s reviewReadSource) followUpRuns(state taskstate.TaskState, findingID int) []reviewReadFollowUpRun {
+func (s reviewReadSource) followUpRuns(state taskstate.TaskState) []reviewReadFollowUpRun {
 	links := []reviewReadFollowUpRun{}
 	for _, run := range state.Runs {
 		f := run.ReviewFollowUp
-		if run.Address.Workflow != s.attempt.Address.Workflow || f == nil || f.ReviewAttempt != s.attempt.Attempt {
-			continue
-		}
-		required := reviewReadLinkedFindings(s.findings, f.FindingIndexes, findingID)
-		advisory := reviewReadLinkedFindings(s.findings, f.AdvisoryFindingIndexes, findingID)
-		if len(required)+len(advisory) > 0 {
-			links = append(links, reviewReadFollowUpRun{
-				Attempt: run.Attempt, Status: run.Status, Completion: run.Completion != nil, RequiredFindings: required, AdvisoryFindings: advisory,
-			})
+		if run.Address.Workflow == s.attempt.Address.Workflow && f != nil && f.ReviewAttempt == s.attempt.Attempt {
+			links = append(links, reviewReadFollowUpRun{Attempt: run.Attempt, Status: run.Status, Completion: run.Completion != nil})
 		}
 	}
 	return links
-}
-
-func reviewReadLinkedFindings(entries []reviewReadFindingEntry, indexes []int, findingID int) []int {
-	linked := []int{}
-	for _, index := range indexes {
-		if index < 0 || index >= len(entries) {
-			continue
-		}
-		id := entries[index].id
-		if id > 0 && (findingID == 0 || findingID == id) {
-			linked = append(linked, id)
-		}
-	}
-	return linked
 }
 
 func reviewReadTime(at *time.Time) *time.Time {

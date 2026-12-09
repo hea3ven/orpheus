@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReviewerChildPIDPreservesIndependentFinding(t *testing.T) {
+func TestReviewerChildPIDPreservesIndependentThreadWrite(t *testing.T) {
 	paths, err := state.NewPaths(filepath.Join(testutil.CanonicalTempDir(t), "config"), filepath.Join(testutil.CanonicalTempDir(t), "data"))
 	require.NoError(t, err)
 	store := workfixture.NewStore(paths)
@@ -45,8 +45,9 @@ func TestReviewerChildPIDPreservesIndependentFinding(t *testing.T) {
 	go func() {
 		defer wait.Done()
 		<-start
-		errs <- state.WithGlobalMutationLockRetry(context.Background(), paths, "test independent reviewer finding", nil, func() error {
-			_, err := recorder.CommitHeld(context.Background(), review.FindingChange(actor, review.FindingInput{Classification: work.FindingSeparateTask, Title: " immediate ", Description: " finding ", Proposal: &work.FollowUpProposal{Title: " Follow-up ", Description: " Later work ", AcceptanceCriteria: " Required outcome "}}))
+		errs <- state.WithGlobalMutationLockRetry(context.Background(), paths, "test independent thread opening", nil, func() error {
+			var thread string
+			_, err := recorder.CommitHeld(context.Background(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Immediate\n\nMultiline comment", &thread))
 			return err
 		})
 	}()
@@ -61,18 +62,16 @@ func TestReviewerChildPIDPreservesIndependentFinding(t *testing.T) {
 	latest, ok := taskstate.LatestReview(loaded)
 	require.True(t, ok)
 	assert.Equal(t, 4242, latest.Steps[0].Execution.ChildPID)
-	require.Len(t, latest.Findings, 1)
-	assert.Equal(t, "immediate", latest.Findings[0].Title)
-	assert.Equal(t, "finding", latest.Findings[0].Description)
-	assert.Equal(t, taskstate.FindingTypeSeparateTask, latest.Findings[0].Type)
-	assert.Equal(t, taskstate.ReviewTaskProposal{Title: "Follow-up", Description: "Later work", AcceptanceCriteria: "Required outcome"}, latest.Findings[0].TaskProposal)
-	require.NotNil(t, latest.Findings[0].Address)
-	assert.Equal(t, work.FindingRef{Phase: 2, Step: 0, Finding: 0}, *latest.Findings[0].Address)
+	threads := loaded.Work.ActiveWorkflow().Threads
+	require.Len(t, threads, 1)
+	assert.Equal(t, "Immediate\n\nMultiline comment", threads[0].Comments[0].Body)
+	assert.Equal(t, work.ThreadActor{Phase: 2, Step: new(0)}, threads[0].Comments[0].By)
 
 	// The same reporter loses write authority once recovery records the interruption.
 	interrupted, err := recorder.Commit(t.Context(), review.InterruptionChange(actor, "supervisor_and_child_pids_absent", "doctor_fix"))
 	require.NoError(t, err)
-	_, err = recorder.Commit(t.Context(), review.FindingChange(actor, review.FindingInput{Classification: work.FindingAdvisory, Title: "late callback", Description: "After recovery"}))
+	var thread string
+	_, err = recorder.Commit(t.Context(), review.AgentThreadChange(actor, review.ThreadReply, "T-01", "After recovery", &thread))
 	require.ErrorContains(t, err, "does not own the active last work")
 	after, err := recorder.Store.Load("review-eval", "eval-1")
 	require.NoError(t, err)

@@ -74,10 +74,9 @@ func (s *Admission) freshPipeline(current work.State, intent AdmissionIntent) (P
 		return Pipeline{}, err
 	}
 	w := current.ActiveWorkflow()
-	if repair, ok := w.LastPhase().(*work.ImplementationPhase); ok && len(repair.TargetFindings) > 0 {
-		// Use the Review that supplied the repair targets, including when a
-		// new invocation recovered the implementation output.
-		owner := repair.TargetFindings[0].Phase
+	if owner, ok := followUpReviewPhase(w.LastPhase()); ok {
+		// Retain the sending pipeline even when this invocation recovered
+		// the follow-up output or its commit did not change.
 		for _, prior := range view.Reviews {
 			if prior.Address.Workflow == view.CurrentWorkflow && prior.Address.Phase == owner {
 				return resolveRecordedTaskReviewPipeline(s.Paths, prior)
@@ -90,6 +89,20 @@ func (s *Admission) freshPipeline(current work.State, intent AdmissionIntent) (P
 		return resolveRecordedTaskReviewPipeline(s.Paths, latest)
 	}
 	return ResolveTaskReviewPipeline(s.Paths, s.Repository, "")
+}
+
+func followUpReviewPhase(phase work.Phase) (int, bool) {
+	effort, ok := phase.(*work.ImplementationPhase)
+	if !ok {
+		return 0, false
+	}
+	if effort.FollowUp != nil {
+		return effort.FollowUp.Phase, true
+	}
+	if len(effort.TargetFindings) > 0 {
+		return effort.TargetFindings[0].Phase, true
+	}
+	return 0, false
 }
 
 func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) {

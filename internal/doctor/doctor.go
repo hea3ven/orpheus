@@ -3,13 +3,8 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,6 +17,12 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
+	"github.com/hea3ven/orpheus/internal/workflow/finalization"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
+	"github.com/hea3ven/orpheus/internal/workstate"
 )
 
 const (
@@ -162,9 +163,12 @@ func Run(opts Options) (Result, error) {
 			}
 		}
 		for _, taskID := range taskIDs {
-			taskState, err := store.Load(repo.ID, taskID)
+			taskState, err := loadDoctorTask(store, repo.ID, taskID, backend)
 			if err != nil {
 				return Result{}, fmt.Errorf("doctor repo %s task %s: %w", repo.ID, taskID, err)
+			}
+			if taskState.Historical {
+				continue
 			}
 			if err := diagnoseClosedTaskWorktree(&result, opts, store, source, sourceOK, backend, backendErr, taskState); err != nil {
 				return Result{}, fmt.Errorf("doctor repo %s task %s worktree cleanup: %w", repo.ID, taskID, err)
@@ -175,6 +179,22 @@ func Run(opts Options) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+func loadDoctorTask(store taskstate.Store, repoID, taskID string, backend task.Getter) (taskstate.TaskState, error) {
+	snapshot, err := store.LoadForInspection(repoID, taskID, false)
+	if !errors.Is(err, workstate.ErrPreThreadActive) || backend == nil {
+		return snapshot, err
+	}
+	// Direct source closure or cancellation may have no local finalization receipt.
+	item, readErr := backend.Get(context.Background(), taskID)
+	if readErr != nil {
+		return taskstate.TaskState{}, errors.Join(err, readErr)
+	}
+	if !item.Status.Terminal() {
+		return snapshot, err
+	}
+	return store.LoadForInspection(repoID, taskID, true)
 }
 
 func doctorSourcesByRepoID(sources []task.RepositorySource) map[string]task.RepositorySource {

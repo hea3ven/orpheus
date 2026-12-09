@@ -34,7 +34,8 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 	}))
 
 	assertCompletionChoices(t, fixture, []string{"task", "show", ""}, []string{
-		"review\tInspect review history, an attempt, a step, or a finding",
+		"review\tInspect review history, an attempt, or a step",
+		"thread\tList or read local review threads",
 		"workflow\tInspect workflow context, next action, and pending typed decisions",
 		"ar-closed\tClosed task (alpha)",
 		"ar-epic-open\tOpen epic (alpha)",

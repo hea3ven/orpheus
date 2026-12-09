@@ -42,6 +42,7 @@ func (base *workflowFixture) withTaskRunner() *taskWorkflowFixture {
 	launcher := &semanticAgentLauncher{options: &fixture.options, nextPID: 4242}
 	fixture.agent = launcher
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+	fixture.options.Dependencies.Terminal.AssessReview = scriptedAssessment
 	fixture.options.Dependencies.AgentLauncher = launcher
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "not supplied by scenario"}}

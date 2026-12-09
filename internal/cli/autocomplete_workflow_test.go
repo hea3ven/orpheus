@@ -18,7 +18,7 @@ func TestIntegrationWorkflowCompletionProtocolFiniteValuesAndFilesystemFallback(
 	assertCompletionChoices(t, fixture, []string{"task", "list", "--status", ""}, []string{"blocked", "cancelled", "closed", "idle", "needs-attention", "ready", "reviewing", "working"})
 	assertCompletionChoices(t, fixture, []string{"task", "stats", "--group", ""}, []string{"day", "month", "week"})
 	assertCompletionChoices(t, fixture, []string{"task", "stats", "--view", ""}, []string{"consumption", "implementation", "implementation-model", "model-pair", "review", "reviewer-model", "throughput"})
-	assertCompletionChoices(t, fixture, []string{"agent", "review", "add", "--type", ""}, []string{"advisory", "blocking", "separate-task"})
+	assertCompletionChoices(t, fixture, []string{"agent", "review", "verdict", ""}, []string{"approve", "send-back"})
 
 	completion, _ := fixture.mustExecute("__complete", "")
 	assert.Contains(t, completion, "task\t")

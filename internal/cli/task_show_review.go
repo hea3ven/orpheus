@@ -17,16 +17,17 @@ func newTaskShowReviewCommand(opts *rootOptions) *cobra.Command {
 	var jsonOutput bool
 	var workflowNumber, stepNumber string
 	cmd := &cobra.Command{
-		Use:   "review <task-id> [review-attempt] [finding-number]",
-		Short: "Inspect review history, an attempt, a step, or a finding",
+		Use:   "review <task-id> [review-attempt]",
+		Args:  cobra.RangeArgs(1, 2),
+		Short: "Inspect review history, an attempt, or a step",
 		Long: "Read retained review state without advancing the workflow. With only a task ID, show lists attempts across workflows. " +
 			"Add an attempt number for its captured requirements, full-task comparison endpoints, and any repair delta. " +
-			"Add a finding number or --step to read one finding or step occurrence. " +
-			"Attempt numbers default to the current workflow; use --workflow to select an earlier one. Audit-only reports are available through --step.",
+			"Use --step to read one step occurrence, including its decision or check result. " +
+			"Attempt numbers default to the current workflow; use --workflow to select an earlier one.",
 		Example: `  orpheus task show review op-123
   orpheus task show review op-123 2
   orpheus task show review op-123 2 --step 3
-  orpheus task show review op-123 2 1 --workflow 1 --json`,
+  orpheus task show review op-123 2 --workflow 1 --json`,
 		RunE: func(command *cobra.Command, args []string) error {
 			scope, err := parseReviewShowScope(args)
 			if err != nil {
@@ -48,12 +49,11 @@ type reviewShowScope struct {
 	workflow      int
 	reviewAttempt int
 	stepNumber    int
-	findingNumber int
 }
 
 func parseReviewShowScope(args []string) (reviewShowScope, error) {
-	if len(args) < 1 || len(args) > 3 {
-		return reviewShowScope{}, fmt.Errorf("accepts a task ID, optional positive review attempt, and optional positive finding number")
+	if len(args) < 1 || len(args) > 2 {
+		return reviewShowScope{}, fmt.Errorf("accepts a task ID and optional positive review attempt")
 	}
 	var scope reviewShowScope
 	var err error
@@ -62,9 +62,6 @@ func parseReviewShowScope(args []string) (reviewShowScope, error) {
 		if err != nil {
 			return reviewShowScope{}, err
 		}
-	}
-	if len(args) == 3 {
-		scope.findingNumber, err = positiveReviewShowNumber("finding number", args[2])
 	}
 	return scope, err
 }
@@ -80,8 +77,8 @@ func (s *reviewShowScope) selectOptions(cmd *cobra.Command, workflowNumber, step
 	if !cmd.Flags().Changed("step") {
 		return nil
 	}
-	if s.reviewAttempt == 0 || s.findingNumber != 0 {
-		return fmt.Errorf("--step requires a review attempt and cannot be combined with a finding number")
+	if s.reviewAttempt == 0 {
+		return fmt.Errorf("--step requires a review attempt")
 	}
 	var err error
 	s.stepNumber, err = positiveReviewShowNumber("--step", stepNumber)
@@ -107,7 +104,7 @@ func runTaskShowReview(command *cobra.Command, opts *rootOptions, taskID string,
 		return err
 	}
 	repo := resolved.Resolved.Source.Repository
-	state, err := loadTaskShowState(command.Context(), deps, operation, repo.ID, resolved.Resolved.TaskID)
+	state, err := loadTaskShowState(command.Context(), deps, operation, repo.ID, resolved.Task)
 	if err != nil {
 		return err
 	}

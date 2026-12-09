@@ -5,6 +5,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -13,11 +14,12 @@ import (
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationBinaryE2ETaskRunUsesSeparateTaskProposalSelection(t *testing.T) {
+func TestIntegrationBinaryE2EReviewerWritesThreadAndVerdictThroughRecursiveCLI(t *testing.T) {
 	t.Parallel()
 	is := assert.New(t)
 	must := require.New(t)
@@ -42,15 +44,13 @@ func TestIntegrationBinaryE2ETaskRunUsesSeparateTaskProposalSelection(t *testing
 printf 'reviewed\n' > reviewed.txt
 %s agent done --commit-subject "Implementation" --commit-body "Implemented." --pr-description "Implemented details." --technical-explanation "Implemented the review fixture."
 `, shellQuote(orpheusBin)))
+	bodyFile := filepath.Join(root, "comment.md")
+	must.NoError(os.WriteFile(bodyFile, []byte("Consider extracting the helper.\n\nKeep existing callers."), 0o600))
 	reviewer := writeReviewScript(t, fmt.Sprintf(`#!/bin/sh
-%s agent review add \
-  --type separate-task \
-  --title "Extract helper" \
-  --description "The helper can be extracted later." \
-  --task-title "Extract shared helper" \
-  --task-description "Create a shared helper." \
-  --task-acceptance-criteria "Helper is covered by tests."
-`, shellQuote(orpheusBin)))
+%s agent thread open --body-file %s || exit $?
+%s agent review verdict approve || exit $?
+exit 9
+`, shellQuote(orpheusBin), shellQuote(bodyFile), shellQuote(orpheusBin)))
 	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
 		"agents": map[string]any{
 			"defaults": map[string]any{
@@ -84,20 +84,21 @@ printf 'reviewed\n' > reviewed.txt
 	})
 
 	withFakeGHPRResponses(t, fakeGHPRResponses{listStdout: "[]", createStdout: "https://github.test/org/alpha/pull/1\n"})
-	stdout, stderr := executeCommandWithScriptedInput(t, []string{"task", "run", "--repo-root", "op-main"}, "", "n\n")
+	stdout, _ := executeCommandWithScriptedInput(t, []string{"task", "run", "--repo-root", "op-main"}, "", "q\n")
 
 	is.Contains(stdout, "Review passed for op-main")
-	is.Contains(stderr, "Separate-task review findings can be created as standalone tasks")
-	is.Contains(stderr, "Create follow-up tasks [numbers, a=all, n=none]")
-	is.NotContains(stderr, "Created follow-up task")
-	var state taskstate.TaskState
-	must.NoError(paths.ReadDataYAML(filepath.Join("repos", "alpha", "tasks", "op-main.yaml"), &state))
+	state, err := taskstate.NewStore(paths).Load("alpha", "op-main")
+	must.NoError(err)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-	must.Len(latest.Findings, 1)
-	is.Equal(taskstate.FindingTypeSeparateTask, latest.Findings[0].Type)
-	is.Empty(latest.Findings[0].CreatedTaskID)
+	must.Len(latest.Steps, 1)
+	is.Equal(work.VerdictApprove, latest.Steps[0].Verdict.Decision)
+	is.Equal(9, *latest.Steps[0].Execution.Process.(*work.ExitedProcess).Code)
+	threads := state.Work.ActiveWorkflow().Threads
+	must.Len(threads, 1)
+	is.Equal("Consider extracting the helper.\n\nKeep existing callers.", threads[0].Comments[0].Body)
+	is.Nil(state.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent)
 }
 func buildOrpheusTestBinary(t *testing.T, sourceRoot string) string {
 	t.Helper()

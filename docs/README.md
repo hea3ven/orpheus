@@ -9,7 +9,7 @@ place; complete release documentation can wait until the first release.
 | Guide | Contents |
 | --- | --- |
 | [Tasks](user/tasks.md) | Repositories, task views, execution, branch names, stats, and recovery. |
-| [Reviews](user/reviews.md) | Completion, approval, pipeline configuration, findings, and repairs. |
+| [Reviews](user/reviews.md) | Completion, approval, pipeline configuration, threads, and follow-ups. |
 | [Publication](user/publication.md) | Integration flows, destinations, titles, PR content, and sync. |
 | [Agent profiles](user/agents.md) | Structured Pi/Codex profiles and custom command launches. |
 | [Diagnostic logging](user/logging.md) | Opt-in terminal and file diagnostics, severity filtering, state location, and cleanup. |

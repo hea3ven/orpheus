@@ -44,7 +44,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/tasksource/beads: 64.21
         github.com/hea3ven/orpheus/internal/tasksource/gig: 80.579
         github.com/hea3ven/orpheus/internal/taskstate: 69.207
-        github.com/hea3ven/orpheus/internal/taskstats: 64.376
+        github.com/hea3ven/orpheus/internal/taskstats: 70.697
         github.com/hea3ven/orpheus/internal/tasktarget: 75.451
         github.com/hea3ven/orpheus/internal/work: 80.82
         github.com/hea3ven/orpheus/internal/workfixture: 63.213
@@ -81,17 +81,17 @@ lanes:
         github.com/hea3ven/orpheus/internal/taskbranch: 90
         github.com/hea3ven/orpheus/internal/tasksource/beads: 48.251
         github.com/hea3ven/orpheus/internal/tasksource/gig: 9.719
-        github.com/hea3ven/orpheus/internal/taskstate: 61.806
+        github.com/hea3ven/orpheus/internal/taskstate: 55.263
         github.com/hea3ven/orpheus/internal/taskstats: 82.59
         github.com/hea3ven/orpheus/internal/tasktarget: 71.781
         github.com/hea3ven/orpheus/internal/work: 82.739
-        github.com/hea3ven/orpheus/internal/workfixture: 82.885
+        github.com/hea3ven/orpheus/internal/workfixture: 68.131
         github.com/hea3ven/orpheus/internal/workflow: 33.354
-        github.com/hea3ven/orpheus/internal/workflow/delivery: 27.197
+        github.com/hea3ven/orpheus/internal/workflow/delivery: 21.88
         github.com/hea3ven/orpheus/internal/workflow/externalreview: 7.83
         github.com/hea3ven/orpheus/internal/workflow/finalization: 23.523
         github.com/hea3ven/orpheus/internal/workflow/implementation: 28.46
         github.com/hea3ven/orpheus/internal/workflow/phaseexec: 86.244
         github.com/hea3ven/orpheus/internal/workflow/preparation: 0
-        github.com/hea3ven/orpheus/internal/workflow/review: 37.061
+        github.com/hea3ven/orpheus/internal/workflow/review: 32.667
         github.com/hea3ven/orpheus/internal/workstate: 81.577

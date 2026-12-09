@@ -22,7 +22,7 @@ func newTaskShowCommand(opts *rootOptions) *cobra.Command {
 		Use:   "show <task-id>",
 		Short: "Show task requirements, relationships, and recorded work",
 		Long: "Inspect a task or epic, including closed and cancelled items. " +
-			"Use --history to include retained events, or task show review to inspect review findings.",
+			"Use --history to include retained events, task show review for review outcomes and steps, or task show thread for conversations.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return runTaskShow(command, opts, args[0], jsonOutput, history)
@@ -30,7 +30,7 @@ func newTaskShowCommand(opts *rootOptions) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write task details as JSON")
 	cmd.Flags().BoolVar(&history, "history", false, "include retained task history in chronological order")
-	cmd.AddCommand(newTaskShowReviewCommand(opts), newTaskShowWorkflowCommand(opts))
+	cmd.AddCommand(newTaskShowReviewCommand(opts), newTaskShowWorkflowCommand(opts), newTaskShowThreadCommand(opts))
 	return cmd
 }
 
@@ -56,7 +56,7 @@ func runTaskShow(command *cobra.Command, opts *rootOptions, taskID string, jsonO
 	if err := checkTaskShowSnapshot(command, snapshot); err != nil {
 		return err
 	}
-	state, err := loadTaskShowState(command.Context(), deps, "task show", candidate.Repository.ID, item.ID)
+	state, err := loadTaskShowState(command.Context(), deps, "task show", candidate.Repository.ID, item)
 	if err != nil {
 		return err
 	}
@@ -99,8 +99,9 @@ func checkTaskShowSnapshot(command *cobra.Command, snapshot task.SnapshotResult)
 	return partialRepoFailureError{operation: "task show", failures: snapshot.Failures}
 }
 
-func loadTaskShowState(ctx context.Context, deps *invocationDependencies, operation, repoID, taskID string) (taskstate.TaskState, error) {
-	state, err := deps.taskStateStore.Load(repoID, taskID)
+func loadTaskShowState(ctx context.Context, deps *invocationDependencies, operation, repoID string, item task.Task) (taskstate.TaskState, error) {
+	taskID := item.ID
+	state, err := deps.taskStateStore.LoadForInspection(repoID, taskID, item.Status.Terminal())
 	if err != nil {
 		return taskstate.TaskState{}, fmt.Errorf("%s %s: load local task-state for repo %s: %w", operation, taskID, repoID, err)
 	}

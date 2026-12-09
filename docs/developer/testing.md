@@ -153,7 +153,7 @@ illustrates this for process streaming and reaping.
 ### Binary E2E
 
 Use `TestIntegrationBinaryE2E…` in `*_binary_e2e_test.go` when the binary
-itself matters. In the [follow-up selection test](../../internal/cli/task_binary_e2e_test.go),
+itself matters. In the [reviewer reporting test](../../internal/cli/task_binary_e2e_test.go),
 the implementer and reviewer call back into the compiled CLI. A command that
 does not need that process boundary belongs in a workflow test.
 
