@@ -54,7 +54,7 @@ var harnessDescriptors = []harnessDescriptor{
 	{
 		name:           antigravityHarness,
 		displayName:    "Antigravity",
-		supportsResume: false,
+		supportsResume: true,
 		resolve:        resolveAntigravityProfile,
 	},
 }

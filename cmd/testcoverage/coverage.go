@@ -377,6 +377,7 @@ func sortedTimings(values map[string]float64) []packageTiming {
 func coverageEnvironment(base []string) []string {
 	ignored := map[string]struct{}{
 		"NO_COLOR": {}, "ORPHEUS_AGENT_PURPOSE": {},
+		"ANTIGRAVITY_CLI_DIR": {},
 		"CODEX_HOME":          {},
 		"PI_CODING_AGENT_DIR": {}, "PI_CODING_AGENT_SESSION_DIR": {},
 		coverageRunEnvironment: {},

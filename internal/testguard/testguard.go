@@ -21,6 +21,7 @@ var guardedAgentBinaries = []string{
 }
 
 var initialEnvironmentKeys = []string{
+	"ANTIGRAVITY_CLI_DIR",
 	"CODEX_HOME",
 	"HOME",
 	"PI_CODING_AGENT_DIR",
@@ -54,10 +55,11 @@ func IsolatedUsageRoots() UsageRoots {
 
 // UsageRoots identifies isolated test locations for supported harness state.
 type UsageRoots struct {
-	CodexHome    string
-	Home         string
-	PiDir        string
-	PiSessionDir string
+	AntigravityDir string
+	CodexHome      string
+	Home           string
+	PiDir          string
+	PiSessionDir   string
 }
 
 type isolatedUsageRoots struct {
@@ -71,12 +73,13 @@ func (r *isolatedUsageRoots) create() {
 		panic("create isolated test agent usage root: " + err.Error())
 	}
 	r.roots = UsageRoots{
-		CodexHome:    filepath.Join(root, "codex"),
-		Home:         filepath.Join(root, "home"),
-		PiDir:        filepath.Join(root, "pi"),
-		PiSessionDir: filepath.Join(root, "pi-sessions"),
+		AntigravityDir: filepath.Join(root, "antigravity-cli"),
+		CodexHome:      filepath.Join(root, "codex"),
+		Home:           filepath.Join(root, "home"),
+		PiDir:          filepath.Join(root, "pi"),
+		PiSessionDir:   filepath.Join(root, "pi-sessions"),
 	}
-	for _, path := range []string{r.roots.CodexHome, r.roots.Home, r.roots.PiDir, r.roots.PiSessionDir} {
+	for _, path := range []string{r.roots.AntigravityDir, r.roots.CodexHome, r.roots.Home, r.roots.PiDir, r.roots.PiSessionDir} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			panic("create isolated test agent usage directory: " + err.Error())
 		}

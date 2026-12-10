@@ -1045,11 +1045,14 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 	}
 	outputMode := taskReviewOutputMode(command, logger, execOpts.terminal)
 	presentation := workflow.ReviewPipelinePresentation{
-		Stdout:            outputMode.stdout,
-		Stderr:            outputMode.stderr,
-		Stdin:             command.InOrStdin(),
-		OpenOutput:        reviewOutputFactory(outputMode, execOpts.diagnostics),
-		Report:            reviewNoticeRenderer(command, start.taskID()),
+		Stdout:     outputMode.stdout,
+		Stderr:     outputMode.stderr,
+		Stdin:      command.InOrStdin(),
+		OpenOutput: reviewOutputFactory(outputMode, execOpts.diagnostics),
+		Report:     reviewNoticeRenderer(command, start.taskID()),
+		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
+			reportAmbiguousUsageCapture(command.ErrOrStderr(), harness, usage)
+		},
 		PauseBeforeManual: execOpts.pauseBeforeManual,
 	}
 	if !execOpts.interactiveManual {
@@ -2034,12 +2037,14 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 				}
 				return opts.RecordChildPID(pid)
 			}}
-			return attached.Run(ctx, execution.Address, phaseexec.AgentRun{
+			result := attached.Run(ctx, execution.Address, phaseexec.AgentRun{
 				Prepared: prepared, Execution: execution, Workdir: opts.Worktree, Branch: opts.Branch,
 				Environment: stateEnvironmentEntries(r.paths), Stdout: r.stdout, Stderr: r.stderr,
 				UsageEnvironment: r.usageEnvironment, CaptureUsage: r.captureUsage,
 				Logger: r.logger,
 			})
+			reportAmbiguousUsageCapture(r.stderr, execution.Harness, result.Usage)
+			return result
 		},
 	}, nil
 }

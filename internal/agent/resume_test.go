@@ -29,6 +29,8 @@ func TestPrepareFollowUpResumeBuildsStructuredCommandsInBothLaunchModes(t *testi
 		{name: "Pi non-interactive", harness: "pi", nonInteractive: true, wantPrefix: []string{"--print", "--session"}},
 		{name: "Codex interactive", harness: "codex", wantPrefix: []string{"resume"}},
 		{name: "Codex non-interactive", harness: "codex", nonInteractive: true, wantPrefix: []string{"exec", "resume"}},
+		{name: "Antigravity interactive", harness: "antigravity", wantPrefix: []string{"--conversation", "session-1", "--model"}},
+		{name: "Antigravity non-interactive", harness: "antigravity", nonInteractive: true, wantPrefix: []string{"--conversation", "session-1", "--model"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,6 +59,13 @@ func TestPrepareFollowUpResumeBuildsStructuredCommandsInBothLaunchModes(t *testi
 				assert.NotContains(t, got.Args, "--name")
 			} else {
 				assert.Contains(t, got.Args, session.ID)
+			}
+			if tt.harness == "antigravity" {
+				if tt.nonInteractive {
+					assert.Equal(t, "--print", got.Args[len(got.Args)-2])
+				} else {
+					assert.Equal(t, "--prompt-interactive", got.Args[len(got.Args)-2])
+				}
 			}
 		})
 	}
@@ -220,9 +229,9 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 			want:    "raw command",
 		},
 		{
-			name:    "non-resumable structured harness",
-			command: agent.CommandSnapshot{AgentName: "agy", Harness: "antigravity", Command: "agy", Args: []string{"--print", "prompt"}},
-			want:    `structured harness "antigravity", which does not support session resumption`,
+			name:    "unsupported structured harness",
+			command: agent.CommandSnapshot{AgentName: "other", Harness: "unknown-cli", Command: "other", Args: []string{"--print", "prompt"}},
+			want:    `unsupported harness "unknown-cli"`,
 		},
 		{
 			name:    "incompatible profile",
@@ -299,7 +308,7 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 			require.NotNil(t, launch)
 			assert.Equal(t, taskstate.AgentLaunchFresh, launch.Mode)
 			assert.Contains(t, launch.FallbackReason, tt.want)
-			if tt.name == "non-resumable structured harness" {
+			if tt.name == "unsupported structured harness" {
 				assert.NotContains(t, launch.FallbackReason, "raw command")
 			}
 		})
@@ -332,6 +341,139 @@ func TestPrepareFollowUpResumeFallsBackWhenCodexHomeChanged(t *testing.T) {
 			assert.Contains(t, launch.FallbackReason, "active Codex sessions root")
 		})
 	}
+}
+
+func TestPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
+	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
+	require.NoError(t, os.MkdirAll(workdir, 0o755))
+	otherWorkdir := filepath.Join(testutil.CanonicalTempDir(t), "other-worktree")
+	require.NoError(t, os.MkdirAll(otherWorkdir, 0o755))
+	startedAt := time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
+	zero := 0
+
+	newEnvSession := func(t *testing.T, convID string, rows []antigravitySummaryFixture, prompt string, ts time.Time) (taskstate.AgentSession, map[string]string) {
+		t.Helper()
+		root := testutil.CanonicalTempDir(t)
+		writeAntigravityFixtureDB(t, root, rows)
+		logPath := writeAntigravityTranscript(t, root, convID, ts, prompt)
+		return taskstate.AgentSession{ID: convID, LogPath: logPath}, map[string]string{"ANTIGRAVITY_CLI_DIR": root}
+	}
+
+	t.Run("falls back when active Antigravity root changes", func(t *testing.T) {
+		session, _ := newEnvSession(t, "conv-root", []antigravitySummaryFixture{
+			{conversationID: "conv-root", workspaceDirs: []string{workdir}},
+		}, "Implementation - "+agent.RenderBootstrapPrompt(), startedAt)
+		otherRoot := testutil.CanonicalTempDir(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(otherRoot, "brain"), 0o755))
+		state := resumeTestState(1, "implementer", "antigravity", session)
+
+		got, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
+			Command: resumeTestCommand("antigravity", false), State: state, ExecutionDir: workdir,
+			Env: map[string]string{"ANTIGRAVITY_CLI_DIR": otherRoot},
+		})
+		assert.Equal(t, taskstate.AgentLaunchFresh, launch.Mode)
+		assert.Contains(t, launch.FallbackReason, "active Antigravity root")
+		assert.NotContains(t, got.Args, "--conversation")
+	})
+
+	t.Run("falls back for mismatched id, workspace, subagent, session name, window, or ambiguity", func(t *testing.T) {
+		idMismatchSession, idMismatchEnv := newEnvSession(t, "actual-conv", []antigravitySummaryFixture{
+			{conversationID: "actual-conv", workspaceDirs: []string{workdir}},
+		}, "Implementation - "+agent.RenderBootstrapPrompt(), startedAt)
+		idMismatchSession.ID = "recorded-conv"
+
+		subagentSession, subagentEnv := newEnvSession(t, "sub-conv", []antigravitySummaryFixture{
+			{conversationID: "sub-conv", workspaceDirs: []string{workdir}, parentConversationID: "parent-conv", nestingDepth: 1},
+		}, "Implementation - "+agent.RenderBootstrapPrompt(), startedAt)
+
+		wrongDirSession, wrongDirEnv := newEnvSession(t, "wrong-dir", []antigravitySummaryFixture{
+			{conversationID: "wrong-dir", workspaceDirs: []string{otherWorkdir}},
+		}, "Implementation - "+agent.RenderBootstrapPrompt(), startedAt)
+
+		missingDBRoot := testutil.CanonicalTempDir(t)
+		missingDBLog := writeAntigravityTranscript(t, missingDBRoot, "no-db-conv", startedAt, "Implementation - "+agent.RenderBootstrapPrompt())
+		missingDBSession := taskstate.AgentSession{ID: "no-db-conv", LogPath: missingDBLog}
+		missingDBEnv := map[string]string{"ANTIGRAVITY_CLI_DIR": missingDBRoot}
+
+		wrongNameSession, wrongNameEnv := newEnvSession(t, "wrong-name", []antigravitySummaryFixture{
+			{conversationID: "wrong-name", workspaceDirs: []string{workdir}},
+		}, "Different task - "+agent.RenderBootstrapPrompt(), startedAt)
+		wrongNameState := resumeTestState(1, "implementer", "antigravity", wrongNameSession)
+		wrongNameState.Runs[0].Execution.SessionName = "Expected task"
+		wrongNameState.Runs[0].Execution.StartedAt = startedAt
+		wrongNameState.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: startedAt.Add(time.Minute)}
+
+		lateSession, lateEnv := newEnvSession(t, "late-conv", []antigravitySummaryFixture{
+			{conversationID: "late-conv", workspaceDirs: []string{workdir}},
+		}, "Expected task - "+agent.RenderBootstrapPrompt(), startedAt.Add(2*time.Minute))
+		lateState := resumeTestState(1, "implementer", "antigravity", lateSession)
+		lateState.Runs[0].Execution.SessionName = "Expected task"
+		lateState.Runs[0].Execution.StartedAt = startedAt
+		lateState.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: startedAt.Add(30 * time.Second)}
+
+		ambiguousSession, ambiguousEnv := newEnvSession(t, "amb-conv", []antigravitySummaryFixture{
+			{conversationID: "amb-conv", workspaceDirs: []string{workdir}},
+		}, "Expected task - "+agent.RenderBootstrapPrompt(), startedAt)
+		ambiguousState := resumeTestState(1, "implementer", "antigravity", ambiguousSession)
+		ambiguousState.Runs[0].Execution.UsageCapture = taskstate.AgentUsageCapture{
+			Status: taskstate.UsageCaptureAmbiguous, Reason: "multiple_matching_antigravity_sessions", CandidateCount: 2,
+		}
+
+		cases := []struct {
+			name  string
+			state taskstate.TaskState
+			env   map[string]string
+			want  string
+		}{
+			{"session id mismatch", resumeTestState(1, "implementer", "antigravity", idMismatchSession), idMismatchEnv, "session id mismatch"},
+			{"subagent conversation", resumeTestState(1, "implementer", "antigravity", subagentSession), subagentEnv, "child subagent conversation"},
+			{"workspace mismatch", resumeTestState(1, "implementer", "antigravity", wrongDirSession), wrongDirEnv, "session working directory mismatch"},
+			{"missing summaries db", resumeTestState(1, "implementer", "antigravity", missingDBSession), missingDBEnv, "conversation summaries database is unavailable"},
+			{"session name mismatch", wrongNameState, wrongNameEnv, "session name does not match its source launch"},
+			{"outside source window", lateState, lateEnv, "session starts outside its source execution"},
+			{"ambiguous fresh attribution", ambiguousState, ambiguousEnv, "ambiguous Antigravity session attribution"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := resumeTestCommand("antigravity", true)
+				got, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
+					Command: cmd, State: tc.state, ExecutionDir: workdir, Env: tc.env,
+				})
+				assert.Equal(t, cmd.Args, got.Args)
+				assert.Equal(t, taskstate.AgentLaunchFresh, launch.Mode)
+				assert.Contains(t, launch.FallbackReason, tc.want)
+			})
+		}
+	})
+
+	t.Run("chains resume across an already-resumed repair attempt", func(t *testing.T) {
+		session, env := newEnvSession(t, "conv-chain", []antigravitySummaryFixture{
+			{conversationID: "conv-chain", workspaceDirs: []string{workdir}},
+		}, "Implementing op-1 - "+agent.RenderBootstrapPrompt(), startedAt)
+		state := resumeTestState(1, "implementer", "antigravity", session)
+		state.Runs[0].Execution.SessionName = "Implementing op-1"
+		state.Runs[0].Execution.StartedAt = startedAt
+		state.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: startedAt.Add(time.Minute)}
+
+		_, launch2 := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
+			Command: resumeTestCommand("antigravity", false), State: state, ExecutionDir: workdir, Env: env,
+		})
+		require.Equal(t, taskstate.AgentLaunchResumed, launch2.Mode)
+
+		run2 := resumeTestRun(2, "implementer", "antigravity", session)
+		run2.Execution.Launch = launch2
+		run2.Execution.SessionName = "Follow-up op-1"
+		run2.Execution.StartedAt = startedAt.Add(10 * time.Minute)
+		run2.Execution.Process = &work.ExitedProcess{Code: &zero, At: startedAt.Add(11 * time.Minute)}
+		state.Runs = append(state.Runs, run2)
+
+		cmd3, launch3 := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
+			Command: resumeTestCommand("antigravity", false), State: state, ExecutionDir: workdir, Env: env,
+		})
+		require.Equal(t, taskstate.AgentLaunchResumed, launch3.Mode)
+		assert.Equal(t, 2, launch3.SourceRunAttempt)
+		assert.Equal(t, []string{"--conversation", "conv-chain"}, cmd3.Args[:2])
+	})
 }
 
 func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T) {
@@ -407,18 +549,27 @@ func TestExecuteCanceledResumedCodexAccountsOnlyIncrementalUsage(t *testing.T) {
 }
 
 func resumeTestCommand(harness string, nonInteractive bool) agent.CommandSnapshot {
-	if harness == "pi" {
+	switch harness {
+	case "pi":
 		args := []string{"--model", "gpt-5", "--name", "Follow-up session", "Run orpheus agent context now."}
 		if nonInteractive {
 			args = append([]string{"--print"}, args...)
 		}
 		return agent.CommandSnapshot{AgentName: "implementer", Command: "pi", Args: args, Harness: "pi", Model: "gpt-5"}
+	case "antigravity":
+		modeFlag := "--prompt-interactive"
+		if nonInteractive {
+			modeFlag = "--print"
+		}
+		args := []string{"--model", "gemini-4-neon", "--dangerously-skip-permissions", modeFlag, "Run orpheus agent context now."}
+		return agent.CommandSnapshot{AgentName: "implementer", Command: "agy", Args: args, Harness: "antigravity", Model: "gemini-4-neon", Interactive: !nonInteractive}
+	default:
+		args := []string{"--model", "gpt-5", "--dangerously-bypass-approvals-and-sandbox", "Run orpheus agent context now."}
+		if nonInteractive {
+			args = append([]string{"exec"}, args...)
+		}
+		return agent.CommandSnapshot{AgentName: "implementer", Command: "codex", Args: args, Harness: "codex", Model: "gpt-5"}
 	}
-	args := []string{"--model", "gpt-5", "--dangerously-bypass-approvals-and-sandbox", "Run orpheus agent context now."}
-	if nonInteractive {
-		args = append([]string{"exec"}, args...)
-	}
-	return agent.CommandSnapshot{AgentName: "implementer", Command: "codex", Args: args, Harness: "codex", Model: "gpt-5"}
 }
 
 func resumeTestState(attempt int, profile string, harness string, session taskstate.AgentSession) taskstate.TaskState {
@@ -444,15 +595,24 @@ func resumeTestRun(attempt int, profile string, harness string, session taskstat
 func writeResumeTestSession(t *testing.T, harness string, workdir string, sessionID string) taskstate.AgentSession {
 	t.Helper()
 	root := testutil.CanonicalTempDir(t)
-	path := filepath.Join(root, harness+"-session.jsonl")
-	if harness == "pi" {
-		writeResumePiSessionLog(t, path, workdir, sessionID, "Implementation", time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC))
-	} else {
-		path = filepath.Join(root, "sessions", harness+"-session.jsonl")
+	startedAt := time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
+	switch harness {
+	case "pi":
+		path := filepath.Join(root, harness+"-session.jsonl")
+		writeResumePiSessionLog(t, path, workdir, sessionID, "Implementation", startedAt)
+		return taskstate.AgentSession{ID: sessionID, LogPath: path}
+	case "antigravity":
+		writeAntigravityFixtureDB(t, root, []antigravitySummaryFixture{
+			{conversationID: sessionID, workspaceDirs: []string{workdir}},
+		})
+		path := writeAntigravityTranscript(t, root, sessionID, startedAt, "Implementation - "+agent.RenderBootstrapPrompt())
+		return taskstate.AgentSession{ID: sessionID, LogPath: path}
+	default:
+		path := filepath.Join(root, "sessions", harness+"-session.jsonl")
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		writeCodexSessionLogAt(t, path, workdir, sessionID, time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC))
+		writeCodexSessionLogAt(t, path, workdir, sessionID, startedAt)
+		return taskstate.AgentSession{ID: sessionID, LogPath: path}
 	}
-	return taskstate.AgentSession{ID: sessionID, LogPath: path}
 }
 
 func writeResumePiSessionLog(t *testing.T, path, cwd, sessionID, name string, startedAt time.Time) {
@@ -475,10 +635,16 @@ func appendResumeSessionLog(t *testing.T, path, line string) {
 }
 
 func resumeTestEnvironment(harness string, session taskstate.AgentSession) map[string]string {
-	if harness != "codex" {
+	switch harness {
+	case "codex":
+		return map[string]string{"CODEX_HOME": filepath.Dir(filepath.Dir(session.LogPath))}
+	case "antigravity":
+		// <root>/brain/<id>/.system_generated/logs/transcript.jsonl -> <root>
+		root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(session.LogPath)))))
+		return map[string]string{"ANTIGRAVITY_CLI_DIR": root}
+	default:
 		return nil
 	}
-	return map[string]string{"CODEX_HOME": filepath.Dir(filepath.Dir(session.LogPath))}
 }
 
 func TestSameCanonicalSessionComparesResolvedPathsAndIDs(t *testing.T) {

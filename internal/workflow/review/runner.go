@@ -51,10 +51,11 @@ type PipelineRunOptions struct {
 	Stderr io.Writer
 	Stdin  io.Reader
 
-	OpenOutput     func(rolling bool) StepOutput
-	StepStarted    func(Step) error
-	ValidateAnswer func(context.Context, phaseexec.InputID) error
-	Report         func(Notice, Step) error
+	OpenOutput           func(rolling bool) StepOutput
+	StepStarted          func(Step) error
+	ValidateAnswer       func(context.Context, phaseexec.InputID) error
+	Report               func(Notice, Step) error
+	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 
 	AgentConfig     agent.Config
 	AgentLauncher   agentexec.Launcher
@@ -283,7 +284,7 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 		a.checkCommand.output.finish(OutputExpanded)
 	}
 	if a.reviewer != nil {
-		a.reviewer.output.finish(OutputExpanded)
+		a.reviewer.finishOutput(OutputExpanded, s.opts.ReportAmbiguousUsage)
 	}
 }
 

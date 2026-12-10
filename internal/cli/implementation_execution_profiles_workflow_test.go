@@ -43,51 +43,93 @@ func TestIntegrationWorkflowTaskRunStructuredCodexProfileBuildsAttachedCommand(t
 	assert.Equal(t, args, execution.Args)
 }
 
-func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCommandAndRecordsUnknownUsage(t *testing.T) {
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("change.txt", "done\n") })
-	completion := aCompletion()
-	fixture.agent.outcomes[0].completion = &completion
-	fixture.options.Dependencies.CaptureUsage = agent.CaptureUsage
-	fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCommandAndCapturesSession(t *testing.T) {
+	t.Run("unique match", func(t *testing.T) {
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID := fixture.withOpenTask()
+		repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("change.txt", "done\n") })
+		fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+		sessions := fixture.captureAntigravitySession("agy-impl-conv")
 
-	stdout, stderr, err := fixture.execute("task", "run", taskID)
+		stdout, stderr, err := fixture.execute("task", "run", taskID)
 
-	require.NoError(t, err, "stderr: %s", stderr)
-	assert.Contains(t, stdout, "Recorded completion for "+taskID)
-	launch := fixture.onlyAgentLaunch()
-	prompt := "Implementing " + taskID + " An open task - " + agent.RenderBootstrapPrompt()
-	args := []string{"--model", "gemini-2.5-pro", "--dangerously-skip-permissions", "--prompt-interactive", prompt}
-	assert.Equal(t, "agy", launch.command.Command)
-	assert.Equal(t, args, launch.command.Args)
-	assert.Equal(t, prompt, launch.environment["ORPHEUS_AGENT_PROMPT"])
+		require.NoError(t, err, "stderr: %s", stderr)
+		assert.Contains(t, stdout, "Recorded completion for "+taskID)
+		assert.NotContains(t, stderr, "session attribution is ambiguous")
+		launch := fixture.onlyAgentLaunch()
+		_, worktree := fixture.expectedTarget(taskID)
+		sessionName := "Implementing " + taskID + " An open task"
+		prompt := sessionName + " - " + agent.RenderBootstrapPrompt()
+		args := []string{"--model", "gemini-2.5-pro", "--dangerously-skip-permissions", "--prompt-interactive", prompt}
+		assert.Equal(t, "agy", launch.command.Command)
+		assert.Equal(t, args, launch.command.Args)
+		assert.Equal(t, prompt, launch.environment["ORPHEUS_AGENT_PROMPT"])
 
-	final, _ := fixture.loadFinalTask(taskID)
-	require.Len(t, final.Runs, 1)
-	execution := final.Runs[0].Execution
-	assert.Equal(t, taskstate.RunStatusSucceeded, execution.Status)
-	assert.Equal(t, "agy-default", execution.Agent)
-	assert.Equal(t, "antigravity", execution.Harness)
-	assert.Equal(t, "agy", execution.Command)
-	assert.Equal(t, "gemini-2.5-pro", execution.Model)
-	assert.Equal(t, "default", execution.Thinking)
-	assert.True(t, execution.Interactive)
-	assert.Equal(t, args, execution.Args)
-	assert.Nil(t, execution.Usage)
-	assert.Equal(t, taskstate.UsageCaptureUnknown, execution.UsageCapture.Status)
-	assert.Equal(t, "unsupported_harness:antigravity", execution.UsageCapture.Reason)
+		capture := sessions.onlyCapture(t)
+		assert.Equal(t, "antigravity", capture.Harness)
+		assert.Equal(t, worktree, capture.ExecutionDir)
+		assert.Equal(t, sessionName, capture.SessionName)
+		assert.Equal(t, antigravityWorkflowFixtureRoot, capture.Env["ANTIGRAVITY_CLI_DIR"])
 
-	statsOut, statsErr := fixture.mustExecute("task", "stats", taskID)
-	assert.Empty(t, statsErr)
-	assert.Contains(t, statsOut, "antigravity")
-	assert.Contains(t, statsOut, "gemini-2.5-pro")
-	assert.Contains(t, statsOut, "unknown: unsupported_harness:antigravity")
+		final, _ := fixture.loadFinalTask(taskID)
+		require.Len(t, final.Runs, 1)
+		execution := final.Runs[0].Execution
+		assert.Equal(t, taskstate.RunStatusSucceeded, execution.Status)
+		assert.Equal(t, "agy-default", execution.Agent)
+		assert.Equal(t, "antigravity", execution.Harness)
+		assert.Equal(t, "agy", execution.Command)
+		assert.Equal(t, "gemini-2.5-pro", execution.Model)
+		assert.Equal(t, "default", execution.Thinking)
+		assert.True(t, execution.Interactive)
+		assert.Equal(t, args, execution.Args)
+		assert.Equal(t, &sessions.session, execution.Session)
+		assert.Nil(t, execution.Usage)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, execution.UsageCapture.Status)
+		assert.Equal(t, "matched_antigravity_session_usage_not_captured", execution.UsageCapture.Reason)
+		assert.Equal(t, 1, execution.UsageCapture.CandidateCount)
 
-	cohortOut, cohortErr := fixture.mustExecute("task", "stats", "--group", "day", "--view", "implementation-model")
-	assert.Empty(t, cohortErr)
-	assert.Contains(t, cohortOut, "gemini-2.5-pro (harness=antigravity, thinking=default)")
+		statsOut, statsErr := fixture.mustExecute("task", "stats", taskID)
+		assert.Empty(t, statsErr)
+		assert.Contains(t, statsOut, "antigravity")
+		assert.Contains(t, statsOut, "gemini-2.5-pro")
+		assert.Contains(t, statsOut, "unknown: matched_antigravity_session_usage_not_captured")
+
+		cohortOut, cohortErr := fixture.mustExecute("task", "stats", "--group", "day", "--view", "implementation-model")
+		assert.Empty(t, cohortErr)
+		assert.Contains(t, cohortOut, "gemini-2.5-pro (harness=antigravity, thinking=default)")
+	})
+
+	t.Run("ambiguous match reports candidate details without selecting session", func(t *testing.T) {
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID := fixture.withOpenTask()
+		repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("change.txt", "done\n") })
+		fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+		sessions := fixture.captureAntigravityAmbiguousSessions("agy-impl-a", "agy-impl-b")
+
+		stdout, stderr, err := fixture.execute("task", "run", taskID)
+
+		require.NoError(t, err, "stderr: %s", stderr)
+		assert.Contains(t, stdout, "Recorded completion for "+taskID)
+		_, worktree := fixture.expectedTarget(taskID)
+		sessionName := "Implementing " + taskID + " An open task"
+		capture := sessions.onlyCapture(t)
+		assert.Equal(t, "antigravity", capture.Harness)
+		assert.Equal(t, worktree, capture.ExecutionDir)
+		assert.Equal(t, sessionName, capture.SessionName)
+		assertAmbiguousAntigravityOutput(t, stderr, sessionName, worktree, "agy-impl-a", "agy-impl-b")
+
+		final, _ := fixture.loadFinalTask(taskID)
+		require.Len(t, final.Runs, 1)
+		execution := final.Runs[0].Execution
+		assert.Equal(t, taskstate.RunStatusSucceeded, execution.Status)
+		assert.Nil(t, execution.Session)
+		assert.Nil(t, execution.Usage)
+		assert.Equal(t, taskstate.UsageCaptureAmbiguous, execution.UsageCapture.Status)
+		assert.Equal(t, "multiple_matching_antigravity_sessions", execution.UsageCapture.Reason)
+		assert.Equal(t, 2, execution.UsageCapture.CandidateCount)
+	})
 }
 
 func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStartedOutcome(t *testing.T) {

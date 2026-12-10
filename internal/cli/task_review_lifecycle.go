@@ -137,6 +137,7 @@ func (r taskImplementationRunner) RunImplementation(
 		UsageEnvironment: r.deps.usageCaptureEnvironment(), CaptureUsage: r.deps.captureUsage,
 		Logger: r.logger, Attempt: run.Start.Attempt.Attempt,
 	})
+	reportAmbiguousUsageCapture(r.command.ErrOrStderr(), run.Start.Attempt.Execution.Harness, result.Usage)
 	if result.Err == nil {
 		span.Finish(ctx, logging.StatusSuccess, slog.String("lifecycle_outcome", "success"), slog.Int("exit_code", 0))
 	} else {

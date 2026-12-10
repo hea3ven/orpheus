@@ -45,8 +45,9 @@ type UsageCaptureOptions struct {
 // UsageCollector correlates executions with harness session logs and caches
 // read-only header indexes across a batch (such as one doctor invocation).
 type UsageCollector struct {
-	codex codexHeaderCache
-	pi    piSessionDiscovery
+	antigravity antigravitySessionDiscovery
+	codex       codexHeaderCache
+	pi          piSessionDiscovery
 }
 
 // NewUsageCollector constructs a collector with lazy per-harness header caches.
@@ -79,6 +80,8 @@ func (c *UsageCollector) Capture(opts UsageCaptureOptions) taskstate.RecordRunUs
 		obs = c.captureCodex(opts)
 	case piHarness:
 		obs = c.capturePi(opts)
+	case antigravityHarness:
+		obs = c.captureAntigravity(opts)
 	default:
 		obs = harnessObservation{
 			status: taskstate.UsageCaptureUnknown,
@@ -122,7 +125,7 @@ type harnessObservation struct {
 // SupportedUsageHarness reports whether Orpheus captures telemetry for harness.
 func SupportedUsageHarness(harness string) bool {
 	switch strings.ToLower(strings.TrimSpace(harness)) {
-	case codexHarness, piHarness:
+	case codexHarness, piHarness, antigravityHarness:
 		return true
 	default:
 		return false
@@ -135,6 +138,11 @@ func NeedsUsageRecovery(execution taskstate.AgentExecution) bool {
 	harness := strings.ToLower(strings.TrimSpace(execution.Harness))
 	if !SupportedUsageHarness(harness) {
 		return false
+	}
+	if harness == antigravityHarness {
+		return execution.Session == nil ||
+			strings.TrimSpace(execution.Session.ID) == "" ||
+			strings.TrimSpace(execution.Session.LogPath) == ""
 	}
 	if execution.Usage == nil || execution.Session == nil {
 		return true
@@ -160,6 +168,7 @@ func NeedsUsageRecovery(execution taskstate.AgentExecution) bool {
 func UsageCaptureEnvironment() map[string]string {
 	env := map[string]string{}
 	for _, key := range []string{
+		"ANTIGRAVITY_CLI_DIR",
 		"CODEX_HOME",
 		"HOME",
 		"PI_CODING_AGENT_DIR",
@@ -189,6 +198,8 @@ func usageCaptureEnvironmentValue(key string) (string, bool) {
 	}
 	roots := testguard.IsolatedUsageRoots()
 	switch key {
+	case "ANTIGRAVITY_CLI_DIR":
+		return roots.AntigravityDir, true
 	case "CODEX_HOME":
 		return roots.CodexHome, true
 	case "HOME":

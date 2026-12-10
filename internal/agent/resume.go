@@ -114,23 +114,50 @@ func inspectResumeSource(
 	dir string,
 	env map[string]string,
 ) (ResumeSessionSnapshot, error) {
-	if harness == piHarness && source.HasAmbiguousFreshSession() {
-		return ResumeSessionSnapshot{}, errors.New("ambiguous Pi session attribution")
+	if source.HasAmbiguousFreshSession() {
+		switch harness {
+		case piHarness:
+			return ResumeSessionSnapshot{}, errors.New("ambiguous Pi session attribution")
+		case antigravityHarness:
+			return ResumeSessionSnapshot{}, errors.New("ambiguous Antigravity session attribution")
+		}
 	}
 	snapshot, err := inspect(harness, source.Session, dir, env)
 	if err != nil {
 		return ResumeSessionSnapshot{}, err
 	}
-	if harness == piHarness && (source.Launch == nil || source.Launch.Mode == taskstate.AgentLaunchFresh) {
-		if !piLaunchNameMatches(source.SessionName, snapshot.LaunchName) {
-			return ResumeSessionSnapshot{}, errors.New("session name does not match its source launch")
-		}
-		if duration, observed := source.ObservedDuration(); observed && !snapshot.StartedAt.IsZero() &&
-			(snapshot.StartedAt.Before(source.StartedAt.Add(-piStartClockSkew)) || snapshot.StartedAt.After(source.StartedAt.Add(duration))) {
-			return ResumeSessionSnapshot{}, errors.New("session starts outside its source execution")
-		}
+	if err := validateFreshResumeSource(harness, source, snapshot); err != nil {
+		return ResumeSessionSnapshot{}, err
 	}
 	return snapshot, nil
+}
+
+func validateFreshResumeSource(harness string, source taskstate.AgentExecution, snapshot ResumeSessionSnapshot) error {
+	if source.Launch != nil && source.Launch.Mode != taskstate.AgentLaunchFresh {
+		return nil
+	}
+	switch harness {
+	case piHarness:
+		if !piLaunchNameMatches(source.SessionName, snapshot.LaunchName) {
+			return errors.New("session name does not match its source launch")
+		}
+		return validateFreshResumeWindow(source, snapshot.StartedAt, piStartClockSkew)
+	case antigravityHarness:
+		if !antigravityLaunchNameMatches(source.SessionName, snapshot.LaunchName) {
+			return errors.New("session name does not match its source launch")
+		}
+		return validateFreshResumeWindow(source, snapshot.StartedAt, antigravityStartClockSkew)
+	default:
+		return nil
+	}
+}
+
+func validateFreshResumeWindow(source taskstate.AgentExecution, startedAt time.Time, skew time.Duration) error {
+	if duration, observed := source.ObservedDuration(); observed && !startedAt.IsZero() &&
+		(startedAt.Before(source.StartedAt.Add(-skew)) || startedAt.After(source.StartedAt.Add(duration))) {
+		return errors.New("session starts outside its source execution")
+	}
+	return nil
 }
 
 // ResumeSessionSnapshot describes one validated session eligible for resumption.
@@ -188,9 +215,99 @@ func inspectResumeSession(
 			StartedAt: header.startedAt,
 			Model:     header.model,
 		}, nil
+	case antigravityHarness:
+		return inspectAntigravityResumeSession(session, executionDir, env)
 	default:
 		return ResumeSessionSnapshot{}, fmt.Errorf("unsupported structured harness %q", harness)
 	}
+}
+
+func inspectAntigravityResumeSession(
+	session taskstate.AgentSession,
+	executionDir string,
+	env map[string]string,
+) (ResumeSessionSnapshot, error) {
+	root, err := validateAntigravityResumeLogRoot(session, env)
+	if err != nil {
+		return ResumeSessionSnapshot{}, err
+	}
+	header, err := readAntigravityTranscriptHeader(session.LogPath, openPiLog)
+	if err != nil {
+		return ResumeSessionSnapshot{}, fmt.Errorf("parse Antigravity session log: %w", err)
+	}
+	if err := validateAntigravityResumeSummary(root, session.ID, executionDir); err != nil {
+		return ResumeSessionSnapshot{}, err
+	}
+	return ResumeSessionSnapshot{
+		Session:    session,
+		StartedAt:  header.startedAt,
+		LaunchName: header.userPrompt,
+	}, nil
+}
+
+func validateAntigravityResumeLogRoot(session taskstate.AgentSession, env map[string]string) (string, error) {
+	root, err := antigravityRoot(env)
+	if err != nil {
+		return "", fmt.Errorf("resolve active Antigravity root: %w", err)
+	}
+	brainRoot := filepath.Join(root, "brain")
+	canonicalBrain, err := filepath.EvalSymlinks(brainRoot)
+	if err != nil {
+		return "", fmt.Errorf("active Antigravity brain root %q is unavailable: %w", brainRoot, err)
+	}
+	rootInfo, err := os.Stat(canonicalBrain)
+	if err != nil {
+		return "", fmt.Errorf("inspect active Antigravity brain root %q: %w", brainRoot, err)
+	}
+	if !rootInfo.IsDir() {
+		return "", fmt.Errorf("active Antigravity brain root %q is not a directory", brainRoot)
+	}
+	canonicalLog, err := filepath.EvalSymlinks(session.LogPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve canonical Antigravity session log %q: %w", session.LogPath, err)
+	}
+	relative, err := filepath.Rel(canonicalBrain, canonicalLog)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+		return "", fmt.Errorf(
+			"session log %q is not discoverable under active Antigravity root %q; check ANTIGRAVITY_CLI_DIR or HOME",
+			session.LogPath,
+			root,
+		)
+	}
+	logID, ok := antigravityConversationIDFromLogPath(canonicalLog)
+	if !ok || logID != session.ID {
+		return "", fmt.Errorf("session id mismatch: recorded %q, log contains %q", session.ID, logID)
+	}
+	return root, nil
+}
+
+func validateAntigravityResumeSummary(root, conversationID, executionDir string) error {
+	idx := loadAntigravitySummaryIndex(root)
+	if idx.err != nil {
+		return fmt.Errorf("read Antigravity conversation summaries: %w", idx.err)
+	}
+	if !idx.found {
+		return fmt.Errorf("antigravity conversation summaries database is unavailable under %q", root)
+	}
+	row, ok := idx.byID[conversationID]
+	if !ok {
+		return fmt.Errorf("antigravity conversation %q is not present in conversation summaries", conversationID)
+	}
+	if row.subagent {
+		return fmt.Errorf("antigravity conversation %q is a child subagent conversation", conversationID)
+	}
+	expected := cleanExecutionDir(executionDir)
+	if expected == "" {
+		return errors.New("session working directory mismatch: expected working directory is empty")
+	}
+	if _, matched := matchAntigravityWorkspace(row.workspaceDirs, []string{expected}); !matched {
+		return fmt.Errorf(
+			"session working directory mismatch: expected %q, log contains %q",
+			expected,
+			strings.Join(row.workspaceDirs, ", "),
+		)
+	}
+	return nil
 }
 
 func resumeSessionFile(recorded *taskstate.AgentSession) (taskstate.AgentSession, error) {
@@ -275,6 +392,8 @@ func resumedCommand(command CommandSnapshot, session taskstate.AgentSession) (Co
 		args, err = resumedPiArgs(command.Args, session.LogPath)
 	case codexHarness:
 		args, err = resumedCodexArgs(command.Args, session.ID)
+	case antigravityHarness:
+		args, err = resumedAntigravityArgs(command.Args, session.ID)
 	default:
 		err = fmt.Errorf("unsupported structured harness %q", command.Harness)
 	}
@@ -326,6 +445,16 @@ func resumedCodexArgs(fresh []string, sessionID string) ([]string, error) {
 	}
 	args = append(args, fresh[optionStart:promptIndex]...)
 	args = append(args, sessionID, fresh[promptIndex])
+	return args, nil
+}
+
+func resumedAntigravityArgs(fresh []string, sessionID string) ([]string, error) {
+	if len(fresh) < 2 || (fresh[len(fresh)-2] != "--print" && fresh[len(fresh)-2] != "--prompt-interactive") {
+		return nil, errors.New("antigravity command has no bootstrap prompt")
+	}
+	args := make([]string, 0, len(fresh)+2)
+	args = append(args, "--conversation", sessionID)
+	args = append(args, fresh...)
 	return args, nil
 }
 

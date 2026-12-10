@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -76,4 +78,64 @@ func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Not
 		}
 		return err
 	}
+}
+
+func reportAmbiguousUsageCapture(output io.Writer, harness string, observation taskstate.RecordRunUsageOptions) {
+	if output == nil || observation.UsageCapture.Status != taskstate.UsageCaptureAmbiguous {
+		return
+	}
+	harness = strings.TrimSpace(harness)
+	if harness == "" {
+		harness = "agent"
+	}
+	reason := strings.TrimSpace(observation.UsageCapture.Reason)
+	if reason == "" {
+		reason = "multiple_matching_sessions"
+	}
+	count := observation.UsageCapture.CandidateCount
+	if count < len(observation.Candidates) {
+		count = len(observation.Candidates)
+	}
+	_, _ = fmt.Fprintf(
+		output,
+		"Warning: %s session attribution is ambiguous (%s, candidates=%d); leaving session unset.\n",
+		harness,
+		reason,
+		count,
+	)
+	for _, candidate := range observation.Candidates {
+		if detail := formatUsageCaptureCandidate(candidate); detail != "" {
+			_, _ = fmt.Fprintf(output, "  candidate: %s\n", detail)
+		}
+	}
+}
+
+func formatUsageCaptureCandidate(candidate taskstate.UsageCaptureCandidate) string {
+	parts := make([]string, 0, 7)
+	if candidate.SessionID != "" {
+		parts = append(parts, "id="+candidate.SessionID)
+	}
+	if candidate.SessionName != "" {
+		parts = append(parts, "name="+candidate.SessionName)
+	}
+	if !candidate.StartedAt.IsZero() {
+		parts = append(parts, "started="+candidate.StartedAt.UTC().Format(time.RFC3339), "offset="+formatUsageCandidateOffset(candidate.StartOffsetMillis))
+	}
+	if candidate.CWD != "" {
+		parts = append(parts, "cwd="+candidate.CWD)
+	}
+	if candidate.Model != "" {
+		parts = append(parts, "model="+candidate.Model)
+	}
+	if candidate.LogPath != "" {
+		parts = append(parts, "log="+candidate.LogPath)
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatUsageCandidateOffset(offsetMillis int64) string {
+	if offsetMillis < 0 {
+		offsetMillis = -offsetMillis
+	}
+	return (time.Duration(offsetMillis) * time.Millisecond).String()
 }

@@ -66,6 +66,36 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		require.NotNil(t, d.Supplement.UsageCost)
 		assert.Equal(t, int64(18_500), d.Supplement.UsageCost.AmountMicroUSD)
 	})
+
+	t.Run("recovers missing Antigravity session and refuses conflicting recorded session", func(t *testing.T) {
+		matched := taskstate.RecordRunUsageOptions{
+			Session: &taskstate.AgentSession{ID: "conv-1", LogPath: "/fixture/brain/conv-1/.system_generated/logs/transcript.jsonl"},
+			UsageCapture: taskstate.AgentUsageCapture{
+				Status:         taskstate.UsageCaptureUnknown,
+				Reason:         "matched_antigravity_session_usage_not_captured",
+				CandidateCount: 1,
+			},
+		}
+
+		missing := taskstate.AgentExecution{Harness: "antigravity", Model: "gemini-4-neon"}
+		d := doctor.AssessObservedUsage(missing, matched, true)
+		assert.Equal(t, doctor.OutcomeWouldRecover, d.Row.Outcome)
+		assert.Equal(t, "session_missing", d.Row.Gap)
+		assert.Equal(t, "conv-1", d.Row.SessionID)
+		assert.Equal(t, matched.Session.LogPath, d.Row.LogPath)
+		require.NotNil(t, d.Supplement)
+		assert.Equal(t, matched.Session, d.Supplement.Session)
+		assert.Equal(t, matched.UsageCapture, d.Supplement.UsageCapture)
+
+		conflicting := taskstate.AgentExecution{
+			Harness: "antigravity",
+			Session: &taskstate.AgentSession{ID: "different-conv"},
+		}
+		d = doctor.AssessObservedUsage(conflicting, matched, false)
+		assert.Equal(t, doctor.OutcomeUnknown, d.Row.Outcome)
+		assert.Equal(t, "session_recovery_conflicts_with_recorded_session", d.Row.Reason)
+		assert.Nil(t, d.Supplement)
+	})
 }
 
 func TestAssessObservedUsageOnlyFillsMissingFields(t *testing.T) {

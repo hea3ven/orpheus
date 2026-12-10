@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/doctor"
@@ -260,35 +259,9 @@ func formatDoctorCandidateDetails(row doctor.Row) string {
 	}
 	summaries := make([]string, 0, len(row.Candidates))
 	for _, candidate := range row.Candidates {
-		parts := make([]string, 0, 7)
-		if candidate.SessionID != "" {
-			parts = append(parts, "id="+candidate.SessionID)
-		}
-		if candidate.SessionName != "" {
-			parts = append(parts, "name="+candidate.SessionName)
-		}
-		if !candidate.StartedAt.IsZero() {
-			parts = append(parts, "started="+candidate.StartedAt.UTC().Format(time.RFC3339), "offset="+formatDoctorCandidateOffset(candidate.StartOffsetMillis))
-		}
-		if candidate.CWD != "" {
-			parts = append(parts, "cwd="+candidate.CWD)
-		}
-		if candidate.Model != "" {
-			parts = append(parts, "model="+candidate.Model)
-		}
-		if candidate.LogPath != "" {
-			parts = append(parts, "log="+candidate.LogPath)
-		}
-		summaries = append(summaries, strings.Join(parts, " "))
+		summaries = append(summaries, formatUsageCaptureCandidate(candidate))
 	}
 	return strings.Join(summaries, "; ")
-}
-
-func formatDoctorCandidateOffset(offsetMillis int64) string {
-	if offsetMillis < 0 {
-		offsetMillis = -offsetMillis
-	}
-	return (time.Duration(offsetMillis) * time.Millisecond).String()
 }
 
 func formatDoctorAttempt(value int) string {
