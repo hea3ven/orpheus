@@ -11,7 +11,7 @@ place; complete release documentation can wait until the first release.
 | [Tasks](user/tasks.md) | Repositories, task views, execution, branch names, stats, and recovery. |
 | [Reviews](user/reviews.md) | Completion, approval, pipeline configuration, threads, and follow-ups. |
 | [Publication](user/publication.md) | Integration flows, destinations, titles, PR content, and sync. |
-| [Agent profiles](user/agents.md) | Structured Pi/Codex profiles and custom command launches. |
+| [Agent profiles](user/agents.md) | Structured Codex/Pi/Antigravity profiles and custom command launches. |
 | [Diagnostic logging](user/logging.md) | Opt-in terminal and file diagnostics, severity filtering, state location, and cleanup. |
 
 Build instructions and shell completion remain in the [project README](../README.md).

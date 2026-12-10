@@ -21,12 +21,84 @@ const (
 	promptToken      = "{{prompt}}"
 	sessionNameToken = "{{session_name}}"
 
-	codexHarness = "codex"
-	codexCommand = "codex"
-	codexYoloArg = "--dangerously-bypass-approvals-and-sandbox"
-	piHarness    = "pi"
-	piCommand    = "pi"
+	codexHarness       = "codex"
+	codexCommand       = "codex"
+	codexYoloArg       = "--dangerously-bypass-approvals-and-sandbox"
+	piHarness          = "pi"
+	piCommand          = "pi"
+	antigravityHarness = "antigravity"
+	antigravityCommand = "agy"
+	antigravityYoloArg = "--dangerously-skip-permissions"
 )
+
+type harnessDescriptor struct {
+	name           string
+	displayName    string
+	supportsResume bool
+	resolve        func(agentName string, profile Profile, values InterpolationValues) CommandSnapshot
+}
+
+var harnessDescriptors = []harnessDescriptor{
+	{
+		name:           codexHarness,
+		displayName:    "Codex",
+		supportsResume: true,
+		resolve:        resolveCodexProfile,
+	},
+	{
+		name:           piHarness,
+		displayName:    "Pi",
+		supportsResume: true,
+		resolve:        resolvePiProfile,
+	},
+	{
+		name:           antigravityHarness,
+		displayName:    "Antigravity",
+		supportsResume: false,
+		resolve:        resolveAntigravityProfile,
+	},
+}
+
+func lookupHarnessDescriptor(harness string) (harnessDescriptor, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(harness))
+	for _, desc := range harnessDescriptors {
+		if desc.name == normalized {
+			return desc, true
+		}
+	}
+	return harnessDescriptor{}, false
+}
+
+func supportedHarnessNames() []string {
+	names := make([]string, len(harnessDescriptors))
+	for i, desc := range harnessDescriptors {
+		names[i] = desc.name
+	}
+	return names
+}
+
+func formatSupportedHarnesses() string {
+	return strings.Join(supportedHarnessNames(), ", ")
+}
+
+func formatResumableHarnesses() string {
+	var names []string
+	for _, desc := range harnessDescriptors {
+		if desc.supportsResume {
+			names = append(names, desc.displayName)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return "none"
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " and " + names[1]
+	default:
+		return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
+	}
+}
 
 // Config is Orpheus' global agent profile configuration.
 type Config struct {
@@ -281,11 +353,8 @@ func (c Config) resolveAgentProfile(agentName string, values InterpolationValues
 		)
 	}
 
-	if profile.isStructuredCodex() {
-		return resolveCodexProfile(agentName, profile, values), nil
-	}
-	if profile.isStructuredPi() {
-		return resolvePiProfile(agentName, profile, values), nil
+	if desc, ok := lookupHarnessDescriptor(profile.Harness); ok {
+		return desc.resolve(agentName, profile, values), nil
 	}
 
 	args := make([]string, len(profile.Args))
@@ -381,34 +450,22 @@ func normalizeProfile(name string, profile Profile) (Profile, error) {
 	thinking := strings.TrimSpace(profile.Thinking)
 	promptAppend := strings.TrimSpace(profile.PromptAppend)
 
-	switch harness {
-	case codexHarness:
+	if harness != "" {
+		desc, ok := lookupHarnessDescriptor(harness)
+		if !ok {
+			return Profile{}, fmt.Errorf("agents.profiles.%s.harness %q is not supported; supported harnesses: %s", name, harness, formatSupportedHarnesses())
+		}
 		return normalizeStructuredProfile(structuredProfileOptions{
 			name:           name,
 			profile:        profile,
 			command:        command,
 			args:           args,
-			harness:        harness,
+			harness:        desc.name,
 			model:          model,
 			thinking:       thinking,
 			promptAppend:   promptAppend,
-			displayHarness: "Codex",
+			displayHarness: desc.displayName,
 		})
-	case piHarness:
-		return normalizeStructuredProfile(structuredProfileOptions{
-			name:           name,
-			profile:        profile,
-			command:        command,
-			args:           args,
-			harness:        harness,
-			model:          model,
-			thinking:       thinking,
-			promptAppend:   promptAppend,
-			displayHarness: "Pi",
-		})
-	case "":
-	default:
-		return Profile{}, fmt.Errorf("agents.profiles.%s.harness %q is not supported; supported harnesses: codex, pi", name, harness)
 	}
 	return normalizeRawProfile(rawProfileOptions{
 		name:         name,
@@ -476,22 +533,25 @@ func normalizeRawProfile(opts rawProfileOptions) (Profile, error) {
 	}
 	if opts.model != "" {
 		return Profile{}, fmt.Errorf(
-			"agents.profiles.%s.model requires structured harness: codex or pi; remove model for a generic raw command profile",
+			"agents.profiles.%s.model requires structured harness: %s; remove model for a generic raw command profile",
 			opts.name,
+			formatSupportedHarnesses(),
 		)
 	}
 	if opts.thinking != "" {
 		return Profile{}, fmt.Errorf(
-			"agents.profiles.%s.thinking requires structured harness: codex or pi; remove thinking for a generic raw command profile",
+			"agents.profiles.%s.thinking requires structured harness: %s; remove thinking for a generic raw command profile",
 			opts.name,
+			formatSupportedHarnesses(),
 		)
 	}
 	if opts.promptAppend != "" {
 		return Profile{}, fmt.Errorf(
-			"agents.profiles.%s.prompt_append requires structured harness: codex or pi; "+
+			"agents.profiles.%s.prompt_append requires structured harness: %s; "+
 				"use a structured harness profile, or compose supplemental instructions directly "+
 				"in the raw command's {{prompt}} argument",
 			opts.name,
+			formatSupportedHarnesses(),
 		)
 	}
 	return Profile{
@@ -516,9 +576,28 @@ func resolveCodexProfile(agentName string, profile Profile, values Interpolation
 	if profile.Thinking != "" {
 		args = append(args, "-c", "model_reasoning_effort="+profile.Thinking)
 	}
-	prompt := interpolateCodexPrompt(values, profile.PromptAppend)
+	prompt := prefixedSessionPrompt(values, profile.PromptAppend)
 	args = append(args, prompt)
 	return newCommandSnapshot(agentName, codexCommand, args, profile, prompt)
+}
+
+func resolveAntigravityProfile(agentName string, profile Profile, values InterpolationValues) CommandSnapshot {
+	modeFlag := "--print"
+	if profile.Interactive {
+		modeFlag = "--prompt-interactive"
+	}
+	args := []string{
+		"--model",
+		profile.Model,
+		antigravityYoloArg,
+	}
+	if profile.Thinking != "" {
+		args = append(args, "--effort", profile.Thinking)
+	}
+	prompt := prefixedSessionPrompt(values, profile.PromptAppend)
+	// Mode flags take the prompt as their argument, so place them right before prompt.
+	args = append(args, modeFlag, prompt)
+	return newCommandSnapshot(agentName, antigravityCommand, args, profile, prompt)
 }
 
 func resolvePiProfile(agentName string, profile Profile, values InterpolationValues) CommandSnapshot {
@@ -553,15 +632,7 @@ func newCommandSnapshot(agentName string, command string, args []string, profile
 	}
 }
 
-func (p Profile) isStructuredCodex() bool {
-	return p.Harness == codexHarness
-}
-
-func (p Profile) isStructuredPi() bool {
-	return p.Harness == piHarness
-}
-
-func interpolateCodexPrompt(values InterpolationValues, promptAppend string) string {
+func prefixedSessionPrompt(values InterpolationValues, promptAppend string) string {
 	return values.SessionName + " - " + RenderEffectivePrompt(promptAppend)
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -343,4 +344,51 @@ func TestIntegrationWorkflowTaskSyncSkipsUnpublishedTargetsWithoutEffects(t *tes
 			assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 		})
 	}
+}
+
+func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResolver(t *testing.T) {
+	f := newDeliveredSyncFixture(t)
+	f.pr.repo.advanceOriginMain("upstream change")
+	f.resolvingAgent(nil)
+	f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-agy", SyncConflictResolver: "sync-agy"}, map[string]agent.Profile{
+		"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true},
+		"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium", Interactive: false},
+	})
+	f.options.Dependencies.CaptureUsage = agent.CaptureUsage
+	before := f.checkout.head
+
+	stdout, stderr := f.run("", "task", "sync", f.taskID)
+
+	assert.Contains(t, stderr, "EXTERNAL REVIEW")
+	assert.Contains(t, stdout, f.taskID)
+	assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
+	assert.True(t, f.syncGit.resolved)
+	assert.NotEqual(t, before, f.checkout.head)
+	assert.Equal(t, f.checkout.head, f.remoteHead())
+	launch := f.agent.launches[len(f.agent.launches)-1]
+	wantPrompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
+	assert.True(t, strings.HasPrefix(wantPrompt, "sync-conflict-"+f.taskID+" - "))
+	assert.Equal(t, "agy", launch.command.Command)
+	assert.Equal(t, []string{
+		"--model",
+		"gemini-2.5-flash",
+		"--dangerously-skip-permissions",
+		"--effort",
+		"medium",
+		"--print",
+		wantPrompt,
+	}, launch.command.Args)
+
+	state, _ := f.loadFinalTask(f.taskID)
+	events := resolverEvents(state.Events)
+	require.Len(t, events, 2)
+	finished := events[1]
+	require.NotNil(t, finished.Execution)
+	assert.Equal(t, "sync-agy", finished.Execution.Profile)
+	assert.Equal(t, "antigravity", finished.Execution.Harness)
+	assert.Equal(t, "gemini-2.5-flash", finished.Execution.Model)
+	assert.Equal(t, "medium", finished.Execution.Thinking)
+	assert.Nil(t, finished.Execution.Usage)
+	assert.Equal(t, taskstate.UsageCaptureUnknown, finished.Execution.UsageCapture.Status)
+	assert.Equal(t, "unsupported_harness:antigravity", finished.Execution.UsageCapture.Reason)
 }

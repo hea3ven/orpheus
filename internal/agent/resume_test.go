@@ -220,6 +220,11 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 			want:    "raw command",
 		},
 		{
+			name:    "non-resumable structured harness",
+			command: agent.CommandSnapshot{AgentName: "agy", Harness: "antigravity", Command: "agy", Args: []string{"--print", "prompt"}},
+			want:    `structured harness "antigravity", which does not support session resumption`,
+		},
+		{
 			name:    "incompatible profile",
 			command: resumeTestCommand("pi", false),
 			state:   resumeTestState(1, "other", "pi", deleted),
@@ -294,6 +299,9 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 			require.NotNil(t, launch)
 			assert.Equal(t, taskstate.AgentLaunchFresh, launch.Mode)
 			assert.Contains(t, launch.FallbackReason, tt.want)
+			if tt.name == "non-resumable structured harness" {
+				assert.NotContains(t, launch.FallbackReason, "raw command")
+			}
 		})
 	}
 }

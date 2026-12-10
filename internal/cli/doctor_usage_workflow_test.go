@@ -1190,3 +1190,50 @@ func doctorPiStartOptions(worktree string, sessionName string) implementation.Re
 		Worktree:    worktree,
 	}
 }
+
+func TestIntegrationWorkflowDoctorIgnoresAntigravityExecutionsWithoutWarnings(t *testing.T) {
+	fixture := newCommandWorkflow(t)
+	t.Parallel()
+	is := assert.New(t)
+	must := require.New(t)
+
+	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+	snapshot := readerDeliveredHistory(t, "alpha", "op-1", repoDir, "orpheus/op-1", workflowTime("2026-07-07T10:00:00Z"))
+	w := &snapshot.Workflows[0]
+	impl := &w.Phases[1].(*workmodel.ImplementationPhase).Execution
+	impl.Profile, impl.Harness, impl.Model, impl.Command = "agy-impl", "antigravity", "gemini-2.5-pro", "agy"
+	impl.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "unsupported_harness:antigravity"}
+	review := &w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
+	review.Profile, review.Harness, review.Model, review.Command = "agy-review", "antigravity", "gemini-2.5-flash", "agy"
+	review.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "unsupported_harness:antigravity"}
+	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{
+		StartedAt:  workflowTime("2026-07-07T10:20:00Z"),
+		Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"},
+		ConflictResolution: &workmodel.ConflictResolution{
+			Files: []string{"conflict.txt"},
+			Execution: workmodel.AgentExecution{
+				Profile:      "agy-sync",
+				Harness:      "antigravity",
+				Model:        "gemini-2.5-flash",
+				Command:      "agy",
+				SessionName:  "sync-conflict-op-1",
+				StartedAt:    workflowTime("2026-07-07T10:20:00Z"),
+				Process:      &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:22:00Z")},
+				UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "unsupported_harness:antigravity"},
+			},
+		},
+		LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: workflowTime("2026-07-07T10:23:00Z")},
+		Push:        &workmodel.BranchSyncPush{ObservedAt: workflowTime("2026-07-07T10:24:00Z")},
+	}}
+	saveReaderHistory(t, fixture, snapshot)
+	rejectDoctorCapture(t, fixture)
+
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--fix"}} {
+		stdout, stderr := fixture.mustExecute(args...)
+		is.Empty(stderr)
+		is.NotContains(stdout, "op-1")
+		is.NotContains(stdout, "unsupported_harness")
+		is.NotContains(stdout, "unknown")
+		must.Contains(stdout, "CHECKED")
+	}
+}

@@ -498,12 +498,12 @@ reviewer, or Sync conflict agent, including failed and canceled executions.
 Failures before process startup do not trigger session matching. Capture is
 best-effort: it neither changes the execution outcome nor reruns the agent.
 
-Usage capture requires a structured Pi or Codex profile. Raw profiles remain
-unknown even when their command launches one of those tools. Orpheus correlates
-local JSONL logs by working directory, execution window, and session name where
-available. Codex logs live under `$CODEX_HOME/sessions` or `~/.codex/sessions`;
-Pi lookup checks `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR/sessions`,
-then `~/.pi/agent/sessions`.
+Usage capture requires a structured Pi or Codex profile. Antigravity and raw
+profiles remain unknown even when their command launches one of those tools.
+Orpheus correlates local JSONL logs by working directory, execution window, and
+session name where available. Codex logs live under `$CODEX_HOME/sessions` or
+`~/.codex/sessions`; Pi lookup checks `PI_CODING_AGENT_SESSION_DIR`, then
+`PI_CODING_AGENT_DIR/sessions`, then `~/.pi/agent/sessions`.
 
 - **Fresh vs. resumed sessions:** Fresh launches scan candidate session headers
   in the execution's working directory (excluding Codex subagent rollouts) and

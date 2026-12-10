@@ -27,8 +27,8 @@ type FollowUpResumeOptions struct {
 func PrepareFollowUpResume(opts FollowUpResumeOptions) (CommandSnapshot, *taskstate.AgentLaunch) {
 	fresh := &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchFresh}
 	harness := strings.ToLower(strings.TrimSpace(opts.Command.Harness))
-	if harness != piHarness && harness != codexHarness {
-		fresh.FallbackReason = "selected profile is a raw command; only structured Pi and Codex profiles support session resumption"
+	if reason := unsupportedResumeReason(harness); reason != "" {
+		fresh.FallbackReason = reason
 		return opts.Command, fresh
 	}
 
@@ -81,6 +81,30 @@ func PrepareFollowUpResume(opts FollowUpResumeOptions) (CommandSnapshot, *taskst
 		)
 	}
 	return opts.Command, fresh
+}
+
+func unsupportedResumeReason(harness string) string {
+	if harness == "" {
+		return fmt.Sprintf(
+			"selected profile is a raw command; only structured %s profiles support session resumption",
+			formatResumableHarnesses(),
+		)
+	}
+	desc, ok := lookupHarnessDescriptor(harness)
+	if !ok {
+		return fmt.Sprintf(
+			"selected profile uses unsupported harness %q; only structured %s profiles support session resumption",
+			harness,
+			formatResumableHarnesses(),
+		)
+	}
+	if !desc.supportsResume {
+		return fmt.Sprintf(
+			"selected profile uses structured harness %q, which does not support session resumption",
+			desc.name,
+		)
+	}
+	return ""
 }
 
 func inspectResumeSource(

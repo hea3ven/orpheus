@@ -44,7 +44,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/tasksource/beads: 64.21
         github.com/hea3ven/orpheus/internal/tasksource/gig: 80.579
         github.com/hea3ven/orpheus/internal/taskstate: 69.207
-        github.com/hea3ven/orpheus/internal/taskstats: 70.697
+        github.com/hea3ven/orpheus/internal/taskstats: 75.029
         github.com/hea3ven/orpheus/internal/tasktarget: 75.451
         github.com/hea3ven/orpheus/internal/work: 80.82
         github.com/hea3ven/orpheus/internal/workfixture: 63.213

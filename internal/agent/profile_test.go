@@ -214,6 +214,73 @@ func TestLoadConfigBuildsStructuredPiCommands(t *testing.T) {
 	}, reviewer.Args)
 }
 
+func TestLoadConfigBuildsStructuredAntigravityCommands(t *testing.T) {
+	is := assert.New(t)
+	must := require.New(t)
+	paths := newAgentTestPaths(t)
+
+	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
+		"agents": map[string]any{
+			"defaults": map[string]any{"implementer": "agy-interactive", "reviewer": "agy-print"},
+			"profiles": map[string]any{
+				"agy-interactive": map[string]any{
+					"harness":     "antigravity",
+					"model":       "gemini-2.5-pro",
+					"thinking":    "high",
+					"interactive": true,
+				},
+				"agy-print": map[string]any{
+					"harness":     "antigravity",
+					"model":       "gemini-2.5-flash",
+					"interactive": false,
+				},
+			},
+		},
+	}))
+
+	config, err := agent.LoadConfig(paths)
+	must.NoError(err)
+	impl, err := config.ResolveCommandWithValues("", agent.InterpolationValues{
+		SessionName: "(op-1) Implement task",
+	})
+	must.NoError(err)
+
+	is.Equal("agy-interactive", impl.AgentName)
+	is.Equal("agy", impl.Command)
+	is.Equal("antigravity", impl.Harness)
+	is.Equal("gemini-2.5-pro", impl.Model)
+	is.Equal("high", impl.Thinking)
+	is.True(impl.Interactive)
+	is.Equal([]string{
+		"--model",
+		"gemini-2.5-pro",
+		"--dangerously-skip-permissions",
+		"--effort",
+		"high",
+		"--prompt-interactive",
+		"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
+	}, impl.Args)
+
+	reviewer, err := config.ResolveReviewerCommandWithValues("", agent.InterpolationValues{
+		SessionName: "Reviewing op-1 Implement task",
+	})
+	must.NoError(err)
+
+	is.Equal("agy-print", reviewer.AgentName)
+	is.Equal("agy", reviewer.Command)
+	is.Equal("antigravity", reviewer.Harness)
+	is.Equal("gemini-2.5-flash", reviewer.Model)
+	is.Equal("default", reviewer.Thinking)
+	is.False(reviewer.Interactive)
+	is.Equal([]string{
+		"--model",
+		"gemini-2.5-flash",
+		"--dangerously-skip-permissions",
+		"--print",
+		"Reviewing op-1 Implement task - " + agent.RenderBootstrapPrompt(),
+	}, reviewer.Args)
+}
+
 func TestLoadedStructuredCommandsAppendInstructionsAfterBootstrap(t *testing.T) {
 	for _, tc := range []struct {
 		name, harness, model, append string
@@ -222,6 +289,8 @@ func TestLoadedStructuredCommandsAppendInstructionsAfterBootstrap(t *testing.T) 
 		{"codex custom", "codex", "gpt-5.4", "Focus on architecture boundaries.", true},
 		{"pi custom", "pi", "openai-codex/gpt-5.4-mini", "Review module boundaries.\nCall out dependency direction risks.\n", false},
 		{"pi blank", "pi", "openai-codex/gpt-5.5", " \n\t ", true},
+		{"antigravity custom", "antigravity", "gemini-2.5-pro", "Focus on architecture boundaries.", false},
+		{"antigravity blank", "antigravity", "gemini-2.5-pro", " \n\t ", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			paths := newAgentTestPaths(t)
@@ -256,7 +325,8 @@ func TestLoadedStructuredCommandsAppendInstructionsAfterBootstrap(t *testing.T) 
 				assert.Contains(t, prompt, "\nSupplemental instructions:\n"+marker)
 				assert.Less(t, strings.Index(prompt, "Run `orpheus agent context` now"), strings.Index(prompt, marker))
 			}
-			if tc.harness == "pi" {
+			switch tc.harness {
+			case "pi":
 				assert.Contains(t, snapshot.Args, "--name")
 				assert.Contains(t, snapshot.Args, "Architecture task")
 				if tc.interactive {
@@ -264,7 +334,18 @@ func TestLoadedStructuredCommandsAppendInstructionsAfterBootstrap(t *testing.T) 
 				} else {
 					assert.Contains(t, snapshot.Args, "--print")
 				}
-			} else {
+			case "antigravity":
+				assert.True(t, strings.HasPrefix(prompt, "Architecture task - "))
+				require.GreaterOrEqual(t, len(snapshot.Args), 2)
+				modeArg := snapshot.Args[len(snapshot.Args)-2]
+				if tc.interactive {
+					assert.Equal(t, "--prompt-interactive", modeArg)
+					assert.NotContains(t, snapshot.Args, "--print")
+				} else {
+					assert.Equal(t, "--print", modeArg)
+					assert.NotContains(t, snapshot.Args, "--prompt-interactive")
+				}
+			default:
 				assert.True(t, strings.HasPrefix(prompt, "Architecture task - "))
 			}
 		})
@@ -532,6 +613,50 @@ func TestConfigValidationErrorsAreActionable(t *testing.T) {
 			want: "mixes structured Pi configuration with raw command/args",
 		},
 		{
+			name: "structured antigravity missing model",
+			data: agentConfigYAML(
+				map[string]any{"implementer": "agy"},
+				map[string]any{"agy": map[string]any{"harness": "antigravity"}},
+			),
+			want: "agents.profiles.agy.model is required for harness: antigravity",
+		},
+		{
+			name: "structured antigravity mixed with raw command",
+			data: agentConfigYAML(
+				map[string]any{"implementer": "agy"},
+				map[string]any{
+					"agy": map[string]any{
+						"harness": "antigravity",
+						"model":   "gemini-2.5-pro",
+						"command": "agy",
+					},
+				},
+			),
+			want: "mixes structured Antigravity configuration with raw command/args",
+		},
+		{
+			name: "structured antigravity mixed with raw args",
+			data: agentConfigYAML(
+				map[string]any{"implementer": "agy"},
+				map[string]any{
+					"agy": map[string]any{
+						"harness": "antigravity",
+						"model":   "gemini-2.5-pro",
+						"args":    []string{"--print"},
+					},
+				},
+			),
+			want: "mixes structured Antigravity configuration with raw command/args",
+		},
+		{
+			name: "unsupported harness",
+			data: agentConfigYAML(
+				map[string]any{"implementer": "other"},
+				map[string]any{"other": map[string]any{"harness": "unknown-cli", "model": "some-model"}},
+			),
+			want: "agents.profiles.other.harness \"unknown-cli\" is not supported; supported harnesses: codex, pi, antigravity",
+		},
+		{
 			name: "raw command cannot set model",
 			data: agentConfigYAML(
 				map[string]any{"implementer": "custom"},
@@ -542,7 +667,7 @@ func TestConfigValidationErrorsAreActionable(t *testing.T) {
 					},
 				},
 			),
-			want: "model requires structured harness: codex or pi",
+			want: "model requires structured harness: codex, pi, antigravity",
 		},
 		{
 			name: "raw command cannot set thinking",
@@ -555,7 +680,7 @@ func TestConfigValidationErrorsAreActionable(t *testing.T) {
 					},
 				},
 			),
-			want: "thinking requires structured harness: codex or pi",
+			want: "thinking requires structured harness: codex, pi, antigravity",
 		},
 		{
 			name: "raw command cannot set prompt append",
@@ -568,7 +693,7 @@ func TestConfigValidationErrorsAreActionable(t *testing.T) {
 					},
 				},
 			),
-			want: "prompt_append requires structured harness: codex or pi",
+			want: "prompt_append requires structured harness: codex, pi, antigravity",
 		},
 		{
 			name: "unsupported interpolation",
