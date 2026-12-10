@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"pi-aborted-zero","timestamp":"2026-12-03T10:00:01.000Z","cwd":"/fixture/worktree"}
+{"type":"session_info","timestamp":"2026-12-03T10:00:01.100Z","name":"(op-2) Aborted"}
+{"type":"model_change","timestamp":"2026-12-03T10:00:01.200Z","provider":"openai-codex","modelId":"gpt-6.2-sol"}
+{"type":"message","timestamp":"2026-12-03T10:00:02.000Z","message":{"role":"user"}}
+{"type":"message","timestamp":"2026-12-03T10:00:05.000Z","message":{"role":"assistant","stopReason":"aborted","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}}

@@ -152,7 +152,7 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 	}
 }
 
-func TestPreparedRepairKeepsSelectedSessionAndIndependentUsageBaseline(t *testing.T) {
+func TestPreparedRepairKeepsSelectedSessionIndependent(t *testing.T) {
 	workdir := testutil.CanonicalTempDir(t)
 	session := writeResumeTestSession(t, "pi", workdir, "original-session")
 	history := resumeTestState(1, "implementer", "pi", session)
@@ -165,10 +165,7 @@ func TestPreparedRepairKeepsSelectedSessionAndIndependentUsageBaseline(t *testin
 	require.NotNil(t, execution.Launch)
 	assert.Equal(t, taskstate.AgentLaunchResumed, execution.Launch.Mode)
 	assert.Equal(t, "original-session", execution.Launch.SourceSession.ID)
-	require.NotNil(t, execution.Launch.UsageBaseline)
-	assert.Equal(t, 180, execution.Launch.UsageBaseline.TotalTokens)
 	execution.Launch.SourceSession.ID = "changed recorded copy"
-	execution.Launch.UsageBaseline.TotalTokens = 999
 	history.Runs[0].Execution.Session.ID = "changed history"
 	var captured bool
 	launcher := executionLauncherFunc(func(_ context.Context, command agentexec.Command, opts agentexec.LaunchOptions) error {
@@ -183,7 +180,6 @@ func TestPreparedRepairKeepsSelectedSessionAndIndependentUsageBaseline(t *testin
 		CaptureUsage: func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 			captured = true
 			assert.Equal(t, "original-session", opts.Launch.SourceSession.ID)
-			assert.Equal(t, 180, opts.Launch.UsageBaseline.TotalTokens)
 			assert.Equal(t, 1, opts.Launch.SourceRunAttempt)
 			return executionCapturedUsage()
 		},

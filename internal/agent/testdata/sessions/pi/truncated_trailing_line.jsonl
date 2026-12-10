@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"pi-truncated","timestamp":"2026-12-03T10:00:01.000Z","cwd":"/fixture/worktree"}
+{"type":"session_info","timestamp":"2026-12-03T10:00:01.100Z","name":"(op-5) Killed"}
+{"type":"model_change","timestamp":"2026-12-03T10:00:01.200Z","provider":"openai-codex","modelId":"gpt-6.2-sol"}
+{"type":"message","timestamp":"2026-12-03T10:00:10.000Z","message":{"role":"assistant","usage":{"input":1000,"output":200,"cacheRead":500,"cacheWrite":0,"totalTokens":1700,"cost":{"total":0.00405}}}}
+{"type":"message","timestamp":"2026-12-03T10:00:20.000Z","message":{"role":"assistant","usage":{"input":2000

@@ -160,13 +160,11 @@ func TestImplementationResumptionKeepsExactSourceWithinCurrentWorkflow(t *testin
 			assert.Equal(t, before, after)
 		})
 	}
-	baseline := &taskstate.AgentUsage{TotalTokens: 150}
-	run, err := recordPolicyChange(runner, implementation.ReserveChange(implementation.Reservation{Agent: "repairer", Harness: "pi", Launch: &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceRunAttempt: 999, SourceExecution: &source, UsageBaseline: baseline}}, *policyTime(5)))
+	run, err := recordPolicyChange(runner, implementation.ReserveChange(implementation.Reservation{Agent: "repairer", Harness: "pi", Launch: &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceRunAttempt: 999, SourceExecution: &source}}, *policyTime(5)))
 	require.NoError(t, err)
 	assert.Equal(t, &source, run.Execution.Launch.SourceExecution)
 	assert.Equal(t, 1, run.Execution.Launch.SourceRunAttempt, "display attempt is derived from exact provenance, never used to select it")
 	assert.Equal(t, "current-session", run.Execution.Launch.SourceSession.ID)
-	assert.Equal(t, baseline, run.Execution.Launch.UsageBaseline)
 	after, err := store.Load("repo", "task")
 	require.NoError(t, err)
 	assert.Equal(t, before.Runs, after.Runs[:len(before.Runs)], "resumption retains historical handoffs, process and usage facts")

@@ -1,0 +1,4 @@
+{"timestamp":"2026-10-14T13:01:53.164Z","type":"session_meta","payload":{"id":"codex-subagent-1","timestamp":"2026-10-14T13:01:53.158Z","cwd":"/fixture/worktree","source":{"subagent":{"thread_spawn":{"parent_thread_id":"codex-parent-1","depth":1}}},"thread_source":"subagent"}}
+{"timestamp":"2026-10-14T13:01:53.165Z","type":"session_meta","payload":{"id":"codex-parent-1","timestamp":"2026-10-14T12:53:58.506Z","cwd":"/fixture/worktree","source":"cli","thread_source":"user"}}
+{"timestamp":"2026-10-14T13:01:54.000Z","type":"turn_context","payload":{"model":"gpt-6-astra"}}
+{"timestamp":"2026-10-14T13:02:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":300,"reasoning_output_tokens":50,"total_tokens":5300},"last_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":300,"reasoning_output_tokens":50,"total_tokens":5300}}}}

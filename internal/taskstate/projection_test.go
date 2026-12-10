@@ -33,8 +33,6 @@ func TestProjectFollowsWorkflowOwnershipWithoutReplacingFeatureIntentWithRepairO
 	assert.Equal(t, taskstate.AgentLaunchResumed, view.Runs[1].Execution.Launch.Mode)
 	assert.Equal(t, "native-feature", view.Runs[1].Execution.Launch.SourceSession.ID)
 	assert.Equal(t, &view.Runs[0].Address, view.Runs[1].Execution.Launch.SourceExecution)
-	assert.Equal(t, 500, view.Runs[1].Execution.Launch.UsageBaseline.TotalTokens)
-	assert.Equal(t, int64(17), *view.Runs[1].Execution.Launch.CostBaseline)
 	assert.Equal(t, "Incremental counters unavailable", view.Runs[1].Execution.UsageCapture.Reason)
 	assert.Nil(t, view.Runs[1].Execution.Usage)
 	assert.Equal(t, []int{0}, view.Runs[1].ReviewFollowUp.FindingIndexes)
@@ -286,8 +284,7 @@ func projectionHistory(t *testing.T) work.State {
 	firstReview := &work.ReviewPhase{StartedAt: projectionAt(10), Scope: projectionScope(1), Steps: []work.ReviewStep{&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: &one, FinishedAt: projectionAt(11)}, Findings: []work.Finding{{Title: "Unsafe bounds", Classification: work.FindingBlocking, Description: "The bounds check failed", SuggestedAction: "Use explicit bounds", Dispositions: []work.FindingDisposition{&work.RepairRequired{At: projectionAt(12)}}}}}}}
 	repair := projectionImplementation("fix: repair bounds", "R2", 20)
 	repair.Input, repair.TargetFindings = &work.OutputRef{Phase: 1}, []work.FindingRef{{Phase: 2, Step: 0, Finding: 0}}
-	cost := int64(17)
-	repair.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 1}, UsageBaseline: &work.Usage{TotalTokens: 500}, CostBaselineMicroUSD: &cost}
+	repair.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 1}}
 	repair.Execution.Usage = nil
 	repair.Execution.UsageCapture = work.UsageCapture{Status: work.UsageUnknown, Reason: "Incremental counters unavailable"}
 	secondReview := &work.ReviewPhase{Contract: 1, StartedAt: projectionAt(30), Scope: projectionScope(3), Steps: []work.ReviewStep{&work.AgentReviewStep{Slot: 0, Execution: work.AgentExecution{Profile: "reviewer", StartedAt: projectionAt(31), Process: &work.ExitedProcess{At: projectionAt(32), Code: &zero}}}}}

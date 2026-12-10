@@ -43,7 +43,7 @@ func workUsage(usage *AgentUsage) *work.Usage {
 	if usage == nil {
 		return nil
 	}
-	return &work.Usage{InputTokens: int64(usage.InputTokens), CachedInputTokens: int64(usage.CachedInputTokens), OutputTokens: int64(usage.OutputTokens), ReasoningOutputTokens: int64(usage.ReasoningOutputTokens), TotalTokens: int64(usage.TotalTokens), CachedInputUnverified: usage.CachedInputUnverified, CachedInputMeasuredZero: usage.CachedInputMeasuredZero, ReasoningOutputMeasuredZero: usage.ReasoningOutputMeasuredZero}
+	return &work.Usage{InputTokens: int64(usage.InputTokens), CachedInputTokens: int64(usage.CachedInputTokens), OutputTokens: int64(usage.OutputTokens), ReasoningOutputTokens: int64(usage.ReasoningOutputTokens), TotalTokens: int64(usage.TotalTokens)}
 }
 
 // ApplyObservedUsage supplements execution facts without inferring missing usage.
@@ -65,9 +65,6 @@ func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptio
 	if opts.Model != "" {
 		execution.ObservedModel = opts.Model
 	}
-	if opts.SessionAmbiguityCount != 0 {
-		execution.SessionAmbiguityCount = opts.SessionAmbiguityCount
-	}
 	if !opts.UsageCapture.IsZero() {
 		capture := opts.UsageCapture
 		if capture.CapturedAt == nil {
@@ -76,7 +73,7 @@ func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptio
 				capture.CapturedAt = &at
 			}
 		}
-		execution.UsageCapture = work.UsageCapture{Status: work.UsageCaptureStatus(capture.Status), Reason: capture.Reason, CandidateCount: capture.CandidateCount, CapturedAt: capture.CapturedAt, ModelConflict: capture.ModelConflict || execution.UsageCapture.ModelConflict}
+		execution.UsageCapture = work.UsageCapture{Status: work.UsageCaptureStatus(capture.Status), Reason: capture.Reason, CandidateCount: capture.CandidateCount, CapturedAt: capture.CapturedAt}
 	}
 }
 
@@ -95,7 +92,7 @@ func ObservedExecution(view AgentExecution) (work.AgentExecution, error) {
 	if execution.Profile == "" {
 		execution.Profile = view.Agent
 	}
-	ApplyObservedUsage(&execution, RecordRunUsageOptions{Session: view.Session, Usage: view.Usage, UsageCost: view.UsageCost, UsageCapture: view.UsageCapture, SessionAmbiguityCount: view.SessionAmbiguityCount}, view.StartedAt)
+	ApplyObservedUsage(&execution, RecordRunUsageOptions{Session: view.Session, Usage: view.Usage, UsageCost: view.UsageCost, UsageCapture: view.UsageCapture}, view.StartedAt)
 	return execution, nil
 }
 

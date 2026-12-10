@@ -209,6 +209,11 @@ func TestAggregateConsumptionSeparatesKnownUsageCostAndUnknownSamples(t *testing
 							OutputTokens: 50,
 							TotalTokens:  150,
 						},
+						UsageCost: &taskstate.AgentUsageCost{
+							Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+							Currency:       "USD",
+							AmountMicroUSD: 625,
+						},
 					},
 				}},
 			},
@@ -241,8 +246,7 @@ func TestAggregateConsumptionSeparatesKnownUsageCostAndUnknownSamples(t *testing
 						Harness: "codex", Model: "gpt-5",
 						StartedAt:    startedAt.Add(24 * time.Hour),
 						FinishedAt:   &allUnknownFinishedAt,
-						Usage:        &taskstate.AgentUsage{},
-						UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_closest_codex_session"},
+						UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no_matching_codex_session"},
 					},
 				}},
 			},
@@ -520,11 +524,12 @@ func TestAggregateViewsKeepPartialKnownTotalsWithoutClaimingCompleteSamples(t *t
 					case "zero subtotal":
 						first.Harness = "pi"
 						first.Usage = &taskstate.AgentUsage{}
-						first.UsageCapture = taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: agent.UsageCaptureReasonMeasuredPiZero}
+						first.UsageCapture = taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session"}
 						cost := agent.PiReportedUsageCost(0)
 						first.UsageCost = &cost
 					case "nothing measured":
 						first.Usage = nil
+						first.UsageCost = nil
 					}
 					if tc.finished {
 						end := state.Runs[1].Execution.StartedAt.Add(30 * time.Minute)
@@ -1253,6 +1258,11 @@ func partialKnownConsumptionFixture() (taskmodel.SnapshotResult, fakeStateLoader
 							InputTokens:  100,
 							OutputTokens: 50,
 							TotalTokens:  150,
+						},
+						UsageCost: &taskstate.AgentUsageCost{
+							Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+							Currency:       "USD",
+							AmountMicroUSD: 625,
 						},
 					},
 				},

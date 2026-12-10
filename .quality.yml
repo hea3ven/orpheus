@@ -24,7 +24,7 @@ lanes:
       floor_percent: 73.871
       packages:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
-        github.com/hea3ven/orpheus/internal/agent: 40.906
+        github.com/hea3ven/orpheus/internal/agent: 47.882
         github.com/hea3ven/orpheus/internal/agentexec: 82.441
         github.com/hea3ven/orpheus/internal/cli: 78.549
         github.com/hea3ven/orpheus/internal/doctor: 76.986
@@ -59,13 +59,13 @@ lanes:
         github.com/hea3ven/orpheus/internal/workstate: 79.173
   unit:
     coverage:
-      floor_percent: 44.29
+      floor_percent: 41.471
       packages:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
-        github.com/hea3ven/orpheus/internal/agent: 68.275
+        github.com/hea3ven/orpheus/internal/agent: 63.518
         github.com/hea3ven/orpheus/internal/agentexec: 0
         github.com/hea3ven/orpheus/internal/cli: 21.477
-        github.com/hea3ven/orpheus/internal/doctor: 18.385
+        github.com/hea3ven/orpheus/internal/doctor: 14.347
         github.com/hea3ven/orpheus/internal/experimentcatalog: 0
         github.com/hea3ven/orpheus/internal/experiments: 80.615
         github.com/hea3ven/orpheus/internal/git: 12.503

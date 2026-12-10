@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"pi-forked","timestamp":"2026-12-03T10:00:01.000Z","cwd":"/fixture/worktree","parentSession":"pi-original"}
+{"type":"session_info","timestamp":"2026-12-03T10:00:01.100Z","name":"(op-1) Feature"}
+{"type":"model_change","timestamp":"2026-12-03T10:00:01.200Z","provider":"openai-codex","modelId":"gpt-6.2-sol"}
+{"type":"message","timestamp":"2026-12-03T10:00:10.000Z","message":{"role":"assistant","usage":{"input":500,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":600,"cost":{"total":0.002}}}}

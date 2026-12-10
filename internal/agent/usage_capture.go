@@ -4,84 +4,156 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/logging"
+	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testguard"
 )
 
-const (
-	// UsageCaptureReasonMeasuredCodexZero distinguishes an explicit native zero
-	// from older fresh captures that could mistake absent counters for zero.
-	UsageCaptureReasonMeasuredCodexZero = "matched_codex_session_measured_zero"
-
-	// UsageCaptureReasonVerifiedCodexZeroDelta identifies equal resume totals
-	// verified against the native counters at both launch boundaries.
-	UsageCaptureReasonVerifiedCodexZeroDelta = "matched_resumed_codex_session_verified_zero"
-
-	// UsageCaptureReasonMeasuredPiZero distinguishes measured tokens from old
-	// Pi captures that could mistake a cost-only record for zero tokens.
-	UsageCaptureReasonMeasuredPiZero = "matched_pi_session_measured_zero"
-)
-
-// UnverifiedZeroUsageReason identifies historical zeros that may represent
-// missing counters. Reports leave them unknown without changing stored facts.
-func UnverifiedZeroUsageReason(execution taskstate.AgentExecution) string {
-	if execution.Usage == nil || execution.Usage.TotalTokens != 0 {
-		return ""
-	}
-	capture := execution.UsageCapture
-	measuredZero := capture.Status == taskstate.UsageCaptureCaptured && *execution.Usage == (taskstate.AgentUsage{})
-	switch strings.TrimSpace(execution.Harness) {
-	case codexHarness:
-		if !measuredZero || (capture.Reason != UsageCaptureReasonMeasuredCodexZero && capture.Reason != UsageCaptureReasonVerifiedCodexZeroDelta) {
-			return "stored_codex_zero_usage_unverified"
-		}
-	case piHarness:
-		if !measuredZero || capture.Reason != UsageCaptureReasonMeasuredPiZero {
-			return "stored_pi_zero_usage_unverified"
-		}
-	}
-	return ""
-}
-
-// ReportableUsage returns measured usage, excluding unverified historical zeros.
-func ReportableUsage(execution taskstate.AgentExecution) *taskstate.AgentUsage {
-	if UnverifiedZeroUsageReason(execution) != "" {
-		return nil
-	}
-	return execution.Usage
-}
-
-// UsageCaptureOptions describes a launched harness-backed process.
+// UsageCaptureOptions describes a launched harness-backed process for live
+// capture or delayed doctor recovery.
 type UsageCaptureOptions struct {
 	Harness       string
+	Model         string
 	Command       string
 	Args          []string
 	ExecutionDir  string
 	ExecutionDirs []string
 	SessionName   string
-	StartedAt     time.Time
+	// SessionPath bypasses directory discovery when the session log path is
+	// already known (for example, a resumed execution or a stored session).
+	SessionPath string
+	StartedAt   time.Time
 	// ObservedExitAt is zero when no direct child exit was observed.
 	ObservedExitAt time.Time
-	Env            map[string]string
-	Logger         *slog.Logger
-	Context        context.Context
-	RepoID         string
-	TaskID         string
-	Attempt        int
-	Launch         *taskstate.AgentLaunch
-	ResumeBoundary *ResumedUsageBoundary
+	// UpperBoundAt is an optional exclusive cutoff (such as a later resume's
+	// StartedAt) used when ObservedExitAt is unavailable on a shared session.
+	UpperBoundAt time.Time
+	Env          map[string]string
+	Logger       *slog.Logger
+	Context      context.Context
+	RepoID       string
+	TaskID       string
+	Attempt      int
+	Launch       *taskstate.AgentLaunch
 }
 
-// ResumedUsageBoundary is a later Codex launch's immutable pre-launch usage
-// snapshot. Delayed recovery uses it when the source session has been reused.
-type ResumedUsageBoundary struct {
-	Session   *taskstate.AgentSession
-	Usage     *taskstate.AgentUsage
-	StartedAt time.Time // Cutoff for native counter evidence supporting a zero delta.
+// UsageCollector correlates executions with harness session logs and caches
+// read-only header indexes across a batch (such as one doctor invocation).
+type UsageCollector struct {
+	codex codexHeaderCache
+	pi    piSessionDiscovery
+}
+
+// NewUsageCollector constructs a collector with lazy per-harness header caches.
+func NewUsageCollector() *UsageCollector {
+	return &UsageCollector{}
+}
+
+// CaptureUsage correlates one Orpheus execution with harness session logs.
+func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	return NewUsageCollector().Capture(opts)
+}
+
+// Capture correlates one execution using the collector's cached header indexes.
+func (c *UsageCollector) Capture(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+	if c == nil {
+		c = NewUsageCollector()
+	}
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	span := logging.Start(ctx, opts.Logger, "agent usage capture",
+		usageCaptureStartAttrs(opts)...,
+	)
+
+	harness := strings.ToLower(strings.TrimSpace(opts.Harness))
+	var obs harnessObservation
+	switch harness {
+	case codexHarness:
+		obs = c.captureCodex(opts)
+	case piHarness:
+		obs = c.capturePi(opts)
+	default:
+		obs = harnessObservation{
+			status: taskstate.UsageCaptureUnknown,
+			reason: "unsupported_harness:" + formatUsageCaptureHarness(opts.Harness),
+		}
+	}
+
+	result := taskstate.RecordRunUsageOptions{
+		Session:    obs.session,
+		Model:      obs.model,
+		Usage:      obs.usage,
+		UsageCost:  obs.harnessCost,
+		Candidates: obs.candidates,
+		UsageCapture: taskstate.AgentUsageCapture{
+			Status:         obs.status,
+			Reason:         obs.reason,
+			CandidateCount: obs.candidateCount,
+		},
+	}
+
+	if harness == codexHarness && result.UsageCost == nil && len(obs.codexTurns) > 0 {
+		result.UsageCost, _ = estimateCodexTurnsCost(opts.StartedAt, firstNonEmptyString(opts.Model, obs.model), obs.codexTurns, true)
+	}
+
+	span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
+	return result
+}
+
+type harnessObservation struct {
+	session        *taskstate.AgentSession
+	model          string
+	usage          *taskstate.AgentUsage
+	codexTurns     []codexTurnUsage
+	harnessCost    *taskstate.AgentUsageCost
+	status         taskstate.UsageCaptureStatus
+	reason         string
+	candidateCount int
+	candidates     []taskstate.UsageCaptureCandidate
+}
+
+// SupportedUsageHarness reports whether Orpheus captures telemetry for harness.
+func SupportedUsageHarness(harness string) bool {
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case codexHarness, piHarness:
+		return true
+	default:
+		return false
+	}
+}
+
+// NeedsUsageRecovery reports whether a recorded execution has a recoverable
+// telemetry gap (missing session, token usage, or estimated cost).
+func NeedsUsageRecovery(execution taskstate.AgentExecution) bool {
+	harness := strings.ToLower(strings.TrimSpace(execution.Harness))
+	if !SupportedUsageHarness(harness) {
+		return false
+	}
+	if execution.Usage == nil || execution.Session == nil {
+		return true
+	}
+	if strings.TrimSpace(execution.Session.ID) == "" && strings.TrimSpace(execution.Session.LogPath) == "" {
+		return true
+	}
+	if execution.UsageCapture.Status != taskstate.UsageCaptureCaptured {
+		return true
+	}
+	if execution.UsageCost == nil {
+		if harness == piHarness {
+			return true
+		}
+		if HasBillableUsage(*execution.Usage) {
+			return true
+		}
+	}
+	return false
 }
 
 // UsageCaptureEnvironment returns environment values needed to find supported harness session logs.
@@ -93,6 +165,17 @@ func UsageCaptureEnvironment() map[string]string {
 		"PI_CODING_AGENT_DIR",
 		"PI_CODING_AGENT_SESSION_DIR",
 	} {
+		if value, ok := usageCaptureEnvironmentValue(key); ok {
+			env[key] = value
+		}
+	}
+	return env
+}
+
+// CodexUsageCaptureEnvironment returns environment values needed to find Codex session logs.
+func CodexUsageCaptureEnvironment() map[string]string {
+	env := map[string]string{}
+	for _, key := range []string{"CODEX_HOME", "HOME"} {
 		if value, ok := usageCaptureEnvironmentValue(key); ok {
 			env[key] = value
 		}
@@ -119,67 +202,99 @@ func usageCaptureEnvironmentValue(key string) (string, bool) {
 	}
 }
 
-// CaptureUsage correlates an Orpheus execution with harness-specific usage logs.
-func CaptureUsage(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-	return captureUsage(opts, nil)
+func (opts UsageCaptureOptions) isResumed() bool {
+	return opts.Launch != nil && opts.Launch.Mode == taskstate.AgentLaunchResumed
 }
 
-// NewUsageRecoveryCapture shares lazy Pi session discovery across one doctor invocation.
-func NewUsageRecoveryCapture() func(UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-	discovery := &piSessionDiscovery{}
-	return func(opts UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-		return captureUsage(opts, discovery)
+func (opts UsageCaptureOptions) effectiveSessionPath() string {
+	if path := strings.TrimSpace(opts.SessionPath); path != "" {
+		return path
 	}
+	if opts.isResumed() && opts.Launch.SourceSession != nil {
+		return strings.TrimSpace(opts.Launch.SourceSession.LogPath)
+	}
+	return ""
 }
 
-func captureUsage(opts UsageCaptureOptions, discovery *piSessionDiscovery) taskstate.RecordRunUsageOptions {
-	ctx := opts.Context
-	if ctx == nil {
-		ctx = context.Background()
+func (opts UsageCaptureOptions) cleanDirs() []string {
+	dirs := make([]string, 0, len(opts.ExecutionDirs)+1)
+	dirs = appendCleanDir(dirs, opts.ExecutionDir)
+	for _, dir := range opts.ExecutionDirs {
+		dirs = appendCleanDir(dirs, dir)
 	}
-	span := logging.Start(ctx, opts.Logger, "agent usage capture",
-		usageCaptureStartAttrs(opts)...,
-	)
+	return dirs
+}
 
-	var result taskstate.RecordRunUsageOptions
-	harness := strings.TrimSpace(opts.Harness)
-	execution := taskstate.AgentExecution{
-		Harness: harness, Command: opts.Command, Args: opts.Args, Launch: opts.Launch, StartedAt: opts.StartedAt,
+func appendCleanDir(dirs []string, dir string) []string {
+	cleaned := cleanExecutionDir(dir)
+	if cleaned == "" {
+		return dirs
 	}
-	switch {
-	case opts.Launch != nil && opts.Launch.Mode == taskstate.AgentLaunchResumed:
-		result = captureResumedUsage(opts)
-	case harness == codexHarness:
-		result = captureCodexUsage(CodexUsageCaptureOptions{
-			ExecutionDir:  opts.ExecutionDir,
-			ExecutionDirs: opts.ExecutionDirs,
-			StartedAt:     opts.StartedAt,
-			Env:           opts.Env,
-		}, execution)
-	case harness == piHarness:
-		result = capturePiUsage(PiUsageCaptureOptions{
-			ExecutionDir:   opts.ExecutionDir,
-			ExecutionDirs:  opts.ExecutionDirs,
-			SessionName:    opts.SessionName,
-			StartedAt:      opts.StartedAt,
-			ObservedExitAt: opts.ObservedExitAt,
-			Env:            opts.Env,
-		}, discovery)
-	default:
-		result = taskstate.RecordRunUsageOptions{
-			UsageCapture: taskstate.AgentUsageCapture{
-				Status: taskstate.UsageCaptureUnknown,
-				Reason: "unsupported_harness:" + formatUsageCaptureHarness(opts.Harness),
-			},
+	for _, existing := range dirs {
+		if existing == cleaned {
+			return dirs
 		}
 	}
+	return append(dirs, cleaned)
+}
 
-	if harness == codexHarness {
-		execution.Model, execution.Usage, execution.UsageCapture = result.Model, result.Usage, result.UsageCapture
-		result.UsageCost, _ = EstimateMissingExecutionUsageCost(execution)
+func cleanExecutionDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
 	}
-	span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
-	return result
+	if filepath.IsAbs(dir) {
+		if canonicalDir, err := pathutil.CanonicalAbs(dir); err == nil {
+			return canonicalDir
+		}
+	}
+	return filepath.Clean(dir)
+}
+
+func cwdMatchesAny(cwd string, dirs []string) bool {
+	if len(dirs) == 0 {
+		return true
+	}
+	cleanCWD := cleanExecutionDir(cwd)
+	if cleanCWD == "" {
+		return false
+	}
+	for _, dir := range dirs {
+		if cleanCWD == dir {
+			return true
+		}
+	}
+	return false
+}
+
+// executionWindow defines the time interval attributed to one execution.
+// exitAt is inclusive when observed; upperBound is exclusive when set.
+type executionWindow struct {
+	start      time.Time
+	exitAt     time.Time
+	upperBound time.Time
+}
+
+func newExecutionWindow(opts UsageCaptureOptions) executionWindow {
+	return executionWindow{
+		start:      opts.StartedAt,
+		exitAt:     opts.ObservedExitAt,
+		upperBound: opts.UpperBoundAt,
+	}
+}
+
+func (w executionWindow) upperCutoff() time.Time {
+	switch {
+	case !w.exitAt.IsZero() && !w.upperBound.IsZero():
+		if w.exitAt.Before(w.upperBound) {
+			return w.exitAt
+		}
+		return w.upperBound
+	case !w.exitAt.IsZero():
+		return w.exitAt
+	default:
+		return w.upperBound
+	}
 }
 
 func usageCaptureStartAttrs(opts UsageCaptureOptions) []slog.Attr {

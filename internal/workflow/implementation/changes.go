@@ -114,11 +114,7 @@ func executionLaunch(current *work.State, launch *taskstate.AgentLaunch) (work.E
 	if _, err := current.Workflows[source.Workflow].Execution(ref); err != nil {
 		return nil, fmt.Errorf("resumed source execution: %w", err)
 	}
-	var baseline *work.Usage
-	if u := launch.UsageBaseline; u != nil {
-		baseline = &work.Usage{InputTokens: int64(u.InputTokens), CachedInputTokens: int64(u.CachedInputTokens), OutputTokens: int64(u.OutputTokens), ReasoningOutputTokens: int64(u.ReasoningOutputTokens), TotalTokens: int64(u.TotalTokens), CachedInputUnverified: u.CachedInputUnverified, CachedInputMeasuredZero: u.CachedInputMeasuredZero, ReasoningOutputMeasuredZero: u.ReasoningOutputMeasuredZero}
-	}
-	return &work.ResumedExecution{From: ref, UsageBaseline: baseline, CostBaselineMicroUSD: launch.CostBaseline}, nil
+	return &work.ResumedExecution{From: ref}, nil
 }
 
 func currentImplementation(current *work.State, owner work.AttemptRef) (*work.ImplementationPhase, error) {

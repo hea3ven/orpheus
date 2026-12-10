@@ -156,14 +156,13 @@ func projectExecution(w *work.Workflow, e *work.AgentExecution, purpose AgentExe
 			view.UsageCost.Pricing = &pricing
 		}
 	}
-	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt, ModelConflict: e.UsageCapture.ModelConflict}
-	view.SessionAmbiguityCount = e.SessionAmbiguityCount
+	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt}
 	switch launch := e.Launch.(type) {
 	case *work.FreshExecution:
 		view.Launch = &AgentLaunch{Mode: AgentLaunchFresh, FallbackReason: launch.FallbackReason}
 	case *work.ResumedExecution:
 		sourceAddress := work.AttemptRef{RepositoryID: address.RepositoryID, TaskID: address.TaskID, Workflow: address.Workflow, Phase: launch.From.Phase, Step: cloneIntPointer(launch.From.Step), BranchSync: cloneIntPointer(launch.From.BranchSync)}
-		view.Launch = &AgentLaunch{SourceExecution: &sourceAddress, Mode: AgentLaunchResumed, SourceRunAttempt: phaseNumber(w, launch.From.Phase, false), UsageBaseline: projectUsage(launch.UsageBaseline), CostBaseline: launch.CostBaselineMicroUSD}
+		view.Launch = &AgentLaunch{SourceExecution: &sourceAddress, Mode: AgentLaunchResumed, SourceRunAttempt: phaseNumber(w, launch.From.Phase, false)}
 		if source, err := w.Execution(launch.From); err == nil && source.Session != nil {
 			view.Launch.SourceSession = &AgentSession{ID: source.Session.ID, LogPath: source.Session.LogPath}
 		}
@@ -175,7 +174,7 @@ func projectUsage(u *work.Usage) *AgentUsage {
 	if u == nil {
 		return nil
 	}
-	return &AgentUsage{InputTokens: int(u.InputTokens), CachedInputTokens: int(u.CachedInputTokens), OutputTokens: int(u.OutputTokens), ReasoningOutputTokens: int(u.ReasoningOutputTokens), TotalTokens: int(u.TotalTokens), CachedInputUnverified: u.CachedInputUnverified, CachedInputMeasuredZero: u.CachedInputMeasuredZero, ReasoningOutputMeasuredZero: u.ReasoningOutputMeasuredZero}
+	return &AgentUsage{InputTokens: int(u.InputTokens), CachedInputTokens: int(u.CachedInputTokens), OutputTokens: int(u.OutputTokens), ReasoningOutputTokens: int(u.ReasoningOutputTokens), TotalTokens: int(u.TotalTokens)}
 }
 
 func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRef) ReviewAttempt {

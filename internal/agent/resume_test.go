@@ -72,11 +72,6 @@ func TestPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
 	proximityMatch.Execution.UsageCapture = taskstate.AgentUsageCapture{
 		Status: taskstate.UsageCaptureCaptured, Reason: "matched_closest_pi_session", CandidateCount: 2,
 	}
-	laterAmbiguity := resumeTestRun(12, "implementer", "pi", guessed)
-	laterAmbiguity.Execution.UsageCapture = taskstate.AgentUsageCapture{
-		Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session", CandidateCount: 1,
-	}
-	laterAmbiguity.Execution.SessionAmbiguityCount = 2
 	failed := resumeTestRun(7, "implementer", "pi", older)
 	failed.Status = taskstate.RunStatusFailed
 	incomplete := resumeTestRun(8, "implementer", "pi", older)
@@ -92,7 +87,7 @@ func TestPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
 		resumeTestRun(4, "other-profile", "pi", older),
 		resumeTestRun(5, "implementer", "pi", taskstate.AgentSession{ID: "missing", LogPath: filepath.Join(workdir, "missing.jsonl")}),
 		resumeTestRun(6, "implementer", "codex", older),
-		failed, incomplete, reviewer, syncConflict, proximityMatch, laterAmbiguity,
+		failed, incomplete, reviewer, syncConflict, proximityMatch,
 	)
 
 	state.CurrentWorkflow = 1
@@ -157,7 +152,7 @@ func TestPrepareFollowUpResumeSelectsSuccessfulResumedRunAfterCaptureReadFailure
 		Launch:         secondLaunch,
 	})
 	require.Equal(t, taskstate.UsageCaptureUnknown, capture.UsageCapture.Status)
-	assert.Contains(t, capture.UsageCapture.Reason, "read_resumed_session_failed")
+	assert.Contains(t, capture.UsageCapture.Reason, "read_pi_session_failed")
 	require.Equal(t, &session, capture.Session)
 
 	require.NoError(t, os.WriteFile(session.LogPath, sessionLog, 0o644))
@@ -210,9 +205,9 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 	wrongName.Runs[0].Execution.StartedAt = late.Runs[0].Execution.StartedAt
 	wrongName.Runs[0].Execution.Process = &work.ExitedProcess{Code: &zero, At: wrongName.Runs[0].Execution.StartedAt.Add(2 * time.Minute)}
 	conflicting := writeResumeTestSession(t, "pi", workdir, "conflicting")
-	appendSessionLog(t, conflicting.LogPath, `{"type":"session","version":3,"id":"different","timestamp":"2026-07-07T10:00:00Z","cwd":"`+workdir+`"}`+"\n")
+	appendResumeSessionLog(t, conflicting.LogPath, `{"type":"session","version":3,"id":"different","timestamp":"2026-07-07T10:00:00Z","cwd":"`+workdir+`"}`+"\n")
 	unreadable := writeResumeTestSession(t, "pi", workdir, "unreadable")
-	appendSessionLog(t, unreadable.LogPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
+	appendResumeSessionLog(t, unreadable.LogPath, `{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 5<<20)+`"}}`+"\n")
 	tests := []struct {
 		name    string
 		command agent.CommandSnapshot
@@ -339,94 +334,12 @@ func TestPrepareFollowUpResumeFallsBackWhenCodexHomeChanged(t *testing.T) {
 	}
 }
 
-func TestPrepareFollowUpResumeRejectsDuplicateCodexSessionIDs(t *testing.T) {
-	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
-	require.NoError(t, os.MkdirAll(workdir, 0o755))
-	session := writeResumeTestSession(t, "codex", workdir, "codex-session")
-	duplicatePath := filepath.Join(filepath.Dir(session.LogPath), "restored-session.jsonl")
-	writeCodexSessionLog(t, duplicatePath, workdir, session.ID)
-	state := resumeTestState(1, "implementer", "codex", session)
-	env := resumeTestEnvironment("codex", session)
-
-	for _, nonInteractive := range []bool{false, true} {
-		name := "interactive"
-		if nonInteractive {
-			name = "exec"
-		}
-		t.Run(name, func(t *testing.T) {
-			command := resumeTestCommand("codex", nonInteractive)
-			got, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
-				Command: command, State: state, ExecutionDir: workdir,
-				Env: env,
-			})
-
-			assert.Equal(t, command.Args, got.Args)
-			require.NotNil(t, launch)
-			assert.Equal(t, taskstate.AgentLaunchFresh, launch.Mode)
-			assert.Contains(t, launch.FallbackReason, "session id is ambiguous")
-			assert.Contains(t, launch.FallbackReason, duplicatePath)
-		})
-	}
-}
-
-func TestCaptureUsageReportsUnknownWhenResumedBaselineIsUnavailable(t *testing.T) {
-	tests := []struct {
-		name        string
-		harness     string
-		counterFree string
-		usageRecord string
-	}{
-		{
-			name:        "Pi",
-			harness:     "pi",
-			usageRecord: `{"type":"message","id":"follow-up","timestamp":"2026-07-07T10:02:00Z","message":{"role":"assistant","usage":{"input":11,"output":7,"totalTokens":18,"cost":{"total":0.000321}}}}` + "\n",
-		},
-		{
-			name:        "Codex rate-limits update without counters",
-			harness:     "codex",
-			counterFree: `{"timestamp":"2026-07-07T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}` + "\n",
-			usageRecord: `{"timestamp":"2026-07-07T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":17,"output_tokens":13,"total_tokens":30}}}}` + "\n",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
-			require.NoError(t, os.MkdirAll(workdir, 0o755))
-			session := writeResumeTestSessionWithoutUsage(t, tt.harness, workdir, tt.harness+"-session")
-			if tt.counterFree != "" {
-				appendSessionLog(t, session.LogPath, tt.counterFree)
-			}
-			env := resumeTestEnvironment(tt.harness, session)
-			_, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
-				Command: resumeTestCommand(tt.harness, false), State: resumeTestState(1, "implementer", tt.harness, session),
-				ExecutionDir: workdir, Env: env,
-			})
-			require.Equal(t, taskstate.AgentLaunchResumed, launch.Mode)
-			assert.Nil(t, launch.UsageBaseline)
-
-			file, err := os.OpenFile(session.LogPath, os.O_APPEND|os.O_WRONLY, 0o644)
-			require.NoError(t, err)
-			_, err = file.WriteString(tt.usageRecord)
-			require.NoError(t, err)
-			require.NoError(t, file.Close())
-
-			got := agent.CaptureUsage(agent.UsageCaptureOptions{
-				Harness: tt.harness, ExecutionDir: workdir, Env: env, Launch: launch,
-			})
-			assert.Nil(t, got.Usage)
-			assert.Nil(t, got.UsageCost)
-			assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
-			assert.Equal(t, "resumed_session_usage_baseline_unavailable", got.UsageCapture.Reason)
-		})
-	}
-}
-
 func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	startedAt := time.Now().UTC()
 	session := taskstate.AgentSession{ID: "pi-session", LogPath: filepath.Join(testutil.CanonicalTempDir(t), "pi-session.jsonl")}
-	writePiSessionLog(t, session.LogPath, piSessionLogFixture{cwd: workdir, sessionID: session.ID, startedAt: startedAt.Add(-time.Minute)})
+	writeResumePiSessionLog(t, session.LogPath, workdir, session.ID, "", startedAt.Add(-time.Minute))
 	state := resumeTestState(1, "implementer", "pi", session)
 	_, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
 		Command: resumeTestCommand("pi", false), State: state, ExecutionDir: workdir,
@@ -437,7 +350,7 @@ func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T)
 	result := agent.Execute(context.Background(), executionLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
 		require.NoError(t, opts.OnStart(4321))
 		messageAt := time.Now().UTC().Format(time.RFC3339Nano)
-		appendSessionLog(t, session.LogPath, `{"type":"message","id":"follow-up","timestamp":"`+messageAt+`","message":{"role":"assistant","usage":{"input":11,"output":7,"cacheRead":3,"reasoning":2,"totalTokens":18,"cost":{"total":0.000321}}}}`+"\n")
+		appendResumeSessionLog(t, session.LogPath, `{"type":"message","id":"follow-up","timestamp":"`+messageAt+`","message":{"role":"assistant","usage":{"input":11,"output":7,"cacheRead":3,"reasoning":2,"totalTokens":18,"cost":{"total":0.000321}}}}`+"\n")
 		opts.OnExit(agentexec.ProcessExit{PID: 4321, Code: 1, At: time.Now().UTC()})
 		return runErr
 	}), agent.ExecutionOptions{
@@ -466,11 +379,8 @@ func TestExecuteCanceledResumedCodexAccountsOnlyIncrementalUsage(t *testing.T) {
 	})
 	require.Equal(t, taskstate.AgentLaunchResumed, launch.Mode)
 
-	file, err := os.OpenFile(session.LogPath, os.O_APPEND|os.O_WRONLY, 0o644)
-	require.NoError(t, err)
-	_, err = file.WriteString(`{"timestamp":"2026-07-07T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"cached_input_tokens":50,"output_tokens":80,"reasoning_output_tokens":10,"total_tokens":220}}}}` + "\n")
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
+	startedAt := time.Date(2026, 7, 7, 10, 1, 30, 0, time.UTC)
+	appendResumeSessionLog(t, session.LogPath, `{"timestamp":"2026-07-07T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":140,"cached_input_tokens":50,"output_tokens":80,"reasoning_output_tokens":10,"total_tokens":220}}}}`+"\n")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -482,7 +392,7 @@ func TestExecuteCanceledResumedCodexAccountsOnlyIncrementalUsage(t *testing.T) {
 	}), agent.ExecutionOptions{
 		Command:      agentexec.Command{Harness: "codex", Command: "codex", Args: []string{"exec", "resume", "--model", "gpt-5", session.ID, "Repair"}},
 		Launch:       agentexec.LaunchOptions{Dir: workdir},
-		Usage:        agent.UsageCaptureOptions{Env: env, Launch: launch},
+		Usage:        agent.UsageCaptureOptions{Model: "gpt-5", StartedAt: startedAt, Env: env, Launch: launch},
 		CaptureUsage: agent.CaptureUsage,
 	})
 	require.ErrorIs(t, result.Err, context.Canceled)
@@ -536,29 +446,32 @@ func writeResumeTestSession(t *testing.T, harness string, workdir string, sessio
 	root := testutil.CanonicalTempDir(t)
 	path := filepath.Join(root, harness+"-session.jsonl")
 	if harness == "pi" {
-		writePiSessionLog(t, path, piSessionLogFixture{
-			cwd: workdir, sessionID: sessionID, sessionName: "Implementation", startedAt: time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC),
-		})
+		writeResumePiSessionLog(t, path, workdir, sessionID, "Implementation", time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC))
 	} else {
 		path = filepath.Join(root, "sessions", harness+"-session.jsonl")
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		writeCodexSessionLog(t, path, workdir, sessionID)
+		writeCodexSessionLogAt(t, path, workdir, sessionID, time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC))
 	}
 	return taskstate.AgentSession{ID: sessionID, LogPath: path}
 }
 
-func writeResumeTestSessionWithoutUsage(t *testing.T, harness string, workdir string, sessionID string) taskstate.AgentSession {
+func writeResumePiSessionLog(t *testing.T, path, cwd, sessionID, name string, startedAt time.Time) {
 	t.Helper()
-	session := writeResumeTestSession(t, harness, workdir, sessionID)
-	timestamp := time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
-	var content string
-	if harness == "pi" {
-		content = `{"type":"session","version":3,"id":"` + sessionID + `","timestamp":"` + timestamp + `","cwd":"` + workdir + `"}` + "\n"
-	} else {
-		content = `{"timestamp":"` + timestamp + `","type":"session_meta","payload":{"session_id":"` + sessionID + `","id":"` + sessionID + `","timestamp":"` + timestamp + `","cwd":"` + workdir + `","model":"gpt-5"}}` + "\n"
-	}
-	require.NoError(t, os.WriteFile(session.LogPath, []byte(content), 0o644))
-	return session
+	ts := startedAt.UTC().Format(time.RFC3339Nano)
+	msgTS := startedAt.Add(time.Second).UTC().Format(time.RFC3339Nano)
+	content := `{"type":"session","version":3,"id":"` + sessionID + `","timestamp":"` + ts + `","cwd":"` + cwd + `","name":"` + name + `"}` + "\n" +
+		`{"type":"model_change","timestamp":"` + ts + `","provider":"openai-codex","modelId":"gpt-5.5"}` + "\n" +
+		`{"type":"message","timestamp":"` + msgTS + `","message":{"role":"assistant","usage":{"input":150,"output":30,"cacheRead":20,"reasoning":5,"totalTokens":180,"cost":{"total":0.00124}}}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func appendResumeSessionLog(t *testing.T, path, line string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = file.WriteString(line)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 }
 
 func resumeTestEnvironment(harness string, session taskstate.AgentSession) map[string]string {
@@ -566,4 +479,28 @@ func resumeTestEnvironment(harness string, session taskstate.AgentSession) map[s
 		return nil
 	}
 	return map[string]string{"CODEX_HOME": filepath.Dir(filepath.Dir(session.LogPath))}
+}
+
+func TestSameCanonicalSessionComparesResolvedPathsAndIDs(t *testing.T) {
+	dir := testutil.CanonicalTempDir(t)
+	logPath := filepath.Join(dir, "session.jsonl")
+	require.NoError(t, os.WriteFile(logPath, []byte("{}\n"), 0o600))
+	linkPath := filepath.Join(dir, "session-link.jsonl")
+	require.NoError(t, os.Symlink(logPath, linkPath))
+
+	left := &taskstate.AgentSession{ID: "sess-1", LogPath: logPath}
+	sameViaLink := &taskstate.AgentSession{ID: "sess-1", LogPath: linkPath}
+	diffID := &taskstate.AgentSession{ID: "sess-2", LogPath: logPath}
+
+	same, err := agent.SameCanonicalSession(left, sameViaLink)
+	require.NoError(t, err)
+	assert.True(t, same)
+
+	same, err = agent.SameCanonicalSession(left, diffID)
+	require.NoError(t, err)
+	assert.False(t, same)
+
+	same, err = agent.SameCanonicalSession(nil, left)
+	require.NoError(t, err)
+	assert.False(t, same)
 }

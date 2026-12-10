@@ -158,7 +158,7 @@ func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher,
 			OnStart: opts.RecordChildPID,
 		},
 		Usage: UsageCaptureOptions{
-			SessionName: p.sessionName, StartedAt: opts.Execution.StartedAt,
+			Model: p.command.Model, SessionName: p.sessionName, StartedAt: opts.Execution.StartedAt,
 			Env: opts.UsageEnvironment, Launch: clonePreparedLaunch(p.launch),
 			Logger: opts.Logger, RepoID: owner.RepositoryID, TaskID: owner.TaskID, Attempt: opts.Attempt,
 		},
@@ -172,8 +172,6 @@ func clonePreparedLaunch(launch *taskstate.AgentLaunch) *taskstate.AgentLaunch {
 	}
 	cloned := *launch
 	cloned.SourceSession = cloneAgentSession(launch.SourceSession)
-	cloned.UsageBaseline = cloneAgentUsage(launch.UsageBaseline)
-	cloned.CostBaseline = cloneInt64(launch.CostBaseline)
 	if launch.SourceExecution != nil {
 		source := *launch.SourceExecution
 		if source.Step != nil {

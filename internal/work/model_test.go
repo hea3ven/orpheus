@@ -354,7 +354,7 @@ func repairHistory(t *testing.T) work.State {
 	second.Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions = append(second.Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions, &work.RepairRequired{At: at(65)})
 	followup := implementation(t, "fix: repair retained local finding", "3", 70)
 	followup.Input, followup.TargetFindings = outputRef(t, 3), []work.FindingRef{followupFindingRef(t)}
-	followup.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 3}, UsageBaseline: &work.Usage{InputTokens: 100}}
+	followup.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 3}}
 	followup.Execution.UsageCapture = work.UsageCapture{Status: work.UsageUnknown, Reason: "resumed counters unavailable"}
 	w.Phases = append(w.Phases, followup)
 	third := passedReview(t, 7, 80)

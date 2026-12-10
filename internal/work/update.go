@@ -190,7 +190,6 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	old.ObservedModel, current.ObservedModel = "", ""
 	old.Usage, current.Usage, old.Cost, current.Cost = nil, nil, nil, nil
 	old.UsageCapture, current.UsageCapture = UsageCapture{}, UsageCapture{}
-	old.SessionAmbiguityCount, current.SessionAmbiguityCount = 0, 0
 	old.ChildPID, current.ChildPID, old.SupervisorPID, current.SupervisorPID = 0, 0, 0, 0
 	g.same(old, current, "execution launch identity")
 	if before.ChildPID != 0 {
@@ -205,16 +204,8 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	}
 	g.assigned(before.Usage, after.Usage, "captured usage")
 	g.assigned(before.Cost, after.Cost, "captured cost")
-	if before.SessionAmbiguityCount != 0 {
-		g.same(before.SessionAmbiguityCount, after.SessionAmbiguityCount, "observed session ambiguity")
-	}
-	if before.UsageCapture.ModelConflict {
-		g.same(true, after.UsageCapture.ModelConflict, "observed native model conflict")
-	}
 	if before.UsageCapture.Status == UsageCaptured {
-		capture := after.UsageCapture
-		capture.ModelConflict = before.UsageCapture.ModelConflict
-		g.same(before.UsageCapture, capture, "captured usage diagnostics")
+		g.same(before.UsageCapture, after.UsageCapture, "captured usage diagnostics")
 	}
 	if !running(&before) {
 		g.same(before.Process, after.Process, "terminal process result")

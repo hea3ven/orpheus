@@ -239,11 +239,9 @@ func readReviewExecution(e *taskstate.AgentExecution, selectedModel string) *rev
 		view.Session = &reviewReadSession{ID: s.ID, LogPath: s.LogPath}
 	}
 	if u := e.Usage; u != nil {
-		view.Usage = &reviewReadUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		cached := u.CachedInputTokens
+		view.Usage = &reviewReadUsage{InputTokens: u.InputTokens, CachedInputTokens: &cached, OutputTokens: u.OutputTokens,
 			ReasoningOutputTokens: u.ReasoningOutputTokens, TotalTokens: u.TotalTokens}
-		if !u.CachedInputUnverified {
-			view.Usage.CachedInputTokens = &u.CachedInputTokens
-		}
 	}
 	if c := e.UsageCost; c != nil {
 		view.UsageCost = &reviewReadUsageCost{AmountMicroUSD: c.AmountMicroUSD, Currency: c.Currency, Kind: c.Kind, Source: c.Source, Notes: c.Notes}

@@ -21,7 +21,6 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args = append(original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args, " - You are an agent dispatched by Orpheus.\n\nRun `orpheus agent context` now.\n")
 	reviewer := &original.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Execution
 	reviewer.Usage = &work.Usage{}
-	original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.CachedInputUnverified = true
 	reviewer.Cost = &work.UsageCost{Kind: "pi_reported_estimated", Currency: "USD", Source: "Pi usage.cost.total"}
 	encoded, err := workstate.Encode(original)
 	require.NoError(t, err)
@@ -165,7 +164,7 @@ func retainedHistory(t *testing.T) work.State {
 	repair := effort("fix: repair input validation", "R2", 20)
 	repair.Input = &work.OutputRef{Phase: 1}
 	repair.TargetFindings = []work.FindingRef{{Phase: 2, Step: 1, Finding: 0}}
-	repair.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 1}, UsageBaseline: &work.Usage{TotalTokens: 150}}
+	repair.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 1}}
 	repair.Execution.Usage = nil
 	repair.Execution.UsageCapture = work.UsageCapture{Status: work.UsageUnknown, Reason: "Incremental counters unavailable"}
 	second := review(3, 30)

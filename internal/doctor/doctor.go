@@ -120,16 +120,15 @@ type Row struct {
 }
 
 type executionRef struct {
-	repoID                string
-	taskID                string
-	activity              string
-	attempt               int
-	step                  string
-	execution             taskstate.AgentExecution
-	executionDirs         []string
-	executionDirGroups    [][]string
-	resumeBoundary        *agent.ResumedUsageBoundary
-	resumeBoundaryFailure string
+	repoID             string
+	taskID             string
+	activity           string
+	attempt            int
+	step               string
+	execution          taskstate.AgentExecution
+	executionDirs      []string
+	executionDirGroups [][]string
+	upperBoundAt       time.Time
 }
 
 // Run executes doctor diagnostics across registered repositories and local task state.
@@ -610,17 +609,15 @@ func diagnoseImplementationExecutions(
 	fix bool,
 ) error {
 	for index, run := range taskState.Runs {
-		boundary, boundaryFailure := nextResumedUsageBoundary(taskState.Runs, index, usage.sameSession)
 		ref := executionRef{
-			repoID:                repo.ID,
-			taskID:                taskState.TaskID,
-			activity:              "implementation",
-			attempt:               run.Attempt,
-			step:                  "-",
-			execution:             run.Execution,
-			executionDirs:         executionDirs,
-			resumeBoundary:        boundary,
-			resumeBoundaryFailure: boundaryFailure,
+			repoID:        repo.ID,
+			taskID:        taskState.TaskID,
+			activity:      "implementation",
+			attempt:       run.Attempt,
+			step:          "-",
+			execution:     run.Execution,
+			executionDirs: executionDirs,
+			upperBoundAt:  nextSharedSessionStart(taskState.Runs, index, usage.sameSession),
 		}
 		if err := appendDiagnosticRow(result, store, usage, ref, fix); err != nil {
 			return err
@@ -629,77 +626,36 @@ func diagnoseImplementationExecutions(
 	return nil
 }
 
-func nextResumedUsageBoundary(
+// nextSharedSessionStart returns the earliest later execution's StartedAt that
+// resumed this execution's session, bounding interrupted recovery cleanly.
+func nextSharedSessionStart(
 	runs []taskstate.RunAttempt,
 	index int,
 	sameSession func(*taskstate.AgentSession, *taskstate.AgentSession) (bool, error),
-) (*agent.ResumedUsageBoundary, string) {
+) time.Time {
 	if index < 0 || index >= len(runs) {
-		return nil, ""
+		return time.Time{}
 	}
 	execution := runs[index].Execution
-	// Pi can validate the original launch window directly against native entry
-	// timestamps, rather than treating a later pre-launch total as an exit snapshot.
-	if !strings.EqualFold(strings.TrimSpace(execution.Harness), "codex") {
-		return nil, ""
+	currentSession := execution.Session
+	if currentSession == nil && execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed {
+		currentSession = execution.Launch.SourceSession
 	}
-	launch := execution.Launch
-	if launch == nil || launch.Mode != taskstate.AgentLaunchResumed {
-		if hasLaterResumeFrom(execution.Address, runs[index+1:]) {
-			return nil, "fresh_codex_session_reused_by_resume"
-		}
-		return nil, ""
-	}
-	if launch.SourceSession == nil {
-		return nil, ""
-	}
-
 	for laterIndex := index + 1; laterIndex < len(runs); laterIndex++ {
-		laterExecution := runs[laterIndex].Execution
-		laterLaunch := laterExecution.Launch
-		if laterLaunch == nil || laterLaunch.Mode != taskstate.AgentLaunchResumed || laterLaunch.SourceSession == nil {
+		later := runs[laterIndex].Execution
+		if later.Launch == nil || later.Launch.Mode != taskstate.AgentLaunchResumed {
 			continue
 		}
-		if !strings.EqualFold(strings.TrimSpace(execution.Harness), strings.TrimSpace(laterExecution.Harness)) {
-			continue
+		if later.Launch.SourceExecution != nil && execution.Address.Equal(*later.Launch.SourceExecution) {
+			return later.StartedAt
 		}
-		matching, err := sameSession(launch.SourceSession, laterLaunch.SourceSession)
-		if err != nil {
-			return nil, fmt.Sprintf(
-				"resumed_session_reuse_boundary_unsafe_at_run_%d: %v",
-				runs[laterIndex].Attempt,
-				err,
-			)
-		}
-		if !matching {
-			continue
-		}
-		if laterLaunch.UsageBaseline == nil {
-			return nil, fmt.Sprintf(
-				"resumed_session_reused_at_run_%d_without_usage_upper_bound",
-				runs[laterIndex].Attempt,
-			)
-		}
-		return &agent.ResumedUsageBoundary{
-			Session:   laterLaunch.SourceSession,
-			Usage:     laterLaunch.UsageBaseline,
-			StartedAt: laterExecution.StartedAt,
-		}, ""
-	}
-	return nil, ""
-}
-
-// A resume baseline is cumulative, not a verified observation of the fresh
-// process's exit. Do not recover fresh usage from a log known to include a resume.
-func hasLaterResumeFrom(source work.AttemptRef, later []taskstate.RunAttempt) bool {
-	for _, run := range later {
-		launch := run.Execution.Launch
-		if launch != nil && launch.Mode == taskstate.AgentLaunchResumed &&
-			launch.SourceExecution != nil && source.Equal(*launch.SourceExecution) {
-			return true
+		if currentSession != nil && later.Launch.SourceSession != nil {
+			if same, err := sameSession(currentSession, later.Launch.SourceSession); err == nil && same {
+				return later.StartedAt
+			}
 		}
 	}
-	return false
+	return time.Time{}
 }
 
 func diagnoseReviewExecutions(
@@ -789,15 +745,8 @@ func appendDiagnosticRow(
 
 func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
 	execution := ref.execution
-	// Pi may still have an independently recoverable reported estimate.
-	if reason := agent.UnverifiedZeroUsageReason(execution); reason != "" && (strings.TrimSpace(execution.Harness) != "pi" || execution.UsageCost != nil) {
-		return unknownUsage(execution, reason)
-	}
-	if !needsUsageDiagnostic(execution) {
+	if !agent.NeedsUsageRecovery(execution) {
 		return nil
-	}
-	if missingCodexCostEstimate(execution) {
-		return diagnoseStoredCodexCostEstimate(execution)
 	}
 	if len(executionDirGroups(ref)) == 0 {
 		return unknownUsage(execution, "missing_task_execution_directory")
@@ -805,16 +754,11 @@ func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
 	if execution.StartedAt.IsZero() {
 		return unknownUsage(execution, "missing_execution_started_at")
 	}
-	if ref.resumeBoundaryFailure != "" {
-		return unknownUsage(execution, ref.resumeBoundaryFailure)
-	}
 	observation := captureUsageWithDirectoryPriority(usage, ref)
 	agrees := usage.agreesWithStoredSession(execution.Session, observation.Session)
 	return AssessObservedUsage(execution, observation, agrees)
 }
 
-// agreesWithStoredSession only checks agreement after correlation; stored
-// fresh-session matches are not independent launch evidence.
 func (usage usageReader) agreesWithStoredSession(stored, matched *taskstate.AgentSession) bool {
 	if matched == nil {
 		return false
@@ -828,27 +772,6 @@ func (usage usageReader) agreesWithStoredSession(stored, matched *taskstate.Agen
 	}
 	same, err := usage.sameSession(&expected, matched)
 	return err == nil && same
-}
-
-func needsUsageDiagnostic(execution taskstate.AgentExecution) bool {
-	switch strings.TrimSpace(execution.Harness) {
-	case "codex":
-		// Recorded usage is never sent back through session recovery, even
-		// when its estimate is already present or it is a verified zero.
-		if execution.Usage != nil {
-			return missingCodexCostEstimate(execution)
-		}
-	case "pi":
-	default:
-		return false
-	}
-	return needsPiCost(execution) || hasRecoverableUsageDetails(execution)
-}
-
-func missingCodexCostEstimate(execution taskstate.AgentExecution) bool {
-	return strings.TrimSpace(execution.Harness) == "codex" &&
-		execution.Usage != nil &&
-		execution.UsageCost == nil && *execution.Usage != (taskstate.AgentUsage{})
 }
 
 func taskExecutionDirs(paths state.Paths, repo registry.Repo, taskState taskstate.TaskState) []string {
@@ -947,6 +870,13 @@ func captureUsageWithDirectoryPriority(
 	if exit, ok := ref.execution.Process.(*work.ExitedProcess); ok && exit != nil {
 		exitAt = exit.At
 	}
+	sessionPath := ""
+	if ref.execution.Session != nil {
+		sessionPath = strings.TrimSpace(ref.execution.Session.LogPath)
+	}
+	if sessionPath == "" && ref.execution.Launch != nil && ref.execution.Launch.Mode == taskstate.AgentLaunchResumed && ref.execution.Launch.SourceSession != nil {
+		sessionPath = strings.TrimSpace(ref.execution.Launch.SourceSession.LogPath)
+	}
 	var firstUnknown *taskstate.RecordRunUsageOptions
 	for _, dirs := range executionDirGroups(ref) {
 		if len(dirs) == 0 {
@@ -954,15 +884,17 @@ func captureUsageWithDirectoryPriority(
 		}
 		usageOpts := usage.capture(agent.UsageCaptureOptions{
 			Harness:        ref.execution.Harness,
+			Model:          ref.execution.Model,
 			Command:        ref.execution.Command,
 			Args:           ref.execution.Args,
 			ExecutionDirs:  dirs,
 			SessionName:    ref.execution.SessionName,
+			SessionPath:    sessionPath,
 			StartedAt:      ref.execution.StartedAt,
 			ObservedExitAt: exitAt,
+			UpperBoundAt:   ref.upperBoundAt,
 			Env:            usage.environment,
 			Launch:         ref.execution.Launch,
-			ResumeBoundary: ref.resumeBoundary,
 		})
 		if usageCaptureHasCandidate(usageOpts) {
 			return usageOpts

@@ -351,6 +351,7 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 	implementation.Args = []string{"exec", "--model", "gpt-5"}
 	implementation.Session = &workmodel.Session{ID: "session-123", LogPath: "/fixture/codex.jsonl"}
 	implementation.Usage = &workmodel.Usage{InputTokens: 123, CachedInputTokens: 45, OutputTokens: 67, ReasoningOutputTokens: 8, TotalTokens: 190}
+	implementation.Cost = &workmodel.UsageCost{Kind: "estimated_api_equivalent", Currency: "USD", AmountMicroUSD: 773, Pricing: &workmodel.UsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "fixture"}}
 	implementation.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}
 	reviewer := &w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
 	reviewer.Model = "review-model"
@@ -358,7 +359,7 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 	reviewer.Session = &workmodel.Session{ID: "review-session-123", LogPath: "/fixture/codex-review.jsonl"}
 	reviewer.Usage = &workmodel.Usage{InputTokens: 20, CachedInputTokens: 5, OutputTokens: 30, ReasoningOutputTokens: 7, TotalTokens: 50}
 	reviewer.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}
-	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Profile: "sync-profile", Harness: "codex", Model: "gpt-5", Command: "codex", Args: []string{"exec", "--profile", "sync-profile"}, SessionName: "sync-conflict-op-1", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(32 * time.Minute)}, Session: &workmodel.Session{ID: "sync-session-123", LogPath: "/fixture/codex-sync.jsonl"}, Usage: &workmodel.Usage{InputTokens: 120, CachedInputTokens: 10, OutputTokens: 45, ReasoningOutputTokens: 5, TotalTokens: 165}, UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: start.Add(33 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(34 * time.Minute)}}}
+	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Profile: "sync-profile", Harness: "codex", Model: "gpt-5", Command: "codex", Args: []string{"exec", "--profile", "sync-profile"}, SessionName: "sync-conflict-op-1", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(32 * time.Minute)}, Session: &workmodel.Session{ID: "sync-session-123", LogPath: "/fixture/codex-sync.jsonl"}, Usage: &workmodel.Usage{InputTokens: 120, CachedInputTokens: 10, OutputTokens: 45, ReasoningOutputTokens: 5, TotalTokens: 165}, Cost: &workmodel.UsageCost{Kind: "estimated_api_equivalent", Currency: "USD", AmountMicroUSD: 589, Pricing: &workmodel.UsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "fixture"}}, UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session", CandidateCount: 1}}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: start.Add(33 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(34 * time.Minute)}}}
 	seedPreThreadHistory(t, fixture, snapshot)
 	assertRetiredTaskHistory(t, fixture)
 
@@ -407,7 +408,7 @@ func TestIntegrationWorkflowTaskStatsReportsKnownAndMissingMeasurementsIndepende
 	}{
 		{"tokens without pricing", "codex", "vendor-model", taskstate.RecordRunUsageOptions{
 			Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session"},
-		}, "total=150 input=100 cached_input=0 output=50 reasoning_output=0", "unknown: no public pricing metadata for model vendor-model", `150\s+100\s+0\s+50\s+0\s+\$0\.000000\s+0\s+1`},
+		}, "total=150 input=100 cached_input=0 output=50 reasoning_output=0", "unknown: cost was not recorded", `150\s+100\s+0\s+50\s+0\s+\$0\.000000\s+0\s+1`},
 		{"tokens and reported cost", "pi", "openai-codex/gpt-5.5", taskstate.RecordRunUsageOptions{
 			Session: piSession, Usage: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 20, OutputTokens: 30, ReasoningOutputTokens: 5, TotalTokens: 130}, UsageCost: piCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session"},
 		}, "total=130 input=100 cached_input=20 output=30 reasoning_output=5", "Pi-reported estimated cost=$0.001240", `130\s+100\s+20\s+30\s+5\s+\$0\.001240\s+0\s+0`},
@@ -450,7 +451,10 @@ func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByDay(t *testin
 
 	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-1", "First", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-01T00:00:00Z"), taskWFClosed("2026-07-02T12:00:00Z")), taskWFTask("op-2", "Second", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-02T08:00:00Z"), taskWFClosed("2026-07-02T18:00:00Z")), taskWFTask("op-3", "Unknown usage", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-03T11:00:00Z")), taskWFTask("op-open", "Still open", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFCreated("2026-07-03T12:00:00Z"))}}})
-	fixture.recordStatsRun(repo, "op-1", "codex", "gpt-5", workflowTime("2026-07-02T10:00:00Z"), workflowTime("2026-07-02T10:30:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 1230, CachedInputTokens: 450, OutputTokens: 670, ReasoningOutputTokens: 80, TotalTokens: 1900}})
+	fixture.recordStatsRun(repo, "op-1", "codex", "gpt-5", workflowTime("2026-07-02T10:00:00Z"), workflowTime("2026-07-02T10:30:00Z"), taskstate.RecordRunUsageOptions{
+		Usage:     &taskstate.AgentUsage{InputTokens: 1230, CachedInputTokens: 450, OutputTokens: 670, ReasoningOutputTokens: 80, TotalTokens: 1900},
+		UsageCost: &taskstate.AgentUsageCost{Kind: "estimated_api_equivalent", Currency: "USD", AmountMicroUSD: 7731, Pricing: &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "fixture"}},
+	})
 	fixture.recordStatsRun(repo, "op-2", "codex", "vendor-model", workflowTime("2026-07-02T16:00:00Z"), workflowTime("2026-07-02T16:20:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 1000, OutputTokens: 150, TotalTokens: 1150}})
 	fixture.recordStatsRun(repo, "op-3", "codex", "gpt-5", workflowTime("2026-07-03T10:00:00Z"), workflowTime("2026-07-03T10:15:00Z"), taskstate.RecordRunUsageOptions{})
 	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day")

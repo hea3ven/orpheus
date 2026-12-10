@@ -29,10 +29,10 @@ func TestPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
 	otherLaunch := writeRecoveryPiLog(t, root, cwd, "other-launch", "Other", start.Add(10*time.Second),
 		recoveryPiUsageEntry(start.Add(11*time.Second), 90, "0.009000"))
 	opens := map[string]int{}
-	discovery := &piSessionDiscovery{open: func(path string) (io.ReadCloser, error) {
+	collector := &UsageCollector{pi: piSessionDiscovery{open: func(path string) (io.ReadCloser, error) {
 		opens[path]++
 		return os.Open(path)
-	}}
+	}}}
 	opts := UsageCaptureOptions{
 		Harness: piHarness, ExecutionDir: cwd, SessionName: "Work",
 		Env:       map[string]string{"PI_CODING_AGENT_SESSION_DIR": root},
@@ -47,14 +47,14 @@ func TestPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
 		`{"type":"session_info","name":"Other","timestamp":"2026-07-07T10:00:25Z"}`+"\n")
 
 	opts.ObservedExitAt = start.Add(5 * time.Second)
-	failed := captureUsage(opts, discovery)
+	failed := collector.Capture(opts)
 	assert.Equal(t, "no_matching_pi_session", failed.UsageCapture.Reason)
 	assert.Nil(t, failed.Session, "the first log starts after this execution exited")
 	assert.Nil(t, failed.Usage)
 	assert.Nil(t, failed.UsageCost)
 
 	opts.ObservedExitAt = start.Add(20 * time.Second)
-	ambiguous := captureUsage(opts, discovery)
+	ambiguous := collector.Capture(opts)
 	assert.Equal(t, taskstate.UsageCaptureAmbiguous, ambiguous.UsageCapture.Status)
 	assert.Equal(t, 2, ambiguous.UsageCapture.CandidateCount)
 	assert.Nil(t, ambiguous.Session)
@@ -64,9 +64,9 @@ func TestPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
 	assert.Equal(t, lateName.ID, ambiguous.Candidates[1].SessionID)
 	assert.Empty(t, ambiguous.Candidates[1].SessionName, "a name recorded after exit cannot rule out a candidate")
 	opts.ObservedExitAt = start.Add(26 * time.Second)
-	requirePiObservation(t, captureUsage(opts, discovery), first, 180, 1240)
+	requirePiObservation(t, collector.Capture(opts), first, 180, 1240)
 	opts.StartedAt, opts.ObservedExitAt = start.Add(59*time.Second), start.Add(70*time.Second)
-	requirePiObservation(t, captureUsage(opts, discovery), second, 40, 420)
+	requirePiObservation(t, collector.Capture(opts), second, 40, 420)
 	assert.Equal(t, 1, opens[unrelated.LogPath], "unrelated logs should only be opened for discovery")
 	assert.Equal(t, 1, opens[otherLaunch.LogPath], "logs with a conflicting header name should only be opened for discovery")
 }
