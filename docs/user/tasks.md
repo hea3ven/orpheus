@@ -484,6 +484,9 @@ remain explicit. These are correlations, not proof that a model caused an outcom
   every implementation run has valid completion timestamps.
 - Codex `cached_input` is a subset of `input`; do not add it again. Pi combines
   separate cache-read/write counts into `cached_input`, outside its `input` count.
+  Antigravity reports additive counts where `input` is non-cached input,
+  `cached_input` is `cache_read_tokens` outside `input`, and `total` equals
+  `input + cached_input + output`.
 - Reasoning output can overlap output. Prefer harness-reported `total`; do not
   derive cross-harness totals by adding normalized fields blindly. For Pi
   assistant messages, the fallback adds input and output only, excluding cached
@@ -498,18 +501,21 @@ reviewer, or Sync conflict agent, including failed and canceled executions.
 Failures before process startup do not trigger session matching. Capture is
 best-effort: it neither changes the execution outcome nor reruns the agent.
 
-Usage capture requires a structured Pi or Codex profile. Antigravity and raw
+Usage capture requires a structured Pi, Codex, or Antigravity profile. Raw
 profiles remain unknown even when their command launches one of those tools.
-Orpheus correlates local JSONL logs by working directory, execution window, and
-session name where available. Codex logs live under `$CODEX_HOME/sessions` or
-`~/.codex/sessions`; Pi lookup checks `PI_CODING_AGENT_SESSION_DIR`, then
-`PI_CODING_AGENT_DIR/sessions`, then `~/.pi/agent/sessions`.
+Orpheus correlates local session logs by working directory, execution window,
+and session name where available. Codex logs live under `$CODEX_HOME/sessions`
+or `~/.codex/sessions`; Pi lookup checks `PI_CODING_AGENT_SESSION_DIR`, then
+`PI_CODING_AGENT_DIR/sessions`, then `~/.pi/agent/sessions`; Antigravity lookup
+reads `conversation_summaries.db` and
+`brain/<conversation-id>/.system_generated/logs/transcript.jsonl` under
+`$ANTIGRAVITY_CLI_DIR` or `~/.gemini/antigravity-cli`.
 
 - **Fresh vs. resumed sessions:** Fresh launches scan candidate session headers
-  in the execution's working directory (excluding Codex subagent rollouts) and
-  require a unique match starting within the execution window. Resumed runs read
-  the recorded source session directly and sum only turns/messages inside the
-  execution's time window.
+  in the execution's working directory (excluding Codex subagent rollouts and
+  Antigravity child subagent conversations) and require a unique match starting
+  within the execution window. Resumed runs read the recorded source session
+  directly and sum only turns/messages inside the execution's time window.
 - **Interrupted runs and truncated logs:** Interrupted executions without an
   observed exit timestamp can still be recovered by `orpheus doctor`, bounded by
   the start of any later execution that resumed the same session. Incomplete
@@ -527,14 +533,26 @@ Orpheus distinguishes two kinds of **Estimated Cost** (see [GLOSSARY.md](../../G
   within the execution window before rounding to micro-dollars. An explicit
   `$0.000000` is still a recorded Pi estimate. Missing Pi cost stays **Unknown
   Cost** rather than falling back to API pricing.
-- **API-Equivalent Cost (`estimated_api_equivalent`):** Codex estimates cost per
-  turn in memory from public [Standard API rates](https://developers.openai.com/api/docs/pricing)
-  selected by the execution's UTC start date, then persists only the
-  execution-level total. Turns above 272,000 input tokens apply long-context
-  multipliers (`2×` input/cache rates, `1.5×` output rate). For cache-write-billed
-  models (`gpt-5.6-*` and `gpt-6*`), if a turn reports at least 1,024 input
-  tokens without an explicit `cache_write_input_tokens` count, non-read input
-  tokens are estimated at the 30-minute cache-write rate (`1.25×` base input).
+- **API-Equivalent Cost (`estimated_api_equivalent`):** Codex and Antigravity
+  estimate cost per turn in memory from public Standard API rates
+  ([OpenAI](https://developers.openai.com/api/docs/pricing),
+  [Google Gemini](https://ai.google.dev/gemini-api/docs/pricing), and
+  [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing))
+  selected by the execution's UTC start date, then persist the execution-level
+  total (along with contributing rate snapshots when multiple models contribute
+  to one execution). For Codex, turns above 272,000 input tokens apply
+  long-context multipliers (`2×` input/cache rates, `1.5×` output rate), and
+  cache-write-billed models (`gpt-5.6-*` and `gpt-6*`) estimate non-read input
+  at the 30-minute cache-write rate (`1.25×` base input) when a turn has at
+  least 1,024 input tokens without an explicit `cache_write_input_tokens`
+  count. For Antigravity, Orpheus sums `PLANNER_RESPONSE` and `CHECKPOINT`
+  steps, normalizes model effort suffixes (`-low`, `-medium`, `-high`,
+  `-xhigh`, `-max`), prices Gemini 4 (`gemini-4-hydrogen`, `gemini-4-neon`, and
+  effective-dated `gemini-4-carbon`) and Claude 5.5 (`claude-opus-5-5`,
+  `claude-sonnet-5-5`, applying the 5-minute `1.25×` cache-write estimate to
+  non-cached input when total prompt input is at least 512 tokens), and leaves
+  models without published Standard API rates (such as
+  `gemini-pro-orchestrator*`) as **Unknown Cost** without failing token capture.
 
 Read-only inspection commands (`orpheus task stats`, `orpheus task show`) report
 persisted usage and cost records directly without estimating missing costs at
@@ -543,9 +561,10 @@ read time. Neither cost kind reconciles invoices or subscription charges.
 For missing data, inspect the row's reason, structured profile, session-log path,
 and log retention. Run `orpheus doctor` to preview recoverable telemetry and
 `orpheus doctor --fix` to persist missing usage, session, or cost facts. When a
-Codex execution already has stored token usage without a cost and its session
-log is no longer on disk, `orpheus doctor --fix` falls back to estimating
-API-equivalent cost from the stored usage breakdown.
+Codex or Antigravity execution already has stored token usage without a cost
+and its session log is no longer on disk, `orpheus doctor --fix` falls back to
+estimating API-equivalent cost from the stored usage breakdown at standard
+context rates.
 
 ## Recovery and cleanup
 

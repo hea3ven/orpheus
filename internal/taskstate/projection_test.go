@@ -58,6 +58,11 @@ func TestProjectFollowsWorkflowOwnershipWithoutReplacingFeatureIntentWithRepairO
 	assert.Nil(t, view.ActiveSyncConflict)
 	view.Runs[0].Execution.Args[0] = "changed view argument"
 	assert.Equal(t, "--native-name", snapshot.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args[0], "projection must not alias command argument storage")
+	require.Len(t, view.Runs[0].Execution.UsageCost.PricingContributors, 2)
+	assert.Equal(t, "google", view.Runs[0].Execution.UsageCost.PricingContributors[0].Provider)
+	assert.Equal(t, "anthropic", view.Runs[0].Execution.UsageCost.PricingContributors[1].Provider)
+	view.Runs[0].Execution.UsageCost.PricingContributors[0].Model = "mutated"
+	assert.Equal(t, "gemini-4-neon", snapshot.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Cost.PricingContributors[0].Model, "projection must not alias pricing contributor storage")
 
 	fresh := work.Workflow{Phases: []work.Phase{projectionPreparation(), projectionImplementation("feat: another workflow", "R9", 60)}}
 	snapshot.Workflows = append(snapshot.Workflows, fresh)
@@ -268,7 +273,7 @@ func projectionPreparation() *work.PreparationPhase {
 func projectionImplementation(summary, commit string, minute int) *work.ImplementationPhase {
 	zero := 0
 	return &work.ImplementationPhase{
-		Execution:  work.AgentExecution{Profile: "implementer", Harness: "pi", Command: "pi", Args: []string{"--native-name", "Feature session"}, Session: &work.Session{ID: "native-feature"}, StartedAt: projectionAt(minute), Process: &work.ExitedProcess{At: projectionAt(minute + 2), Code: &zero}, Launch: &work.FreshExecution{}, Usage: &work.Usage{InputTokens: 400, OutputTokens: 100, TotalTokens: 500}, Cost: &work.UsageCost{Kind: "reported", Currency: "USD", AmountMicroUSD: 17}},
+		Execution:  work.AgentExecution{Profile: "implementer", Harness: "pi", Command: "pi", Args: []string{"--native-name", "Feature session"}, Session: &work.Session{ID: "native-feature"}, StartedAt: projectionAt(minute), Process: &work.ExitedProcess{At: projectionAt(minute + 2), Code: &zero}, Launch: &work.FreshExecution{}, Usage: &work.Usage{InputTokens: 400, OutputTokens: 100, TotalTokens: 500}, Cost: &work.UsageCost{Kind: "reported", Currency: "USD", AmountMicroUSD: 17, Pricing: &work.UsagePricing{Provider: "aggregate", Model: "aggregate", ServiceTier: "standard"}, PricingContributors: []work.UsagePricing{{Provider: "google", Model: "gemini-4-neon", ServiceTier: "standard"}, {Provider: "anthropic", Model: "claude-opus-5-5", ServiceTier: "standard"}}}},
 		Completion: &work.Completion{CommitSubject: summary, CommitBody: "Owned rationale", CompletedAt: projectionAt(minute + 1)},
 		Output:     &work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: commit, Tree: "tree-" + commit}, RetainedRef: "refs/orpheus/" + commit},
 	}

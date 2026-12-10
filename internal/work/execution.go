@@ -132,13 +132,18 @@ type UsageCapture struct {
 }
 
 // UsageCost retains exact micro-USD amounts and their reported/estimated origin.
+// For single-rate estimates, Pricing holds the rate snapshot and
+// PricingContributors is empty. When turns from distinct rate rows contribute
+// to one execution total, Pricing holds the aggregate summary and
+// PricingContributors preserves each distinct contributing rate snapshot.
 type UsageCost struct {
-	Kind           string
-	Currency       string
-	AmountMicroUSD int64
-	Pricing        *UsagePricing
-	Source         string
-	Notes          string
+	Kind                string
+	Currency            string
+	AmountMicroUSD      int64
+	Pricing             *UsagePricing
+	PricingContributors []UsagePricing
+	Source              string
+	Notes               string
 }
 
 // UsagePricing is the retained rate/source snapshot, not a live pricing lookup.

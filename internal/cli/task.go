@@ -3219,6 +3219,19 @@ func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
 	if source == "" {
 		source = "pricing_metadata"
 	}
+	contributors := formatTaskStatsPricingContributors(cost.PricingContributors)
+	if contributors != "" {
+		return fmt.Sprintf(
+			"estimated API-equivalent cost=%s kind=%s pricing=%s/%s/%s contributors=%s source=%s",
+			agent.FormatUsageCostUSD(cost.AmountMicroUSD),
+			kind,
+			formatTaskStatsField(pricing.Provider),
+			formatTaskStatsField(pricing.Model),
+			formatTaskStatsField(pricing.ServiceTier),
+			contributors,
+			source,
+		)
+	}
 	return fmt.Sprintf(
 		"estimated API-equivalent cost=%s kind=%s pricing=%s/%s/%s source=%s",
 		agent.FormatUsageCostUSD(cost.AmountMicroUSD),
@@ -3228,6 +3241,22 @@ func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
 		formatTaskStatsField(pricing.ServiceTier),
 		source,
 	)
+}
+
+func formatTaskStatsPricingContributors(contributors []agent.UsagePricingMetadata) string {
+	if len(contributors) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(contributors))
+	for _, contributor := range contributors {
+		parts = append(parts, fmt.Sprintf(
+			"%s/%s/%s",
+			formatTaskStatsField(contributor.Provider),
+			formatTaskStatsField(contributor.Model),
+			formatTaskStatsField(contributor.ServiceTier),
+		))
+	}
+	return strings.Join(parts, ",")
 }
 
 func formatTaskStatsField(value string) string {

@@ -380,12 +380,13 @@ type AgentUsage struct {
 
 // AgentUsageCost records a harness-reported or Orpheus-estimated usage cost.
 type AgentUsageCost struct {
-	Kind           string             `yaml:"kind,omitempty"`
-	Currency       string             `yaml:"currency,omitempty"`
-	AmountMicroUSD int64              `yaml:"amount_micro_usd"`
-	Pricing        *AgentUsagePricing `yaml:"pricing,omitempty"`
-	Source         string             `yaml:"source,omitempty"`
-	Notes          string             `yaml:"notes,omitempty"`
+	Kind                string              `yaml:"kind,omitempty"`
+	Currency            string              `yaml:"currency,omitempty"`
+	AmountMicroUSD      int64               `yaml:"amount_micro_usd"`
+	Pricing             *AgentUsagePricing  `yaml:"pricing,omitempty"`
+	PricingContributors []AgentUsagePricing `yaml:"pricing_contributors,omitempty"`
+	Source              string              `yaml:"source,omitempty"`
+	Notes               string              `yaml:"notes,omitempty"`
 }
 
 // AgentUsagePricing is the immutable public pricing snapshot used for an
@@ -690,12 +691,16 @@ type CompleteRunOptions struct {
 
 // RecordRunUsageOptions describes usage and correlation facts to attach to a run.
 type RecordRunUsageOptions struct {
-	Session      *AgentSession
-	Usage        *AgentUsage
-	UsageCost    *AgentUsageCost
-	UsageCapture AgentUsageCapture
-	Candidates   []UsageCaptureCandidate
-	Model        string
+	Session   *AgentSession
+	Usage     *AgentUsage
+	UsageCost *AgentUsageCost
+	// UsageCostUnknownReason records why UsageCost is nil when usage was
+	// captured from a session log whose cost could not be determined. It is
+	// diagnostic only and not persisted.
+	UsageCostUnknownReason string
+	UsageCapture           AgentUsageCapture
+	Candidates             []UsageCaptureCandidate
+	Model                  string
 }
 
 // UsageCaptureCandidate describes a session candidate considered during usage capture.
@@ -1409,6 +1414,20 @@ func normalizeAgentUsageCost(cost AgentUsageCost) AgentUsageCost {
 			cost.Pricing = nil
 		} else {
 			cost.Pricing = &pricing
+		}
+	}
+	if len(cost.PricingContributors) > 0 {
+		contributors := make([]AgentUsagePricing, 0, len(cost.PricingContributors))
+		for _, contributor := range cost.PricingContributors {
+			normalized := normalizeAgentUsagePricing(contributor)
+			if !agentUsagePricingIsZero(normalized) {
+				contributors = append(contributors, normalized)
+			}
+		}
+		if len(contributors) == 0 {
+			cost.PricingContributors = nil
+		} else {
+			cost.PricingContributors = contributors
 		}
 	}
 	cost.Source = strings.TrimSpace(cost.Source)

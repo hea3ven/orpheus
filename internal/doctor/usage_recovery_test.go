@@ -67,12 +67,21 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		assert.Equal(t, int64(18_500), d.Supplement.UsageCost.AmountMicroUSD)
 	})
 
-	t.Run("recovers missing Antigravity session and refuses conflicting recorded session", func(t *testing.T) {
+	t.Run("recovers missing Antigravity usage, observed model, and cost, refuses conflicts, and falls back when log is absent", func(t *testing.T) {
+		agyCost := &taskstate.AgentUsageCost{
+			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Currency:       "USD",
+			AmountMicroUSD: 49_500,
+			Pricing:        &taskstate.AgentUsagePricing{Provider: "google", Model: "gemini-4-neon", ServiceTier: "standard"},
+		}
 		matched := taskstate.RecordRunUsageOptions{
-			Session: &taskstate.AgentSession{ID: "conv-1", LogPath: "/fixture/brain/conv-1/.system_generated/logs/transcript.jsonl"},
+			Session:   &taskstate.AgentSession{ID: "conv-1", LogPath: "/fixture/brain/conv-1/.system_generated/logs/transcript.jsonl"},
+			Model:     "gemini-4-neon-high",
+			Usage:     &taskstate.AgentUsage{InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 800, TotalTokens: 22_800},
+			UsageCost: agyCost,
 			UsageCapture: taskstate.AgentUsageCapture{
-				Status:         taskstate.UsageCaptureUnknown,
-				Reason:         "matched_antigravity_session_usage_not_captured",
+				Status:         taskstate.UsageCaptureCaptured,
+				Reason:         "matched_antigravity_session",
 				CandidateCount: 1,
 			},
 		}
@@ -80,11 +89,19 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		missing := taskstate.AgentExecution{Harness: "antigravity", Model: "gemini-4-neon"}
 		d := doctor.AssessObservedUsage(missing, matched, true)
 		assert.Equal(t, doctor.OutcomeWouldRecover, d.Row.Outcome)
-		assert.Equal(t, "session_missing", d.Row.Gap)
+		assert.Equal(t, "usage_missing", d.Row.Gap)
 		assert.Equal(t, "conv-1", d.Row.SessionID)
+		assert.Equal(t, "gemini-4-neon-high", d.Row.Model)
 		assert.Equal(t, matched.Session.LogPath, d.Row.LogPath)
+		require.NotNil(t, d.Row.TotalTokens)
+		assert.Equal(t, 22_800, *d.Row.TotalTokens)
+		require.NotNil(t, d.Row.CostMicroUSD)
+		assert.Equal(t, int64(49_500), *d.Row.CostMicroUSD)
 		require.NotNil(t, d.Supplement)
 		assert.Equal(t, matched.Session, d.Supplement.Session)
+		assert.Equal(t, "gemini-4-neon-high", d.Supplement.Model)
+		assert.Equal(t, matched.Usage, d.Supplement.Usage)
+		assert.Equal(t, agyCost, d.Supplement.UsageCost)
 		assert.Equal(t, matched.UsageCapture, d.Supplement.UsageCapture)
 
 		conflicting := taskstate.AgentExecution{
@@ -94,6 +111,60 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		d = doctor.AssessObservedUsage(conflicting, matched, false)
 		assert.Equal(t, doctor.OutcomeUnknown, d.Row.Outcome)
 		assert.Equal(t, "session_recovery_conflicts_with_recorded_session", d.Row.Reason)
+		assert.Nil(t, d.Supplement)
+
+		storedAntigravity := taskstate.AgentExecution{
+			Harness:       "antigravity",
+			Model:         "gemini-4-carbon",
+			ObservedModel: "gemini-4-carbon-high",
+			StartedAt:     time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			Session:       matched.Session,
+			Usage:         &taskstate.AgentUsage{InputTokens: 20_000, CachedInputTokens: 300_000, OutputTokens: 2_000, TotalTokens: 322_000},
+			UsageCapture:  matched.UsageCapture,
+		}
+		missingLog := taskstate.RecordRunUsageOptions{
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "read_antigravity_session_failed"},
+		}
+		d = doctor.AssessObservedUsage(storedAntigravity, missingLog, false)
+		assert.Equal(t, doctor.OutcomeWouldRecover, d.Row.Outcome)
+		assert.Equal(t, "cost_only", d.Row.Gap)
+		assert.Equal(t, "gemini-4-carbon-high", d.Row.Model)
+		require.NotNil(t, d.Supplement)
+		require.NotNil(t, d.Supplement.UsageCost)
+		assert.Equal(t, int64(180_000), d.Supplement.UsageCost.AmountMicroUSD)
+
+		// An intact transcript with an unpriced turn followed by a priced turn
+		// yields a priced final ObservedModel with nil UsageCost; doctor must
+		// preserve Unknown Cost instead of inventing an aggregate estimate.
+		unpricedThenPricedStored := taskstate.AgentExecution{
+			Harness:       "antigravity",
+			Model:         "gemini-4-neon",
+			ObservedModel: "gemini-4-neon-high",
+			StartedAt:     time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			Session:       matched.Session,
+			Usage:         &taskstate.AgentUsage{InputTokens: 6_000, CachedInputTokens: 4_000, OutputTokens: 400, TotalTokens: 10_400},
+			UsageCapture:  matched.UsageCapture,
+		}
+		unpricedObserved := taskstate.RecordRunUsageOptions{
+			Session:                matched.Session,
+			Model:                  "gemini-4-neon-high",
+			Usage:                  unpricedThenPricedStored.Usage,
+			UsageCostUnknownReason: agent.UsageCostUnknownPricingMetadataMissing,
+			UsageCapture:           matched.UsageCapture,
+		}
+		d = doctor.AssessObservedUsage(unpricedThenPricedStored, unpricedObserved, true)
+		assert.Equal(t, doctor.OutcomeUnknown, d.Row.Outcome)
+		assert.Equal(t, "cost_only", d.Row.Gap)
+		assert.Equal(t, agent.UsageCostUnknownPricingMetadataMissing, d.Row.Reason)
+		require.NotNil(t, d.Row.TotalTokens)
+		assert.Equal(t, 10_400, *d.Row.TotalTokens)
+		assert.Nil(t, d.Row.CostMicroUSD)
+		assert.Nil(t, d.Supplement)
+
+		unpricedObserved.UsageCostUnknownReason = ""
+		d = doctor.AssessObservedUsage(unpricedThenPricedStored, unpricedObserved, true)
+		assert.Equal(t, doctor.OutcomeUnknown, d.Row.Outcome)
+		assert.Equal(t, "matching_session_has_no_cost", d.Row.Reason)
 		assert.Nil(t, d.Supplement)
 	})
 }

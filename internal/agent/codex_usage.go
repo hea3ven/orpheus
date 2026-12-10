@@ -25,16 +25,6 @@ const (
 	codexUsageClosestSessionRatio    = 5
 )
 
-type codexTurnUsage struct {
-	model                 string
-	inputTokens           int
-	cachedInputTokens     int
-	cacheWriteInputTokens int
-	outputTokens          int
-	reasoningOutputTokens int
-	totalTokens           int
-}
-
 type codexSessionHeader struct {
 	path      string
 	id        string
@@ -288,9 +278,9 @@ func (c *UsageCollector) parseCodexObservation(
 		}
 		return obs
 	}
-	usage := sumCodexTurns(parsed.turns)
+	usage := sumAPITurns(parsed.turns)
 	obs.usage = &usage
-	obs.codexTurns = parsed.turns
+	obs.apiTurns = parsed.turns
 	obs.status = taskstate.UsageCaptureCaptured
 	obs.reason = matchedReason
 	return obs
@@ -402,7 +392,7 @@ func (u codexWireUsage) hasValues() bool {
 type parsedCodexSession struct {
 	header        codexSessionHeader
 	observedModel string
-	turns         []codexTurnUsage
+	turns         []apiTurnUsage
 }
 
 // readCodexSessionHeader reads only up to the first session_meta line.
@@ -597,23 +587,23 @@ func decodeCodexTokenEvent(
 	model string,
 	prevSeen *bool,
 	prev *codexWireUsage,
-) (codexTurnUsage, bool) {
+) (apiTurnUsage, bool) {
 	var event struct {
 		Type string          `json:"type"`
 		Info json.RawMessage `json:"info"`
 	}
 	if err := json.Unmarshal(record.Payload, &event); err != nil || event.Type != "token_count" {
-		return codexTurnUsage{}, false
+		return apiTurnUsage{}, false
 	}
 	if len(event.Info) == 0 || string(bytes.TrimSpace(event.Info)) == "null" {
-		return codexTurnUsage{}, false
+		return apiTurnUsage{}, false
 	}
 	var info struct {
 		Total json.RawMessage `json:"total_token_usage"`
 		Last  json.RawMessage `json:"last_token_usage"`
 	}
 	if err := json.Unmarshal(event.Info, &info); err != nil {
-		return codexTurnUsage{}, false
+		return apiTurnUsage{}, false
 	}
 
 	total, hasTotal := decodeCodexWireUsage(info.Total)
@@ -623,7 +613,7 @@ func decodeCodexTokenEvent(
 			delta = codexWireDelta(*prev, total)
 			*prev = mergeCodexWireMax(*prev, total)
 			if !delta.hasValues() {
-				return codexTurnUsage{}, false
+				return apiTurnUsage{}, false
 			}
 			return codexTurnFromWire(model, delta, total.Total == 0), true
 		}
@@ -634,7 +624,7 @@ func decodeCodexTokenEvent(
 
 	last, hasLast := decodeCodexWireUsage(info.Last)
 	if !hasLast || !last.hasValues() {
-		return codexTurnUsage{}, false
+		return apiTurnUsage{}, false
 	}
 	return codexTurnFromWire(model, last, true), true
 }
@@ -661,11 +651,11 @@ func codexWireDelta(prev, total codexWireUsage) codexWireUsage {
 	}
 }
 
-func codexTurnFromWire(model string, usage codexWireUsage, backfillTotal bool) codexTurnUsage {
+func codexTurnFromWire(model string, usage codexWireUsage, backfillTotal bool) apiTurnUsage {
 	if backfillTotal && usage.Total == 0 && (usage.Input > 0 || usage.Output > 0) {
 		usage.Total = usage.Input + usage.Output
 	}
-	return codexTurnUsage{
+	return apiTurnUsage{
 		model:                 model,
 		inputTokens:           usage.Input,
 		cachedInputTokens:     usage.Cached,
@@ -701,7 +691,7 @@ func decodeCodexWireUsage(raw json.RawMessage) (codexWireUsage, bool) {
 	return codexWireUsage{}, false
 }
 
-func sumCodexTurns(turns []codexTurnUsage) taskstate.AgentUsage {
+func sumAPITurns(turns []apiTurnUsage) taskstate.AgentUsage {
 	var total taskstate.AgentUsage
 	for _, turn := range turns {
 		total.InputTokens += turn.inputTokens

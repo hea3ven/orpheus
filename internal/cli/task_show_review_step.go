@@ -73,11 +73,30 @@ type reviewReadUsage struct {
 }
 
 type reviewReadUsageCost struct {
-	AmountMicroUSD int64  `json:"amount_micro_usd"`
-	Currency       string `json:"currency,omitempty"`
-	Kind           string `json:"kind,omitempty"`
-	Source         string `json:"source,omitempty"`
-	Notes          string `json:"notes,omitempty"`
+	AmountMicroUSD      int64                    `json:"amount_micro_usd"`
+	Currency            string                   `json:"currency,omitempty"`
+	Kind                string                   `json:"kind,omitempty"`
+	Pricing             *reviewReadUsagePricing  `json:"pricing,omitempty"`
+	PricingContributors []reviewReadUsagePricing `json:"pricing_contributors,omitempty"`
+	Source              string                   `json:"source,omitempty"`
+	Notes               string                   `json:"notes,omitempty"`
+}
+
+type reviewReadUsagePricing struct {
+	Provider                  string `json:"provider,omitempty"`
+	Model                     string `json:"model,omitempty"`
+	ServiceTier               string `json:"service_tier,omitempty"`
+	EffectiveDate             string `json:"effective_date,omitempty"`
+	Unit                      string `json:"unit,omitempty"`
+	InputUSDPerMillionTokens  string `json:"input_usd_per_million_tokens,omitempty"`
+	CachedUSDPerMillionTokens string `json:"cached_usd_per_million_tokens,omitempty"`
+	OutputUSDPerMillionTokens string `json:"output_usd_per_million_tokens,omitempty"`
+	ReasoningOutputTreatment  string `json:"reasoning_output_treatment,omitempty"`
+	Source                    string `json:"source,omitempty"`
+	SourceURL                 string `json:"source_url,omitempty"`
+	SourceAccessed            string `json:"source_accessed,omitempty"`
+	SourcePublished           string `json:"source_published,omitempty"`
+	Notes                     string `json:"notes,omitempty"`
 }
 
 type reviewReadUsageCapture struct {
@@ -244,10 +263,41 @@ func readReviewExecution(e *taskstate.AgentExecution, selectedModel string) *rev
 			ReasoningOutputTokens: u.ReasoningOutputTokens, TotalTokens: u.TotalTokens}
 	}
 	if c := e.UsageCost; c != nil {
-		view.UsageCost = &reviewReadUsageCost{AmountMicroUSD: c.AmountMicroUSD, Currency: c.Currency, Kind: c.Kind, Source: c.Source, Notes: c.Notes}
+		costView := &reviewReadUsageCost{AmountMicroUSD: c.AmountMicroUSD, Currency: c.Currency, Kind: c.Kind, Source: c.Source, Notes: c.Notes}
+		if c.Pricing != nil {
+			pricing := reviewReadUsagePricingFromState(*c.Pricing)
+			costView.Pricing = &pricing
+		}
+		if len(c.PricingContributors) > 0 {
+			contributors := make([]reviewReadUsagePricing, len(c.PricingContributors))
+			for i, contributor := range c.PricingContributors {
+				contributors[i] = reviewReadUsagePricingFromState(contributor)
+			}
+			costView.PricingContributors = contributors
+		}
+		view.UsageCost = costView
 	}
 	if c := e.UsageCapture; !c.IsZero() {
 		view.UsageCapture = &reviewReadUsageCapture{Status: c.Status, Reason: c.Reason, CandidateCount: c.CandidateCount, CapturedAt: reviewReadTime(c.CapturedAt)}
 	}
 	return view
+}
+
+func reviewReadUsagePricingFromState(p taskstate.AgentUsagePricing) reviewReadUsagePricing {
+	return reviewReadUsagePricing{
+		Provider:                  p.Provider,
+		Model:                     p.Model,
+		ServiceTier:               p.ServiceTier,
+		EffectiveDate:             p.EffectiveDate,
+		Unit:                      p.Unit,
+		InputUSDPerMillionTokens:  p.InputUSDPerMillionTokens,
+		CachedUSDPerMillionTokens: p.CachedUSDPerMillionTokens,
+		OutputUSDPerMillionTokens: p.OutputUSDPerMillionTokens,
+		ReasoningOutputTreatment:  p.ReasoningOutputTreatment,
+		Source:                    p.Source,
+		SourceURL:                 p.SourceURL,
+		SourceAccessed:            p.SourceAccessed,
+		SourcePublished:           p.SourcePublished,
+		Notes:                     p.Notes,
+	}
 }
