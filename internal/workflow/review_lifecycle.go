@@ -47,8 +47,9 @@ type ReviewPipelinePresentation struct {
 	Stderr io.Writer
 	Stdin  io.Reader
 
-	OpenOutput func(rolling bool) review.StepOutput
-	Report     func(review.Notice, review.Step) error
+	OpenOutput           func(rolling bool) review.StepOutput
+	Report               func(review.Notice, review.Step) error
+	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 
 	PauseBeforeManual       bool
 	RenderManualStep        func(review.ManualStepContext) error
@@ -222,6 +223,7 @@ func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx R
 		Stdin:                   presentation.Stdin,
 		OpenOutput:              presentation.OpenOutput,
 		Report:                  presentation.Report,
+		ReportAmbiguousUsage:    presentation.ReportAmbiguousUsage,
 		StepStarted:             func(step review.Step) error { return s.notify(ctx.RepoID(), ctx.Task, ctx.Resumed(), nil) },
 		AgentConfig:             ctx.AgentConfig,
 		AgentLauncher:           s.AgentLauncher,

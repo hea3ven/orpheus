@@ -81,7 +81,7 @@ func Execute(ctx context.Context, launcher agentexec.Launcher, opts ExecutionOpt
 
 func warnAmbiguousUsage(opts UsageCaptureOptions, capture taskstate.AgentUsageCapture) {
 	harness := strings.TrimSpace(opts.Harness)
-	if opts.Logger == nil || capture.Status != taskstate.UsageCaptureAmbiguous || (harness != codexHarness && harness != piHarness) {
+	if opts.Logger == nil || capture.Status != taskstate.UsageCaptureAmbiguous || !SupportedUsageHarness(harness) {
 		return
 	}
 	opts.Logger.LogAttrs(opts.Context, slog.LevelWarn, "agent usage left unknown: matching sessions are ambiguous",

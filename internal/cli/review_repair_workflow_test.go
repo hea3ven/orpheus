@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -420,33 +421,77 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	assert.NotContains(t, repo.originHeads, checkout.branch)
 }
 
-func TestIntegrationWorkflowTaskReviewRepairAntigravityFallsBackToFreshSession(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
-	fixture.options.Dependencies.CaptureUsage = agent.CaptureUsage
-	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
-	fixture.configureImplementer("agy-impl", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
-	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "fixed\n") })
+func TestIntegrationWorkflowTaskReviewRepairAntigravityResumesAndFallsBack(t *testing.T) {
+	t.Run("resumes compatible Antigravity conversation with --conversation", func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID := fixture.withAntigravityTaskReadyForRepair("agy-impl")
+		sessions := fixture.resumeAntigravitySession(taskID, "agy-conv-1")
 
-	runStdout, _ := fixture.run("", "task", "run", taskID)
-	is.Contains(runStdout, "Recorded completion for "+taskID)
+		runStdout, _ := fixture.run("", "task", "run", taskID)
+		is.Contains(runStdout, "Recorded completion for "+taskID)
 
-	reviewStdout, _ := fixture.run("b\na\n", "task", "run", taskID)
-	is.Contains(reviewStdout, "Review passed for "+taskID)
+		reviewStdout, _ := fixture.run("b\na\n", "task", "run", taskID)
+		is.Contains(reviewStdout, "Review passed for "+taskID)
 
-	state, _ := fixture.loadFinalTask(taskID)
-	must.Len(state.Runs, 2)
-	repairRun := state.Runs[1]
-	is.Equal("antigravity", repairRun.Execution.Harness)
-	must.NotNil(repairRun.Execution.Launch)
-	is.Equal(taskstate.AgentLaunchFresh, repairRun.Execution.Launch.Mode)
-	is.Contains(repairRun.Execution.Launch.FallbackReason, `structured harness "antigravity"`)
-	is.Contains(repairRun.Execution.Launch.FallbackReason, "does not support session resumption")
-	is.NotContains(repairRun.Execution.Launch.FallbackReason, "raw command")
-	is.Equal(taskstate.UsageCaptureUnknown, repairRun.Execution.UsageCapture.Status)
-	is.Equal("unsupported_harness:antigravity", repairRun.Execution.UsageCapture.Reason)
+		is.Equal(1, sessions.inspectCalls)
+		must.Len(sessions.captures, 2)
+		must.NotNil(sessions.captures[1].Launch)
+		is.Equal(taskstate.AgentLaunchResumed, sessions.captures[1].Launch.Mode)
+		is.Equal(&sessions.session, sessions.captures[1].Launch.SourceSession)
+		must.Len(fixture.agent.launches, 2)
+		repairLaunch := fixture.agent.launches[1]
+		is.Equal("agy", repairLaunch.command.Command)
+		must.GreaterOrEqual(len(repairLaunch.command.Args), 2)
+		is.Equal([]string{"--conversation", "agy-conv-1"}, repairLaunch.command.Args[:2])
+
+		state, _ := fixture.loadFinalTask(taskID)
+		must.Len(state.Runs, 2)
+		repairRun := state.Runs[1]
+		is.Equal("antigravity", repairRun.Execution.Harness)
+		must.NotNil(repairRun.Execution.Launch)
+		is.Equal(taskstate.AgentLaunchResumed, repairRun.Execution.Launch.Mode)
+		is.Equal(1, repairRun.Execution.Launch.SourceRunAttempt)
+		is.Equal(&state.Runs[0].Address, repairRun.Execution.Launch.SourceExecution)
+		must.NotNil(repairRun.Execution.Launch.SourceSession)
+		is.Equal(sessions.session, *repairRun.Execution.Launch.SourceSession)
+		must.NotNil(repairRun.Execution.Session)
+		is.Equal(sessions.session, *repairRun.Execution.Session)
+		is.Equal(taskstate.UsageCaptureUnknown, repairRun.Execution.UsageCapture.Status)
+		is.Equal("matched_resumed_antigravity_session_usage_not_captured", repairRun.Execution.UsageCapture.Reason)
+
+		stats, _ := fixture.mustExecute("task", "stats", taskID)
+		is.Contains(stats, "LAUNCH_MODE")
+		is.Regexp(`resumed\s+run 1 / session agy-conv-1`, stats)
+	})
+
+	t.Run("falls back to fresh launch with reason when Antigravity conversation log is missing", func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID := fixture.withAntigravityTaskReadyForRepair("agy-impl")
+		sessions := fixture.failAntigravityResumeSession(taskID, "agy-conv-missing", errors.New("session log is unavailable"))
+
+		runStdout, _ := fixture.run("", "task", "run", taskID)
+		is.Contains(runStdout, "Recorded completion for "+taskID)
+
+		reviewStdout, _ := fixture.run("b\na\n", "task", "run", taskID)
+		is.Contains(reviewStdout, "Review passed for "+taskID)
+
+		is.Equal(1, sessions.inspectCalls)
+		must.Len(sessions.captures, 2)
+		must.NotNil(sessions.captures[1].Launch)
+		is.Equal(taskstate.AgentLaunchFresh, sessions.captures[1].Launch.Mode)
+		must.Len(fixture.agent.launches, 2)
+		is.NotContains(fixture.agent.launches[1].command.Args, "--conversation")
+		state, _ := fixture.loadFinalTask(taskID)
+		must.Len(state.Runs, 2)
+		repairRun := state.Runs[1]
+		must.NotNil(repairRun.Execution.Launch)
+		is.Equal(taskstate.AgentLaunchFresh, repairRun.Execution.Launch.Mode)
+		is.Contains(repairRun.Execution.Launch.FallbackReason, "session log is unavailable")
+		is.Equal(taskstate.UsageCaptureUnknown, repairRun.Execution.UsageCapture.Status)
+		is.Equal("no_matching_antigravity_session", repairRun.Execution.UsageCapture.Reason)
+	})
 }

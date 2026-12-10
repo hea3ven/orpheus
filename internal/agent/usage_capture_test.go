@@ -25,11 +25,16 @@ func TestUsageCaptureDoesNotReadOperatorHomeWithoutExplicitFixture(t *testing.T)
 	piPath := filepath.Join(operatorHome, ".pi", "agent", "sessions", "project", "sentinel.jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(piPath), 0o755))
 	writeResumePiSessionLog(t, piPath, workdir, "pi-sentinel", "", startedAt)
+	antigravityRoot := filepath.Join(operatorHome, ".gemini", "antigravity-cli")
+	writeAntigravityFixtureDB(t, antigravityRoot, []antigravitySummaryFixture{
+		{conversationID: "antigravity-sentinel", workspaceDirs: []string{workdir}},
+	})
+	writeAntigravityTranscript(t, antigravityRoot, "antigravity-sentinel", startedAt, "Sentinel - "+agent.RenderBootstrapPrompt())
 	t.Setenv("HOME", operatorHome)
 
 	for _, env := range []map[string]string{nil, {}} {
 		t.Run("capture usage", func(t *testing.T) {
-			for _, harness := range []string{"codex", "pi"} {
+			for _, harness := range []string{"codex", "pi", "antigravity"} {
 				t.Run(harness, func(t *testing.T) {
 					got := agent.CaptureUsage(agent.UsageCaptureOptions{
 						Harness:        harness,
@@ -47,13 +52,14 @@ func TestUsageCaptureDoesNotReadOperatorHomeWithoutExplicitFixture(t *testing.T)
 
 func TestUsageCaptureEnvironmentUsesIsolatedRootsUnlessTestProvidesFixtures(t *testing.T) {
 	env := agent.UsageCaptureEnvironment()
-	for _, key := range []string{"CODEX_HOME", "HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"} {
+	for _, key := range []string{"ANTIGRAVITY_CLI_DIR", "CODEX_HOME", "HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"} {
 		value := env[key]
 		if !filepath.IsAbs(value) {
 			t.Fatalf("%s = %q, want absolute isolated root", key, value)
 		}
 	}
-	if filepath.Dir(env["CODEX_HOME"]) != filepath.Dir(env["PI_CODING_AGENT_SESSION_DIR"]) {
+	if filepath.Dir(env["CODEX_HOME"]) != filepath.Dir(env["PI_CODING_AGENT_SESSION_DIR"]) ||
+		filepath.Dir(env["ANTIGRAVITY_CLI_DIR"]) != filepath.Dir(env["CODEX_HOME"]) {
 		t.Fatalf("test roots do not share an isolated parent: %#v", env)
 	}
 
@@ -61,6 +67,10 @@ func TestUsageCaptureEnvironmentUsesIsolatedRootsUnlessTestProvidesFixtures(t *t
 	t.Setenv("CODEX_HOME", fixture)
 	if got := agent.UsageCaptureEnvironment()["CODEX_HOME"]; got != fixture {
 		t.Fatalf("CODEX_HOME = %q, want explicit fixture %q", got, fixture)
+	}
+	t.Setenv("ANTIGRAVITY_CLI_DIR", fixture)
+	if got := agent.UsageCaptureEnvironment()["ANTIGRAVITY_CLI_DIR"]; got != fixture {
+		t.Fatalf("ANTIGRAVITY_CLI_DIR = %q, want explicit fixture %q", got, fixture)
 	}
 }
 
@@ -72,6 +82,7 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 
 	assert.True(t, agent.SupportedUsageHarness("codex"))
 	assert.True(t, agent.SupportedUsageHarness("pi"))
+	assert.True(t, agent.SupportedUsageHarness("antigravity"))
 	assert.False(t, agent.SupportedUsageHarness("raw"))
 
 	tests := []struct {
@@ -117,6 +128,27 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 			exec: taskstate.AgentExecution{
 				Harness: "codex", Session: completeSession,
 				Usage: &taskstate.AgentUsage{}, UsageCapture: completeCapture,
+			},
+			want: false,
+		},
+		{
+			name: "antigravity missing session needs recovery",
+			exec: taskstate.AgentExecution{Harness: "antigravity"},
+			want: true,
+		},
+		{
+			name: "antigravity partial session needs recovery",
+			exec: taskstate.AgentExecution{
+				Harness: "antigravity",
+				Session: &taskstate.AgentSession{ID: "conv-1"},
+			},
+			want: true,
+		},
+		{
+			name: "antigravity complete session without usage is complete",
+			exec: taskstate.AgentExecution{
+				Harness: "antigravity",
+				Session: completeSession,
 			},
 			want: false,
 		},

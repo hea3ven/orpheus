@@ -8,11 +8,26 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-type reviewerCommand struct{ output StepOutput }
+type reviewerCommand struct {
+	output        StepOutput
+	harness       string
+	usage         taskstate.RecordRunUsageOptions
+	usageReported bool
+}
+
+func (c *reviewerCommand) finishOutput(disposition OutputDisposition, report func(string, taskstate.RecordRunUsageOptions)) {
+	c.output.finish(disposition)
+	if c.usageReported || report == nil || c.usage.UsageCapture.Status != taskstate.UsageCaptureAmbiguous {
+		return
+	}
+	c.usageReported = true
+	report(c.harness, c.usage)
+}
 
 func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared agent.PreparedExecution, checkCandidate CandidateCheck) phaseexec.Operation {
 	return phaseexec.Operation{Name: "run review agent", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
@@ -34,6 +49,8 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 			runOpts := opts
 			runOpts.Context = ctx
 			result := launchAgentReview(runOpts, step, prepared, execution, c.output)
+			c.harness = execution.Harness
+			c.usage = result.Usage
 			// A failed PID checkpoint still leaves process and usage facts to
 			// record, but must not trigger a checkout check.
 			var mutationErr error

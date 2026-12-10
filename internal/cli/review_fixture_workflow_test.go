@@ -22,4 +22,9 @@ func (f *taskWorkflowFixture) repairExitsWithoutCompletion() {
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true, captureContext: true})
 }
 
+func (f *taskWorkflowFixture) queueAgentReviewApproval() {
+	f.t.Helper()
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true, captureContext: true})
+}
+
 func fixtureExitCode(code int) *int { return &code }

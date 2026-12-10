@@ -230,8 +230,8 @@ func (d *invocationDependencies) executable(name string) string {
 }
 
 func (d *invocationDependencies) usageCaptureEnvironment() map[string]string {
-	values := make(map[string]string, 4)
-	for _, key := range []string{"CODEX_HOME", "HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"} {
+	values := make(map[string]string, 5)
+	for _, key := range []string{"ANTIGRAVITY_CLI_DIR", "CODEX_HOME", "HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"} {
 		if value, ok := d.environment[key]; ok {
 			values[key] = value
 		}

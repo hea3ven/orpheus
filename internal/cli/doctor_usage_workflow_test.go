@@ -1191,49 +1191,65 @@ func doctorPiStartOptions(worktree string, sessionName string) implementation.Re
 	}
 }
 
-func TestIntegrationWorkflowDoctorIgnoresAntigravityExecutionsWithoutWarnings(t *testing.T) {
+func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflicts(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
 	must := require.New(t)
 
 	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	snapshot := readerDeliveredHistory(t, "alpha", "op-1", repoDir, "orpheus/op-1", workflowTime("2026-07-07T10:00:00Z"))
-	w := &snapshot.Workflows[0]
-	impl := &w.Phases[1].(*workmodel.ImplementationPhase).Execution
-	impl.Profile, impl.Harness, impl.Model, impl.Command = "agy-impl", "antigravity", "gemini-2.5-pro", "agy"
-	impl.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "unsupported_harness:antigravity"}
-	review := &w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
-	review.Profile, review.Harness, review.Model, review.Command = "agy-review", "antigravity", "gemini-2.5-flash", "agy"
-	review.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "unsupported_harness:antigravity"}
-	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{
-		StartedAt:  workflowTime("2026-07-07T10:20:00Z"),
-		Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"},
-		ConflictResolution: &workmodel.ConflictResolution{
-			Files: []string{"conflict.txt"},
-			Execution: workmodel.AgentExecution{
-				Profile:      "agy-sync",
-				Harness:      "antigravity",
-				Model:        "gemini-2.5-flash",
-				Command:      "agy",
-				SessionName:  "sync-conflict-op-1",
-				StartedAt:    workflowTime("2026-07-07T10:20:00Z"),
-				Process:      &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: workflowTime("2026-07-07T10:22:00Z")},
-				UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "unsupported_harness:antigravity"},
-			},
-		},
-		LocalCommit: &workmodel.BranchSyncCommit{Head: "merge123", ObservedAt: workflowTime("2026-07-07T10:23:00Z")},
-		Push:        &workmodel.BranchSyncPush{ObservedAt: workflowTime("2026-07-07T10:24:00Z")},
-	}}
-	saveReaderHistory(t, fixture, snapshot)
-	rejectDoctorCapture(t, fixture)
+	fixture.seedAntigravityExecutions("alpha", "op-1", repoDir, antigravityExecutionSeed{
+		implementationName:      "Implementing op-1 Feature",
+		reviewName:              "Reviewing op-1 Feature",
+		recordedReviewSessionID: "recorded-review-session",
+		syncConflictName:        "sync-conflict-op-1",
+	})
+	fixture.supplyAntigravityDoctorCaptures(repoDir, map[string]taskstate.RecordRunUsageOptions{
+		"Implementing op-1 Feature": antigravityMatchedSessionUsage("impl-conv", false),
+		"Reviewing op-1 Feature":    antigravityMatchedSessionUsage("other-review-conv", false),
+		"sync-conflict-op-1":        antigravityAmbiguousSessionUsage("sync-conflict-op-1", repoDir, "sync-conv-1", "sync-conv-2"),
+	})
 
-	for _, args := range [][]string{{"doctor"}, {"doctor", "--fix"}} {
-		stdout, stderr := fixture.mustExecute(args...)
-		is.Empty(stderr)
-		is.NotContains(stdout, "op-1")
-		is.NotContains(stdout, "unsupported_harness")
-		is.NotContains(stdout, "unknown")
-		must.Contains(stdout, "CHECKED")
-	}
+	store := workfixture.NewStore(fixture.paths)
+	before, err := store.Load("alpha", "op-1")
+	must.NoError(err)
+
+	// Preview mode must report recoverable, conflict, and ambiguity without mutating state.
+	previewOut, previewErr := fixture.mustExecute("doctor")
+	is.Empty(previewErr)
+	is.Contains(previewOut, "session_missing")
+	is.Contains(previewOut, "would_recover")
+	is.Contains(previewOut, "impl-conv")
+	is.Contains(previewOut, "session_recovery_conflicts_with_recorded_session")
+	is.Contains(previewOut, "multiple_matching_antigravity_sessions")
+	is.Contains(previewOut, "sync-conv-1")
+	is.Contains(previewOut, "sync-conv-2")
+
+	afterPreview, err := store.Load("alpha", "op-1")
+	must.NoError(err)
+	is.Nil(afterPreview.Runs[0].Execution.Session)
+	is.Equal(before.Reviews[0].Steps[0].Execution.Session, afterPreview.Reviews[0].Steps[0].Execution.Session)
+
+	// Fix mode recovers only the uniquely matched missing session and preserves conflicts/ambiguity.
+	fixOut, fixErr := fixture.mustExecute("doctor", "--fix")
+	is.Empty(fixErr)
+	is.Contains(fixOut, "recovered")
+	is.Contains(fixOut, "impl-conv")
+	is.Contains(fixOut, "session_recovery_conflicts_with_recorded_session")
+	is.Contains(fixOut, "multiple_matching_antigravity_sessions")
+
+	afterFix, err := store.Load("alpha", "op-1")
+	must.NoError(err)
+	wantImplSession := antigravityWorkflowSession("impl-conv")
+	is.Equal(&wantImplSession, afterFix.Runs[0].Execution.Session)
+	is.Equal("matched_antigravity_session_usage_not_captured", afterFix.Runs[0].Execution.UsageCapture.Reason)
+	is.Equal(&taskstate.AgentSession{ID: "recorded-review-session"}, afterFix.Reviews[0].Steps[0].Execution.Session, "conflicting recorded session must not be modified")
+	syncExec := finishedSyncConflictExecution(t, afterFix)
+	is.Nil(syncExec.Session, "ambiguous sync-conflict session must not mutate state")
+
+	// A subsequent preview must no longer report the already-recovered implementation session.
+	rerunOut, rerunErr := fixture.mustExecute("doctor")
+	is.Empty(rerunErr)
+	is.NotContains(rerunOut, "impl-conv")
+	is.NotContains(rerunOut, "would_recover")
 }

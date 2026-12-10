@@ -86,8 +86,9 @@ Antigravity profiles launch `agy` with `--model <model>`,
 `--prompt-interactive <prompt>` when `interactive` is true or `--print <prompt>`
 when false. These launches auto-approve all tool permission requests without
 prompting; use them only in a trusted environment. Orpheus prefixes the
-effective prompt with `<session_name> - `, matching Codex. Antigravity
-launches leave session usage unknown and always start fresh on repairs.
+effective prompt with `<session_name> - `, matching Codex, detects the native
+conversation for session attribution, and passes `--conversation <id>` on
+compatible follow-up repairs.
 
 `agents.defaults.sync_conflict_resolver` is optional. If unset, open-PR sync
 conflict repair uses the implementer profile. The reviewer default applies to

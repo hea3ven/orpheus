@@ -22,12 +22,13 @@ func TestInvocationDependenciesKeepEnvironmentScopedToInvocation(t *testing.T) {
 		t.Fatalf("create paths: %v", err)
 	}
 	deps := newInvocationDependenciesWithPaths(paths, logging.Discard(), map[string]string{
-		"CODEX_HOME": "/isolated/codex",
-		"HOME":       "/isolated/home",
+		"ANTIGRAVITY_CLI_DIR": "/isolated/antigravity",
+		"CODEX_HOME":          "/isolated/codex",
+		"HOME":                "/isolated/home",
 	}, Dependencies{})
 
 	usage := deps.usageCaptureEnvironment()
-	if usage["CODEX_HOME"] != "/isolated/codex" || usage["HOME"] != "/isolated/home" {
+	if usage["ANTIGRAVITY_CLI_DIR"] != "/isolated/antigravity" || usage["CODEX_HOME"] != "/isolated/codex" || usage["HOME"] != "/isolated/home" {
 		t.Fatalf("usage environment = %#v, want invocation values", usage)
 	}
 	if deps.environmentValue("ORPHEUS_REPO_ID") != "" {
@@ -53,7 +54,7 @@ func containsEnvironment(environment []string, want string) bool {
 }
 
 func TestInvocationSnapshotPreservesExplicitUsageRoots(t *testing.T) {
-	want := map[string]string{"CODEX_HOME": "/isolated/codex", "HOME": "/isolated/home", "PI_CODING_AGENT_DIR": "/isolated/pi", "PI_CODING_AGENT_SESSION_DIR": "/isolated/pi/sessions", "ORPHEUS_REPO_ID": "process-repo"}
+	want := map[string]string{"ANTIGRAVITY_CLI_DIR": "/isolated/antigravity", "CODEX_HOME": "/isolated/codex", "HOME": "/isolated/home", "PI_CODING_AGENT_DIR": "/isolated/pi", "PI_CODING_AGENT_SESSION_DIR": "/isolated/pi/sessions", "ORPHEUS_REPO_ID": "process-repo"}
 	for key, value := range want {
 		t.Setenv(key, value)
 	}

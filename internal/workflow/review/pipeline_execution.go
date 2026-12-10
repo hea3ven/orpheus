@@ -253,7 +253,10 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 		if blocked || failed {
 			mode = OutputExpanded
 		}
-		return pipelineOperation(s.noticeOperation(func() error { a.reviewer.output.finish(mode); return nil }, func() { a.outputFinished = true })), nil
+		return pipelineOperation(s.noticeOperation(func() error {
+			a.reviewer.finishOutput(mode, s.opts.ReportAmbiguousUsage)
+			return nil
+		}, func() { a.outputFinished = true })), nil
 	}
 	if failed {
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, fmt.Errorf("reviewer %q did not complete with a usable verdict; submit one with `orpheus agent review verdict`", a.step.Name)

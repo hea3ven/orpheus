@@ -25,8 +25,9 @@ func AssessObservedUsage(
 		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
 	}
 
+	sessionOnly := agent.IsSessionOnlyCapture(execution.Harness, observation)
 	if execution.Session != nil && observation.Session != nil && !sessionAgrees &&
-		(observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.UsageCost != nil) {
+		(observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.UsageCost != nil || sessionOnly) {
 		if execution.Usage != nil && execution.UsageCost == nil {
 			if cost, reason := agent.EstimateExecutionUsageCost(execution); cost != nil {
 				return costOnlyRecovery(execution, cost)
@@ -72,25 +73,9 @@ func mergeMissingFacts(
 	observation taskstate.RecordRunUsageOptions,
 ) (merged taskstate.RecordRunUsageOptions, supplement taskstate.RecordRunUsageOptions, hasNew bool) {
 	merged = observation
+	sessionOnly := agent.IsSessionOnlyCapture(execution.Harness, observation)
 
-	if execution.Session != nil {
-		session := *execution.Session
-		if session.ID == "" && observation.Session != nil && observation.Session.ID != "" {
-			session.ID = observation.Session.ID
-			hasNew = true
-		}
-		if session.LogPath == "" && observation.Session != nil && observation.Session.LogPath != "" {
-			session.LogPath = observation.Session.LogPath
-			hasNew = true
-		}
-		merged.Session = &session
-		if hasNew {
-			supplement.Session = &session
-		}
-	} else if observation.Session != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
-		supplement.Session = observation.Session
-		hasNew = true
-	}
+	merged.Session, supplement.Session, hasNew = mergeMissingSession(execution.Session, observation, sessionOnly)
 
 	if execution.Usage != nil {
 		merged.Usage = execution.Usage
@@ -118,14 +103,43 @@ func mergeMissingFacts(
 		hasNew = true
 	}
 
-	if execution.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+	switch {
+	case execution.UsageCapture.Status == taskstate.UsageCaptureCaptured:
 		merged.UsageCapture = execution.UsageCapture
-	} else if observation.UsageCapture.Status == taskstate.UsageCaptureCaptured && (merged.Usage != nil || supplement.Usage != nil) {
+	case observation.UsageCapture.Status == taskstate.UsageCaptureCaptured && (merged.Usage != nil || supplement.Usage != nil):
 		supplement.UsageCapture = observation.UsageCapture
 		hasNew = true
+	case sessionOnly && supplement.Session != nil:
+		supplement.UsageCapture = observation.UsageCapture
 	}
 
 	return merged, supplement, hasNew
+}
+
+func mergeMissingSession(
+	recorded *taskstate.AgentSession,
+	observation taskstate.RecordRunUsageOptions,
+	sessionOnly bool,
+) (merged, supplement *taskstate.AgentSession, hasNew bool) {
+	if recorded != nil {
+		session := *recorded
+		if session.ID == "" && observation.Session != nil && observation.Session.ID != "" {
+			session.ID = observation.Session.ID
+			hasNew = true
+		}
+		if session.LogPath == "" && observation.Session != nil && observation.Session.LogPath != "" {
+			session.LogPath = observation.Session.LogPath
+			hasNew = true
+		}
+		if hasNew {
+			return &session, &session, true
+		}
+		return &session, nil, false
+	}
+	if observation.Session != nil && (observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || sessionOnly) {
+		return observation.Session, observation.Session, true
+	}
+	return observation.Session, nil, false
 }
 
 func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentUsageCost) *UsageDiagnosis {
@@ -141,6 +155,11 @@ func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentU
 
 func usageDiagnosticGap(execution taskstate.AgentExecution) string {
 	switch {
+	case strings.EqualFold(strings.TrimSpace(execution.Harness), "antigravity") &&
+		(execution.Session == nil ||
+			strings.TrimSpace(execution.Session.ID) == "" ||
+			strings.TrimSpace(execution.Session.LogPath) == ""):
+		return "session_missing"
 	case execution.Usage == nil:
 		return "usage_missing"
 	case execution.UsageCost == nil && execution.Session != nil &&
