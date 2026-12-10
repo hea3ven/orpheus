@@ -25,9 +25,8 @@ func AssessObservedUsage(
 		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
 	}
 
-	sessionOnly := agent.IsSessionOnlyCapture(execution.Harness, observation)
 	if execution.Session != nil && observation.Session != nil && !sessionAgrees &&
-		(observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.UsageCost != nil || sessionOnly) {
+		(observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.UsageCost != nil) {
 		if execution.Usage != nil && execution.UsageCost == nil {
 			if cost, reason := agent.EstimateExecutionUsageCost(execution); cost != nil {
 				return costOnlyRecovery(execution, cost)
@@ -50,22 +49,31 @@ func diagnoseUnmergedObservation(
 	execution taskstate.AgentExecution,
 	observation taskstate.RecordRunUsageOptions,
 ) *UsageDiagnosis {
-	// If the session log was unavailable for a Codex cost-only gap, fall back
-	// to estimating from stored usage.
-	if execution.Usage != nil && execution.UsageCost == nil {
-		if cost, reason := agent.EstimateExecutionUsageCost(execution); cost != nil {
-			return costOnlyRecovery(execution, cost)
-		} else if observation.UsageCapture.Status == taskstate.UsageCaptureCaptured && reason != "" {
-			return unknownUsage(execution, reason)
-		}
+	if execution.Usage == nil || execution.UsageCost != nil {
+		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
 	}
-	capture := observation.UsageCapture
-	if execution.Usage != nil && execution.UsageCost == nil && observation.UsageCost == nil &&
-		capture.Status == taskstate.UsageCaptureCaptured {
-		capture.Status = taskstate.UsageCaptureUnknown
-		capture.Reason = "matching_session_has_no_cost"
+	if observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+		return unknownUsage(execution, capturedCostUnknownReason(execution, observation))
 	}
-	return unresolvedUsage(execution, capture, observation.Candidates)
+	// If the session log or per-turn data was unavailable for a Codex or
+	// Antigravity cost-only gap, fall back to estimating from stored usage.
+	if cost, _ := agent.EstimateExecutionUsageCost(execution); cost != nil {
+		return costOnlyRecovery(execution, cost)
+	}
+	return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
+}
+
+func capturedCostUnknownReason(
+	execution taskstate.AgentExecution,
+	observation taskstate.RecordRunUsageOptions,
+) string {
+	if reason := strings.TrimSpace(observation.UsageCostUnknownReason); reason != "" {
+		return reason
+	}
+	if strings.EqualFold(strings.TrimSpace(execution.Harness), "pi") {
+		return agent.UsageCostUnknownPiReportedCostMissing
+	}
+	return "matching_session_has_no_cost"
 }
 
 func mergeMissingFacts(
@@ -73,9 +81,8 @@ func mergeMissingFacts(
 	observation taskstate.RecordRunUsageOptions,
 ) (merged taskstate.RecordRunUsageOptions, supplement taskstate.RecordRunUsageOptions, hasNew bool) {
 	merged = observation
-	sessionOnly := agent.IsSessionOnlyCapture(execution.Harness, observation)
 
-	merged.Session, supplement.Session, hasNew = mergeMissingSession(execution.Session, observation, sessionOnly)
+	merged.Session, supplement.Session, hasNew = mergeMissingSession(execution.Session, observation)
 
 	if execution.Usage != nil {
 		merged.Usage = execution.Usage
@@ -93,14 +100,15 @@ func mergeMissingFacts(
 		}
 	}
 
-	if execution.ObservedModel != "" || strings.TrimSpace(execution.Model) != "" {
-		merged.Model = execution.Model
-		if execution.ObservedModel != "" {
-			merged.Model = execution.ObservedModel
-		}
-	} else if observation.Model != "" && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+	switch {
+	case execution.ObservedModel != "":
+		merged.Model = execution.ObservedModel
+	case observation.Model != "" && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured &&
+		(execution.Usage == nil || strings.TrimSpace(execution.Model) == ""):
 		supplement.Model = observation.Model
 		hasNew = true
+	case strings.TrimSpace(execution.Model) != "":
+		merged.Model = execution.Model
 	}
 
 	switch {
@@ -109,8 +117,6 @@ func mergeMissingFacts(
 	case observation.UsageCapture.Status == taskstate.UsageCaptureCaptured && (merged.Usage != nil || supplement.Usage != nil):
 		supplement.UsageCapture = observation.UsageCapture
 		hasNew = true
-	case sessionOnly && supplement.Session != nil:
-		supplement.UsageCapture = observation.UsageCapture
 	}
 
 	return merged, supplement, hasNew
@@ -119,7 +125,6 @@ func mergeMissingFacts(
 func mergeMissingSession(
 	recorded *taskstate.AgentSession,
 	observation taskstate.RecordRunUsageOptions,
-	sessionOnly bool,
 ) (merged, supplement *taskstate.AgentSession, hasNew bool) {
 	if recorded != nil {
 		session := *recorded
@@ -136,30 +141,29 @@ func mergeMissingSession(
 		}
 		return &session, nil, false
 	}
-	if observation.Session != nil && (observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || sessionOnly) {
+	if observation.Session != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
 		return observation.Session, observation.Session, true
 	}
 	return observation.Session, nil, false
 }
 
 func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentUsageCost) *UsageDiagnosis {
+	model := execution.Model
+	if execution.ObservedModel != "" {
+		model = execution.ObservedModel
+	}
 	facts := taskstate.RecordRunUsageOptions{
 		Session:      execution.Session,
 		Usage:        execution.Usage,
 		UsageCost:    cost,
 		UsageCapture: execution.UsageCapture,
-		Model:        execution.Model,
+		Model:        model,
 	}
 	return recoverableUsage(execution, facts, taskstate.RecordRunUsageOptions{UsageCost: cost})
 }
 
 func usageDiagnosticGap(execution taskstate.AgentExecution) string {
 	switch {
-	case strings.EqualFold(strings.TrimSpace(execution.Harness), "antigravity") &&
-		(execution.Session == nil ||
-			strings.TrimSpace(execution.Session.ID) == "" ||
-			strings.TrimSpace(execution.Session.LogPath) == ""):
-		return "session_missing"
 	case execution.Usage == nil:
 		return "usage_missing"
 	case execution.UsageCost == nil && execution.Session != nil &&

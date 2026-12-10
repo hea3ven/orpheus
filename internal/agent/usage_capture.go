@@ -102,8 +102,11 @@ func (c *UsageCollector) Capture(opts UsageCaptureOptions) taskstate.RecordRunUs
 		},
 	}
 
-	if harness == codexHarness && result.UsageCost == nil && len(obs.codexTurns) > 0 {
-		result.UsageCost, _ = estimateCodexTurnsCost(opts.StartedAt, firstNonEmptyString(opts.Model, obs.model), obs.codexTurns, true)
+	if (harness == codexHarness || harness == antigravityHarness) && result.UsageCost == nil && len(obs.apiTurns) > 0 {
+		result.UsageCost, result.UsageCostUnknownReason = estimateTurnsCost(opts.StartedAt, firstNonEmptyString(obs.model, opts.Model), obs.apiTurns, true)
+	}
+	if harness == piHarness && result.UsageCapture.Status == taskstate.UsageCaptureCaptured && result.UsageCost == nil {
+		result.UsageCostUnknownReason = UsageCostUnknownPiReportedCostMissing
 	}
 
 	span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)
@@ -114,7 +117,7 @@ type harnessObservation struct {
 	session        *taskstate.AgentSession
 	model          string
 	usage          *taskstate.AgentUsage
-	codexTurns     []codexTurnUsage
+	apiTurns       []apiTurnUsage
 	harnessCost    *taskstate.AgentUsageCost
 	status         taskstate.UsageCaptureStatus
 	reason         string
@@ -138,11 +141,6 @@ func NeedsUsageRecovery(execution taskstate.AgentExecution) bool {
 	harness := strings.ToLower(strings.TrimSpace(execution.Harness))
 	if !SupportedUsageHarness(harness) {
 		return false
-	}
-	if harness == antigravityHarness {
-		return execution.Session == nil ||
-			strings.TrimSpace(execution.Session.ID) == "" ||
-			strings.TrimSpace(execution.Session.LogPath) == ""
 	}
 	if execution.Usage == nil || execution.Session == nil {
 		return true

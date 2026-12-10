@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,25 +22,10 @@ import (
 )
 
 const (
-	antigravityFreshLaunchWindow           = 2 * time.Minute
-	antigravityStartClockSkew              = 2 * time.Second
-	antigravitySummariesDBFile             = "conversation_summaries.db"
-	antigravityMatchedSessionReason        = "matched_antigravity_session_usage_not_captured"
-	antigravityMatchedResumedSessionReason = "matched_resumed_antigravity_session_usage_not_captured"
+	antigravityFreshLaunchWindow = 2 * time.Minute
+	antigravityStartClockSkew    = 2 * time.Second
+	antigravitySummariesDBFile   = "conversation_summaries.db"
 )
-
-// IsSessionOnlyCapture reports whether observation verified a native session
-// for a harness whose token usage capture is not yet implemented.
-func IsSessionOnlyCapture(harness string, observation taskstate.RecordRunUsageOptions) bool {
-	if strings.ToLower(strings.TrimSpace(harness)) != antigravityHarness || observation.Session == nil {
-		return false
-	}
-	if observation.UsageCapture.Status != taskstate.UsageCaptureUnknown {
-		return false
-	}
-	return observation.UsageCapture.Reason == antigravityMatchedSessionReason ||
-		observation.UsageCapture.Reason == antigravityMatchedResumedSessionReason
-}
 
 type antigravitySummaryRow struct {
 	conversationID string
@@ -115,7 +101,7 @@ func (c *UsageCollector) captureAntigravity(opts UsageCaptureOptions) harnessObs
 	window := newExecutionWindow(opts)
 
 	if sessionPath := opts.effectiveSessionPath(); sessionPath != "" {
-		return c.captureAntigravityDirect(sessionPath, opts, dirs)
+		return c.captureAntigravityDirect(sessionPath, opts, dirs, window)
 	}
 	if opts.StartedAt.IsZero() {
 		return unknownAntigravityObservation("antigravity_execution_window_unavailable", 0)
@@ -134,15 +120,7 @@ func (c *UsageCollector) captureAntigravity(opts UsageCaptureOptions) harnessObs
 	case 0:
 		return unknownAntigravityObservation("no_matching_antigravity_session", 0)
 	case 1:
-		return harnessObservation{
-			session: &taskstate.AgentSession{
-				ID:      candidates[0].id,
-				LogPath: candidates[0].logPath,
-			},
-			status:         taskstate.UsageCaptureUnknown,
-			reason:         antigravityMatchedSessionReason,
-			candidateCount: 1,
-		}
+		return c.parseAntigravityObservation(candidates[0].id, candidates[0].logPath, false, window, "matched_antigravity_session", 1, nil)
 	default:
 		return harnessObservation{
 			status:         taskstate.UsageCaptureAmbiguous,
@@ -157,9 +135,11 @@ func (c *UsageCollector) captureAntigravityDirect(
 	sessionPath string,
 	opts UsageCaptureOptions,
 	dirs []string,
+	window executionWindow,
 ) harnessObservation {
 	resumed := opts.isResumed()
-	if _, err := readAntigravityTranscriptHeader(sessionPath, c.antigravity.openLog); err != nil {
+	parsed, err := parseAntigravityTranscript(sessionPath, resumed, window, c.antigravity.openLog)
+	if err != nil {
 		return directAntigravityFailure(opts, "read_antigravity_session_failed: "+err.Error(), 0)
 	}
 
@@ -185,19 +165,62 @@ func (c *UsageCollector) captureAntigravityDirect(
 		return directAntigravityFailure(opts, mismatchReason, 1)
 	}
 
-	reason := antigravityMatchedSessionReason
+	reason := "matched_antigravity_session"
 	if resumed {
-		reason = antigravityMatchedResumedSessionReason
+		reason = "matched_resumed_antigravity_session"
 	}
-	return harnessObservation{
+	return observationFromAntigravityTranscript(convID, sessionPath, parsed, resumed, reason, 1, nil)
+}
+
+func (c *UsageCollector) parseAntigravityObservation(
+	convID string,
+	path string,
+	resumed bool,
+	window executionWindow,
+	matchedReason string,
+	candidateCount int,
+	candidates []taskstate.UsageCaptureCandidate,
+) harnessObservation {
+	parsed, err := parseAntigravityTranscript(path, resumed, window, c.antigravity.openLog)
+	if err != nil {
+		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), candidateCount)
+	}
+	return observationFromAntigravityTranscript(convID, path, parsed, resumed, matchedReason, candidateCount, candidates)
+}
+
+func observationFromAntigravityTranscript(
+	convID string,
+	path string,
+	parsed parsedAntigravityTranscript,
+	resumed bool,
+	matchedReason string,
+	candidateCount int,
+	candidates []taskstate.UsageCaptureCandidate,
+) harnessObservation {
+	obs := harnessObservation{
 		session: &taskstate.AgentSession{
 			ID:      convID,
-			LogPath: sessionPath,
+			LogPath: path,
 		},
-		status:         taskstate.UsageCaptureUnknown,
-		reason:         reason,
-		candidateCount: 1,
+		model:          parsed.observedModel,
+		candidateCount: candidateCount,
+		candidates:     candidates,
 	}
+	if len(parsed.turns) == 0 {
+		obs.status = taskstate.UsageCaptureUnknown
+		if resumed {
+			obs.reason = "resumed_session_has_no_incremental_usage"
+		} else {
+			obs.reason = "matching_antigravity_session_has_no_token_usage"
+		}
+		return obs
+	}
+	usage := sumAPITurns(parsed.turns)
+	obs.usage = &usage
+	obs.apiTurns = parsed.turns
+	obs.status = taskstate.UsageCaptureCaptured
+	obs.reason = matchedReason
+	return obs
 }
 
 func (c *UsageCollector) validateAntigravitySummaryRow(env map[string]string, convID string, dirs []string) string {
@@ -490,10 +513,212 @@ func matchAntigravityWorkspace(workspaceDirs []string, dirs []string) (string, b
 }
 
 type antigravityTranscriptRecord struct {
-	StepIndex *int   `json:"step_index"`
-	Type      string `json:"type"`
-	CreatedAt string `json:"created_at"`
-	Content   string `json:"content"`
+	StepIndex       *int            `json:"step_index"`
+	Type            string          `json:"type"`
+	CreatedAt       string          `json:"created_at"`
+	Content         string          `json:"content"`
+	Model           string          `json:"model"`
+	InputTokens     json.RawMessage `json:"input_tokens"`
+	CacheReadTokens json.RawMessage `json:"cache_read_tokens"`
+	OutputTokens    json.RawMessage `json:"output_tokens"`
+}
+
+type parsedAntigravityTranscript struct {
+	header        antigravityTranscriptHeader
+	observedModel string
+	turns         []apiTurnUsage
+}
+
+type antigravityParseState struct {
+	resumed         bool
+	window          executionWindow
+	parsed          parsedAntigravityTranscript
+	headerSeen      bool
+	currentModel    string
+	lastWindowModel string
+}
+
+func (s *antigravityParseState) apply(record antigravityTranscriptRecord) error {
+	if !s.headerSeen && (record.StepIndex == nil || *record.StepIndex == 0) && record.Type == "USER_INPUT" {
+		header, err := decodeAntigravityTranscriptHeader(record)
+		if err != nil {
+			return err
+		}
+		s.parsed.header = header
+		s.headerSeen = true
+		return nil
+	}
+
+	if model := strings.TrimSpace(record.Model); model != "" {
+		s.currentModel = model
+	}
+
+	if record.Type != "PLANNER_RESPONSE" && record.Type != "CHECKPOINT" {
+		return nil
+	}
+
+	recordedAt, _ := time.Parse(time.RFC3339Nano, strings.TrimSpace(record.CreatedAt))
+	if !antigravityRecordInWindow(recordedAt, s.resumed, s.window) {
+		return nil
+	}
+
+	turnModel := firstNonEmptyString(record.Model, s.currentModel)
+	if turnModel != "" {
+		s.lastWindowModel = turnModel
+	}
+
+	input, cacheRead, output, ok := decodeAntigravityStepTokens(record)
+	if !ok {
+		return nil
+	}
+	s.parsed.turns = append(s.parsed.turns, apiTurnUsage{
+		model:             turnModel,
+		inputTokens:       input,
+		cachedInputTokens: cacheRead,
+		outputTokens:      output,
+		totalTokens:       input + cacheRead + output,
+		additiveInput:     true,
+	})
+	if turnModel != "" {
+		s.parsed.observedModel = turnModel
+	}
+	return nil
+}
+
+func parseAntigravityTranscript(
+	path string,
+	resumed bool,
+	window executionWindow,
+	open func(string) (io.ReadCloser, error),
+) (parsedAntigravityTranscript, error) {
+	file, err := open(path)
+	if err != nil {
+		return parsedAntigravityTranscript{}, err
+	}
+	defer func() { _ = file.Close() }()
+
+	state := antigravityParseState{resumed: resumed, window: window}
+	var truncatedErr error
+
+	reader := bufio.NewReaderSize(file, 64*1024)
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return parsedAntigravityTranscript{}, readErr
+		}
+		line := bytes.TrimSpace(rawLine)
+		if len(line) > 0 {
+			var record antigravityTranscriptRecord
+			if err := json.Unmarshal(line, &record); err != nil {
+				decodeErr := fmt.Errorf("decode antigravity transcript record: %w", err)
+				// A newline-terminated malformed line is a complete corrupt record;
+				// only an unterminated final fragment at EOF (truncated on kill) is tolerated.
+				if bytes.HasSuffix(rawLine, []byte{'\n'}) {
+					return parsedAntigravityTranscript{}, decodeErr
+				}
+				truncatedErr = decodeErr
+			} else if err := state.apply(record); err != nil {
+				return parsedAntigravityTranscript{}, err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+	}
+	if !state.headerSeen {
+		if truncatedErr != nil {
+			return parsedAntigravityTranscript{}, truncatedErr
+		}
+		return parsedAntigravityTranscript{}, errors.New("missing step 0 USER_INPUT record")
+	}
+	if state.parsed.observedModel == "" {
+		state.parsed.observedModel = state.lastWindowModel
+	}
+	return state.parsed, nil
+}
+
+func antigravityRecordInWindow(recordedAt time.Time, resumed bool, window executionWindow) bool {
+	if recordedAt.IsZero() {
+		return !resumed && window.upperBound.IsZero()
+	}
+	if resumed {
+		if !window.start.IsZero() && recordedAt.Before(antigravityWindowBound(window.start, recordedAt)) {
+			return false
+		}
+	} else if !window.start.IsZero() && recordedAt.Before(window.start.Add(-antigravityStartClockSkew)) {
+		return false
+	}
+	if !window.exitAt.IsZero() && recordedAt.After(window.exitAt) {
+		return false
+	}
+	if !window.upperBound.IsZero() && !recordedAt.Before(antigravityWindowBound(window.upperBound, recordedAt)) {
+		return false
+	}
+	return true
+}
+
+func antigravityWindowBound(bound, recordedAt time.Time) time.Time {
+	// Antigravity serializes created_at with whole-second precision; align
+	// execution boundaries to whole seconds for whole-second records so
+	// interrupted UpperBoundAt and resumed StartedAt partition cleanly.
+	if recordedAt.Nanosecond() == 0 {
+		return bound.Truncate(time.Second)
+	}
+	return bound
+}
+
+func decodeAntigravityStepTokens(record antigravityTranscriptRecord) (input, cacheRead, output int, ok bool) {
+	var hasField bool
+	for _, field := range []struct {
+		raw    json.RawMessage
+		target *int
+	}{
+		{record.InputTokens, &input},
+		{record.CacheReadTokens, &cacheRead},
+		{record.OutputTokens, &output},
+	} {
+		value, present, valid := parseAntigravityTokenCount(field.raw)
+		if !valid {
+			return 0, 0, 0, false
+		}
+		if present {
+			*field.target = value
+			hasField = true
+		}
+	}
+	if !hasField || (input == 0 && cacheRead == 0 && output == 0) {
+		return 0, 0, 0, false
+	}
+	return input, cacheRead, output, true
+}
+
+func parseAntigravityTokenCount(raw json.RawMessage) (value int, present bool, valid bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return 0, false, true
+	}
+	var number json.Number
+	if err := json.Unmarshal(trimmed, &number); err != nil {
+		return 0, false, false
+	}
+	count, err := strconv.Atoi(number.String())
+	if err != nil || count < 0 {
+		return 0, false, false
+	}
+	return count, true, true
+}
+
+func decodeAntigravityTranscriptHeader(record antigravityTranscriptRecord) (antigravityTranscriptHeader, error) {
+	parsedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(record.CreatedAt))
+	if err != nil || parsedAt.IsZero() {
+		return antigravityTranscriptHeader{}, errors.New("missing step 0 USER_INPUT timestamp")
+	}
+	prompt := extractAntigravityUserPrompt(record.Content)
+	return antigravityTranscriptHeader{
+		startedAt:   parsedAt.UTC(),
+		userPrompt:  prompt,
+		sessionName: extractAntigravitySessionName(prompt),
+	}, nil
 }
 
 func readAntigravityTranscriptHeader(
@@ -506,36 +731,28 @@ func readAntigravityTranscriptHeader(
 	}
 	defer func() { _ = file.Close() }()
 
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	reader := bufio.NewReaderSize(file, 64*1024)
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return antigravityTranscriptHeader{}, readErr
 		}
-		var record antigravityTranscriptRecord
-		if err := json.Unmarshal(line, &record); err != nil {
-			return antigravityTranscriptHeader{}, fmt.Errorf("decode antigravity transcript record: %w", err)
+		line := bytes.TrimSpace(rawLine)
+		if len(line) > 0 {
+			var record antigravityTranscriptRecord
+			if err := json.Unmarshal(line, &record); err != nil {
+				return antigravityTranscriptHeader{}, fmt.Errorf("decode antigravity transcript record: %w", err)
+			}
+			if record.StepIndex != nil && *record.StepIndex > 0 {
+				break
+			}
+			if record.Type == "USER_INPUT" {
+				return decodeAntigravityTranscriptHeader(record)
+			}
 		}
-		if record.StepIndex != nil && *record.StepIndex > 0 {
+		if errors.Is(readErr, io.EOF) {
 			break
 		}
-		if record.Type != "USER_INPUT" {
-			continue
-		}
-		parsedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(record.CreatedAt))
-		if err != nil || parsedAt.IsZero() {
-			return antigravityTranscriptHeader{}, errors.New("missing step 0 USER_INPUT timestamp")
-		}
-		prompt := extractAntigravityUserPrompt(record.Content)
-		return antigravityTranscriptHeader{
-			startedAt:   parsedAt.UTC(),
-			userPrompt:  prompt,
-			sessionName: extractAntigravitySessionName(prompt),
-		}, nil
-	}
-	if err := scanner.Err(); err != nil {
-		return antigravityTranscriptHeader{}, err
 	}
 	return antigravityTranscriptHeader{}, errors.New("missing step 0 USER_INPUT record")
 }

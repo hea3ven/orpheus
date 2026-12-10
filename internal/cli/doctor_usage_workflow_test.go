@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"testing"
@@ -1198,6 +1199,12 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	must := require.New(t)
 
 	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{repoDir: {tasks: []taskmodel.Task{
+		taskWFTask("op-1", "Antigravity feature", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+		taskWFTask("op-2", "Antigravity fallback", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+		taskWFTask("op-3", "Antigravity mixed unpriced", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+		taskWFTask("op-4", "Antigravity mixed providers", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+	}}})
 	fixture.seedAntigravityExecutions("alpha", "op-1", repoDir, antigravityExecutionSeed{
 		implementationName:      "Implementing op-1 Feature",
 		reviewName:              "Reviewing op-1 Feature",
@@ -1217,9 +1224,12 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	// Preview mode must report recoverable, conflict, and ambiguity without mutating state.
 	previewOut, previewErr := fixture.mustExecute("doctor")
 	is.Empty(previewErr)
-	is.Contains(previewOut, "session_missing")
+	is.Contains(previewOut, "usage_missing")
 	is.Contains(previewOut, "would_recover")
 	is.Contains(previewOut, "impl-conv")
+	is.Contains(previewOut, "gemini-4-neon-high")
+	is.Contains(previewOut, "22800")
+	is.Contains(previewOut, "$0.049500")
 	is.Contains(previewOut, "session_recovery_conflicts_with_recorded_session")
 	is.Contains(previewOut, "multiple_matching_antigravity_sessions")
 	is.Contains(previewOut, "sync-conv-1")
@@ -1228,13 +1238,16 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	afterPreview, err := store.Load("alpha", "op-1")
 	must.NoError(err)
 	is.Nil(afterPreview.Runs[0].Execution.Session)
+	is.Nil(afterPreview.Runs[0].Execution.Usage)
+	is.Nil(afterPreview.Runs[0].Execution.UsageCost)
 	is.Equal(before.Reviews[0].Steps[0].Execution.Session, afterPreview.Reviews[0].Steps[0].Execution.Session)
 
-	// Fix mode recovers only the uniquely matched missing session and preserves conflicts/ambiguity.
+	// Fix mode recovers only the uniquely matched missing usage/session/cost and preserves conflicts/ambiguity.
 	fixOut, fixErr := fixture.mustExecute("doctor", "--fix")
 	is.Empty(fixErr)
 	is.Contains(fixOut, "recovered")
 	is.Contains(fixOut, "impl-conv")
+	is.Contains(fixOut, "$0.049500")
 	is.Contains(fixOut, "session_recovery_conflicts_with_recorded_session")
 	is.Contains(fixOut, "multiple_matching_antigravity_sessions")
 
@@ -1242,14 +1255,271 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	must.NoError(err)
 	wantImplSession := antigravityWorkflowSession("impl-conv")
 	is.Equal(&wantImplSession, afterFix.Runs[0].Execution.Session)
-	is.Equal("matched_antigravity_session_usage_not_captured", afterFix.Runs[0].Execution.UsageCapture.Reason)
+	is.Equal("gemini-4-neon-high", afterFix.Runs[0].Execution.ObservedModel)
+	must.NotNil(afterFix.Runs[0].Execution.Usage)
+	is.Equal(22_800, afterFix.Runs[0].Execution.Usage.TotalTokens)
+	must.NotNil(afterFix.Runs[0].Execution.UsageCost)
+	is.Equal(int64(49_500), afterFix.Runs[0].Execution.UsageCost.AmountMicroUSD)
+	is.Equal(taskstate.UsageCaptureCaptured, afterFix.Runs[0].Execution.UsageCapture.Status)
+	is.Equal("matched_antigravity_session", afterFix.Runs[0].Execution.UsageCapture.Reason)
 	is.Equal(&taskstate.AgentSession{ID: "recorded-review-session"}, afterFix.Reviews[0].Steps[0].Execution.Session, "conflicting recorded session must not be modified")
 	syncExec := finishedSyncConflictExecution(t, afterFix)
 	is.Nil(syncExec.Session, "ambiguous sync-conflict session must not mutate state")
 
-	// A subsequent preview must no longer report the already-recovered implementation session.
+	// A subsequent preview must no longer report the already-recovered implementation execution.
 	rerunOut, rerunErr := fixture.mustExecute("doctor")
 	is.Empty(rerunErr)
 	is.NotContains(rerunOut, "impl-conv")
 	is.NotContains(rerunOut, "would_recover")
+
+	// Log-absent doctor --fix fallback estimates cost from stored Antigravity usage
+	// while task stats and task show remain strictly read-only beforehand.
+	fallbackStart := workflowTime("2026-12-05T10:00:00Z")
+	fallbackSnapshot := readerDeliveredHistory(t, "alpha", "op-2", repoDir, "orpheus/op-2", fallbackStart)
+	fallbackImpl := &fallbackSnapshot.Workflows[0].Phases[1].(*workmodel.ImplementationPhase).Execution
+	fallbackImpl.Profile, fallbackImpl.Harness, fallbackImpl.Model, fallbackImpl.Command = "agy-impl", "antigravity", "gemini-4-carbon", "agy"
+	fallbackImpl.ObservedModel = "gemini-4-carbon-high"
+	fallbackImpl.SessionName = "Implementing op-2 Fallback"
+	fallbackSession := antigravityWorkflowSession("missing-log-conv")
+	fallbackImpl.Session = &workmodel.Session{ID: fallbackSession.ID, LogPath: fallbackSession.LogPath}
+	fallbackImpl.Usage = &workmodel.Usage{InputTokens: 20_000, CachedInputTokens: 300_000, OutputTokens: 2_000, TotalTokens: 322_000}
+	fallbackImpl.Cost = nil
+	fallbackImpl.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_antigravity_session", CandidateCount: 1}
+	fallbackReview := &fallbackSnapshot.Workflows[0].Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
+	fallbackReview.Profile, fallbackReview.Harness, fallbackReview.Model, fallbackReview.Command = "agy-review", "antigravity", "gemini-4-neon", "agy"
+	fallbackReview.ObservedModel = "gemini-4-neon-high"
+	fallbackReview.SessionName = "Reviewing op-2 Fallback"
+	fallbackReviewSession := antigravityWorkflowSession("review-captured-conv")
+	fallbackReview.Session = &workmodel.Session{ID: fallbackReviewSession.ID, LogPath: fallbackReviewSession.LogPath}
+	fallbackReview.Usage = &workmodel.Usage{InputTokens: 10_000, CachedInputTokens: 5_000, OutputTokens: 500, TotalTokens: 15_500}
+	fallbackReview.Cost = nil
+	fallbackReview.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_antigravity_session", CandidateCount: 1}
+	saveReaderHistory(t, fixture, fallbackSnapshot)
+
+	fixture.supplyAntigravityDoctorCaptures(repoDir, map[string]taskstate.RecordRunUsageOptions{
+		"Reviewing op-1 Feature":     antigravityMatchedSessionUsage("other-review-conv", false),
+		"sync-conflict-op-1":         antigravityAmbiguousSessionUsage("sync-conflict-op-1", repoDir, "sync-conv-1", "sync-conv-2"),
+		"Implementing op-2 Fallback": {UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "read_antigravity_session_failed: missing"}},
+		"Reviewing op-2 Fallback":    {UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "read_antigravity_session_failed: missing"}},
+	})
+
+	// Read-only commands must not synthesize missing cost at read time.
+	beforeStats, beforeStatsErr := fixture.mustExecute("task", "stats", "op-2")
+	is.Empty(beforeStatsErr)
+	is.Contains(beforeStats, "total=322000 input=20000 cached_input=300000 output=2000 reasoning_output=0")
+	is.Contains(beforeStats, "unknown: cost was not recorded")
+	is.NotContains(beforeStats, "$0.180000")
+	beforeShowReview, beforeShowErr := fixture.mustExecute("task", "show", "review", "op-2", "1", "--step", "1")
+	is.Empty(beforeShowErr)
+	is.Contains(beforeShowReview, "Usage: input=10000 cached_input=5000 output=500 reasoning_output=0 total=15500")
+	is.NotContains(beforeShowReview, "Usage cost:")
+
+	fallbackFixOut, fallbackFixErr := fixture.mustExecute("doctor", "--fix")
+	is.Empty(fallbackFixErr)
+	is.Contains(fallbackFixOut, "cost_only")
+	is.Contains(fallbackFixOut, "$0.180000")
+
+	afterFallback, err := store.Load("alpha", "op-2")
+	must.NoError(err)
+	must.NotNil(afterFallback.Runs[0].Execution.UsageCost)
+	is.Equal(int64(180_000), afterFallback.Runs[0].Execution.UsageCost.AmountMicroUSD)
+	is.NotContains(afterFallback.Runs[0].Execution.UsageCost.Notes, "Long-context")
+	must.NotNil(afterFallback.Reviews[0].Steps[0].Execution.UsageCost)
+	// Neon ($3/$0.15/$15): 10k*3 (30k) + 5k*0.15 (750) + 500*15 (7500) = 38_250 micro-USD.
+	is.Equal(int64(38_250), afterFallback.Reviews[0].Steps[0].Execution.UsageCost.AmountMicroUSD)
+
+	afterStats, afterStatsErr := fixture.mustExecute("task", "stats", "op-2")
+	is.Empty(afterStatsErr)
+	is.Contains(afterStats, "estimated API-equivalent cost=$0.180000 kind=estimated_api_equivalent pricing=google/gemini-4-carbon/standard")
+	afterShowReview, afterShowErr := fixture.mustExecute("task", "show", "review", "op-2", "1", "--step", "1")
+	is.Empty(afterShowErr)
+	is.Contains(afterShowReview, "Usage cost: 38250 micro-USD (estimated_api_equivalent; USD; Google Gemini API pricing)")
+
+	// An unpriced-then-priced Antigravity conversation captures summed Usage and
+	// the final priced ObservedModel with nil UsageCost; repeated doctor --fix
+	// passes must preserve Unknown Cost rather than inventing an aggregate cost.
+	mixedStart := workflowTime("2026-12-05T11:00:00Z")
+	mixedSnapshot := readerDeliveredHistory(t, "alpha", "op-3", repoDir, "orpheus/op-3", mixedStart)
+	mixedSnapshot.Workflows[0].Phases = mixedSnapshot.Workflows[0].Phases[:2]
+	mixedImpl := &mixedSnapshot.Workflows[0].Phases[1].(*workmodel.ImplementationPhase).Execution
+	mixedImpl.Profile, mixedImpl.Harness, mixedImpl.Model, mixedImpl.Command = "agy-impl", "antigravity", "gemini-4-neon", "agy"
+	mixedImpl.SessionName = "Implementing op-3 Mixed Unpriced"
+	mixedImpl.Session = nil
+	mixedImpl.Usage = nil
+	mixedImpl.Cost = nil
+	mixedImpl.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "no_matching_antigravity_session"}
+	saveReaderHistory(t, fixture, mixedSnapshot)
+
+	mixedSession := antigravityWorkflowSession("mixed-unpriced-conv")
+	mixedUsage := &taskstate.AgentUsage{InputTokens: 6_000, CachedInputTokens: 4_000, OutputTokens: 400, TotalTokens: 10_400}
+	mixedObservation := taskstate.RecordRunUsageOptions{
+		Session:                &mixedSession,
+		Model:                  "gemini-4-neon-high",
+		Usage:                  mixedUsage,
+		UsageCostUnknownReason: agent.UsageCostUnknownPricingMetadataMissing,
+		UsageCapture: taskstate.AgentUsageCapture{
+			Status:         taskstate.UsageCaptureCaptured,
+			Reason:         "matched_antigravity_session",
+			CandidateCount: 1,
+		},
+	}
+	fixture.supplyAntigravityDoctorCaptures(repoDir, map[string]taskstate.RecordRunUsageOptions{
+		"Reviewing op-1 Feature":           antigravityMatchedSessionUsage("other-review-conv", false),
+		"sync-conflict-op-1":               antigravityAmbiguousSessionUsage("sync-conflict-op-1", repoDir, "sync-conv-1", "sync-conv-2"),
+		"Implementing op-3 Mixed Unpriced": mixedObservation,
+	})
+
+	mixedFix1, mixedFix1Err := fixture.mustExecute("doctor", "--fix")
+	is.Empty(mixedFix1Err)
+	is.Contains(mixedFix1, "mixed-unpriced-conv")
+	is.Contains(mixedFix1, "recovered")
+
+	afterMixed1, err := store.Load("alpha", "op-3")
+	must.NoError(err)
+	is.Equal(&mixedSession, afterMixed1.Runs[0].Execution.Session)
+	is.Equal("gemini-4-neon-high", afterMixed1.Runs[0].Execution.ObservedModel)
+	is.Equal(mixedUsage, afterMixed1.Runs[0].Execution.Usage)
+	is.Nil(afterMixed1.Runs[0].Execution.UsageCost)
+
+	for range 2 {
+		mixedRepeatOut, mixedRepeatErr := fixture.mustExecute("doctor", "--fix")
+		is.Empty(mixedRepeatErr)
+		is.Regexp(`op-3\s+implementation\s+1\s+-\s+cost_only\s+unknown\s+pricing_metadata_missing`, mixedRepeatOut)
+		is.NotContains(mixedRepeatOut, "recovered")
+
+		afterRepeat, err := store.Load("alpha", "op-3")
+		must.NoError(err)
+		is.Equal(&mixedSession, afterRepeat.Runs[0].Execution.Session)
+		is.Equal("gemini-4-neon-high", afterRepeat.Runs[0].Execution.ObservedModel)
+		is.Equal(mixedUsage, afterRepeat.Runs[0].Execution.Usage)
+		is.Nil(afterRepeat.Runs[0].Execution.UsageCost, "repeated doctor --fix must not replace unpriced turn with aggregate cost")
+	}
+
+	mixedStats, mixedStatsErr := fixture.mustExecute("task", "stats", "op-3")
+	is.Empty(mixedStatsErr)
+	is.Contains(mixedStats, "total=10400 input=6000 cached_input=4000 output=400 reasoning_output=0")
+	is.Contains(mixedStats, "unknown: cost was not recorded")
+
+	// Multi-provider Antigravity executions persist aggregate pricing provenance
+	// plus all distinct contributor rate rows, and expose them in task stats and
+	// task show review (text and JSON).
+	multiStart := workflowTime("2026-12-05T12:00:00Z")
+	multiSnapshot := readerDeliveredHistory(t, "alpha", "op-4", repoDir, "orpheus/op-4", multiStart)
+	multiImpl := &multiSnapshot.Workflows[0].Phases[1].(*workmodel.ImplementationPhase).Execution
+	multiImpl.Profile, multiImpl.Harness, multiImpl.Model, multiImpl.Command = "agy-impl", "antigravity", "gemini-4-neon", "agy"
+	multiImpl.SessionName = "Implementing op-4 Mixed Providers"
+	multiImpl.Session, multiImpl.Usage, multiImpl.Cost = nil, nil, nil
+	multiImpl.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "no_matching_antigravity_session"}
+	multiReview := &multiSnapshot.Workflows[0].Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
+	multiReview.Profile, multiReview.Harness, multiReview.Model, multiReview.Command = "agy-review", "antigravity", "gemini-4-neon", "agy"
+	multiReview.SessionName = "Reviewing op-4 Mixed Providers"
+	multiReview.Session, multiReview.Usage, multiReview.Cost = nil, nil, nil
+	multiReview.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageUnknown, Reason: "no_matching_antigravity_session"}
+	saveReaderHistory(t, fixture, multiSnapshot)
+
+	multiSessionImpl := antigravityWorkflowSession("mixed-providers-impl")
+	multiSessionReview := antigravityWorkflowSession("mixed-providers-review")
+	multiCost := &taskstate.AgentUsageCost{
+		Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+		Currency:       "USD",
+		AmountMicroUSD: 20_600,
+		Source:         "Google Gemini API pricing; Anthropic API pricing",
+		Notes:          "API-equivalent estimate only; unmeasured cache writes priced at 5m cache-write rate (1.25x input). May not match subscription billing or vendor invoices. Summed across multiple turn models.",
+		Pricing: &taskstate.AgentUsagePricing{
+			Provider:       "aggregate",
+			Model:          "aggregate",
+			ServiceTier:    "standard",
+			Unit:           "usd_per_1m_tokens",
+			Source:         "Google Gemini API pricing; Anthropic API pricing",
+			SourceURL:      "https://ai.google.dev/gemini-api/docs/pricing; https://platform.claude.com/docs/en/about-claude/pricing",
+			SourceAccessed: "2026-12-10",
+		},
+		PricingContributors: []taskstate.AgentUsagePricing{
+			{
+				Provider:                  "google",
+				Model:                     "gemini-4-neon",
+				ServiceTier:               "standard",
+				EffectiveDate:             "2026-11-18",
+				Unit:                      "usd_per_1m_tokens",
+				InputUSDPerMillionTokens:  "3",
+				CachedUSDPerMillionTokens: "0.15",
+				OutputUSDPerMillionTokens: "15",
+				Source:                    "Google Gemini API pricing",
+				SourceURL:                 "https://ai.google.dev/gemini-api/docs/pricing",
+				SourceAccessed:            "2026-12-10",
+			},
+			{
+				Provider:                  "anthropic",
+				Model:                     "claude-opus-5-5",
+				ServiceTier:               "standard",
+				EffectiveDate:             "2026-09-22",
+				Unit:                      "usd_per_1m_tokens",
+				InputUSDPerMillionTokens:  "4",
+				CachedUSDPerMillionTokens: "0.2",
+				OutputUSDPerMillionTokens: "20",
+				Source:                    "Anthropic API pricing",
+				SourceURL:                 "https://platform.claude.com/docs/en/about-claude/pricing",
+				SourceAccessed:            "2026-12-10",
+			},
+		},
+	}
+	multiUsage := &taskstate.AgentUsage{InputTokens: 4_000, CachedInputTokens: 2_000, OutputTokens: 350, TotalTokens: 6_350}
+	fixture.supplyAntigravityDoctorCaptures(repoDir, map[string]taskstate.RecordRunUsageOptions{
+		"Reviewing op-1 Feature":            antigravityMatchedSessionUsage("other-review-conv", false),
+		"sync-conflict-op-1":                antigravityAmbiguousSessionUsage("sync-conflict-op-1", repoDir, "sync-conv-1", "sync-conv-2"),
+		"Implementing op-3 Mixed Unpriced":  mixedObservation,
+		"Implementing op-4 Mixed Providers": {Session: &multiSessionImpl, Model: "gemini-4-neon-low", Usage: multiUsage, UsageCost: multiCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_antigravity_session", CandidateCount: 1}},
+		"Reviewing op-4 Mixed Providers":    {Session: &multiSessionReview, Model: "gemini-4-neon-low", Usage: multiUsage, UsageCost: multiCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_antigravity_session", CandidateCount: 1}},
+	})
+
+	multiFixOut, multiFixErr := fixture.mustExecute("doctor", "--fix")
+	is.Empty(multiFixErr)
+	is.Contains(multiFixOut, "mixed-providers-impl")
+	is.Contains(multiFixOut, "mixed-providers-review")
+
+	multiStats, multiStatsErr := fixture.mustExecute("task", "stats", "op-4")
+	is.Empty(multiStatsErr)
+	is.Contains(multiStats, "estimated API-equivalent cost=$0.020600 kind=estimated_api_equivalent pricing=aggregate/aggregate/standard contributors=google/gemini-4-neon/standard,anthropic/claude-opus-5-5/standard source=2026-12-10")
+
+	multiReviewText, multiReviewTextErr := fixture.mustExecute("task", "show", "review", "op-4", "1", "--step", "1")
+	is.Empty(multiReviewTextErr)
+	is.Contains(multiReviewText, "Usage cost: 20600 micro-USD (estimated_api_equivalent; USD; Google Gemini API pricing; Anthropic API pricing)")
+	is.Contains(multiReviewText, "Usage cost pricing contributors: google/gemini-4-neon/standard (2026-11-18), anthropic/claude-opus-5-5/standard (2026-09-22)")
+
+	multiReviewJSON, multiReviewJSONErr := fixture.mustExecute("task", "show", "review", "op-4", "1", "--step", "1", "--json")
+	is.Empty(multiReviewJSONErr)
+	var stepPayload struct {
+		Execution struct {
+			UsageCost struct {
+				AmountMicroUSD int64  `json:"amount_micro_usd"`
+				Source         string `json:"source"`
+				Pricing        struct {
+					Provider string `json:"provider"`
+					Model    string `json:"model"`
+					Source   string `json:"source"`
+				} `json:"pricing"`
+				PricingContributors []struct {
+					Provider      string `json:"provider"`
+					Model         string `json:"model"`
+					EffectiveDate string `json:"effective_date"`
+					InputRate     string `json:"input_usd_per_million_tokens"`
+					Source        string `json:"source"`
+				} `json:"pricing_contributors"`
+			} `json:"usage_cost"`
+		} `json:"execution"`
+	}
+	must.NoError(json.Unmarshal([]byte(multiReviewJSON), &stepPayload))
+	is.Equal(int64(20_600), stepPayload.Execution.UsageCost.AmountMicroUSD)
+	is.Equal("Google Gemini API pricing; Anthropic API pricing", stepPayload.Execution.UsageCost.Source)
+	is.Equal("aggregate", stepPayload.Execution.UsageCost.Pricing.Provider)
+	is.Equal("aggregate", stepPayload.Execution.UsageCost.Pricing.Model)
+	must.Len(stepPayload.Execution.UsageCost.PricingContributors, 2)
+	is.Equal("google", stepPayload.Execution.UsageCost.PricingContributors[0].Provider)
+	is.Equal("gemini-4-neon", stepPayload.Execution.UsageCost.PricingContributors[0].Model)
+	is.Equal("2026-11-18", stepPayload.Execution.UsageCost.PricingContributors[0].EffectiveDate)
+	is.Equal("3", stepPayload.Execution.UsageCost.PricingContributors[0].InputRate)
+	is.Equal("anthropic", stepPayload.Execution.UsageCost.PricingContributors[1].Provider)
+	is.Equal("claude-opus-5-5", stepPayload.Execution.UsageCost.PricingContributors[1].Model)
+	is.Equal("2026-09-22", stepPayload.Execution.UsageCost.PricingContributors[1].EffectiveDate)
+	is.Equal("4", stepPayload.Execution.UsageCost.PricingContributors[1].InputRate)
 }

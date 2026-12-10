@@ -53,6 +53,7 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	loaded.Workflows[0].Experiments["agent_context"] = "control"
 	loaded.Workflows[0].Publication.CommitBody = "Mutated independently loaded content"
 	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens = 99999
+	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Cost.PricingContributors[0].Model = "mutated-model"
 	loaded.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions[0].(*work.RepairRequired).At = when(99)
 	again, err := store.Load("repo", "task")
 	require.NoError(t, err)
@@ -61,6 +62,8 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	assert.Nil(t, again.Workflows[2].Experiments)
 	assert.Equal(t, "Fixture commit body", again.Workflows[0].Publication.CommitBody)
 	assert.Equal(t, int64(150), again.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens)
+	require.Len(t, again.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Cost.PricingContributors, 2)
+	assert.Equal(t, "example-a", again.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Cost.PricingContributors[0].Model)
 	assert.Zero(t, again.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions[0].(*work.RepairRequired).At)
 }
 
@@ -139,7 +142,7 @@ func number(n int) *int         { return &n }
 
 func effort(summary, revision string, start int) *work.ImplementationPhase {
 	return &work.ImplementationPhase{
-		Execution:  work.AgentExecution{Profile: "implementer", Harness: "pi", Model: "example", Thinking: "high", Interactive: true, Command: "pi", Args: []string{"--task"}, StartedAt: when(start), Process: &work.ExitedProcess{At: when(start + 2), Code: number(0)}, Session: &work.Session{ID: "native-session", LogPath: "/fixture/session.jsonl"}, Launch: &work.FreshExecution{}, SupervisorPID: 123, ChildPID: 456, Usage: &work.Usage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, Cost: &work.UsageCost{Kind: "estimated", Currency: "USD", AmountMicroUSD: 42, Source: "rates", Pricing: &work.UsagePricing{Model: "example", InputUSDPerMillionTokens: "0.1"}}, UsageCapture: work.UsageCapture{Status: work.UsageCaptured, CapturedAt: timePointer(when(start + 3))}},
+		Execution:  work.AgentExecution{Profile: "implementer", Harness: "pi", Model: "example", Thinking: "high", Interactive: true, Command: "pi", Args: []string{"--task"}, StartedAt: when(start), Process: &work.ExitedProcess{At: when(start + 2), Code: number(0)}, Session: &work.Session{ID: "native-session", LogPath: "/fixture/session.jsonl"}, Launch: &work.FreshExecution{}, SupervisorPID: 123, ChildPID: 456, Usage: &work.Usage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, Cost: &work.UsageCost{Kind: "estimated", Currency: "USD", AmountMicroUSD: 42, Source: "rates", Pricing: &work.UsagePricing{Model: "aggregate", InputUSDPerMillionTokens: ""}, PricingContributors: []work.UsagePricing{{Provider: "google", Model: "example-a", InputUSDPerMillionTokens: "0.1"}, {Provider: "anthropic", Model: "example-b", InputUSDPerMillionTokens: "0.2"}}}, UsageCapture: work.UsageCapture{Status: work.UsageCaptured, CapturedAt: timePointer(when(start + 3))}},
 		Completion: &work.Completion{CommitSubject: summary, CommitBody: "Effort rationale", TechnicalExplanation: "Implementation rationale", CompletedAt: when(start + 1)},
 		Output:     &work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: revision, Tree: "tree-" + revision}, RetainedRef: "refs/orpheus/revisions/" + revision},
 	}

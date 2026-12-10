@@ -1,8 +1,10 @@
 package agent_test
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -120,11 +122,16 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		require.NotNil(t, got.Session)
 		assert.Equal(t, "conv-top", got.Session.ID)
 		assert.Equal(t, expectedLog, got.Session.LogPath)
-		assert.Nil(t, got.Usage)
-		assert.Nil(t, got.UsageCost)
-		assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+		assert.Equal(t, "gemini-4-neon-high", got.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 100, CachedInputTokens: 0, OutputTokens: 20, TotalTokens: 120,
+		}, got.Usage)
+		require.NotNil(t, got.UsageCost)
+		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
+		assert.Equal(t, int64(600), got.UsageCost.AmountMicroUSD)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+		assert.Equal(t, "matched_antigravity_session", got.UsageCapture.Reason)
 		assert.Equal(t, 1, got.UsageCapture.CandidateCount)
-		assert.True(t, agent.IsSessionOnlyCapture("antigravity", got))
 	})
 
 	t.Run("ignores subagent conversations when no top-level match exists", func(t *testing.T) {
@@ -243,7 +250,9 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 			Launch:         &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceSession: source},
 		})
 		require.Equal(t, source, got.Session)
-		assert.True(t, agent.IsSessionOnlyCapture("antigravity", got))
+		assert.Nil(t, got.Usage)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+		assert.Equal(t, "resumed_session_has_no_incremental_usage", got.UsageCapture.Reason)
 
 		wrongDirSource := &taskstate.AgentSession{ID: "conv-wrong-dir", LogPath: wrongDirLog}
 		mismatch := agent.CaptureUsage(agent.UsageCaptureOptions{
@@ -256,7 +265,6 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		})
 		assert.Equal(t, wrongDirSource, mismatch.Session)
 		assert.Equal(t, "antigravity_session_cwd_mismatch", mismatch.UsageCapture.Reason)
-		assert.False(t, agent.IsSessionOnlyCapture("antigravity", mismatch))
 
 		require.NoError(t, os.Remove(logPath))
 		missing := agent.CaptureUsage(agent.UsageCaptureOptions{
@@ -269,7 +277,6 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		})
 		assert.Equal(t, source, missing.Session)
 		assert.Contains(t, missing.UsageCapture.Reason, "read_antigravity_session_failed")
-		assert.False(t, agent.IsSessionOnlyCapture("antigravity", missing))
 	})
 
 	t.Run("handles missing or corrupt storage and invalid env cleanly", func(t *testing.T) {
@@ -299,5 +306,516 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		})
 		assert.Nil(t, badEnv.Session)
 		assert.Contains(t, badEnv.UsageCapture.Reason, "antigravity_home_unavailable")
+	})
+}
+
+func installAntigravityFixture(t *testing.T, root, workdir, convID, fixtureName string) string {
+	t.Helper()
+	writeAntigravityFixtureDB(t, root, []antigravitySummaryFixture{
+		{conversationID: convID, workspaceDirs: []string{workdir}},
+	})
+	dest := filepath.Join(root, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+	copySessionFixture(t, filepath.Join("antigravity", fixtureName), dest, workdir)
+	return dest
+}
+
+func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
+	t.Run("multiturn additive usage and effort-suffix Gemini 4 Neon pricing", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		dest := installAntigravityFixture(t, root, workdir, "agy-multiturn", "fresh_standard_multiturn.jsonl")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			Model:          "gemini-4-neon",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-1 Multiturn",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 500_000_000, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Session)
+		assert.Equal(t, "agy-multiturn", got.Session.ID)
+		assert.Equal(t, dest, got.Session.LogPath)
+		assert.Equal(t, "gemini-4-neon-high", got.Model)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+		assert.Equal(t, "matched_antigravity_session", got.UsageCapture.Reason)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 800, TotalTokens: 22_800,
+		}, got.Usage)
+		require.NotNil(t, got.UsageCost)
+		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
+		assert.Equal(t, int64(49_500), got.UsageCost.AmountMicroUSD)
+		require.NotNil(t, got.UsageCost.Pricing)
+		assert.Equal(t, "google", got.UsageCost.Pricing.Provider)
+		assert.Equal(t, "gemini-4-neon", got.UsageCost.Pricing.Model)
+	})
+
+	t.Run("includes CHECKPOINT compaction tokens inheriting prior model", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		installAntigravityFixture(t, root, workdir, "agy-checkpoint", "fresh_with_checkpoint.jsonl")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-2 Checkpoint",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Usage)
+		assert.Equal(t, "gemini-4-hydrogen-medium", got.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 12_000, CachedInputTokens: 9_000, OutputTokens: 1_200, TotalTokens: 22_200,
+		}, got.Usage)
+		require.NotNil(t, got.UsageCost)
+		assert.Equal(t, int64(27_675), got.UsageCost.AmountMicroUSD)
+		assert.Equal(t, "gemini-4-hydrogen", got.UsageCost.Pricing.Model)
+	})
+
+	t.Run("slices fresh, interrupted, and resumed windows from one shared transcript", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		dest := installAntigravityFixture(t, root, workdir, "agy-resumed", "resumed_shared_session.jsonl")
+		collector := agent.NewUsageCollector()
+
+		// Fresh Attempt 1 (10:00:00.650Z -> 10:05:00Z): steps 1 + 2 only.
+		attempt1 := collector.Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-3 Resumed",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 650_000_000, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 5, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, attempt1.Usage)
+		assert.Equal(t, "gemini-4-carbon-high", attempt1.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 900, TotalTokens: 22_900,
+		}, attempt1.Usage)
+		require.NotNil(t, attempt1.UsageCost)
+		assert.Equal(t, int64(68_000), attempt1.UsageCost.AmountMicroUSD)
+		assert.Equal(t, "2026-12-01", attempt1.UsageCost.Pricing.EffectiveDate)
+
+		// Interrupted Attempt 1 reading recorded Session.LogPath directly (no ObservedExitAt, UpperBoundAt = 10:10:00.400Z).
+		interrupted1 := collector.Capture(agent.UsageCaptureOptions{
+			Harness:      "antigravity",
+			ExecutionDir: workdir,
+			SessionPath:  dest,
+			StartedAt:    time.Date(2026, 12, 5, 10, 0, 0, 650_000_000, time.UTC),
+			UpperBoundAt: time.Date(2026, 12, 5, 10, 10, 0, 400_000_000, time.UTC),
+			Env:          map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		assert.Equal(t, attempt1.Usage, interrupted1.Usage)
+		assert.Equal(t, attempt1.UsageCost.AmountMicroUSD, interrupted1.UsageCost.AmountMicroUSD)
+
+		// Resumed Attempt 2 (10:10:00.400Z -> 10:15:00Z): includes 10:10:00Z step 4 + 10:11:00Z CHECKPOINT, excludes 10:25:00Z.
+		attempt2 := collector.Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			StartedAt:      time.Date(2026, 12, 5, 10, 10, 0, 400_000_000, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+			Launch: &taskstate.AgentLaunch{
+				Mode:          taskstate.AgentLaunchResumed,
+				SourceSession: attempt1.Session,
+			},
+		})
+		require.NotNil(t, attempt2.Usage)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, attempt2.UsageCapture.Status)
+		assert.Equal(t, "matched_resumed_antigravity_session", attempt2.UsageCapture.Reason)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 4_000, CachedInputTokens: 26_000, OutputTokens: 800, TotalTokens: 30_800,
+		}, attempt2.Usage)
+		require.NotNil(t, attempt2.UsageCost)
+		assert.Equal(t, int64(37_200), attempt2.UsageCost.AmountMicroUSD)
+	})
+
+	t.Run("tolerates unterminated truncated tail and rejects newline-terminated malformed final record", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		dest := installAntigravityFixture(t, root, workdir, "agy-truncated", "truncated_trailing_line.jsonl")
+		raw, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		require.False(t, bytes.HasSuffix(raw, []byte("\n")), "truncated fixture must remain unterminated")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:      "antigravity",
+			ExecutionDir: workdir,
+			SessionName:  "Implementing op-4 Interrupted",
+			StartedAt:    time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			Env:          map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Usage)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+		assert.Equal(t, "gemini-4-neon-low", got.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 5_000, CachedInputTokens: 2_000, OutputTokens: 300, TotalTokens: 7_300,
+		}, got.Usage)
+		require.NotNil(t, got.UsageCost)
+		assert.Equal(t, int64(19_800), got.UsageCost.AmountMicroUSD)
+
+		// Terminating that malformed final record with a newline makes it a complete corrupt JSONL record,
+		// which must be rejected even at EOF with no following lines.
+		corruptRoot := testutil.CanonicalTempDir(t)
+		writeAntigravityFixtureDB(t, corruptRoot, []antigravitySummaryFixture{
+			{conversationID: "agy-corrupt-final", workspaceDirs: []string{workdir}},
+		})
+		corruptDest := filepath.Join(corruptRoot, "brain", "agy-corrupt-final", ".system_generated", "logs", "transcript.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(corruptDest), 0o755))
+		require.NoError(t, os.WriteFile(corruptDest, append(bytes.Clone(raw), '\n'), 0o600))
+
+		corrupt := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:      "antigravity",
+			ExecutionDir: workdir,
+			SessionName:  "Implementing op-4 Interrupted",
+			StartedAt:    time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			Env:          map[string]string{"ANTIGRAVITY_CLI_DIR": corruptRoot},
+		})
+		assert.Nil(t, corrupt.Session)
+		assert.Nil(t, corrupt.Usage)
+		assert.Nil(t, corrupt.UsageCost)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, corrupt.UsageCapture.Status)
+		assert.Contains(t, corrupt.UsageCapture.Reason, "read_antigravity_session_failed")
+		assert.Contains(t, corrupt.UsageCapture.Reason, "decode antigravity transcript record")
+
+		// Direct SessionPath capture must likewise reject a newline-terminated malformed final record.
+		directCorrupt := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:      "antigravity",
+			ExecutionDir: workdir,
+			SessionPath:  corruptDest,
+			StartedAt:    time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			Env:          map[string]string{"ANTIGRAVITY_CLI_DIR": corruptRoot},
+		})
+		assert.Nil(t, directCorrupt.Usage)
+		assert.Nil(t, directCorrupt.UsageCost)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, directCorrupt.UsageCapture.Status)
+		assert.Contains(t, directCorrupt.UsageCapture.Reason, "read_antigravity_session_failed")
+		assert.Contains(t, directCorrupt.UsageCapture.Reason, "decode antigravity transcript record")
+	})
+
+	t.Run("prices Claude 5.5 turns with effort suffixes and 1.25x cache-write threshold", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		installAntigravityFixture(t, root, workdir, "agy-claude", "fresh_effort_suffix_claude.jsonl")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-5 Claude Effort",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Usage)
+		assert.Equal(t, "claude-sonnet-5-5-max", got.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 1_400, CachedInputTokens: 2_000, OutputTokens: 300, TotalTokens: 3_700,
+		}, got.Usage)
+		require.NotNil(t, got.UsageCost)
+		assert.Equal(t, int64(8_300), got.UsageCost.AmountMicroUSD)
+		require.NotNil(t, got.UsageCost.Pricing)
+		assert.Equal(t, "anthropic", got.UsageCost.Pricing.Provider)
+		assert.Equal(t, "aggregate", got.UsageCost.Pricing.Model)
+		assert.Equal(t, "standard", got.UsageCost.Pricing.ServiceTier)
+		assert.Empty(t, got.UsageCost.Pricing.EffectiveDate)
+		assert.Empty(t, got.UsageCost.Pricing.InputUSDPerMillionTokens)
+		assert.Empty(t, got.UsageCost.Pricing.CachedUSDPerMillionTokens)
+		assert.Empty(t, got.UsageCost.Pricing.OutputUSDPerMillionTokens)
+		assert.Equal(t, "Anthropic API pricing", got.UsageCost.Pricing.Source)
+		require.Len(t, got.UsageCost.PricingContributors, 2)
+		assert.Equal(t, "anthropic", got.UsageCost.PricingContributors[0].Provider)
+		assert.Equal(t, "claude-opus-5-5", got.UsageCost.PricingContributors[0].Model)
+		assert.Equal(t, "2026-09-22", got.UsageCost.PricingContributors[0].EffectiveDate)
+		assert.Equal(t, "4", got.UsageCost.PricingContributors[0].InputUSDPerMillionTokens)
+		assert.Equal(t, "0.2", got.UsageCost.PricingContributors[0].CachedUSDPerMillionTokens)
+		assert.Equal(t, "20", got.UsageCost.PricingContributors[0].OutputUSDPerMillionTokens)
+		assert.Equal(t, "anthropic", got.UsageCost.PricingContributors[1].Provider)
+		assert.Equal(t, "claude-sonnet-5-5", got.UsageCost.PricingContributors[1].Model)
+		assert.Equal(t, "2026-09-28", got.UsageCost.PricingContributors[1].EffectiveDate)
+		assert.Equal(t, "2", got.UsageCost.PricingContributors[1].InputUSDPerMillionTokens)
+		assert.Equal(t, "0.1", got.UsageCost.PricingContributors[1].CachedUSDPerMillionTokens)
+		assert.Equal(t, "10", got.UsageCost.PricingContributors[1].OutputUSDPerMillionTokens)
+		assert.Contains(t, got.UsageCost.Notes, "5m cache-write rate (1.25x input)")
+		assert.Contains(t, got.UsageCost.Notes, "multiple turn models")
+
+		// Verify the exact 512-token inclusive Anthropic cache-write boundary independently
+		// of the 3,000-token multi-model fixture above (catching regression to 1,024 or >512).
+		for _, tc := range []struct {
+			name               string
+			convID             string
+			inputTokens        int
+			cacheReadTokens    int
+			wantAmount         int64
+			wantCacheWriteNote bool
+		}{
+			{
+				name:               "below 512 threshold uses ordinary input rate without caveat",
+				convID:             "agy-claude-511",
+				inputTokens:        311,
+				cacheReadTokens:    200,   // total input = 511 < 512
+				wantAmount:         3_284, // 311*$4 (1_244) + 200*$0.20 (40) + 100*$20 (2_000)
+				wantCacheWriteNote: false,
+			},
+			{
+				name:               "at inclusive 512 threshold applies 1.25x cache-write rate and caveat",
+				convID:             "agy-claude-512",
+				inputTokens:        312,
+				cacheReadTokens:    200,   // total input = 512 >= 512 (and < 1,024)
+				wantAmount:         3_600, // 312*$5 (1_560) + 200*$0.20 (40) + 100*$20 (2_000)
+				wantCacheWriteNote: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dest := filepath.Join(root, "brain", tc.convID, ".system_generated", "logs", "transcript.jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o755))
+				content := fmt.Sprintf(
+					`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-05T10:00:00Z","content":"<USER_REQUEST>\nImplementing op-5 boundary\n</USER_REQUEST>"}`+"\n"+
+						`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T10:00:05Z","model":"claude-opus-5-5-xhigh","input_tokens":%d,"cache_read_tokens":%d,"output_tokens":100}`+"\n",
+					tc.inputTokens, tc.cacheReadTokens,
+				)
+				require.NoError(t, os.WriteFile(dest, []byte(content), 0o600))
+
+				boundary := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+					Harness:        "antigravity",
+					ExecutionDir:   workdir,
+					SessionPath:    dest,
+					StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+					ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+					Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+				})
+
+				require.NotNil(t, boundary.Usage)
+				require.NotNil(t, boundary.UsageCost)
+				assert.Equal(t, tc.wantAmount, boundary.UsageCost.AmountMicroUSD)
+				require.NotNil(t, boundary.UsageCost.Pricing)
+				assert.Equal(t, "anthropic", boundary.UsageCost.Pricing.Provider)
+				assert.Equal(t, "claude-opus-5-5", boundary.UsageCost.Pricing.Model)
+				if tc.wantCacheWriteNote {
+					assert.Contains(t, boundary.UsageCost.Notes, "5m cache-write rate (1.25x input)")
+				} else {
+					assert.NotContains(t, boundary.UsageCost.Notes, "5m cache-write rate (1.25x input)")
+					assert.NotContains(t, boundary.UsageCost.Notes, "cache-write")
+				}
+			})
+		}
+	})
+
+	t.Run("preserves all distinct contributors across mixed providers without duplicating repeated models", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		installAntigravityFixture(t, root, workdir, "agy-mixed-providers", "fresh_mixed_providers.jsonl")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-10 Mixed Providers",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Usage)
+		assert.Equal(t, "gemini-4-neon-low", got.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 4_000, CachedInputTokens: 2_000, OutputTokens: 350, TotalTokens: 6_350,
+		}, got.Usage)
+		require.NotNil(t, got.UsageCost)
+		// Turn 1 (gemini-4-neon $3/$0.15/$15): 2k*3 (6000) + 1k*0.15 (150) + 100*15 (1500) = 7_650
+		// Turn 2 (claude-opus-5-5 $4/$5 CW/$0.20/$20, totalIn=2000>=512): 1k*5 (5000) + 1k*0.20 (200) + 200*20 (4000) = 9_200
+		// Turn 3 (gemini-4-neon $3/$0.15/$15): 1k*3 (3000) + 50*15 (750) = 3_750
+		// Total = 20_600 micro-USD.
+		assert.Equal(t, int64(20_600), got.UsageCost.AmountMicroUSD)
+		assert.Equal(t, "Google Gemini API pricing; Anthropic API pricing", got.UsageCost.Source)
+		require.NotNil(t, got.UsageCost.Pricing)
+		assert.Equal(t, "aggregate", got.UsageCost.Pricing.Provider)
+		assert.Equal(t, "aggregate", got.UsageCost.Pricing.Model)
+		assert.Equal(t, "standard", got.UsageCost.Pricing.ServiceTier)
+		assert.Empty(t, got.UsageCost.Pricing.EffectiveDate)
+		assert.Empty(t, got.UsageCost.Pricing.InputUSDPerMillionTokens)
+		assert.Empty(t, got.UsageCost.Pricing.CachedUSDPerMillionTokens)
+		assert.Empty(t, got.UsageCost.Pricing.OutputUSDPerMillionTokens)
+		assert.Equal(t, "Google Gemini API pricing; Anthropic API pricing", got.UsageCost.Pricing.Source)
+		assert.Equal(t,
+			"https://ai.google.dev/gemini-api/docs/pricing; https://platform.claude.com/docs/en/about-claude/pricing",
+			got.UsageCost.Pricing.SourceURL,
+		)
+		require.Len(t, got.UsageCost.PricingContributors, 2)
+		assert.Equal(t, "google", got.UsageCost.PricingContributors[0].Provider)
+		assert.Equal(t, "gemini-4-neon", got.UsageCost.PricingContributors[0].Model)
+		assert.Equal(t, "2026-11-18", got.UsageCost.PricingContributors[0].EffectiveDate)
+		assert.Equal(t, "3", got.UsageCost.PricingContributors[0].InputUSDPerMillionTokens)
+		assert.Equal(t, "0.15", got.UsageCost.PricingContributors[0].CachedUSDPerMillionTokens)
+		assert.Equal(t, "15", got.UsageCost.PricingContributors[0].OutputUSDPerMillionTokens)
+		assert.Equal(t, "Google Gemini API pricing", got.UsageCost.PricingContributors[0].Source)
+		assert.Equal(t, "anthropic", got.UsageCost.PricingContributors[1].Provider)
+		assert.Equal(t, "claude-opus-5-5", got.UsageCost.PricingContributors[1].Model)
+		assert.Equal(t, "2026-09-22", got.UsageCost.PricingContributors[1].EffectiveDate)
+		assert.Equal(t, "4", got.UsageCost.PricingContributors[1].InputUSDPerMillionTokens)
+		assert.Equal(t, "0.2", got.UsageCost.PricingContributors[1].CachedUSDPerMillionTokens)
+		assert.Equal(t, "20", got.UsageCost.PricingContributors[1].OutputUSDPerMillionTokens)
+		assert.Equal(t, "Anthropic API pricing", got.UsageCost.PricingContributors[1].Source)
+		assert.Contains(t, got.UsageCost.Notes, "5m cache-write rate (1.25x input)")
+		assert.Contains(t, got.UsageCost.Notes, "multiple turn models")
+	})
+
+	t.Run("captures usage for unpriced orchestrator model while leaving cost unknown", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		installAntigravityFixture(t, root, workdir, "agy-unpriced", "fresh_unpriced_model.jsonl")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-6 Unpriced",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Session)
+		require.NotNil(t, got.Usage)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
+		assert.Equal(t, "gemini-pro-orchestrator-high", got.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 4_000, CachedInputTokens: 1_000, OutputTokens: 250, TotalTokens: 5_250,
+		}, got.Usage)
+		assert.Nil(t, got.UsageCost)
+		assert.Equal(t, agent.UsageCostUnknownPricingMetadataMissing, got.UsageCostUnknownReason)
+
+		mixedRoot := testutil.CanonicalTempDir(t)
+		installAntigravityFixture(t, mixedRoot, workdir, "agy-unpriced-then-priced", "fresh_unpriced_then_priced.jsonl")
+
+		mixed := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-6 Mixed Unpriced",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": mixedRoot},
+		})
+
+		require.NotNil(t, mixed.Session)
+		require.NotNil(t, mixed.Usage)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, mixed.UsageCapture.Status)
+		assert.Equal(t, "gemini-4-neon-high", mixed.Model)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 6_000, CachedInputTokens: 4_000, OutputTokens: 400, TotalTokens: 10_400,
+		}, mixed.Usage)
+		assert.Nil(t, mixed.UsageCost)
+		assert.Equal(t, agent.UsageCostUnknownPricingMetadataMissing, mixed.UsageCostUnknownReason)
+	})
+
+	t.Run("leaves session with no token-bearing steps as unknown usage", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		installAntigravityFixture(t, root, workdir, "agy-notokens", "fresh_no_token_usage.jsonl")
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-7 NoTokens",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+
+		require.NotNil(t, got.Session)
+		assert.Equal(t, "agy-notokens", got.Session.ID)
+		assert.Nil(t, got.Usage)
+		assert.Nil(t, got.UsageCost)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+		assert.Equal(t, "matching_antigravity_session_has_no_token_usage", got.UsageCapture.Reason)
+	})
+
+	t.Run("reads recorded Session.LogPath directly without DB and rejects mid-file corruption", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		// Write transcript directly without creating conversation_summaries.db.
+		dest := filepath.Join(root, "brain", "agy-direct", ".system_generated", "logs", "transcript.jsonl")
+		copySessionFixture(t, filepath.Join("antigravity", "fresh_standard_multiturn.jsonl"), dest, workdir)
+
+		direct := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionPath:    dest,
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, direct.Session)
+		assert.Equal(t, "agy-direct", direct.Session.ID)
+		assert.Equal(t, dest, direct.Session.LogPath)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, direct.UsageCapture.Status)
+		require.NotNil(t, direct.Usage)
+		assert.Equal(t, 22_800, direct.Usage.TotalTokens)
+		require.NotNil(t, direct.UsageCost)
+		assert.Equal(t, int64(49_500), direct.UsageCost.AmountMicroUSD)
+
+		// Mid-file malformed JSON followed by another line must fail rather than dropping corrupt lines.
+		corruptDest := filepath.Join(root, "brain", "agy-corrupt", ".system_generated", "logs", "transcript.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(corruptDest), 0o755))
+		corruptContent := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-05T10:00:00Z","content":"<USER_REQUEST>\nImplementing op-8\n</USER_REQUEST>"}` + "\n" +
+			`{"step_index":1,"type":"PLANNER_RESPONSE",BROKEN` + "\n" +
+			`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T10:00:10Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":0,"output_tokens":20}` + "\n"
+		require.NoError(t, os.WriteFile(corruptDest, []byte(corruptContent), 0o600))
+
+		corrupt := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:      "antigravity",
+			ExecutionDir: workdir,
+			SessionPath:  corruptDest,
+			StartedAt:    time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			Env:          map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		assert.Nil(t, corrupt.Usage)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, corrupt.UsageCapture.Status)
+		assert.Contains(t, corrupt.UsageCapture.Reason, "read_antigravity_session_failed")
+	})
+
+	t.Run("selects gemini-4-carbon pre/post Dec 1 2026 rate by execution UTC start date", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+		dest := filepath.Join(root, "brain", "agy-carbon", ".system_generated", "logs", "transcript.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o755))
+		content := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-30T23:55:00Z","content":"<USER_REQUEST>\nImplementing op-9\n</USER_REQUEST>"}` + "\n" +
+			`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T23:55:05Z","model":"gemini-4-carbon-high","input_tokens":10000,"cache_read_tokens":5000,"output_tokens":500}` + "\n"
+		require.NoError(t, os.WriteFile(dest, []byte(content), 0o600))
+
+		preDec := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionPath:    dest,
+			StartedAt:      time.Date(2026, 11, 30, 23, 55, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 11, 30, 23, 56, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, preDec.UsageCost)
+		// Pre-Dec 1 ($2/$0.10/$10): 10k*2 (20k) + 5k*0.10 (500) + 500*10 (5k) = 25_500 micro-USD.
+		assert.Equal(t, int64(25_500), preDec.UsageCost.AmountMicroUSD)
+		assert.Equal(t, "2026-10-28", preDec.UsageCost.Pricing.EffectiveDate)
+
+		postDecDest := filepath.Join(root, "brain", "agy-carbon-post", ".system_generated", "logs", "transcript.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(postDecDest), 0o755))
+		postContent := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-01T00:05:00Z","content":"<USER_REQUEST>\nImplementing op-9\n</USER_REQUEST>"}` + "\n" +
+			`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-01T00:05:05Z","model":"gemini-4-carbon-high","input_tokens":10000,"cache_read_tokens":5000,"output_tokens":500}` + "\n"
+		require.NoError(t, os.WriteFile(postDecDest, []byte(postContent), 0o600))
+
+		postDec := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			ExecutionDir:   workdir,
+			SessionPath:    postDecDest,
+			StartedAt:      time.Date(2026, 12, 1, 0, 5, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 1, 0, 6, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, postDec.UsageCost)
+		// Post-Dec 1 ($4/$0.20/$20): 10k*4 (40k) + 5k*0.20 (1k) + 500*20 (10k) = 51_000 micro-USD.
+		assert.Equal(t, int64(51_000), postDec.UsageCost.AmountMicroUSD)
+		assert.Equal(t, "2026-12-01", postDec.UsageCost.Pricing.EffectiveDate)
 	})
 }

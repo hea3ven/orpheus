@@ -149,13 +149,7 @@ func projectExecution(w *work.Workflow, e *work.AgentExecution, purpose AgentExe
 		view.Session = &AgentSession{ID: e.Session.ID, LogPath: e.Session.LogPath}
 	}
 	view.Usage = projectUsage(e.Usage)
-	if e.Cost != nil {
-		view.UsageCost = &AgentUsageCost{Kind: e.Cost.Kind, Currency: e.Cost.Currency, AmountMicroUSD: e.Cost.AmountMicroUSD, Source: e.Cost.Source, Notes: e.Cost.Notes}
-		if e.Cost.Pricing != nil {
-			pricing := AgentUsagePricing(*e.Cost.Pricing)
-			view.UsageCost.Pricing = &pricing
-		}
-	}
+	view.UsageCost = projectUsageCost(e.Cost)
 	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt}
 	switch launch := e.Launch.(type) {
 	case *work.FreshExecution:
@@ -175,6 +169,25 @@ func projectUsage(u *work.Usage) *AgentUsage {
 		return nil
 	}
 	return &AgentUsage{InputTokens: int(u.InputTokens), CachedInputTokens: int(u.CachedInputTokens), OutputTokens: int(u.OutputTokens), ReasoningOutputTokens: int(u.ReasoningOutputTokens), TotalTokens: int(u.TotalTokens)}
+}
+
+func projectUsageCost(c *work.UsageCost) *AgentUsageCost {
+	if c == nil {
+		return nil
+	}
+	cost := &AgentUsageCost{Kind: c.Kind, Currency: c.Currency, AmountMicroUSD: c.AmountMicroUSD, Source: c.Source, Notes: c.Notes}
+	if c.Pricing != nil {
+		pricing := AgentUsagePricing(*c.Pricing)
+		cost.Pricing = &pricing
+	}
+	if len(c.PricingContributors) > 0 {
+		contributors := make([]AgentUsagePricing, len(c.PricingContributors))
+		for i, contributor := range c.PricingContributors {
+			contributors[i] = AgentUsagePricing(contributor)
+		}
+		cost.PricingContributors = contributors
+	}
+	return cost
 }
 
 func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRef) ReviewAttempt {

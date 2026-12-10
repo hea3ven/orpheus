@@ -138,6 +138,13 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		// Turn 2 (gpt-6.2-astra): 10k @ $10 (100k) + 10k @ $0.40 (4k) + 1k @ $40 (40k) = 144_000
 		// Total = 225_000 micro-USD
 		assert.Equal(t, int64(225_000), got.UsageCost.AmountMicroUSD)
+		require.NotNil(t, got.UsageCost.Pricing)
+		assert.Equal(t, "openai", got.UsageCost.Pricing.Provider)
+		assert.Equal(t, "aggregate", got.UsageCost.Pricing.Model)
+		assert.Empty(t, got.UsageCost.Pricing.InputUSDPerMillionTokens)
+		require.Len(t, got.UsageCost.PricingContributors, 2)
+		assert.Equal(t, "gpt-6-astra", got.UsageCost.PricingContributors[0].Model)
+		assert.Equal(t, "gpt-6.2-astra", got.UsageCost.PricingContributors[1].Model)
 		assert.Contains(t, got.UsageCost.Notes, "multiple turn models")
 	})
 

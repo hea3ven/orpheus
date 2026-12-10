@@ -231,11 +231,31 @@ func appendReviewExecution(text *strings.Builder, e *reviewReadExecution) {
 	}
 	if c := e.UsageCost; c != nil {
 		fmt.Fprintf(text, "    Usage cost: %d micro-USD (%s; %s; %s)\n", c.AmountMicroUSD, c.Kind, c.Currency, c.Source)
+		if len(c.PricingContributors) > 0 {
+			appendReviewField(text, "    Usage cost pricing contributors", formatReviewPricingContributors(c.PricingContributors))
+		}
 		appendReviewField(text, "    Usage cost notes", c.Notes)
 	}
 	if c := e.UsageCapture; c != nil {
 		fmt.Fprintf(text, "    Usage capture: %s (%s; candidates=%d)\n", c.Status, c.Reason, c.CandidateCount)
 	}
+}
+
+func formatReviewPricingContributors(contributors []reviewReadUsagePricing) string {
+	parts := make([]string, 0, len(contributors))
+	for _, contributor := range contributors {
+		label := fmt.Sprintf(
+			"%s/%s/%s",
+			formatTaskStatsField(contributor.Provider),
+			formatTaskStatsField(contributor.Model),
+			formatTaskStatsField(contributor.ServiceTier),
+		)
+		if date := strings.TrimSpace(contributor.EffectiveDate); date != "" {
+			label += " (" + date + ")"
+		}
+		parts = append(parts, label)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func appendReviewFollowUpRuns(text *strings.Builder, runs []reviewReadFollowUpRun) {

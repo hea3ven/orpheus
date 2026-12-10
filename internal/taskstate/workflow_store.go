@@ -61,6 +61,13 @@ func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptio
 			pricing := work.UsagePricing(*cost.Pricing)
 			execution.Cost.Pricing = &pricing
 		}
+		if len(cost.PricingContributors) > 0 {
+			contributors := make([]work.UsagePricing, len(cost.PricingContributors))
+			for i, contributor := range cost.PricingContributors {
+				contributors[i] = work.UsagePricing(contributor)
+			}
+			execution.Cost.PricingContributors = contributors
+		}
 	}
 	if opts.Model != "" {
 		execution.ObservedModel = opts.Model

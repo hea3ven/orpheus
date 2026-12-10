@@ -38,14 +38,40 @@ func antigravityWorkflowSession(convID string) taskstate.AgentSession {
 
 func antigravityMatchedSessionUsage(convID string, resumed bool) taskstate.RecordRunUsageOptions {
 	session := antigravityWorkflowSession(convID)
-	reason := "matched_antigravity_session_usage_not_captured"
+	reason := "matched_antigravity_session"
 	if resumed {
-		reason = "matched_resumed_antigravity_session_usage_not_captured"
+		reason = "matched_resumed_antigravity_session"
 	}
 	return taskstate.RecordRunUsageOptions{
 		Session: &session,
+		Model:   "gemini-4-neon-high",
+		Usage: &taskstate.AgentUsage{
+			InputTokens:       12_000,
+			CachedInputTokens: 10_000,
+			OutputTokens:      800,
+			TotalTokens:       22_800,
+		},
+		UsageCost: &taskstate.AgentUsageCost{
+			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Currency:       "USD",
+			AmountMicroUSD: 49_500,
+			Source:         "Google Gemini API pricing",
+			Notes:          "API-equivalent estimate only; may not match subscription billing or vendor invoices.",
+			Pricing: &taskstate.AgentUsagePricing{
+				Provider:                  "google",
+				Model:                     "gemini-4-neon",
+				ServiceTier:               "standard",
+				EffectiveDate:             "2026-11-18",
+				Unit:                      "usd_per_1m_tokens",
+				InputUSDPerMillionTokens:  "3",
+				CachedUSDPerMillionTokens: "0.15",
+				OutputUSDPerMillionTokens: "15",
+				Source:                    "Google Gemini API pricing",
+				SourceAccessed:            "2026-12-10",
+			},
+		},
 		UsageCapture: taskstate.AgentUsageCapture{
-			Status:         taskstate.UsageCaptureUnknown,
+			Status:         taskstate.UsageCaptureCaptured,
 			Reason:         reason,
 			CandidateCount: 1,
 		},

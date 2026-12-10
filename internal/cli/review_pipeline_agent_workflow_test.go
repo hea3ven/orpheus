@@ -154,15 +154,26 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 		is.Equal(taskstate.RunStatusSucceeded, execution.Status)
 		is.Equal("agy-reviewer", execution.Profile)
 		is.Equal("antigravity", execution.Harness)
-		is.Equal("gemini-2.5-pro", execution.Model)
+		is.Equal("gemini-4-neon-high", execution.Model)
 		is.Equal("high", execution.Thinking)
 		is.Equal(&sessions.session, execution.Session)
-		is.Equal(taskstate.UsageCaptureUnknown, execution.UsageCapture.Status)
-		is.Equal("matched_antigravity_session_usage_not_captured", execution.UsageCapture.Reason)
+		is.Equal("gemini-4-neon-high", execution.ObservedModel)
+		is.Equal(&taskstate.AgentUsage{
+			InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 800, TotalTokens: 22_800,
+		}, execution.Usage)
+		must.NotNil(execution.UsageCost)
+		is.Equal(int64(49_500), execution.UsageCost.AmountMicroUSD)
+		is.Equal(taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
+		is.Equal("matched_antigravity_session", execution.UsageCapture.Reason)
 		is.Equal(1, execution.UsageCapture.CandidateCount)
 
+		showReviewOut, showReviewErr := fixture.mustExecute("task", "show", "review", taskID, "1", "--step", "1")
+		is.Empty(showReviewErr)
+		is.Contains(showReviewOut, "Usage: input=12000 cached_input=10000 output=800 reasoning_output=0 total=22800")
+		is.Contains(showReviewOut, "Usage cost: 49500 micro-USD (estimated_api_equivalent; USD; Google Gemini API pricing)")
+
 		cohortOut, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "reviewer-model")
-		is.Contains(cohortOut, "gemini-2.5-pro (harness=antigravity, thinking=high)")
+		is.Contains(cohortOut, "gemini-4-neon-high (harness=antigravity, thinking=high)")
 	})
 
 	t.Run("ambiguous match reports candidate details without selecting session", func(t *testing.T) {
