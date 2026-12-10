@@ -326,6 +326,51 @@ func TestCaptureCodexUsageMatchesCWDAndHonorsReportedCacheWrites(t *testing.T) {
 	assert.NotContains(t, got.UsageCost.Notes, "unmeasured cache writes")
 }
 
+func TestCaptureCodexUsageDoesNotDoubleCountPartialTotalRepeats(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines string
+	}{
+		{
+			name: "complete then total-only repeat then complete repeat",
+			lines: `{"timestamp":"2026-10-01T10:00:10Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1000,"output_tokens":50,"total_tokens":2050}}}}
+{"timestamp":"2026-10-01T10:00:11Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":2050}}}}
+{"timestamp":"2026-10-01T10:00:12Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1000,"output_tokens":50,"total_tokens":2050}}}}
+`,
+		},
+		{
+			name: "total-only then complete detail for same total",
+			lines: `{"timestamp":"2026-10-01T10:00:10Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":2050}}}}
+{"timestamp":"2026-10-01T10:00:12Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":1000,"output_tokens":50,"total_tokens":2050}}}}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := testutil.CanonicalTempDir(t)
+			workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
+			sessionDir := filepath.Join(root, "sessions", "2026", "10", "01")
+			require.NoError(t, os.MkdirAll(sessionDir, 0o755))
+			path := filepath.Join(sessionDir, "partial.jsonl")
+			content := `{"timestamp":"2026-10-01T10:00:01Z","type":"session_meta","payload":{"id":"partial","timestamp":"2026-10-01T10:00:01Z","cwd":` + strconv.Quote(workdir) + `}}
+{"timestamp":"2026-10-01T10:00:02Z","type":"turn_context","payload":{"model":"gpt-5.5"}}
+` + tc.lines
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+			got := agent.CaptureUsage(agent.UsageCaptureOptions{
+				Harness:      "codex",
+				ExecutionDir: workdir,
+				StartedAt:    time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+				Env:          map[string]string{"CODEX_HOME": root},
+			})
+			require.NotNil(t, got.Usage)
+			assert.Equal(t, 2000, got.Usage.InputTokens)
+			assert.Equal(t, 1000, got.Usage.CachedInputTokens)
+			assert.Equal(t, 50, got.Usage.OutputTokens)
+			assert.Equal(t, 2050, got.Usage.TotalTokens)
+		})
+	}
+}
+
 func writeCodexSessionLogAt(t *testing.T, path string, cwd string, sessionID string, startedAt time.Time) {
 	t.Helper()
 	timestamp := startedAt.UTC().Format(time.RFC3339Nano)

@@ -128,6 +128,22 @@ func TestEstimateExecutionUsageCostHandlesFlatModelsCacheWriteAndUnknowns(t *tes
 		assert.Equal(t, int64(18_500), cost.AmountMicroUSD)
 	})
 
+	t.Run("aggregate fallback above 272k input uses standard context rates", func(t *testing.T) {
+		cost, reason := agent.EstimateExecutionUsageCost(taskstate.AgentExecution{
+			Harness:   "codex",
+			Model:     "gpt-5.5",
+			StartedAt: time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC),
+			Usage:     &taskstate.AgentUsage{InputTokens: 400_000, CachedInputTokens: 300_000, OutputTokens: 10_000, TotalTokens: 410_000},
+		})
+		require.Empty(t, reason)
+		require.NotNil(t, cost)
+		// Standard <=272k rates for gpt-5.5 ($5 in / $0.50 cached / $30 out):
+		// 100k * 5 + 300k * 0.50 + 10k * 30 = 500_000 + 150_000 + 300_000 = 950_000 micro-USD.
+		assert.Equal(t, int64(950_000), cost.AmountMicroUSD)
+		assert.Contains(t, cost.Notes, "standard context rates")
+		assert.NotContains(t, cost.Notes, "Long-context turn rates")
+	})
+
 	t.Run("Pi executions never fall back to API-equivalent pricing", func(t *testing.T) {
 		cost, reason := agent.EstimateExecutionUsageCost(taskstate.AgentExecution{
 			Harness:   "pi",

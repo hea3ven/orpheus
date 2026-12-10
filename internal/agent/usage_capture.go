@@ -100,7 +100,7 @@ func (c *UsageCollector) Capture(opts UsageCaptureOptions) taskstate.RecordRunUs
 	}
 
 	if harness == codexHarness && result.UsageCost == nil && len(obs.codexTurns) > 0 {
-		result.UsageCost, _ = estimateCodexTurnsCost(opts.StartedAt, firstNonEmptyString(opts.Model, obs.model), obs.codexTurns)
+		result.UsageCost, _ = estimateCodexTurnsCost(opts.StartedAt, firstNonEmptyString(opts.Model, obs.model), obs.codexTurns, true)
 	}
 
 	span.Finish(ctx, usageCaptureDiagnosticStatus(result), usageCaptureDiagnosticAttrs(result)...)

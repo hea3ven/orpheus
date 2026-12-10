@@ -213,15 +213,21 @@ func EstimateExecutionUsageCost(execution taskstate.AgentExecution) (*taskstate.
 		reasoningOutputTokens: usage.ReasoningOutputTokens,
 		totalTokens:           usage.TotalTokens,
 	}
-	return estimateCodexTurnsCost(execution.StartedAt, model, []codexTurnUsage{turn})
+	return estimateCodexTurnsCost(execution.StartedAt, model, []codexTurnUsage{turn}, false)
 }
 
-func estimateCodexTurnsCost(startedAt time.Time, fallbackModel string, turns []codexTurnUsage) (*taskstate.AgentUsageCost, string) {
+func estimateCodexTurnsCost(
+	startedAt time.Time,
+	fallbackModel string,
+	turns []codexTurnUsage,
+	allowLongContext bool,
+) (*taskstate.AgentUsageCost, string) {
 	var (
 		numerator          int64
 		hasBillable        bool
 		usedCacheWriteEst  bool
 		usedLongContext    bool
+		aggregateAssumed   bool
 		primaryPrice       usagePrice
 		primaryModelSet    bool
 		multipleModelRates bool
@@ -250,10 +256,13 @@ func estimateCodexTurnsCost(startedAt time.Time, fallbackModel string, turns []c
 			multipleModelRates = true
 		}
 
-		turnNum, estimatedCW, longCtx := turnCostNumerator(price, turn)
+		turnNum, estimatedCW, longCtx := turnCostNumerator(price, turn, allowLongContext)
 		numerator += turnNum
 		usedCacheWriteEst = usedCacheWriteEst || estimatedCW
 		usedLongContext = usedLongContext || longCtx
+		if !allowLongContext && price.supportsLongContext && turn.inputTokens > shortContextInputLimit {
+			aggregateAssumed = true
+		}
 	}
 	if !hasBillable {
 		return nil, UsageCostUnknownBillableUsageMissing
@@ -263,13 +272,13 @@ func estimateCodexTurnsCost(startedAt time.Time, fallbackModel string, turns []c
 	if numerator > 0 {
 		amount = (numerator + tokensPerPricingUnit/2) / tokensPerPricingUnit
 	}
-	return buildCodexUsageCost(primaryPrice, amount, usedCacheWriteEst, usedLongContext, multipleModelRates), ""
+	return buildCodexUsageCost(primaryPrice, amount, usedCacheWriteEst, usedLongContext, aggregateAssumed, multipleModelRates), ""
 }
 
 func buildCodexUsageCost(
 	primaryPrice usagePrice,
 	amount int64,
-	usedCacheWriteEst, usedLongContext, multipleModelRates bool,
+	usedCacheWriteEst, usedLongContext, aggregateAssumed, multipleModelRates bool,
 ) *taskstate.AgentUsageCost {
 	notes := subscriptionBillingCaveat
 	if usedCacheWriteEst {
@@ -277,6 +286,9 @@ func buildCodexUsageCost(
 	}
 	if usedLongContext {
 		notes += " Long-context turn rates applied (>272k input)."
+	}
+	if aggregateAssumed {
+		notes += " Estimated from execution totals at standard context rates (<=272k)."
 	}
 	if multipleModelRates {
 		notes += " Summed across multiple turn models."
@@ -307,7 +319,7 @@ func buildCodexUsageCost(
 	}
 }
 
-func turnCostNumerator(price usagePrice, turn codexTurnUsage) (numerator int64, estimatedCacheWrite bool, longContext bool) {
+func turnCostNumerator(price usagePrice, turn codexTurnUsage, allowLongContext bool) (numerator int64, estimatedCacheWrite bool, longContext bool) {
 	input := maxNonNegative(turn.inputTokens)
 	cachedReads := maxNonNegative(turn.cachedInputTokens)
 	if input > 0 && cachedReads > input {
@@ -323,6 +335,8 @@ func turnCostNumerator(price usagePrice, turn codexTurnUsage) (numerator int64, 
 	if price.hasCacheWriteSurcharge && nonReadInput > 0 {
 		switch {
 		case turn.cacheWriteInputTokens > 0:
+			// Codex serializes cache_write_input_tokens: 0 as an unpopulated
+			// placeholder; only positive counts represent measured writes.
 			cacheWrites = min(turn.cacheWriteInputTokens, nonReadInput)
 			ordinaryInput = nonReadInput - cacheWrites
 		case input >= minCacheableInputTokens:
@@ -339,7 +353,7 @@ func turnCostNumerator(price usagePrice, turn codexTurnUsage) (numerator int64, 
 	cwRate := (inRate * 5) / 4 // 1.25x standard input for 30-minute cache writes.
 	crRate := price.cachedMicroUSDPerMillion
 	outRate := price.outputMicroUSDPerMillion
-	if price.supportsLongContext && input > shortContextInputLimit {
+	if allowLongContext && price.supportsLongContext && input > shortContextInputLimit {
 		longContext = true
 		inRate *= 2
 		cwRate *= 2

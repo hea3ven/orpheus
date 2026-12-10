@@ -618,24 +618,36 @@ func decodeCodexTokenEvent(
 
 	total, hasTotal := decodeCodexWireUsage(info.Total)
 	if hasTotal {
-		// Deduplicate repeated token_count events (e.g. rate-limit refreshes).
-		if *prevSeen && total == *prev {
-			return codexTurnUsage{}, false
-		}
 		delta := total
 		if *prevSeen {
 			delta = codexWireDelta(*prev, total)
+			*prev = mergeCodexWireMax(*prev, total)
+			if !delta.hasValues() {
+				return codexTurnUsage{}, false
+			}
+			return codexTurnFromWire(model, delta, total.Total == 0), true
 		}
 		*prevSeen = true
 		*prev = total
-		return codexTurnFromWire(model, delta), true
+		return codexTurnFromWire(model, delta, total.Total == 0), true
 	}
 
 	last, hasLast := decodeCodexWireUsage(info.Last)
 	if !hasLast || !last.hasValues() {
 		return codexTurnUsage{}, false
 	}
-	return codexTurnFromWire(model, last), true
+	return codexTurnFromWire(model, last, true), true
+}
+
+func mergeCodexWireMax(prev, total codexWireUsage) codexWireUsage {
+	return codexWireUsage{
+		Input:      max(prev.Input, total.Input),
+		Cached:     max(prev.Cached, total.Cached),
+		CacheWrite: max(prev.CacheWrite, total.CacheWrite),
+		Output:     max(prev.Output, total.Output),
+		Reasoning:  max(prev.Reasoning, total.Reasoning),
+		Total:      max(prev.Total, total.Total),
+	}
 }
 
 func codexWireDelta(prev, total codexWireUsage) codexWireUsage {
@@ -649,8 +661,8 @@ func codexWireDelta(prev, total codexWireUsage) codexWireUsage {
 	}
 }
 
-func codexTurnFromWire(model string, usage codexWireUsage) codexTurnUsage {
-	if usage.Total == 0 && (usage.Input > 0 || usage.Output > 0) {
+func codexTurnFromWire(model string, usage codexWireUsage, backfillTotal bool) codexTurnUsage {
+	if backfillTotal && usage.Total == 0 && (usage.Input > 0 || usage.Output > 0) {
 		usage.Total = usage.Input + usage.Output
 	}
 	return codexTurnUsage{
