@@ -3033,19 +3033,21 @@ func (t *taskStatsTotals) add(execution taskstate.AgentExecution) {
 	if duration, ok := execution.ObservedDuration(); ok {
 		t.duration += duration
 	}
-	if usage := agent.ReportableUsage(execution); usage != nil {
+	if usage := execution.Usage; usage != nil {
 		t.usage.InputTokens += usage.InputTokens
 		t.usage.CachedInputTokens += usage.CachedInputTokens
-		t.usage.CachedInputUnverified = t.usage.CachedInputUnverified || usage.CachedInputUnverified
 		t.usage.OutputTokens += usage.OutputTokens
 		t.usage.ReasoningOutputTokens += usage.ReasoningOutputTokens
 		t.usage.TotalTokens += usage.TotalTokens
 	} else {
 		t.unknownUsage++
 	}
-	resolved := agent.ResolveExecutionUsageCost(execution)
-	if resolved.Known {
-		t.costMicroUSD += resolved.Cost.AmountMicroUSD
+	if execution.UsageCost != nil {
+		if cost, ok := agent.UsageCostFromStored(*execution.UsageCost); ok {
+			t.costMicroUSD += cost.AmountMicroUSD
+		} else {
+			t.unknownCost++
+		}
 	} else {
 		t.unknownCost++
 	}
@@ -3056,7 +3058,6 @@ func (t *taskStatsTotals) addTotals(other taskStatsTotals) {
 	t.duration += other.duration
 	t.usage.InputTokens += other.usage.InputTokens
 	t.usage.CachedInputTokens += other.usage.CachedInputTokens
-	t.usage.CachedInputUnverified = t.usage.CachedInputUnverified || other.usage.CachedInputUnverified
 	t.usage.OutputTokens += other.usage.OutputTokens
 	t.usage.ReasoningOutputTokens += other.usage.ReasoningOutputTokens
 	t.usage.TotalTokens += other.usage.TotalTokens
@@ -3072,7 +3073,7 @@ func taskStatsTotalRow(activity string, totals taskStatsTotals) []string {
 		formatTaskStatsTotalDuration(totals.duration),
 		strconv.Itoa(totals.usage.TotalTokens),
 		strconv.Itoa(totals.usage.InputTokens),
-		formatCachedInputCount(totals.usage.CachedInputTokens, totals.usage.CachedInputUnverified),
+		strconv.Itoa(totals.usage.CachedInputTokens),
 		strconv.Itoa(totals.usage.OutputTokens),
 		strconv.Itoa(totals.usage.ReasoningOutputTokens),
 		agent.FormatUsageCostUSD(totals.costMicroUSD),
@@ -3151,15 +3152,12 @@ func formatTaskStatsSession(session *taskstate.AgentSession) string {
 }
 
 func formatTaskStatsUsage(execution taskstate.AgentExecution) string {
-	if reason := agent.UnverifiedZeroUsageReason(execution); reason != "" {
-		return "unknown: " + reason
-	}
 	if execution.Usage != nil {
 		return fmt.Sprintf(
-			"total=%d input=%d cached_input=%s output=%d reasoning_output=%d",
+			"total=%d input=%d cached_input=%d output=%d reasoning_output=%d",
 			execution.Usage.TotalTokens,
 			execution.Usage.InputTokens,
-			formatCachedInputCount(execution.Usage.CachedInputTokens, execution.Usage.CachedInputUnverified),
+			execution.Usage.CachedInputTokens,
 			execution.Usage.OutputTokens,
 			execution.Usage.ReasoningOutputTokens,
 		)
@@ -3179,22 +3177,20 @@ func formatTaskStatsUsage(execution taskstate.AgentExecution) string {
 	return fmt.Sprintf("%s: %s", status, reason)
 }
 
-func formatCachedInputCount(tokens int, unverified bool) string {
-	if unverified {
-		return "unknown"
-	}
-	return strconv.Itoa(tokens)
-}
-
 func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
 	if execution.Usage == nil && execution.UsageCost == nil {
 		return "-"
 	}
-	resolved := agent.ResolveExecutionUsageCost(execution)
-	if !resolved.Known {
-		return formatTaskStatsUsageCostUnknown(execution, resolved.UnknownReason)
+	if execution.UsageCost == nil {
+		if strings.EqualFold(strings.TrimSpace(execution.Harness), "pi") {
+			return "unknown: Pi usage.cost.total was not captured"
+		}
+		return "unknown: cost was not recorded"
 	}
-	cost := resolved.Cost
+	cost, ok := agent.UsageCostFromStored(*execution.UsageCost)
+	if !ok {
+		return "unknown: stored usage_cost is incomplete"
+	}
 	kind := strings.TrimSpace(cost.Kind)
 	if kind == "" {
 		kind = agent.UsageCostKindEstimatedAPIEquivalent
@@ -3227,25 +3223,6 @@ func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
 		formatTaskStatsField(pricing.ServiceTier),
 		source,
 	)
-}
-
-func formatTaskStatsUsageCostUnknown(execution taskstate.AgentExecution, reason string) string {
-	switch reason {
-	case agent.UsageCostUnknownPiReportedCostMissing:
-		return "unknown: Pi usage.cost.total was not captured"
-	case agent.UsageCostUnknownStoredCostInvalid:
-		return "unknown: stored usage_cost is incomplete"
-	case agent.UsageCostUnknownNoUsage:
-		return "unknown: usage was not recorded"
-	case agent.UsageCostUnknownBillableUsageMissing:
-		return "unknown: billable token classes were not captured"
-	case agent.UsageCostUnknownModelUnverified:
-		return "unknown: stored launch does not verify the model for pricing"
-	case agent.UsageCostUnknownPricingContextUnverified:
-		return "unknown: stored usage does not establish a billable token breakdown or context rate"
-	default:
-		return fmt.Sprintf("unknown: no public pricing metadata for model %s", formatTaskStatsField(execution.Model))
-	}
 }
 
 func formatTaskStatsField(value string) string {

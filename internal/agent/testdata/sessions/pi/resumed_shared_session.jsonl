@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"pi-resumed","timestamp":"2026-12-03T10:00:01.000Z","cwd":"/fixture/worktree"}
+{"type":"session_info","timestamp":"2026-12-03T10:00:01.100Z","name":"(op-4) Resumed"}
+{"type":"model_change","timestamp":"2026-12-03T10:00:01.200Z","provider":"openai-codex","modelId":"gpt-6.2-sol"}
+{"type":"message","timestamp":"2026-12-03T10:01:00.000Z","message":{"role":"assistant","usage":{"input":1000,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":1100,"cost":{"total":0.003}}}}
+{"type":"message","timestamp":"2026-12-03T10:11:00.000Z","message":{"role":"assistant","usage":{"input":500,"output":200,"cacheRead":800,"cacheWrite":100,"totalTokens":1600,"cost":{"total":0.00333}}}}
+{"type":"message","timestamp":"2026-12-03T10:25:00.000Z","message":{"role":"assistant","usage":{"input":300,"output":50,"cacheRead":1200,"cacheWrite":0,"totalTokens":1550,"cost":{"total":0.00122}}}}

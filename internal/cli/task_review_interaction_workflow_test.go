@@ -65,7 +65,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 	}{
 		{name: "codex", harness: "codex", model: "gpt-5", sessionID: "review-session", logPath: "/semantic/codex-review.jsonl", tokens: 190, wantReason: "matched_codex_session"},
 		{name: "pi", harness: "pi", model: "openai-codex/gpt-5.5", sessionID: "review-pi-session", logPath: "/semantic/pi-review.jsonl", tokens: 180, usageCost: &taskstate.AgentUsageCost{AmountMicroUSD: 1240}, wantReason: "matched_pi_session"},
-		{name: "failed pi review with explicit zero", harness: "pi", model: "openai-codex/gpt-5.5", sessionID: "review-pi-error", logPath: "/semantic/pi-error.jsonl", usageCost: &zeroPiCost, wantReason: agent.UsageCaptureReasonMeasuredPiZero, runErr: errors.New("review agent failed")},
+		{name: "failed pi review with explicit zero", harness: "pi", model: "openai-codex/gpt-5.5", sessionID: "review-pi-error", logPath: "/semantic/pi-error.jsonl", usageCost: &zeroPiCost, wantReason: "matched_pi_session", runErr: errors.New("review agent failed")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

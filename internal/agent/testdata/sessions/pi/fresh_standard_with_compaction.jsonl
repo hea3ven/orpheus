@@ -1,0 +1,8 @@
+{"type":"session","version":3,"id":"pi-standard","timestamp":"2026-12-03T10:00:01.000Z","cwd":"/fixture/worktree"}
+{"type":"session_info","timestamp":"2026-12-03T10:00:01.100Z","name":"(op-1) Feature"}
+{"type":"model_change","timestamp":"2026-12-03T10:00:01.200Z","provider":"openai-codex","modelId":"gpt-6.2-sol"}
+{"type":"message","timestamp":"2026-12-03T10:00:02.000Z","message":{"role":"user"}}
+{"type":"session_info","timestamp":"2026-12-03T10:00:03.000Z","name":"Renamed after start"}
+{"type":"message","timestamp":"2026-12-03T10:00:10.000Z","message":{"role":"assistant","usage":{"input":1000,"output":200,"cacheRead":400,"cacheWrite":100,"reasoning":50,"totalTokens":1700,"cost":{"input":0.002,"output":0.002,"cacheRead":0.00004,"cacheWrite":0.00025,"total":0.00429,"totalFromProvider":false}}}}
+{"type":"message","timestamp":"2026-12-03T10:00:20.000Z","message":{"role":"assistant","usage":{"input":500,"output":100,"cacheRead":1500,"cacheWrite":0,"totalTokens":2100,"cost":{"input":0.001,"output":0.001,"cacheRead":0.00015,"cacheWrite":0,"total":0.00215}}}}
+{"type":"compaction","timestamp":"2026-12-03T10:00:30.000Z","usage":{"input":3000,"output":150,"cacheRead":0,"cacheWrite":0,"reasoning":20,"totalTokens":3150,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":false}}}

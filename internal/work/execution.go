@@ -27,8 +27,6 @@ type AgentExecution struct {
 	Usage         *Usage
 	Cost          *UsageCost
 	UsageCapture  UsageCapture
-	// SessionAmbiguityCount preserves a later ambiguous match without rewriting capture facts.
-	SessionAmbiguityCount int
 }
 
 // ExecutionPurpose is derived from concrete ownership/context for reporting.
@@ -100,11 +98,8 @@ type ExecutionLaunch interface{ executionLaunch() }
 type FreshExecution struct{ FallbackReason string }
 
 // ResumedExecution references its source session through the previous execution.
-// Baselines are observations at resumption, not copies of mutable usage totals.
 type ResumedExecution struct {
-	From                 ExecutionRef
-	UsageBaseline        *Usage
-	CostBaselineMicroUSD *int64
+	From ExecutionRef
 }
 
 func (*FreshExecution) executionLaunch()   {}
@@ -112,14 +107,11 @@ func (*ResumedExecution) executionLaunch() {}
 
 // Usage retains harness-reported counts; overlapping token categories are not summed.
 type Usage struct {
-	InputTokens                 int64
-	CachedInputTokens           int64
-	OutputTokens                int64
-	ReasoningOutputTokens       int64
-	TotalTokens                 int64
-	CachedInputUnverified       bool `yaml:"cached_input_unverified,omitempty"`
-	CachedInputMeasuredZero     bool `yaml:"cached_input_measured_zero,omitempty"`
-	ReasoningOutputMeasuredZero bool `yaml:"reasoning_output_measured_zero,omitempty"`
+	InputTokens           int64
+	CachedInputTokens     int64
+	OutputTokens          int64
+	ReasoningOutputTokens int64
+	TotalTokens           int64
 }
 
 // UsageCaptureStatus distinguishes captured telemetry from explicit uncertainty.
@@ -137,7 +129,6 @@ type UsageCapture struct {
 	Reason         string
 	CandidateCount int
 	CapturedAt     *time.Time
-	ModelConflict  bool `yaml:"model_conflict,omitempty"`
 }
 
 // UsageCost retains exact micro-USD amounts and their reported/estimated origin.

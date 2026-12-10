@@ -8,62 +8,53 @@ import (
 )
 
 const (
-	// UsageCostKindEstimatedAPIEquivalent marks token cost derived from public API rates.
+	// UsageCostKindEstimatedAPIEquivalent marks API-Equivalent Cost computed by
+	// Orpheus from captured token usage and public provider API rates.
 	UsageCostKindEstimatedAPIEquivalent = "estimated_api_equivalent"
 
-	// UsageCostKindPiReportedEstimated marks Pi's own usage.cost.total value.
+	// UsageCostKindPiReportedEstimated marks Harness-Reported Cost emitted
+	// directly by Pi's usage.cost.total field.
 	UsageCostKindPiReportedEstimated = "pi_reported_estimated"
 
 	// UsageCostUnknownNoUsage means the execution has no captured token usage.
 	UsageCostUnknownNoUsage = "usage_not_recorded"
 
-	// UsageCostUnknownStoredCostInvalid means a stored cost was incomplete.
+	// UsageCostUnknownStoredCostInvalid means a stored cost record was invalid.
 	UsageCostUnknownStoredCostInvalid = "stored_usage_cost_invalid"
 
 	// UsageCostUnknownPiReportedCostMissing means Pi did not report cost.
 	UsageCostUnknownPiReportedCostMissing = "pi_reported_cost_not_captured"
 
-	// UsageCostUnknownPricingMetadataMissing means Orpheus has no pricing row.
+	// UsageCostUnknownPricingMetadataMissing means Orpheus has no rate row for the model/date.
 	UsageCostUnknownPricingMetadataMissing = "pricing_metadata_missing"
 
-	// UsageCostUnknownModelUnverified means the record does not establish the model for pricing.
-	UsageCostUnknownModelUnverified = "pricing_model_unverified"
-
-	// UsageCostUnknownPricingContextUnverified means the stored usage cannot establish the billable classes or tier.
-	UsageCostUnknownPricingContextUnverified = "pricing_context_unverified"
-
-	// UsageCostUnknownBillableUsageMissing means token classes needed to price usage were not captured.
+	// UsageCostUnknownBillableUsageMissing means no billable token classes were recorded.
 	UsageCostUnknownBillableUsageMissing = "billable_usage_not_recorded"
 
 	usageCostCurrencyUSD = "USD"
 	usageCostUnit        = "usd_per_1m_tokens"
 
-	microUSDPerUSD            = int64(1_000_000)
-	tokensPerPricingUnit      = int64(1_000_000)
+	microUSDPerUSD       = int64(1_000_000)
+	tokensPerPricingUnit = int64(1_000_000)
+
+	shortContextInputLimit  = 272_000
+	minCacheableInputTokens = 1_024
+
 	reasoningOutputAsOutput   = "billed at output rate using max(output_tokens, reasoning_output_tokens)"
-	subscriptionBillingCaveat = "Estimate only; may not match subscription billing or vendor invoices."
+	subscriptionBillingCaveat = "API-equivalent estimate only; may not match subscription billing or vendor invoices."
+	cacheWriteEstimateCaveat  = "API-equivalent estimate only; unmeasured cache writes priced at 30m cache-write rate (1.25x input). May not match subscription billing or vendor invoices."
 	piReportedCostSource      = "Pi usage.cost.total"
-	piReportedCostCaveat      = "Pi-reported estimate only; not exact billed cost or invoice reconciliation."
+	piReportedCostCaveat      = "Harness-reported estimate only; not exact billed cost or invoice reconciliation."
 	openAIAPIPricingSource    = "OpenAI API pricing"
 	openAIAPIPricingSourceURL = "https://developers.openai.com/api/docs/pricing"
-	openAIAPIPricingAccessed  = "2026-07-10"
+	openAIAPIPricingAccessed  = "2026-12-10"
 	openAIGPT5Source          = "OpenAI GPT-5 developer launch and GPT-5.1 prompt-cache pricing"
 	openAIGPT5SourceURL       = "https://openai.com/index/introducing-gpt-5-for-developers/; " +
 		"https://openai.com/index/gpt-5-1-for-developers/"
 	openAIGPT5SourcePublished = "2025-08-07; 2025-11"
-
-	shortContextInputLimit = 272_000
-	// GPT-5.6 and later have a 1,024-token cache minimum for reads and writes.
-	// https://developers.openai.com/api/docs/guides/prompt-caching#summary-of-model-differences
-	minCacheableInputTokens = 1_024
-
-	// The archived guide guarantees zero reads below 1,024 on this date for
-	// GPT-5.4/5.5. It does not establish when the rule changed.
-	// https://web.archive.org/web/20260711102652/https://developers.openai.com/api/docs/guides/prompt-caching
-	verifiedLegacyCacheFloorDate = "2026-07-11"
 )
 
-// UsageCost records an estimated API-equivalent cost for token usage.
+// UsageCost records an Estimated Cost for token usage.
 type UsageCost struct {
 	Kind           string
 	Currency       string
@@ -71,7 +62,7 @@ type UsageCost struct {
 	Pricing        UsagePricingMetadata
 }
 
-// UsagePricingMetadata records the public pricing row used for a cost estimate.
+// UsagePricingMetadata records the public pricing row used for an API-Equivalent Cost.
 type UsagePricingMetadata struct {
 	Provider                  string
 	Model                     string
@@ -89,13 +80,6 @@ type UsagePricingMetadata struct {
 	Notes                     string
 }
 
-// ResolvedUsageCost reports whether an execution has known cost and why not.
-type ResolvedUsageCost struct {
-	Cost          UsageCost
-	Known         bool
-	UnknownReason string
-}
-
 type usagePrice struct {
 	model                    string
 	serviceTier              string
@@ -103,104 +87,64 @@ type usagePrice struct {
 	inputMicroUSDPerMillion  int64
 	cachedMicroUSDPerMillion int64
 	outputMicroUSDPerMillion int64
+	supportsLongContext      bool
+	hasCacheWriteSurcharge   bool
 	source                   string
 	sourceURL                string
 	sourceAccessed           string
 	sourcePublished          string
-	context                  pricingContext
 }
 
-type pricingContext int
-
-const (
-	flatPricing pricingContext = iota
-	shortContextPricing
-	shortContextWithCacheWrites
-)
-
-var usagePrices = map[string]usagePrice{
-	"gpt-5":             legacyGPT5Price("gpt-5", 1_250_000, 125_000, 10_000_000),
-	"gpt-5-mini":        legacyGPT5Price("gpt-5-mini", 250_000, 25_000, 2_000_000),
-	"gpt-5-nano":        legacyGPT5Price("gpt-5-nano", 50_000, 5_000, 400_000),
-	"gpt-5-chat-latest": legacyGPT5Price("gpt-5-chat-latest", 1_250_000, 125_000, 10_000_000),
-	"gpt-5.1":           legacyGPT5Price("gpt-5.1", 1_250_000, 125_000, 10_000_000),
-	"gpt-5.1-chat-latest": legacyGPT5Price(
-		"gpt-5.1-chat-latest",
-		1_250_000,
-		125_000,
-		10_000_000,
-	),
-	"gpt-5.4-mini":  openAIAPIPrice("gpt-5.4-mini", 750_000, 75_000, 4_500_000),
-	"gpt-5.4-nano":  openAIAPIPrice("gpt-5.4-nano", 200_000, 20_000, 1_250_000),
-	"gpt-5.3-codex": openAIAPIPrice("gpt-5.3-codex", 1_750_000, 175_000, 14_000_000),
-	"chat-latest":   openAIAPIPrice("chat-latest", 5_000_000, 500_000, 30_000_000),
+var flatUsagePrices = map[string]usagePrice{
+	"gpt-5":               legacyGPT5Price("gpt-5", 1_250_000, 125_000, 10_000_000),
+	"gpt-5-mini":          legacyGPT5Price("gpt-5-mini", 250_000, 25_000, 2_000_000),
+	"gpt-5-nano":          legacyGPT5Price("gpt-5-nano", 50_000, 5_000, 400_000),
+	"gpt-5-chat-latest":   legacyGPT5Price("gpt-5-chat-latest", 1_250_000, 125_000, 10_000_000),
+	"gpt-5.1":             legacyGPT5Price("gpt-5.1", 1_250_000, 125_000, 10_000_000),
+	"gpt-5.1-chat-latest": legacyGPT5Price("gpt-5.1-chat-latest", 1_250_000, 125_000, 10_000_000),
+	"gpt-5.4-mini":        flatOpenAIAPIPrice("gpt-5.4-mini", 750_000, 75_000, 4_500_000),
+	"gpt-5.4-nano":        flatOpenAIAPIPrice("gpt-5.4-nano", 200_000, 20_000, 1_250_000),
+	"gpt-5.3-codex":       flatOpenAIAPIPrice("gpt-5.3-codex", 1_750_000, 175_000, 14_000_000),
+	"chat-latest":         flatOpenAIAPIPrice("chat-latest", 5_000_000, 500_000, 30_000_000),
 }
 
+// effectiveUsagePrices maps canonical model IDs to chronologically ordered
+// effective-dated Standard API rates (selected by execution UTC start date).
 var effectiveUsagePrices = map[string][]usagePrice{
 	"gpt-5.4": {
-		effectiveOpenAIAPIPrice("gpt-5.4", "2026-03-05", 2_500_000, 250_000, 15_000_000, "2026-07-10", shortContextPricing),
+		datedOpenAIAPIPrice("gpt-5.4", "2026-03-05", 2_500_000, 250_000, 15_000_000, true, false),
 	},
 	"gpt-5.5": {
-		effectiveOpenAIAPIPrice("gpt-5.5", "2026-04-24", 5_000_000, 500_000, 30_000_000, "2026-07-10", shortContextPricing),
+		datedOpenAIAPIPrice("gpt-5.5", "2026-04-24", 5_000_000, 500_000, 30_000_000, true, false),
 	},
 	"gpt-5.6-sol": {
-		effectiveOpenAIAPIPrice("gpt-5.6-sol", "2026-07-09", 5_000_000, 500_000, 30_000_000, "2026-07-10", shortContextWithCacheWrites),
-		{
-			model:                    "gpt-5.6-sol",
-			serviceTier:              "standard",
-			effectiveDate:            "2026-08-21",
-			inputMicroUSDPerMillion:  4_000_000,
-			cachedMicroUSDPerMillion: 400_000,
-			outputMicroUSDPerMillion: 20_000_000,
-			source:                   "OpenAI API pricing and Sol promotion announcement",
-			sourceURL: "https://developers.openai.com/api/docs/changelog?mw_entry=2026-08-21-3a253b16744d621b; " +
-				"https://web.archive.org/web/20261129104111/https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-			sourceAccessed:  "2026-12-04",
-			sourcePublished: "2026-08-21",
-			context:         shortContextWithCacheWrites,
-		},
-		// The promotional rates were extended through November 30.
-		effectiveOpenAIAPIPrice("gpt-5.6-sol", "2026-12-01", 5_000_000, 500_000, 30_000_000, "2026-12-04", shortContextWithCacheWrites),
+		datedOpenAIAPIPrice("gpt-5.6-sol", "2026-07-09", 5_000_000, 500_000, 30_000_000, true, true),
+		datedOpenAIAPIPrice("gpt-5.6-sol", "2026-08-21", 4_000_000, 400_000, 20_000_000, true, true),
+		datedOpenAIAPIPrice("gpt-5.6-sol", "2026-12-01", 5_000_000, 500_000, 30_000_000, true, true),
 	},
 	"gpt-5.6-terra": {
-		effectiveOpenAIAPIPrice("gpt-5.6-terra", "2026-07-09", 2_500_000, 250_000, 15_000_000, "2026-07-10", shortContextWithCacheWrites),
-		effectiveOpenAIAPIPrice("gpt-5.6-terra", "2026-07-30", 2_000_000, 200_000, 12_000_000, "2026-07-30", shortContextWithCacheWrites),
+		datedOpenAIAPIPrice("gpt-5.6-terra", "2026-07-09", 2_500_000, 250_000, 15_000_000, true, true),
+		datedOpenAIAPIPrice("gpt-5.6-terra", "2026-07-30", 2_000_000, 200_000, 12_000_000, true, true),
 	},
 	"gpt-5.6-luna": {
-		effectiveOpenAIAPIPrice("gpt-5.6-luna", "2026-07-09", 1_000_000, 100_000, 6_000_000, "2026-07-10", shortContextWithCacheWrites),
-		effectiveOpenAIAPIPrice("gpt-5.6-luna", "2026-07-30", 200_000, 20_000, 1_200_000, "2026-07-30", shortContextWithCacheWrites),
+		datedOpenAIAPIPrice("gpt-5.6-luna", "2026-07-09", 1_000_000, 100_000, 6_000_000, true, true),
+		datedOpenAIAPIPrice("gpt-5.6-luna", "2026-07-30", 200_000, 20_000, 1_200_000, true, true),
 	},
-	"gpt-6-astra": {{
-		model:                    "gpt-6-astra",
-		serviceTier:              "standard",
-		effectiveDate:            "2026-09-03",
-		inputMicroUSDPerMillion:  10_000_000,
-		cachedMicroUSDPerMillion: 1_000_000,
-		outputMicroUSDPerMillion: 50_000_000,
-		source:                   "OpenAI model documentation and launch announcement",
-		sourceURL: "https://developers.openai.com/api/docs/models/gpt-6-astra#pricing; " +
-			"https://openai.com/index/gpt-6-astra/",
-		sourceAccessed:  "2026-12-02",
-		sourcePublished: "2026-09-03",
-		context:         shortContextWithCacheWrites,
-	}},
-	"gpt-6.2-astra": {{
-		model:                    "gpt-6.2-astra",
-		serviceTier:              "standard",
-		effectiveDate:            "2026-11-17",
-		inputMicroUSDPerMillion:  8_000_000,
-		cachedMicroUSDPerMillion: 400_000,
-		outputMicroUSDPerMillion: 40_000_000,
-		source:                   "OpenAI model documentation and launch announcement",
-		sourceURL: "https://developers.openai.com/api/docs/models/gpt-6.2-astra#pricing; " +
-			"https://openai.com/index/introducing-gpt-6-2-astra-sol/",
-		sourceAccessed:  "2026-12-02",
-		sourcePublished: "2026-11-17",
-		context:         shortContextWithCacheWrites,
-	}},
+	"gpt-6-astra": {
+		datedOpenAIAPIPrice("gpt-6-astra", "2026-09-03", 10_000_000, 1_000_000, 50_000_000, true, true),
+	},
+	"gpt-6.1-sol": {
+		datedOpenAIAPIPrice("gpt-6.1-sol", "2026-09-29", 2_000_000, 100_000, 10_000_000, true, true),
+	},
+	"gpt-6.2-astra": {
+		datedOpenAIAPIPrice("gpt-6.2-astra", "2026-11-17", 8_000_000, 400_000, 40_000_000, true, true),
+	},
+	"gpt-6.2-sol": {
+		datedOpenAIAPIPrice("gpt-6.2-sol", "2026-11-17", 2_000_000, 100_000, 10_000_000, true, true),
+	},
 }
 
-// PiReportedUsageCost records a Pi-reported estimated cost in micro-USD.
+// PiReportedUsageCost constructs a Harness-Reported Cost in micro-USD.
 func PiReportedUsageCost(amountMicroUSD int64) taskstate.AgentUsageCost {
 	if amountMicroUSD < 0 {
 		amountMicroUSD = 0
@@ -214,16 +158,20 @@ func PiReportedUsageCost(amountMicroUSD int64) taskstate.AgentUsageCost {
 	}
 }
 
-// UsageCostFromStored converts a persisted usage cost into report metadata.
+// UsageCostFromStored converts a persisted AgentUsageCost into display metadata.
+// Reads never synthesize missing costs on the fly.
 func UsageCostFromStored(stored taskstate.AgentUsageCost) (UsageCost, bool) {
-	if stored.AmountMicroUSD < 0 || (stored.AmountMicroUSD == 0 && !storedUsageCostIsKnownZero(stored)) {
+	if stored.AmountMicroUSD < 0 {
 		return UsageCost{}, false
 	}
 	kind := strings.TrimSpace(stored.Kind)
+	currency := strings.TrimSpace(stored.Currency)
+	if kind == "" && stored.AmountMicroUSD == 0 {
+		return UsageCost{}, false
+	}
 	if kind == "" {
 		kind = UsageCostKindEstimatedAPIEquivalent
 	}
-	currency := strings.TrimSpace(stored.Currency)
 	if currency == "" {
 		currency = usageCostCurrencyUSD
 	}
@@ -242,235 +190,168 @@ func UsageCostFromStored(stored taskstate.AgentUsageCost) (UsageCost, bool) {
 	}, true
 }
 
-func storedUsageCostIsKnownZero(stored taskstate.AgentUsageCost) bool {
-	kind, currency := strings.TrimSpace(stored.Kind), strings.TrimSpace(stored.Currency)
-	if kind == UsageCostKindPiReportedEstimated {
-		return currency == usageCostCurrencyUSD && strings.TrimSpace(stored.Source) == piReportedCostSource
+// EstimateExecutionUsageCost computes an API-Equivalent Cost snapshot from a
+// stored Codex execution when no session log is available to inspect per-turn.
+// Pi executions use Harness-Reported Cost only and return unknown here.
+func EstimateExecutionUsageCost(execution taskstate.AgentExecution) (*taskstate.AgentUsageCost, string) {
+	if execution.Usage == nil {
+		return nil, UsageCostUnknownNoUsage
 	}
-	return stored.Pricing != nil && kind != "" && currency != "" && storedUsagePricingIsPresent(*stored.Pricing)
-}
-
-func storedUsagePricingIsPresent(pricing taskstate.AgentUsagePricing) bool {
-	return strings.TrimSpace(pricing.Provider) != "" ||
-		strings.TrimSpace(pricing.Model) != "" ||
-		strings.TrimSpace(pricing.Source) != ""
-}
-
-func usagePricingFromStored(stored taskstate.AgentUsagePricing) UsagePricingMetadata {
-	return UsagePricingMetadata{
-		Provider:                  strings.TrimSpace(stored.Provider),
-		Model:                     strings.TrimSpace(stored.Model),
-		ServiceTier:               strings.TrimSpace(stored.ServiceTier),
-		EffectiveDate:             strings.TrimSpace(stored.EffectiveDate),
-		Unit:                      strings.TrimSpace(stored.Unit),
-		InputUSDPerMillionTokens:  strings.TrimSpace(stored.InputUSDPerMillionTokens),
-		CachedUSDPerMillionTokens: strings.TrimSpace(stored.CachedUSDPerMillionTokens),
-		OutputUSDPerMillionTokens: strings.TrimSpace(stored.OutputUSDPerMillionTokens),
-		ReasoningOutputTreatment:  strings.TrimSpace(stored.ReasoningOutputTreatment),
-		Source:                    strings.TrimSpace(stored.Source),
-		SourceURL:                 strings.TrimSpace(stored.SourceURL),
-		SourceAccessed:            strings.TrimSpace(stored.SourceAccessed),
-		SourcePublished:           strings.TrimSpace(stored.SourcePublished),
-		Notes:                     strings.TrimSpace(stored.Notes),
+	if strings.EqualFold(strings.TrimSpace(execution.Harness), piHarness) {
+		return nil, UsageCostUnknownPiReportedCostMissing
 	}
-}
-
-func storedUsageCost(cost UsageCost) *taskstate.AgentUsageCost {
-	return &taskstate.AgentUsageCost{
-		Kind:           cost.Kind,
-		Currency:       cost.Currency,
-		AmountMicroUSD: cost.AmountMicroUSD,
-		Pricing: &taskstate.AgentUsagePricing{
-			Provider:                  cost.Pricing.Provider,
-			Model:                     cost.Pricing.Model,
-			ServiceTier:               cost.Pricing.ServiceTier,
-			EffectiveDate:             cost.Pricing.EffectiveDate,
-			Unit:                      cost.Pricing.Unit,
-			InputUSDPerMillionTokens:  cost.Pricing.InputUSDPerMillionTokens,
-			CachedUSDPerMillionTokens: cost.Pricing.CachedUSDPerMillionTokens,
-			OutputUSDPerMillionTokens: cost.Pricing.OutputUSDPerMillionTokens,
-			ReasoningOutputTreatment:  cost.Pricing.ReasoningOutputTreatment,
-			Source:                    cost.Pricing.Source,
-			SourceURL:                 cost.Pricing.SourceURL,
-			SourceAccessed:            cost.Pricing.SourceAccessed,
-			SourcePublished:           cost.Pricing.SourcePublished,
-			Notes:                     cost.Pricing.Notes,
-		},
-		Source: cost.Pricing.Source,
-		Notes:  cost.Pricing.Notes,
-	}
-}
-
-// ResolveExecutionUsageCost applies the cost policy for one recorded execution.
-func ResolveExecutionUsageCost(execution taskstate.AgentExecution) ResolvedUsageCost {
-	if execution.UsageCost != nil {
-		cost, ok := UsageCostFromStored(*execution.UsageCost)
-		if !ok {
-			return ResolvedUsageCost{UnknownReason: UsageCostUnknownStoredCostInvalid}
-		}
-		return ResolvedUsageCost{Cost: cost, Known: true}
-	}
-	usage := ReportableUsage(execution)
-	if usage == nil {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownNoUsage}
-	}
-	if strings.TrimSpace(execution.Harness) == piHarness {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPiReportedCostMissing}
-	}
-	return estimateExecutionUsageCost(execution, *usage)
-}
-
-// EstimateMissingExecutionUsageCost returns the pricing snapshot to persist for
-// an execution without a stored estimate, or the reason pricing is unknown.
-func EstimateMissingExecutionUsageCost(execution taskstate.AgentExecution) (*taskstate.AgentUsageCost, string) {
-	resolved := ResolveExecutionUsageCost(execution)
-	if !resolved.Known || execution.UsageCost != nil {
-		return nil, resolved.UnknownReason
-	}
-	return storedUsageCost(resolved.Cost), ""
-}
-
-func estimateExecutionUsageCost(execution taskstate.AgentExecution, usage taskstate.AgentUsage) ResolvedUsageCost {
+	usage := normalizeUsage(*execution.Usage)
 	if !HasBillableUsage(usage) {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownBillableUsageMissing}
+		return nil, UsageCostUnknownBillableUsageMissing
 	}
-	price, reason := executionUsagePrice(execution)
-	if reason != "" {
-		return ResolvedUsageCost{UnknownReason: reason}
+	model := firstNonEmptyString(execution.ObservedModel, execution.Model)
+	turn := codexTurnUsage{
+		model:                 model,
+		inputTokens:           usage.InputTokens,
+		cachedInputTokens:     usage.CachedInputTokens,
+		outputTokens:          usage.OutputTokens,
+		reasoningOutputTokens: usage.ReasoningOutputTokens,
+		totalTokens:           usage.TotalTokens,
 	}
-	if usage.CachedInputUnverified || !price.context.verifies(usage, execution.StartedAt) {
-		return ResolvedUsageCost{UnknownReason: UsageCostUnknownPricingContextUnverified}
-	}
-	return ResolvedUsageCost{Cost: estimateUsageCost(price, usage), Known: true}
+	return estimateCodexTurnsCost(execution.StartedAt, model, []codexTurnUsage{turn})
 }
 
-// executionUsagePrice selects the rate using launch and observed-model facts
-// alone. Capture uses the same rate to interpret native cache evidence.
-func executionUsagePrice(execution taskstate.AgentExecution) (usagePrice, string) {
-	if execution.UsageCapture.ModelConflict {
-		return usagePrice{}, UsageCostUnknownModelUnverified
-	}
-	selected, resumeCommand := recordedCodexModel(execution)
-	model := firstNonEmptyString(execution.Model, selected)
-	notFresh := resumeCommand || (execution.Launch != nil && execution.Launch.Mode != taskstate.AgentLaunchFresh)
-	// A resumed session's metadata alone describes the source launch.
-	if (notFresh && selected == "") || (selected != "" && canonicalUsageModel(model) != canonicalUsageModel(selected)) {
-		return usagePrice{}, UsageCostUnknownModelUnverified
-	}
-	price, ok := usagePriceForModelAt(model, execution.StartedAt)
-	if !ok {
-		return usagePrice{}, UsageCostUnknownPricingMetadataMissing
-	}
-	// Context-sensitive estimates require an exact model for a fresh launch.
-	// A resume delta cannot establish the pricing of the shared session.
-	if price.context != flatPricing && (notFresh || model != price.model || model != selected) {
-		return usagePrice{}, UsageCostUnknownModelUnverified
-	}
-	return price, ""
-}
-
-func recordedCodexModel(execution taskstate.AgentExecution) (model string, resumed bool) {
-	if strings.TrimSpace(execution.Harness) != codexHarness || execution.Command != codexCommand {
-		return "", false
-	}
-	// Structured Codex profiles put the model flag before the prompt.
-	args := execution.Args
-	if len(args) > 0 && args[0] == "exec" {
-		args = args[1:]
-	}
-	resumed = len(args) > 0 && args[0] == "resume"
-	if resumed {
-		args = args[1:]
-	}
-	if len(args) < 3 || args[0] != "--model" {
-		return "", resumed
-	}
-	return args[1], resumed
-}
-
-func (context pricingContext) hasCacheFloor(startedAt time.Time) bool {
-	return context == shortContextWithCacheWrites ||
-		(context == shortContextPricing && startedAt.UTC().Format("2006-01-02") == verifiedLegacyCacheFloorDate)
-}
-
-func (context pricingContext) verifies(usage taskstate.AgentUsage, startedAt time.Time) bool {
-	if context == flatPricing {
-		return consistentFlatUsage(usage)
-	}
-	input, cached, output := usage.InputTokens, usage.CachedInputTokens, usage.OutputTokens
-	// Aggregate input bounds each request from above, but cannot prove that
-	// any single request crossed the long-context threshold.
-	if input <= 0 || input > shortContextInputLimit || output <= 0 ||
-		cached < 0 || cached > input || usage.TotalTokens < input || usage.TotalTokens-input != output ||
-		usage.ReasoningOutputTokens < 0 || usage.ReasoningOutputTokens > output {
-		return false
-	}
-	if input < minCacheableInputTokens && context.hasCacheFloor(startedAt) {
-		return cached == 0
-	}
-	if context == shortContextPricing {
-		// Without a verified floor, an unmarked zero could mean the count was missing.
-		return cached > 0 || usage.CachedInputMeasuredZero
-	}
-	// Reads and writes are disjoint billable classes. Only a full read
-	// accounts for every input token without a recorded write count.
-	return cached == input
-}
-
-// consistentFlatUsage rejects contradictory counts and requires the priced
-// classes to account for a recorded total, even if a parent was omitted.
-func consistentFlatUsage(usage taskstate.AgentUsage) bool {
-	input, cached := usage.InputTokens, usage.CachedInputTokens
-	output, reasoning := usage.OutputTokens, usage.ReasoningOutputTokens
-	if min(input, cached, output, reasoning, usage.TotalTokens) < 0 ||
-		(input > 0 && cached > input) || (output > 0 && reasoning > output) {
-		return false
-	}
-	if usage.TotalTokens == 0 {
-		return true
-	}
-	return max(output, reasoning) == usage.TotalTokens-max(input, cached)
-}
-
-func estimateUsageCost(price usagePrice, usage taskstate.AgentUsage) UsageCost {
-	usage = normalizeUsage(usage)
-	cachedInputTokens := maxNonNegative(usage.CachedInputTokens)
-	uncachedInputTokens := maxNonNegative(usage.InputTokens - cachedInputTokens)
-	outputTokens := usage.OutputTokens
-	if usage.ReasoningOutputTokens > outputTokens {
-		outputTokens = usage.ReasoningOutputTokens
-	}
-
-	amount := roundedTokenCostMicroUSD(
-		int64(uncachedInputTokens),
-		price.inputMicroUSDPerMillion,
-		int64(cachedInputTokens),
-		price.cachedMicroUSDPerMillion,
-		int64(outputTokens),
-		price.outputMicroUSDPerMillion,
+func estimateCodexTurnsCost(startedAt time.Time, fallbackModel string, turns []codexTurnUsage) (*taskstate.AgentUsageCost, string) {
+	var (
+		numerator          int64
+		hasBillable        bool
+		usedCacheWriteEst  bool
+		usedLongContext    bool
+		primaryPrice       usagePrice
+		primaryModelSet    bool
+		multipleModelRates bool
 	)
+	for _, turn := range turns {
+		turnUsage := normalizeUsage(taskstate.AgentUsage{
+			InputTokens:           turn.inputTokens,
+			CachedInputTokens:     turn.cachedInputTokens,
+			OutputTokens:          turn.outputTokens,
+			ReasoningOutputTokens: turn.reasoningOutputTokens,
+			TotalTokens:           turn.totalTokens,
+		})
+		if !HasBillableUsage(turnUsage) {
+			continue
+		}
+		hasBillable = true
+		model := firstNonEmptyString(turn.model, fallbackModel)
+		price, ok := usagePriceForModelAt(model, startedAt)
+		if !ok {
+			return nil, UsageCostUnknownPricingMetadataMissing
+		}
+		if !primaryModelSet {
+			primaryPrice = price
+			primaryModelSet = true
+		} else if price.model != primaryPrice.model {
+			multipleModelRates = true
+		}
 
-	return UsageCost{
+		turnNum, estimatedCW, longCtx := turnCostNumerator(price, turn)
+		numerator += turnNum
+		usedCacheWriteEst = usedCacheWriteEst || estimatedCW
+		usedLongContext = usedLongContext || longCtx
+	}
+	if !hasBillable {
+		return nil, UsageCostUnknownBillableUsageMissing
+	}
+
+	amount := int64(0)
+	if numerator > 0 {
+		amount = (numerator + tokensPerPricingUnit/2) / tokensPerPricingUnit
+	}
+	return buildCodexUsageCost(primaryPrice, amount, usedCacheWriteEst, usedLongContext, multipleModelRates), ""
+}
+
+func buildCodexUsageCost(
+	primaryPrice usagePrice,
+	amount int64,
+	usedCacheWriteEst, usedLongContext, multipleModelRates bool,
+) *taskstate.AgentUsageCost {
+	notes := subscriptionBillingCaveat
+	if usedCacheWriteEst {
+		notes = cacheWriteEstimateCaveat
+	}
+	if usedLongContext {
+		notes += " Long-context turn rates applied (>272k input)."
+	}
+	if multipleModelRates {
+		notes += " Summed across multiple turn models."
+	}
+
+	return &taskstate.AgentUsageCost{
 		Kind:           UsageCostKindEstimatedAPIEquivalent,
 		Currency:       usageCostCurrencyUSD,
 		AmountMicroUSD: amount,
-		Pricing: UsagePricingMetadata{
+		Pricing: &taskstate.AgentUsagePricing{
 			Provider:                  "openai",
-			Model:                     price.model,
-			ServiceTier:               price.serviceTier,
-			EffectiveDate:             price.effectiveDate,
+			Model:                     primaryPrice.model,
+			ServiceTier:               primaryPrice.serviceTier,
+			EffectiveDate:             primaryPrice.effectiveDate,
 			Unit:                      usageCostUnit,
-			InputUSDPerMillionTokens:  formatMicroUSDAsPrice(price.inputMicroUSDPerMillion),
-			CachedUSDPerMillionTokens: formatMicroUSDAsPrice(price.cachedMicroUSDPerMillion),
-			OutputUSDPerMillionTokens: formatMicroUSDAsPrice(price.outputMicroUSDPerMillion),
+			InputUSDPerMillionTokens:  formatMicroUSDAsPrice(primaryPrice.inputMicroUSDPerMillion),
+			CachedUSDPerMillionTokens: formatMicroUSDAsPrice(primaryPrice.cachedMicroUSDPerMillion),
+			OutputUSDPerMillionTokens: formatMicroUSDAsPrice(primaryPrice.outputMicroUSDPerMillion),
 			ReasoningOutputTreatment:  reasoningOutputAsOutput,
-			Source:                    price.source,
-			SourceURL:                 price.sourceURL,
-			SourceAccessed:            price.sourceAccessed,
-			SourcePublished:           price.sourcePublished,
-			Notes:                     subscriptionBillingCaveat,
+			Source:                    primaryPrice.source,
+			SourceURL:                 primaryPrice.sourceURL,
+			SourceAccessed:            primaryPrice.sourceAccessed,
+			SourcePublished:           primaryPrice.sourcePublished,
+			Notes:                     notes,
 		},
+		Source: primaryPrice.source,
+		Notes:  notes,
 	}
+}
+
+func turnCostNumerator(price usagePrice, turn codexTurnUsage) (numerator int64, estimatedCacheWrite bool, longContext bool) {
+	input := maxNonNegative(turn.inputTokens)
+	cachedReads := maxNonNegative(turn.cachedInputTokens)
+	if input > 0 && cachedReads > input {
+		cachedReads = input
+	}
+	nonReadInput := maxNonNegative(input - cachedReads)
+	output := maxNonNegative(turn.outputTokens)
+	if reasoning := maxNonNegative(turn.reasoningOutputTokens); reasoning > output {
+		output = reasoning
+	}
+
+	var ordinaryInput, cacheWrites int
+	if price.hasCacheWriteSurcharge && nonReadInput > 0 {
+		switch {
+		case turn.cacheWriteInputTokens > 0:
+			cacheWrites = min(turn.cacheWriteInputTokens, nonReadInput)
+			ordinaryInput = nonReadInput - cacheWrites
+		case input >= minCacheableInputTokens:
+			cacheWrites = nonReadInput
+			estimatedCacheWrite = true
+		default:
+			ordinaryInput = nonReadInput
+		}
+	} else {
+		ordinaryInput = nonReadInput
+	}
+
+	inRate := price.inputMicroUSDPerMillion
+	cwRate := (inRate * 5) / 4 // 1.25x standard input for 30-minute cache writes.
+	crRate := price.cachedMicroUSDPerMillion
+	outRate := price.outputMicroUSDPerMillion
+	if price.supportsLongContext && input > shortContextInputLimit {
+		longContext = true
+		inRate *= 2
+		cwRate *= 2
+		crRate *= 2
+		outRate = (outRate * 3) / 2 // 1.5x standard output for >272k context.
+	}
+
+	numerator = int64(ordinaryInput)*inRate +
+		int64(cacheWrites)*cwRate +
+		int64(cachedReads)*crRate +
+		int64(output)*outRate
+	return numerator, estimatedCacheWrite, longContext
 }
 
 // FormatUsageCostUSD formats a micro-USD cost amount for human-facing reports.
@@ -487,13 +368,12 @@ func usagePriceForModelAt(model string, startedAt time.Time) (usagePrice, bool) 
 	canonicalModel := canonicalUsageModel(model)
 	versions, effectiveDated := effectiveUsagePrices[canonicalModel]
 	if !effectiveDated {
-		price, ok := usagePrices[canonicalModel]
+		price, ok := flatUsagePrices[canonicalModel]
 		return price, ok
 	}
 	if startedAt.IsZero() {
 		return usagePrice{}, false
 	}
-
 	startedDate := startedAt.UTC().Format("2006-01-02")
 	var selected usagePrice
 	for _, version := range versions {
@@ -519,65 +399,76 @@ func canonicalUsageModel(model string) string {
 	return strings.TrimSpace(model)
 }
 
-func legacyGPT5Price(
-	model string,
-	inputMicroUSDPerMillion int64,
-	cachedMicroUSDPerMillion int64,
-	outputMicroUSDPerMillion int64,
-) usagePrice {
+func legacyGPT5Price(model string, input, cached, output int64) usagePrice {
 	return usagePrice{
 		model:                    model,
 		serviceTier:              "standard",
-		inputMicroUSDPerMillion:  inputMicroUSDPerMillion,
-		cachedMicroUSDPerMillion: cachedMicroUSDPerMillion,
-		outputMicroUSDPerMillion: outputMicroUSDPerMillion,
+		inputMicroUSDPerMillion:  input,
+		cachedMicroUSDPerMillion: cached,
+		outputMicroUSDPerMillion: output,
 		source:                   openAIGPT5Source,
 		sourceURL:                openAIGPT5SourceURL,
 		sourcePublished:          openAIGPT5SourcePublished,
 	}
 }
 
-func openAIAPIPrice(
-	model string,
-	inputMicroUSDPerMillion int64,
-	cachedMicroUSDPerMillion int64,
-	outputMicroUSDPerMillion int64,
-) usagePrice {
-	return effectiveOpenAIAPIPrice(
-		model,
-		"",
-		inputMicroUSDPerMillion,
-		cachedMicroUSDPerMillion,
-		outputMicroUSDPerMillion,
-		openAIAPIPricingAccessed,
-		flatPricing,
-	)
+func flatOpenAIAPIPrice(model string, input, cached, output int64) usagePrice {
+	return usagePrice{
+		model:                    model,
+		serviceTier:              "standard",
+		inputMicroUSDPerMillion:  input,
+		cachedMicroUSDPerMillion: cached,
+		outputMicroUSDPerMillion: output,
+		source:                   openAIAPIPricingSource,
+		sourceURL:                openAIAPIPricingSourceURL,
+		sourceAccessed:           openAIAPIPricingAccessed,
+	}
 }
 
-func effectiveOpenAIAPIPrice(
+func datedOpenAIAPIPrice(
 	model string,
 	effectiveDate string,
-	inputMicroUSDPerMillion int64,
-	cachedMicroUSDPerMillion int64,
-	outputMicroUSDPerMillion int64,
-	sourceAccessed string,
-	context pricingContext,
+	input int64,
+	cached int64,
+	output int64,
+	supportsLongContext bool,
+	hasCacheWriteSurcharge bool,
 ) usagePrice {
 	return usagePrice{
 		model:                    model,
 		serviceTier:              "standard",
 		effectiveDate:            effectiveDate,
-		inputMicroUSDPerMillion:  inputMicroUSDPerMillion,
-		cachedMicroUSDPerMillion: cachedMicroUSDPerMillion,
-		outputMicroUSDPerMillion: outputMicroUSDPerMillion,
+		inputMicroUSDPerMillion:  input,
+		cachedMicroUSDPerMillion: cached,
+		outputMicroUSDPerMillion: output,
+		supportsLongContext:      supportsLongContext,
+		hasCacheWriteSurcharge:   hasCacheWriteSurcharge,
 		source:                   openAIAPIPricingSource,
 		sourceURL:                openAIAPIPricingSourceURL,
-		sourceAccessed:           sourceAccessed,
-		context:                  context,
+		sourceAccessed:           openAIAPIPricingAccessed,
 	}
 }
 
-// HasBillableUsage reports whether token classes sufficient for an API-equivalent estimate are available.
+func usagePricingFromStored(stored taskstate.AgentUsagePricing) UsagePricingMetadata {
+	return UsagePricingMetadata{
+		Provider:                  strings.TrimSpace(stored.Provider),
+		Model:                     strings.TrimSpace(stored.Model),
+		ServiceTier:               strings.TrimSpace(stored.ServiceTier),
+		EffectiveDate:             strings.TrimSpace(stored.EffectiveDate),
+		Unit:                      strings.TrimSpace(stored.Unit),
+		InputUSDPerMillionTokens:  strings.TrimSpace(stored.InputUSDPerMillionTokens),
+		CachedUSDPerMillionTokens: strings.TrimSpace(stored.CachedUSDPerMillionTokens),
+		OutputUSDPerMillionTokens: strings.TrimSpace(stored.OutputUSDPerMillionTokens),
+		ReasoningOutputTreatment:  strings.TrimSpace(stored.ReasoningOutputTreatment),
+		Source:                    strings.TrimSpace(stored.Source),
+		SourceURL:                 strings.TrimSpace(stored.SourceURL),
+		SourceAccessed:            strings.TrimSpace(stored.SourceAccessed),
+		SourcePublished:           strings.TrimSpace(stored.SourcePublished),
+		Notes:                     strings.TrimSpace(stored.Notes),
+	}
+}
+
+// HasBillableUsage reports whether token classes sufficient for an API-Equivalent Cost are available.
 func HasBillableUsage(usage taskstate.AgentUsage) bool {
 	usage = normalizeUsage(usage)
 	return usage.InputTokens > 0 || usage.CachedInputTokens > 0 ||
@@ -601,22 +492,6 @@ func normalizeUsage(usage taskstate.AgentUsage) taskstate.AgentUsage {
 		usage.TotalTokens = 0
 	}
 	return usage
-}
-
-func roundedTokenCostMicroUSD(tokenRates ...int64) int64 {
-	var numerator int64
-	for index := 0; index+1 < len(tokenRates); index += 2 {
-		tokens := tokenRates[index]
-		rateMicroUSDPerMillion := tokenRates[index+1]
-		if tokens <= 0 || rateMicroUSDPerMillion <= 0 {
-			continue
-		}
-		numerator += tokens * rateMicroUSDPerMillion
-	}
-	if numerator == 0 {
-		return 0
-	}
-	return (numerator + tokensPerPricingUnit/2) / tokensPerPricingUnit
 }
 
 func maxNonNegative(value int) int {

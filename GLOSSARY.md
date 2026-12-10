@@ -165,16 +165,32 @@ An agent execution inside a task review pipeline, focused on evaluating complete
 _Avoid_: Run, PR review, provider step
 
 **Agent Usage**:
-The measured or estimated resource use of an agent execution, such as tokens, active agent working time, and estimated cost.
+The measured or estimated resource use of an agent execution, comprising token usage, active agent working time, and estimated cost.
 _Avoid_: Billing, exact cost
 
+**Token Usage**:
+The measured token counts for an agent execution, retained by category as reported by the harness; distinct from execution duration and cost.
+_Avoid_: Billing usage, raw tokens
+
 **Estimated Cost**:
-An API-equivalent estimate of agent usage cost, or an estimate reported by the harness. Neither is guaranteed to match subscription billing or vendor invoices.
-_Avoid_: Exact cost, billed cost
+The monetary estimate attributed to an agent execution, either a Harness-Reported Cost or an API-Equivalent Cost. Neither is guaranteed to match subscription billing or vendor invoices.
+_Avoid_: Exact cost, actual cost, billed cost, collected cost
+
+**Harness-Reported Cost**:
+An Estimated Cost emitted directly by the harness in its telemetry and recorded by Orpheus without applying Orpheus's own pricing table.
+_Avoid_: Actual cost, billed cost, invoice cost, collected cost
+
+**API-Equivalent Cost**:
+An Estimated Cost computed by Orpheus from captured Token Usage and public provider API rates when the harness does not report cost, including explicit assumptions for token classes the harness omits.
+_Avoid_: Exact cost, billed cost, vendor cost
 
 **Unknown Usage**:
-An agent usage result whose values cannot be reliably determined, with an explicit reason for the uncertainty.
+A Token Usage result whose values cannot be reliably determined, with an explicit reason for the uncertainty.
 _Avoid_: Zero usage, missing data, harness failure, session failure
+
+**Unknown Cost**:
+An execution cost that cannot be determined—such as when no Harness-Reported Cost is available and required token counts or provider rates are missing—recorded with an explicit reason rather than zero.
+_Avoid_: Zero cost, free run
 
 **Active Agent Working Time**:
 The elapsed time while an agent process is running, including any interactive waits within that execution. It is not a measure of model compute time.

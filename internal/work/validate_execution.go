@@ -28,7 +28,6 @@ func (v *validator) execution(e *AgentExecution, active bool) {
 	v.check(c.Status == "" || c.Status == UsageCaptured || c.Status == UsageUnknown || c.Status == UsageAmbiguous, "invalid usage capture status")
 	v.check((c.Status != UsageUnknown && c.Status != UsageAmbiguous) || c.Reason != "", "unknown or ambiguous usage requires a reason")
 	v.check(c.CandidateCount >= 0, "usage candidate count cannot be negative")
-	v.check(e.SessionAmbiguityCount == 0 || e.SessionAmbiguityCount > 1, "session ambiguity requires multiple candidates")
 	v.launch(e)
 }
 
@@ -65,8 +64,6 @@ func (v *validator) launch(e *AgentExecution) {
 			v.check(e.Harness == source.Harness, "resumption must use the source harness")
 			v.check(e.Session == nil || source.Session == nil || e.Session.ID == source.Session.ID, "resumed native session must match source")
 		}
-		v.usage(launch.UsageBaseline)
-		v.check(launch.CostBaselineMicroUSD == nil || *launch.CostBaselineMicroUSD >= 0, "resumption cost baseline cannot be negative")
 	default:
 		v.check(false, "invalid launch alternative")
 	}

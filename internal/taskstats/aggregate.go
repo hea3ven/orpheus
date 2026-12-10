@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 )
@@ -1029,15 +1028,15 @@ func (t *AggregateTotals) addTask(records []executionRecord) {
 		if duration, ok := record.execution.ObservedDuration(); ok {
 			t.Duration += duration
 		}
-		if usage := agent.ReportableUsage(record.execution); usage != nil {
+		if usage := record.execution.Usage; usage != nil {
 			t.Usage.InputTokens += usage.InputTokens
 			t.Usage.CachedInputTokens += usage.CachedInputTokens
 			t.Usage.OutputTokens += usage.OutputTokens
 			t.Usage.ReasoningOutputTokens += usage.ReasoningOutputTokens
 			t.Usage.TotalTokens += usage.TotalTokens
 		}
-		if executionCost, ok := executionCost(record.execution); ok {
-			t.CostMicroUSD += executionCost.AmountMicroUSD
+		if amountMicroUSD, ok := executionCostMicroUSD(record.execution); ok {
+			t.CostMicroUSD += amountMicroUSD
 		}
 	}
 	if measuredUsage == len(records) {
@@ -1106,7 +1105,7 @@ func taskUsage(records []executionRecord) (taskstate.AgentUsage, int) {
 	var usage taskstate.AgentUsage
 	measuredCount := 0
 	for _, record := range records {
-		measured := agent.ReportableUsage(record.execution)
+		measured := record.execution.Usage
 		if measured == nil {
 			continue
 		}
@@ -1124,12 +1123,12 @@ func taskCost(records []executionRecord) (int64, int) {
 	var total int64
 	measuredCount := 0
 	for _, record := range records {
-		cost, ok := executionCost(record.execution)
+		amountMicroUSD, ok := executionCostMicroUSD(record.execution)
 		if !ok {
 			continue
 		}
 		measuredCount++
-		total += cost.AmountMicroUSD
+		total += amountMicroUSD
 	}
 	return total, measuredCount
 }
@@ -1195,9 +1194,14 @@ func reviewStatusCount(state taskstate.TaskState, status taskstate.ReviewStatus)
 	return count
 }
 
-func executionCost(execution taskstate.AgentExecution) (agent.UsageCost, bool) {
-	resolved := agent.ResolveExecutionUsageCost(execution)
-	return resolved.Cost, resolved.Known
+func executionCostMicroUSD(execution taskstate.AgentExecution) (int64, bool) {
+	if execution.UsageCost == nil || execution.UsageCost.AmountMicroUSD < 0 {
+		return 0, false
+	}
+	if strings.TrimSpace(execution.UsageCost.Kind) == "" && execution.UsageCost.AmountMicroUSD == 0 {
+		return 0, false
+	}
+	return execution.UsageCost.AmountMicroUSD, true
 }
 
 func averageDuration(total time.Duration, count int) (time.Duration, bool) {

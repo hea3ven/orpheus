@@ -126,8 +126,6 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		must.Equal(taskWorkflowRepoRoot, dir)
 		return agent.ResumeSessionSnapshot{
 			Session: session, StartedAt: sessionStartedAt,
-			// The session's current totals can differ from the earlier capture.
-			Usage: &taskstate.AgentUsage{InputTokens: 10, OutputTokens: 8, TotalTokens: 18},
 		}, nil
 	}
 	captures := 0
@@ -204,8 +202,6 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Equal(&state.Runs[0].Address, launch.SourceExecution)
 	must.NotNil(launch.SourceSession)
 	is.Equal(session, *launch.SourceSession)
-	must.NotNil(launch.UsageBaseline)
-	is.Equal(18, launch.UsageBaseline.TotalTokens, "resume uses the inspected total, not prior usage capture")
 	stats, _ := fixture.mustExecute("task", "stats", taskID)
 	for _, column := range []string{"LAUNCH_MODE", "RESUME_SOURCE", "RESUME_FALLBACK"} {
 		is.Contains(stats, column)

@@ -328,12 +328,11 @@ type AgentExecution struct {
 	InterruptionReason  string `yaml:"interruption_reason,omitempty"`
 	InterruptionTrigger string `yaml:"interruption_trigger,omitempty"`
 
-	Launch                *AgentLaunch      `yaml:"launch,omitempty"`
-	Session               *AgentSession     `yaml:"session,omitempty"`
-	Usage                 *AgentUsage       `yaml:"usage,omitempty"`
-	UsageCost             *AgentUsageCost   `yaml:"usage_cost,omitempty"`
-	UsageCapture          AgentUsageCapture `yaml:"usage_capture,omitempty"`
-	SessionAmbiguityCount int               `yaml:"session_ambiguity_count,omitempty"`
+	Launch       *AgentLaunch      `yaml:"launch,omitempty"`
+	Session      *AgentSession     `yaml:"session,omitempty"`
+	Usage        *AgentUsage       `yaml:"usage,omitempty"`
+	UsageCost    *AgentUsageCost   `yaml:"usage_cost,omitempty"`
+	UsageCapture AgentUsageCapture `yaml:"usage_capture,omitempty"`
 }
 
 // ObservedDuration measures a child lifetime only when an exit was observed.
@@ -347,10 +346,10 @@ func (e AgentExecution) ObservedDuration() (time.Duration, bool) {
 }
 
 // HasAmbiguousFreshSession reports whether capture could not distinguish the
-// candidates for a fresh launch, even if it historically stored a guess.
+// candidates for a fresh launch.
 func (e AgentExecution) HasAmbiguousFreshSession() bool {
 	return (e.Launch == nil || e.Launch.Mode != AgentLaunchResumed) &&
-		(e.UsageCapture.Status == UsageCaptureAmbiguous || e.UsageCapture.CandidateCount > 1 || e.SessionAmbiguityCount > 1)
+		(e.UsageCapture.Status == UsageCaptureAmbiguous || e.UsageCapture.CandidateCount > 1)
 }
 
 // AgentLaunchMode identifies whether an implementation process started a new
@@ -362,19 +361,15 @@ const (
 	AgentLaunchResumed AgentLaunchMode = "resumed"
 )
 
-// AgentLaunch records follow-up session provenance. When available, usage
-// baselines are the cumulative source-session values immediately before a
-// resumed process starts; a nil baseline records that incremental usage cannot
-// be measured safely. SourceExecution is authoritative; SourceRunAttempt is a
-// display label derived from that exact source within its workflow.
+// AgentLaunch records follow-up session provenance. SourceExecution is
+// authoritative; SourceRunAttempt is a display label derived from that exact
+// source within its workflow.
 type AgentLaunch struct {
 	Mode             AgentLaunchMode  `yaml:"mode"`
 	SourceRunAttempt int              `yaml:"source_run_attempt,omitempty"`
 	SourceExecution  *work.AttemptRef `yaml:"-"`
 	SourceSession    *AgentSession    `yaml:"source_session,omitempty"`
 	FallbackReason   string           `yaml:"fallback_reason,omitempty"`
-	UsageBaseline    *AgentUsage      `yaml:"usage_baseline,omitempty"`
-	CostBaseline     *int64           `yaml:"cost_baseline_micro_usd,omitempty"`
 }
 
 // AgentSession records harness-specific session correlation facts.
@@ -390,12 +385,6 @@ type AgentUsage struct {
 	OutputTokens          int `yaml:"output_tokens,omitempty" json:"output_tokens,omitempty"`
 	ReasoningOutputTokens int `yaml:"reasoning_output_tokens,omitempty" json:"reasoning_output_tokens,omitempty"`
 	TotalTokens           int `yaml:"total_tokens,omitempty" json:"total_tokens,omitempty"`
-	// CachedInputUnverified means observed cache reads cannot be allocated to this total.
-	CachedInputUnverified bool `yaml:"cached_input_unverified,omitempty" json:"cached_input_unverified,omitempty"`
-	// CachedInputMeasuredZero distinguishes an explicit native zero from omission.
-	CachedInputMeasuredZero bool `yaml:"cached_input_measured_zero,omitempty" json:"cached_input_measured_zero,omitempty"`
-	// ReasoningOutputMeasuredZero distinguishes an explicit native zero from omission.
-	ReasoningOutputMeasuredZero bool `yaml:"reasoning_output_measured_zero,omitempty" json:"reasoning_output_measured_zero,omitempty"`
 }
 
 // AgentUsageCost records a harness-reported or Orpheus-estimated usage cost.
@@ -433,8 +422,6 @@ type AgentUsageCapture struct {
 	Reason         string             `yaml:"reason,omitempty"`
 	CandidateCount int                `yaml:"candidate_count,omitempty"`
 	CapturedAt     *time.Time         `yaml:"captured_at,omitempty"`
-	// ModelConflict means native evidence contradicts single-model attribution.
-	ModelConflict bool `yaml:"model_conflict,omitempty" json:"model_conflict,omitempty"`
 }
 
 // IsZero allows YAML omitempty to omit absent usage-capture diagnostics.
@@ -442,7 +429,7 @@ func (c AgentUsageCapture) IsZero() bool {
 	return c.Status == "" &&
 		strings.TrimSpace(c.Reason) == "" &&
 		c.CandidateCount == 0 &&
-		c.CapturedAt == nil && !c.ModelConflict
+		c.CapturedAt == nil
 }
 
 // ReviewFollowUp records the scoped findings shown to a blocker-triggered follow-up run.
@@ -712,13 +699,12 @@ type CompleteRunOptions struct {
 
 // RecordRunUsageOptions describes usage and correlation facts to attach to a run.
 type RecordRunUsageOptions struct {
-	Session               *AgentSession
-	Usage                 *AgentUsage
-	UsageCost             *AgentUsageCost
-	UsageCapture          AgentUsageCapture
-	SessionAmbiguityCount int
-	Candidates            []UsageCaptureCandidate
-	Model                 string
+	Session      *AgentSession
+	Usage        *AgentUsage
+	UsageCost    *AgentUsageCost
+	UsageCapture AgentUsageCapture
+	Candidates   []UsageCaptureCandidate
+	Model        string
 }
 
 // UsageCaptureCandidate describes a session candidate considered during usage capture.
@@ -1386,17 +1372,6 @@ func normalizeAgentLaunch(launch AgentLaunch) AgentLaunch {
 		} else {
 			launch.SourceSession = &session
 		}
-	}
-	if launch.UsageBaseline != nil {
-		usage := normalizeAgentUsage(*launch.UsageBaseline)
-		launch.UsageBaseline = &usage
-	}
-	if launch.CostBaseline != nil {
-		cost := *launch.CostBaseline
-		if cost < 0 {
-			cost = 0
-		}
-		launch.CostBaseline = &cost
 	}
 	return launch
 }

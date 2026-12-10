@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"pi-multi-model","timestamp":"2026-12-03T10:00:01.000Z","cwd":"/fixture/worktree"}
+{"type":"session_info","timestamp":"2026-12-03T10:00:01.100Z","name":"(op-3) Multi"}
+{"type":"model_change","timestamp":"2026-12-03T10:00:01.200Z","provider":"openai-codex","modelId":"gpt-5.6-luna"}
+{"type":"message","timestamp":"2026-12-03T10:00:10.000Z","message":{"role":"assistant","usage":{"input":400,"output":50,"cacheRead":0,"cacheWrite":0,"totalTokens":450,"cost":{"total":0.00014}}}}
+{"type":"model_change","timestamp":"2026-12-03T10:00:15.000Z","provider":"openai-codex","modelId":"gpt-6.2-sol"}
+{"type":"message","timestamp":"2026-12-03T10:00:25.000Z","message":{"role":"assistant","usage":{"input":600,"output":100,"cacheRead":200,"cacheWrite":0,"totalTokens":900,"cost":{"total":0.00222}}}}

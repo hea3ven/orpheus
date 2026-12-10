@@ -1,0 +1,3 @@
+{"timestamp":"2026-10-01T10:00:01.000Z","type":"session_meta","payload":{"id":"codex-no-tokens","timestamp":"2026-10-01T10:00:01.000Z","cwd":"/fixture/worktree","thread_source":"user"}}
+{"timestamp":"2026-10-01T10:00:02.000Z","type":"turn_context","payload":{"model":"gpt-6-astra"}}
+{"timestamp":"2026-10-01T10:00:05.000Z","type":"event_msg","payload":{"type":"turn_aborted"}}

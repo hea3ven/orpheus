@@ -500,98 +500,52 @@ best-effort: it neither changes the execution outcome nor reruns the agent.
 
 Usage capture requires a structured Pi or Codex profile. Raw profiles remain
 unknown even when their command launches one of those tools. Orpheus correlates
-local JSONL logs by working directory, execution start, and session name where
-available. For Pi, a fresh session must start during the execution and usage
-must be bounded by an observed child exit. The session must start within two
-minutes of launch. Timing proximity and unreadable usage do not break a tie
-between Pi sessions. Doctor shares one header discovery pass for fresh Pi
-executions, then reads only plausible logs for each execution. A previous single
-match does not rule out newly available candidates. For resumed Pi executions,
-doctor reads the recorded source directly and checks the pre-launch baseline
-and execution window. The `GAP` column distinguishes `cost_only` from
-`usage_missing` and other missing usage details. Losing a candidate log does not
-resolve a prior ambiguity. Doctor with `--fix` records new ambiguity without
-attaching telemetry or replacing previous capture facts, and repairs do not
-resume Pi sessions with ambiguous attribution. For Pi Sync resolvers, doctor
-uses the recorded execution directory when available. A match is not proof of
-vendor billing identity.
+local JSONL logs by working directory, execution window, and session name where
+available. Codex logs live under `$CODEX_HOME/sessions` or `~/.codex/sessions`;
+Pi lookup checks `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR/sessions`,
+then `~/.pi/agent/sessions`.
 
-Codex logs are under `$CODEX_HOME/sessions` or `~/.codex/sessions`. Pi lookup uses
-`PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR/sessions`, then
-`~/.pi/agent/sessions`. Concurrent sessions, missing logs, clock drift, or missing
-usage fields can prevent capture. Resumed repairs count only a safely measured,
-non-negative increment over the pre-launch session counters. For Pi, Orpheus
-checks those counters against the log before launch and excludes entries after
-exit, even when the log was reused before doctor ran. Pi can verify the cost
-prefix when the token baseline is missing; the token delta stays unknown.
-Equal Codex resume boundaries count as zero recorded tokens only when the
-native log supports both totals before their respective launches. A counter
-that contradicts unchanged usage between the launches leaves the delta unknown,
-as does contradictory evidence without a timestamp. At equal totals, newly
-reported components are detail, not usage increments. Reported components
-must describe a consistent breakdown: known input and output must sum to the
-total, with cached input and reasoning fitting within their respective counts.
-A last-call count can contradict the cumulative total or its reported
-components, but it is never added to usage or used as a resume boundary.
-An unusable last-call breakdown does not erase a valid positive cumulative
-measurement, but cannot support a verified zero delta.
-Verification uses the reported total, including zero, and derives it
-from input and output only if the total is absent. Compatible partial details
-do not replace a measured checkpoint. Neither a partial counter nor an
-unchanged live snapshot alone establishes a zero delta. Doctor also checks
-ambiguous persisted totals against the native log before subtracting them,
-since an older reader could store one component as if it were the total. Malformed
-counter reports and unreadable log entries cannot establish zero. A later
-partial count can add compatible detail without invalidating the measured
-snapshot. If it disproves that snapshot, usage stays unknown until a new total
-accounts for the previously reported counts, including non-read input; a reset
-cannot erase them. If a valid total omits the cache count but other reports
-show cache reads, Orpheus keeps the total and leaves the cache split and cost
-unknown.
+- **Fresh vs. resumed sessions:** Fresh launches scan candidate session headers
+  in the execution's working directory (excluding Codex subagent rollouts) and
+  require a unique match starting within the execution window. Resumed runs read
+  the recorded source session directly and sum only turns/messages inside the
+  execution's time window.
+- **Interrupted runs and truncated logs:** Interrupted executions without an
+  observed exit timestamp can still be recovered by `orpheus doctor`, bounded by
+  the start of any later execution that resumed the same session. Incomplete
+  trailing JSONL lines from a crash are ignored while earlier complete lines are
+  preserved.
+- **Ambiguity and conflicts:** Multiple matching candidate sessions leave usage
+  `ambiguous` with candidate details in `orpheus doctor` without mutating stored
+  task state. Doctor also refuses to overwrite an already-recorded session ID
+  with a conflicting session.
 
-Orpheus estimates Codex costs using [Standard API rates](https://developers.openai.com/api/docs/pricing)
-for the execution’s UTC start date. Usage spanning a price change is not split
-across rates. Saved estimates keep their original rates.
+Orpheus distinguishes two kinds of **Estimated Cost** (see [GLOSSARY.md](../../GLOSSARY.md)):
 
-For GPT-5.4, GPT-5.5, GPT-5.6 Sol/Terra/Luna, and GPT-6/GPT-6.2 Astra, an
-estimate requires a fresh launch with a verified model and consistent token
-counts. Aggregate input must be at most 272,000 tokens to rule out long-context
-requests. For GPT-5.4 and GPT-5.5, Orpheus needs a recorded cache-read count
-unless published rules for the start date rule out cache reads. An explicit
-native zero is evidence; a zero stored without that provenance is not. For GPT-5.6 and Astra, the counts
-must rule out cache writes:
-either input is below [the 1,024-token cache minimum](https://developers.openai.com/api/docs/guides/prompt-caching#summary-of-model-differences),
-or every input token was billed as a cache read. A resumed run cannot use its
-source session’s model alone to qualify for pricing.
+- **Harness-Reported Cost (`pi_reported_estimated`):** Pi sums `usage.cost.total`
+  across assistant messages, tool results, dedicated usage entries, and summaries
+  within the execution window before rounding to micro-dollars. An explicit
+  `$0.000000` is still a recorded Pi estimate. Missing Pi cost stays **Unknown
+  Cost** rather than falling back to API pricing.
+- **API-Equivalent Cost (`estimated_api_equivalent`):** Codex estimates cost per
+  turn in memory from public [Standard API rates](https://developers.openai.com/api/docs/pricing)
+  selected by the execution's UTC start date, then persists only the
+  execution-level total. Turns above 272,000 input tokens apply long-context
+  multipliers (`2×` input/cache rates, `1.5×` output rate). For cache-write-billed
+  models (`gpt-5.6-*` and `gpt-6*`), if a turn reports at least 1,024 input
+  tokens without an explicit `cache_write_input_tokens` count, non-read input
+  tokens are estimated at the 30-minute cache-write rate (`1.25×` base input).
 
-Capture can save eligible estimates, and `orpheus task stats` shows them from
-recorded facts. `orpheus doctor --fix` fills missing Codex estimates from those
-same facts without rereading session logs or changing usage, model, or session
-data. When rates or the billable breakdown cannot be verified, cost stays
-unknown while recorded tokens remain visible. Doctor rejects Codex usage that
-conflicts with the recorded session, a prior native model observation, or a
-fresh launch's recorded model. Once a recorded resume reuses a Codex session, doctor does not use
-its cumulative counters to fill missing usage for the fresh source execution.
-A verified resume delta can still be recovered if the source model and repair
-selection differ; that difference leaves cost unknown. Missing reasoning detail
-does not prevent pricing independently measured output tokens.
-
-Pi totals include usage reported by assistant messages, tool results, dedicated
-usage entries (such as cache warming), and summaries within the execution
-window. Pi cost sums those `usage.cost.total` values before rounding to micro-dollars.
-An explicit zero is still a Pi estimate
-(`pi_reported_estimated`). A cost report alone does not establish a token count.
-Missing Pi cost stays unknown rather than falling back to API pricing. Neither
-estimate reconciles invoices or subscription charges. Estimates exclude pricing
-variations such as long-context premiums, Batch/Flex/Fast rates, regions, and
-cache-write pricing.
+Read-only inspection commands (`orpheus task stats`, `orpheus task show`) report
+persisted usage and cost records directly without estimating missing costs at
+read time. Neither cost kind reconciles invoices or subscription charges.
 
 For missing data, inspect the row's reason, structured profile, session-log path,
-and log retention. Avoid assigning sessions by hand or replacing unknowns with
-zero. Run `orpheus doctor` to inspect recoverable telemetry. `--fix` can recover
-a verified Pi cost without filling in missing tokens. Doctor and task stats
-treat historical Codex and Pi zeros without recorded proof as unknown and leave the
-stored records unchanged.
+and log retention. Run `orpheus doctor` to preview recoverable telemetry and
+`orpheus doctor --fix` to persist missing usage, session, or cost facts. When a
+Codex execution already has stored token usage without a cost and its session
+log is no longer on disk, `orpheus doctor --fix` falls back to estimating
+API-equivalent cost from the stored usage breakdown.
 
 ## Recovery and cleanup
 

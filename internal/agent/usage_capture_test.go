@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,11 +22,9 @@ func TestUsageCaptureDoesNotReadOperatorHomeWithoutExplicitFixture(t *testing.T)
 	codexSessionDir := filepath.Join(operatorHome, ".codex", "sessions", "2026", "07", "07")
 	require.NoError(t, os.MkdirAll(codexSessionDir, 0o755))
 	writeCodexSessionLogAt(t, filepath.Join(codexSessionDir, "sentinel.jsonl"), workdir, "codex-sentinel", startedAt)
-	writePiSessionLog(t, filepath.Join(operatorHome, ".pi", "agent", "sessions", "project", "sentinel.jsonl"), piSessionLogFixture{
-		cwd:       workdir,
-		sessionID: "pi-sentinel",
-		startedAt: startedAt,
-	})
+	piPath := filepath.Join(operatorHome, ".pi", "agent", "sessions", "project", "sentinel.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(piPath), 0o755))
+	writeResumePiSessionLog(t, piPath, workdir, "pi-sentinel", "", startedAt)
 	t.Setenv("HOME", operatorHome)
 
 	for _, env := range []map[string]string{nil, {}} {
@@ -41,23 +41,6 @@ func TestUsageCaptureDoesNotReadOperatorHomeWithoutExplicitFixture(t *testing.T)
 					require.Nil(t, got.Session, "CaptureUsage(%s) discovered operator session", harness)
 				})
 			}
-		})
-		t.Run("capture codex usage", func(t *testing.T) {
-			got := agent.CaptureCodexUsage(agent.CodexUsageCaptureOptions{
-				ExecutionDir: workdir,
-				StartedAt:    startedAt,
-				Env:          env,
-			})
-			require.Nil(t, got.Session, "CaptureCodexUsage discovered operator session")
-		})
-		t.Run("capture pi usage", func(t *testing.T) {
-			got := agent.CapturePiUsage(agent.PiUsageCaptureOptions{
-				ExecutionDir:   workdir,
-				StartedAt:      startedAt,
-				ObservedExitAt: startedAt.Add(time.Minute),
-				Env:            env,
-			})
-			require.Nil(t, got.Session, "CapturePiUsage discovered operator session")
 		})
 	}
 }
@@ -78,5 +61,69 @@ func TestUsageCaptureEnvironmentUsesIsolatedRootsUnlessTestProvidesFixtures(t *t
 	t.Setenv("CODEX_HOME", fixture)
 	if got := agent.UsageCaptureEnvironment()["CODEX_HOME"]; got != fixture {
 		t.Fatalf("CODEX_HOME = %q, want explicit fixture %q", got, fixture)
+	}
+}
+
+func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
+	completeSession := &taskstate.AgentSession{ID: "sess-1", LogPath: "/fixture/sess-1.jsonl"}
+	completeUsage := &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120}
+	completeCost := &taskstate.AgentUsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 100}
+	completeCapture := taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session"}
+
+	assert.True(t, agent.SupportedUsageHarness("codex"))
+	assert.True(t, agent.SupportedUsageHarness("pi"))
+	assert.False(t, agent.SupportedUsageHarness("raw"))
+
+	tests := []struct {
+		name string
+		exec taskstate.AgentExecution
+		want bool
+	}{
+		{
+			name: "unsupported harness",
+			exec: taskstate.AgentExecution{Harness: "raw"},
+			want: false,
+		},
+		{
+			name: "complete codex execution",
+			exec: taskstate.AgentExecution{
+				Harness: "codex", Session: completeSession, Usage: completeUsage,
+				UsageCost: completeCost, UsageCapture: completeCapture,
+			},
+			want: false,
+		},
+		{
+			name: "missing usage",
+			exec: taskstate.AgentExecution{Harness: "codex", Session: completeSession},
+			want: true,
+		},
+		{
+			name: "missing cost",
+			exec: taskstate.AgentExecution{
+				Harness: "pi", Session: completeSession, Usage: completeUsage, UsageCapture: completeCapture,
+			},
+			want: true,
+		},
+		{
+			name: "empty session",
+			exec: taskstate.AgentExecution{
+				Harness: "codex", Session: &taskstate.AgentSession{},
+				Usage: completeUsage, UsageCost: completeCost, UsageCapture: completeCapture,
+			},
+			want: true,
+		},
+		{
+			name: "codex measured zero without cost is complete",
+			exec: taskstate.AgentExecution{
+				Harness: "codex", Session: completeSession,
+				Usage: &taskstate.AgentUsage{}, UsageCapture: completeCapture,
+			},
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, agent.NeedsUsageRecovery(tc.exec))
+		})
 	}
 }

@@ -3,9 +3,6 @@
 package cli_test
 
 import (
-	workmodel "github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"io/fs"
 	"path/filepath"
 	"testing"
@@ -17,6 +14,9 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
+	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +44,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
 		return *left == *right, nil
 	}
-	reviewLogModel, reviewLogSession := "gpt-5", "review-session"
+	reviewLogSession := "other-review-session"
 	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		require.Equal(t, "codex", opts.Harness)
 		require.Equal(t, []string{repoDir}, opts.ExecutionDirs)
@@ -53,9 +53,14 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 			return doctorCapturedUsage("codex", "run-session", 190)
 		case "10:10":
 			result := doctorCapturedUsage("codex", reviewLogSession, 2_050)
-			result.Model = reviewLogModel
+			result.Model = "gpt-5.5"
 			result.Usage = &taskstate.AgentUsage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}
-			result.UsageCost = nil
+			result.UsageCost = &taskstate.AgentUsageCost{
+				Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+				Currency:       "USD",
+				AmountMicroUSD: 6_892,
+				Pricing:        &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5.5", ServiceTier: "standard", Source: "capture fixture"},
+			}
 			return result
 		default:
 			t.Fatalf("unexpected capture start %v", opts.StartedAt)
@@ -67,7 +72,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Empty(stderr)
 	is.Contains(stdout, "would_recover")
 	is.Contains(stdout, "run-session")
-	is.Contains(stdout, "codex_session_recovery_conflicts_with_recorded_model")
+	is.Contains(stdout, "session_recovery_conflicts_with_recorded_session")
 	is.Contains(stdout, "$0.000042")
 	is.Contains(stdout, "CHECKED")
 
@@ -81,7 +86,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
 	is.Contains(stdout, "recovered")
-	is.Contains(stdout, "codex_session_recovery_conflicts_with_recorded_model")
+	is.Contains(stdout, "session_recovery_conflicts_with_recorded_session")
 
 	loaded, err = store.Load("alpha", "op-1")
 	must.NoError(err)
@@ -97,15 +102,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Equal(int64(42), recoveredCost.AmountMicroUSD)
 	is.Equal("old pricing snapshot", recoveredCost.Pricing.Source)
 	is.Equal(taskstate.UsageCaptureCaptured, loaded.Runs[0].Execution.UsageCapture.Status)
-	is.Equal(originalReview, loaded.Reviews[0].Steps[0].Execution, "conflicting recovery must not change any review facts")
-
-	reviewLogModel, reviewLogSession = "gpt-5.5", "other-review-session"
-	stdout, stderr = fixture.mustExecute("doctor", "--fix")
-	is.Empty(stderr)
-	is.Contains(stdout, "codex_session_recovery_conflicts_with_recorded_session")
-	loaded, err = store.Load("alpha", "op-1")
-	must.NoError(err)
-	is.Equal(originalReview, loaded.Reviews[0].Steps[0].Execution, "matching a model is not enough to replace the recorded session")
+	is.Equal(originalReview, loaded.Reviews[0].Steps[0].Execution, "conflicting session recovery must not change any review facts")
 
 	reviewLogSession = "review-session"
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
@@ -136,234 +133,88 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Contains(statsOut, "combined")
 }
 
-func TestIntegrationWorkflowDoctorRecoversCodexUsageWithRecordedLaunchBoundaries(t *testing.T) {
+func TestIntegrationWorkflowDoctorBoundsInterruptedSharedSessionWithUpperBoundAt(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		model       string
-		baseline    taskstate.AgentUsage
-		wantCost    int64
-		wantUnknown string
-		wantTokens  *taskstate.AgentUsage
-		wantCapture taskstate.AgentUsageCapture
-	}{
-		{
-			name: "missing native counters",
-			wantCapture: taskstate.AgentUsageCapture{
-				Status:         taskstate.UsageCaptureUnknown,
-				Reason:         "resumed_session_zero_boundary_unverified",
-				CandidateCount: 1,
-			},
-		},
-		{
-			name:       "verified native zero at both launches",
-			wantTokens: &taskstate.AgentUsage{},
-			wantCapture: taskstate.AgentUsageCapture{
-				Status:         taskstate.UsageCaptureCaptured,
-				Reason:         agent.UsageCaptureReasonVerifiedCodexZeroDelta,
-				CandidateCount: 1,
-			},
-		},
-		{
-			name: "matching model prices verified delta", model: "gpt-5",
-			baseline:   taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050},
-			wantTokens: &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110},
-			wantCost:   135,
-			wantCapture: taskstate.AgentUsageCapture{
-				Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1,
-			},
-		},
-		{
-			name: "different model keeps verified delta without pricing", model: "gpt-5.5",
-			baseline:    taskstate.AgentUsage{InputTokens: 123, OutputTokens: 67, TotalTokens: 190},
-			wantTokens:  &taskstate.AgentUsage{InputTokens: 17, OutputTokens: 13, TotalTokens: 30, CachedInputUnverified: true},
-			wantUnknown: agent.UsageCostUnknownModelUnverified,
-			wantCapture: taskstate.AgentUsageCapture{
-				Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1,
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newCommandWorkflow(t)
-			repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-			const taskID = "op-codex-resume"
-			start := workflowTime("2026-07-07T10:00:00Z")
-			resumedAt, laterAt := start.Add(2*time.Minute), start.Add(4*time.Minute)
-			store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, resumedAt, laterAt))
-			opts := doctorCodexStartOptions(repoDir)
-			fresh, err := store.SeedImplementation("alpha", taskID, opts)
-			require.NoError(t, err)
-			session := &taskstate.AgentSession{ID: "codex-zero", LogPath: "/fixture/codex/sessions/codex-zero.jsonl"}
-			_, err = store.SupplementUsage(fresh.Address, taskstate.RecordRunUsageOptions{Session: session})
-			require.NoError(t, err)
-			_, err = store.ObserveProcess(fresh.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(75 * time.Second)}, 0)
-			require.NoError(t, err)
-			opts.Launch = &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceExecution: &fresh.Address, UsageBaseline: &tc.baseline}
-			if tc.model != "" {
-				opts.Model = tc.model
-				opts.Args = []string{"exec", "resume", "--model", tc.model, session.ID, "Repair"}
-			}
-			resumed, err := store.SeedImplementation("alpha", taskID, opts)
-			require.NoError(t, err)
-			_, err = store.ObserveProcess(resumed.Address, &workmodel.InterruptedProcess{At: start.Add(3 * time.Minute), Reason: "supervisor lost"}, 0)
-			require.NoError(t, err)
-			wantRuns := 2
-			if tc.baseline.TotalTokens == 0 {
-				later, err := store.SeedImplementation("alpha", taskID, opts)
-				require.NoError(t, err)
-				_, err = store.ObserveProcess(later.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: start.Add(5 * time.Minute)}, 0)
-				require.NoError(t, err)
-				wantRuns = 3
-			}
-
-			fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
-				return left != nil && right != nil && *left == *right, nil
-			}
-			checkedInterruptedRun := false
-			withDoctorCapture(t, fixture, func(got agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				if !got.StartedAt.Equal(resumedAt) {
-					return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown}}
-				}
-				checkedInterruptedRun = true
-				require.Equal(t, "codex", got.Harness)
-				require.Equal(t, []string{repoDir}, got.ExecutionDirs)
-				require.True(t, got.ObservedExitAt.IsZero(), "interruption is not an observed exit")
-				require.NotNil(t, got.Launch)
-				assert.Equal(t, taskstate.AgentLaunchResumed, got.Launch.Mode)
-				assert.Equal(t, &fresh.Address, got.Launch.SourceExecution)
-				assert.Equal(t, session, got.Launch.SourceSession)
-				assert.Equal(t, &tc.baseline, got.Launch.UsageBaseline)
-				if tc.baseline.TotalTokens == 0 {
-					require.NotNil(t, got.ResumeBoundary)
-					assert.Equal(t, session, got.ResumeBoundary.Session)
-					assert.Equal(t, &taskstate.AgentUsage{}, got.ResumeBoundary.Usage)
-					assert.Equal(t, laterAt, got.ResumeBoundary.StartedAt)
-				} else {
-					assert.Nil(t, got.ResumeBoundary)
-				}
-				return taskstate.RecordRunUsageOptions{
-					Session: session, Model: "gpt-5", Usage: tc.wantTokens, UsageCapture: tc.wantCapture,
-				}
-			})
-
-			stdout, stderr := fixture.mustExecute("doctor", "--fix")
-
-			assert.Empty(t, stderr)
-			assert.True(t, checkedInterruptedRun, "doctor must capture usage for the interrupted launch")
-			assert.Contains(t, stdout, tc.wantCapture.Reason)
-			loaded, err := store.Load("alpha", taskID)
-			require.NoError(t, err)
-			require.Len(t, loaded.Runs, wantRuns)
-			source := loaded.Runs[0].Execution
-			assert.Contains(t, stdout, "fresh_codex_session_reused_by_resume")
-			assert.Equal(t, session, source.Session)
-			assert.Nil(t, source.Usage, "do not attach cumulative usage to the fresh launch")
-			assert.Nil(t, source.UsageCost)
-			execution := loaded.Runs[1].Execution
-			assert.Equal(t, taskstate.RunStatusInterrupted, execution.Status)
-			assert.Equal(t, tc.wantTokens, execution.Usage)
-			require.NotNil(t, execution.Launch)
-			assert.Equal(t, &tc.baseline, execution.Launch.UsageBaseline, "recovery must not rewrite the saved baseline")
-			if tc.wantTokens == nil {
-				assert.Empty(t, execution.UsageCapture, "an unresolved observation must not be persisted as recovered usage")
-				assert.Nil(t, execution.Session)
-			} else {
-				assert.Equal(t, session, execution.Session)
-				assert.Equal(t, tc.wantCapture.Status, execution.UsageCapture.Status)
-				assert.Equal(t, tc.wantCapture.Reason, execution.UsageCapture.Reason)
-			}
-			if tc.wantCost > 0 {
-				require.NotNil(t, execution.UsageCost)
-				assert.Equal(t, tc.wantCost, execution.UsageCost.AmountMicroUSD)
-			} else {
-				assert.Nil(t, execution.UsageCost)
-			}
-			if tc.wantUnknown != "" {
-				assert.Equal(t, "gpt-5", execution.ObservedModel, "retain the source observation for pricing")
-				cost := agent.ResolveExecutionUsageCost(execution)
-				assert.False(t, cost.Known)
-				assert.Equal(t, tc.wantUnknown, cost.UnknownReason)
-			}
-		})
-	}
-}
-
-func TestIntegrationWorkflowDoctorDistinguishesTotalOnlyCodexUsageFromCapturedZero(t *testing.T) {
 	fixture := newCommandWorkflow(t)
-	t.Parallel()
-	is := assert.New(t)
-	must := require.New(t)
-
-	paths := fixture.paths
 	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+	const taskID = "op-codex-resume"
+	start := workflowTime("2026-07-07T10:00:00Z")
+	resumedAt, laterAt := start.Add(2*time.Minute), start.Add(4*time.Minute)
+	store := workfixture.NewStoreWithClock(fixture.paths, clockSequence(start, resumedAt, laterAt))
+	opts := doctorCodexStartOptions(repoDir)
+	fresh, err := store.SeedImplementation("alpha", taskID, opts)
+	require.NoError(t, err)
+	session := &taskstate.AgentSession{ID: "codex-shared", LogPath: "/fixture/codex/sessions/codex-shared.jsonl"}
+	_, err = store.SupplementUsage(fresh.Address, taskstate.RecordRunUsageOptions{Session: session})
+	require.NoError(t, err)
+	_, err = store.ObserveProcess(fresh.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(75 * time.Second)}, 0)
+	require.NoError(t, err)
 
-	store := workfixture.NewStoreWithClock(paths, func() time.Time {
-		return time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
-	})
-	run, err := store.SeedImplementation("alpha", "op-total-only-cost", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repoDir, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Harness: "codex", Model: "gpt-5", Command: "codex", Branch: "main", Worktree: repoDir,
-	})
-	must.NoError(err)
-	_, err = seedFixtureUsage(store, "alpha", "op-total-only-cost", run.Attempt, taskstate.RecordRunUsageOptions{
-		Model: "gpt-5", Usage: &taskstate.AgentUsage{TotalTokens: 100},
-	})
-	must.NoError(err)
+	opts.Launch = &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceExecution: &fresh.Address}
+	opts.Model = "gpt-5"
+	opts.Args = []string{"exec", "resume", "--model", "gpt-5", session.ID, "Repair"}
+	resumed, err := store.SeedImplementation("alpha", taskID, opts)
+	require.NoError(t, err)
+	_, err = store.ObserveProcess(resumed.Address, &workmodel.InterruptedProcess{At: start.Add(3 * time.Minute), Reason: "supervisor lost"}, 0)
+	require.NoError(t, err)
 
-	zeroRuns := []struct {
-		taskID, reason string
-		usage          taskstate.AgentUsage
-	}{
-		{taskID: "op-resumed-zero", reason: agent.UsageCaptureReasonVerifiedCodexZeroDelta},
-		{taskID: "op-resumed-unverified-zero", reason: "matched_resumed_codex_session"},
-		{taskID: "op-fresh-measured-zero", reason: agent.UsageCaptureReasonMeasuredCodexZero},
-		{taskID: "op-fresh-unverified-zero", reason: "matched_codex_session", usage: taskstate.AgentUsage{CachedInputTokens: 8}},
+	later, err := store.SeedImplementation("alpha", taskID, opts)
+	require.NoError(t, err)
+	_, err = store.ObserveProcess(later.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(1), At: start.Add(5 * time.Minute)}, 0)
+	require.NoError(t, err)
+
+	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		return left != nil && right != nil && *left == *right, nil
 	}
-	for _, zero := range zeroRuns {
-		zeroRun, err := store.SeedImplementation("alpha", zero.taskID, doctorCodexStartOptions(repoDir))
-		must.NoError(err)
-		_, err = seedFixtureUsage(store, "alpha", zero.taskID, zeroRun.Attempt, taskstate.RecordRunUsageOptions{
-			Model: "gpt-5", Session: &taskstate.AgentSession{ID: "codex-zero"}, Usage: &zero.usage,
-			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: zero.reason},
-		})
-		must.NoError(err)
-		_, err = store.ObserveProcess(zeroRun.Address, &workmodel.ExitedProcess{At: zeroRun.Execution.StartedAt.Add(time.Minute), Code: fixtureExitCode(0)}, 0)
-		must.NoError(err)
+	wantTokens := &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}
+	wantCost := &taskstate.AgentUsageCost{
+		Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+		Currency:       "USD",
+		AmountMicroUSD: 135,
+		Pricing:        &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "capture fixture"},
 	}
-
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repoDir: {tasks: []taskmodel.Task{
-		taskWFTask("op-fresh-unverified-zero", "Unverified usage", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
-		taskWFTask("op-fresh-measured-zero", "Verified usage", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
-	}}})
-	rejectDoctorCapture(t, fixture)
+	checkedInterruptedRun := false
+	withDoctorCapture(t, fixture, func(got agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		if !got.StartedAt.Equal(resumedAt) {
+			return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no_matching_codex_session"}}
+		}
+		checkedInterruptedRun = true
+		require.Equal(t, "codex", got.Harness)
+		require.Equal(t, []string{repoDir}, got.ExecutionDirs)
+		require.True(t, got.ObservedExitAt.IsZero(), "interruption is not an observed exit")
+		require.Equal(t, laterAt, got.UpperBoundAt, "interrupted shared session must be bounded by the next resumed start")
+		require.NotNil(t, got.Launch)
+		assert.Equal(t, taskstate.AgentLaunchResumed, got.Launch.Mode)
+		assert.Equal(t, &fresh.Address, got.Launch.SourceExecution)
+		assert.Equal(t, session, got.Launch.SourceSession)
+		return taskstate.RecordRunUsageOptions{
+			Session:      session,
+			Model:        "gpt-5",
+			Usage:        wantTokens,
+			UsageCost:    wantCost,
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1},
+		}
+	})
 
 	stdout, stderr := fixture.mustExecute("doctor", "--fix")
-	is.Empty(stderr)
-	is.Contains(stdout, agent.UsageCostUnknownBillableUsageMissing)
-	is.NotContains(stdout, "op-resumed-zero")
-	is.Contains(stdout, "op-resumed-unverified-zero")
-	is.NotContains(stdout, "op-fresh-measured-zero")
-	is.Regexp(`(?m)^alpha\s+op-fresh-unverified-zero.*stored_codex_zero_usage_unverified.*\s+-\s+-\s+-\s*$`, stdout)
-	loaded, err := store.Load("alpha", "op-total-only-cost")
-	must.NoError(err)
-	is.Nil(loaded.Runs[0].Execution.UsageCost)
-	for _, zero := range zeroRuns {
-		loadedZero, err := store.Load("alpha", zero.taskID)
-		must.NoError(err)
-		execution := loadedZero.Runs[0].Execution
-		is.Equal(&zero.usage, execution.Usage)
-		is.Equal(zero.reason, execution.UsageCapture.Reason)
-		is.Nil(execution.UsageCost, "no cost was reported")
-	}
-	unknown, _ := fixture.mustExecute("task", "stats", "op-fresh-unverified-zero")
-	is.Contains(unknown, "unknown: stored_codex_zero_usage_unverified")
-	is.NotContains(unknown, "total=0 input=0")
-	is.Regexp(`(?m)^implementation\s+1\s+1m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+1\s+1$`, unknown)
-	verified, _ := fixture.mustExecute("task", "stats", "op-fresh-measured-zero")
-	is.Contains(verified, "total=0 input=0")
-	is.Regexp(`(?m)^implementation\s+1\s+1m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+0\s+1$`, verified)
+
+	assert.Empty(t, stderr)
+	assert.True(t, checkedInterruptedRun, "doctor must capture usage for the interrupted launch")
+	assert.Contains(t, stdout, "matched_resumed_codex_session")
+	loaded, err := store.Load("alpha", taskID)
+	require.NoError(t, err)
+	require.Len(t, loaded.Runs, 3)
+	assert.Nil(t, loaded.Runs[0].Execution.Usage, "unresolved observation must not mutate the fresh launch")
+	execution := loaded.Runs[1].Execution
+	assert.Equal(t, taskstate.RunStatusInterrupted, execution.Status)
+	assert.Equal(t, session, execution.Session)
+	assert.Equal(t, wantTokens, execution.Usage)
+	require.NotNil(t, execution.UsageCost)
+	assert.Equal(t, int64(135), execution.UsageCost.AmountMicroUSD)
+	assert.Equal(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
 }
 
-func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorrelation(t *testing.T) {
+func TestIntegrationWorkflowDoctorFallsBackToStoredCodexCostEstimationWhenLogAbsent(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
@@ -390,9 +241,8 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 		usage *workmodel.Usage
 	}{
 		{"gpt-5.5", &workmodel.Usage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}},
-		{"gpt-5.6-sol", &workmodel.Usage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}},
-		{"gpt-6.2-astra", nil},
-		{"gpt-5.5", nil},
+		{"gpt-5", &workmodel.Usage{TotalTokens: 100}},
+		{"unknown-model", &workmodel.Usage{InputTokens: 200, OutputTokens: 50, TotalTokens: 250}},
 	} {
 		review.Steps = append(review.Steps, &workmodel.AgentReviewStep{Execution: workmodel.AgentExecution{
 			Harness: "codex", Command: "codex", Model: candidate.model, Args: []string{"exec", "--model", candidate.model, "Review"},
@@ -400,37 +250,44 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 			Usage: candidate.usage,
 		}})
 	}
-	review.Steps[4].(*workmodel.AgentReviewStep).Execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_codex_session"}
-	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: start.Add(20 * time.Minute), Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Harness: "codex", Model: "gpt-5", Command: "codex", StartedAt: start.Add(20 * time.Minute), Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(21 * time.Minute)}, Usage: usage}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "sync-output", ObservedAt: start.Add(22 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: start.Add(23 * time.Minute)}}}
+	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{
+		StartedAt:  start.Add(20 * time.Minute),
+		Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"},
+		ConflictResolution: &workmodel.ConflictResolution{
+			Files: []string{"conflict.txt"},
+			Execution: workmodel.AgentExecution{
+				Harness: "codex", Model: "gpt-5", Command: "codex",
+				StartedAt: start.Add(20 * time.Minute),
+				Process:   &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(21 * time.Minute)},
+				Usage:     usage,
+			},
+		},
+		LocalCommit: &workmodel.BranchSyncCommit{Head: "sync-output", ObservedAt: start.Add(22 * time.Minute)},
+		Push:        &workmodel.BranchSyncPush{ObservedAt: start.Add(23 * time.Minute)},
+	}}
 	saveReaderHistory(t, fixture, snapshot)
+
 	before, err := store.Load("alpha", "op-stored-cost")
 	must.NoError(err)
-	// Use the normal telemetry write path as well as the read projection.
-	// The short total could otherwise be priced as entirely uncached.
-	unallocatedUsage := &taskstate.AgentUsage{InputTokens: 123, OutputTokens: 67, TotalTokens: 190, CachedInputUnverified: true}
-	unallocatedRef := before.Reviews[0].Steps[3].Execution.Address
-	err = taskstate.NewStore(paths).RecordExecutionUsage(unallocatedRef, taskstate.RecordRunUsageOptions{Usage: unallocatedUsage})
-	must.NoError(err)
-	modelConflictRef := before.Reviews[0].Steps[4].Execution.Address
-	modelConflictUsage := &taskstate.AgentUsage{InputTokens: 2000, CachedInputTokens: 1024, OutputTokens: 50, TotalTokens: 2050}
-	err = taskstate.NewStore(paths).RecordExecutionUsage(modelConflictRef, taskstate.RecordRunUsageOptions{
-		Usage: modelConflictUsage, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session", ModelConflict: true},
+
+	// Read-time task stats never estimates missing costs before doctor --fix persists them.
+	statsBefore, _ := fixture.mustExecute("task", "stats", "op-stored-cost")
+	is.NotContains(statsBefore, "estimated API-equivalent cost=")
+
+	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		return taskstate.RecordRunUsageOptions{
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no_matching_codex_session"},
+		}
 	})
-	must.NoError(err)
-	rejectDoctorCapture(t, fixture)
-	stats, _ := fixture.mustExecute("task", "stats", "op-stored-cost")
-	is.Contains(stats, "estimated API-equivalent cost=$0.006892 kind=estimated_api_equivalent pricing=openai/gpt-5.5/standard")
-	is.Contains(stats, "unknown: stored usage does not establish a billable token breakdown or context rate")
 
 	stdout, stderr := fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
 	is.Contains(stdout, "recovered")
-	is.Regexp(`(?m)^alpha[ \t]+op-stored-cost.*pricing_context_unverified.*\b2050[ \t]+-[ \t]+-[ \t]*$`, stdout)
-	is.Regexp(`(?m)^alpha[ \t]+op-stored-cost.*pricing_context_unverified.*\b190[ \t]+-[ \t]+-[ \t]*$`, stdout)
-	is.Regexp(`(?m)^alpha[ \t]+op-stored-cost.*pricing_model_unverified.*\b2050[ \t]+-[ \t]+-[ \t]*$`, stdout)
 	loaded, err := store.Load("alpha", "op-stored-cost")
 	must.NoError(err)
+
 	assertDoctorCodexCostSnapshot(t, loaded.Runs[0].Execution.UsageCost)
+
 	priced := loaded.Reviews[0].Steps[0].Execution
 	must.NotNil(priced.UsageCost)
 	must.NotNil(priced.UsageCost.Pricing)
@@ -441,38 +298,25 @@ func TestIntegrationWorkflowDoctorStampsStoredCodexCostsWithoutSessionLogRecorre
 	originalAstra := *beforeReview.Steps[0].Execution
 	originalAstra.UsageCost = priced.UsageCost
 	is.Equal(originalAstra, *priced, "only the Astra cost may change")
+
 	priced55 := loaded.Reviews[0].Steps[1].Execution
 	must.NotNil(priced55.UsageCost)
 	must.NotNil(priced55.UsageCost.Pricing)
 	is.Equal(int64(6_892), priced55.UsageCost.AmountMicroUSD)
 	is.Equal("gpt-5.5", priced55.UsageCost.Pricing.Model)
-	original55 := *beforeReview.Steps[1].Execution
-	original55.UsageCost = priced55.UsageCost
-	is.Equal(original55, *priced55, "only the GPT-5.5 cost may change")
-	unknown := loaded.Reviews[0].Steps[2].Execution
-	is.Nil(unknown.UsageCost)
-	is.Equal(beforeReview.Steps[2].Execution, unknown, "ambiguous cost must not change the execution")
-	unallocated := loaded.Reviews[0].Steps[3].Execution
-	is.Equal(unallocatedUsage, unallocated.Usage)
-	is.Nil(unallocated.UsageCost, "do not backfill an uncached rate when cache reads cannot be allocated")
-	conflicting := loaded.Reviews[0].Steps[4].Execution
-	is.Equal(modelConflictUsage, conflicting.Usage)
-	is.True(conflicting.UsageCapture.ModelConflict)
-	is.Equal("matched_codex_session", conflicting.UsageCapture.Reason)
-	is.Empty(conflicting.ObservedModel, "model conflict is not a replacement model observation")
-	is.Nil(conflicting.UsageCost, "do not backfill a rate contradicted by native model evidence")
-	statsAfter, _ := fixture.mustExecute("task", "stats", "op-stored-cost")
-	is.Contains(statsAfter, "total=190 input=123 cached_input=unknown")
-	is.Regexp(`(?m)^review-agent\s+5\s+\S+\s+6490\s+6223\s+unknown\b`, statsAfter)
-	is.Regexp(`(?m)^combined\s+7\s+\S+\s+6790\s+6423\s+unknown\b`, statsAfter)
-	is.NotContains(statsAfter, "pricing=openai/gpt-6.2-astra/standard")
-	is.Contains(statsAfter, "estimated API-equivalent cost=$0.006892 kind=estimated_api_equivalent pricing=openai/gpt-5.5/standard")
-	is.Contains(statsAfter, "unknown: stored usage does not establish a billable token breakdown or context rate")
 
-	fixture.mustExecute("doctor", "--fix") // The rejecting reader stays installed on retry.
-	afterRetry, err := store.Load("alpha", "op-stored-cost")
-	must.NoError(err)
-	is.Equal(loaded, afterRetry, "retry must not supplement any recorded Codex usage, session, or model")
+	totalOnly := loaded.Reviews[0].Steps[2].Execution
+	is.Nil(totalOnly.UsageCost, "total-only stored usage without input/output breakdown must remain unpriced")
+	is.Equal(beforeReview.Steps[2].Execution, totalOnly)
+
+	unknownModel := loaded.Reviews[0].Steps[3].Execution
+	is.Nil(unknownModel.UsageCost, "unknown model must remain unpriced")
+	is.Equal(beforeReview.Steps[3].Execution, unknownModel)
+
+	statsAfter, _ := fixture.mustExecute("task", "stats", "op-stored-cost")
+	is.Contains(statsAfter, "estimated API-equivalent cost=$0.006892 kind=estimated_api_equivalent pricing=openai/gpt-5.5/standard")
+	is.Contains(statsAfter, "estimated API-equivalent cost=$0.003500 kind=estimated_api_equivalent pricing=openai/gpt-6-astra/standard")
+
 	for _, event := range loaded.Events {
 		if event.Type == taskstate.EventSyncConflictFinished {
 			must.NotNil(event.Execution)
@@ -537,7 +381,7 @@ func TestIntegrationWorkflowDoctorPreviewsAndPersistsMeasuredPiZero(t *testing.T
 	require.NoError(t, err)
 	capture := doctorCapturedUsage("pi", "pi-session", 0)
 	capture.Usage, capture.UsageCost = &taskstate.AgentUsage{}, piReportedCost(0)
-	capture.UsageCapture.Reason = agent.UsageCaptureReasonMeasuredPiZero
+	capture.UsageCapture.Reason = "matched_pi_session"
 	supplyDoctorUsage(t, f, "pi", repo, capture)
 	before, err := store.Load("alpha", id)
 	require.NoError(t, err)
@@ -559,7 +403,7 @@ func TestIntegrationWorkflowDoctorPreviewsAndPersistsMeasuredPiZero(t *testing.T
 	assert.Equal(t, capture.Session, got.Session)
 	assert.Equal(t, capture.Model, got.Model)
 	assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
-	assert.Equal(t, agent.UsageCaptureReasonMeasuredPiZero, got.UsageCapture.Reason)
+	assert.Equal(t, "matched_pi_session", got.UsageCapture.Reason)
 	assert.Equal(t, &taskstate.AgentUsage{}, got.Usage)
 	assert.Equal(t, piReportedCost(0), got.UsageCost)
 }
@@ -594,11 +438,8 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	require.NoError(t, err)
 	_, err = store.ObserveProcess(fresh.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: freshExit}, 0)
 	require.NoError(t, err)
-	baseline := &taskstate.AgentUsage{InputTokens: 150, OutputTokens: 30, TotalTokens: 180}
-	baselineCost := int64(1240)
 	opts.Launch = &taskstate.AgentLaunch{
 		Mode: taskstate.AgentLaunchResumed, SourceExecution: &fresh.Address,
-		UsageBaseline: baseline, CostBaseline: &baselineCost,
 	}
 	resumed, err := store.SeedImplementation("alpha", taskID, opts)
 	require.NoError(t, err)
@@ -626,19 +467,16 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 		switch opts.StartedAt {
 		case start:
 			require.Equal(t, failedExit, opts.ObservedExitAt)
-			// The native reader's window excludes the only log from this attempt.
 			require.True(t, sessionStart.After(opts.ObservedExitAt))
 			return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no_matching_pi_session"}}
 		case freshStart:
 			require.Equal(t, freshExit, opts.ObservedExitAt)
 			result := doctorCapturedUsage("pi", session.ID, 180)
-			result.Usage = baseline
+			result.Usage = &taskstate.AgentUsage{InputTokens: 150, OutputTokens: 30, TotalTokens: 180}
 			return result
 		case resumedStart:
 			require.Equal(t, resumedExit, opts.ObservedExitAt)
 			require.Equal(t, session, opts.Launch.SourceSession)
-			require.Equal(t, baseline, opts.Launch.UsageBaseline)
-			require.Equal(t, &baselineCost, opts.Launch.CostBaseline)
 			result := doctorCapturedUsage("pi", session.ID, 18)
 			result.Usage = &taskstate.AgentUsage{InputTokens: 11, OutputTokens: 7, TotalTokens: 18}
 			result.UsageCost = piReportedCost(321)
@@ -646,9 +484,9 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 		case costStart:
 			require.Equal(t, costExit, opts.ObservedExitAt)
 			require.Equal(t, session, opts.Launch.SourceSession)
-			reason := "resumed_pi_session_usage_window_unsafe"
+			reason := "matching_pi_session_has_no_assistant_usage"
 			if logPruned {
-				reason = "read_resumed_session_failed: session log is unavailable"
+				reason = "read_pi_session_failed: session log is unavailable"
 			}
 			return taskstate.RecordRunUsageOptions{Session: session, UsageCapture: taskstate.AgentUsageCapture{
 				Status: taskstate.UsageCaptureUnknown, Reason: reason, CandidateCount: 1,
@@ -656,15 +494,14 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 		default:
 			require.Equal(t, interrupted.Execution.StartedAt, opts.StartedAt)
 			require.True(t, opts.ObservedExitAt.IsZero(), "interruption time is not an observed exit")
-			return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "pi_execution_window_unavailable"}}
+			return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no_matching_pi_session"}}
 		}
 	})
 
 	stdout, stderr := fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "no_matching_pi_session")
-	assert.Contains(t, stdout, "pi_execution_window_unavailable")
-	assert.Regexp(t, `cost_only\s+unknown\s+resumed_pi_session_usage_window_unsafe`, stdout)
+	assert.Regexp(t, `cost_only\s+unknown\s+matching_pi_session_has_no_assistant_usage`, stdout)
 	assert.Contains(t, stdout, "recovered")
 	loaded, err := store.Load("alpha", taskID)
 	require.NoError(t, err)
@@ -690,13 +527,13 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	assert.Nil(t, missingCost.UsageCost)
 	unknown := loaded.Runs[4].Execution
 	assert.Equal(t, taskstate.RunStatusInterrupted, unknown.Status)
-	assert.Nil(t, unknown.Usage, "interruption time is not an observed exit")
+	assert.Nil(t, unknown.Usage)
 	assert.Nil(t, unknown.UsageCost)
 
 	logPruned = true
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
-	assert.Regexp(t, `cost_only\s+unknown\s+read_resumed_session_failed`, stdout)
+	assert.Regexp(t, `cost_only\s+unknown\s+read_pi_session_failed`, stdout)
 	loaded, err = store.Load("alpha", taskID)
 	require.NoError(t, err)
 	assert.Equal(t, missingCost, loaded.Runs[3].Execution)
@@ -707,15 +544,10 @@ func TestIntegrationWorkflowDoctorRecoversPiReviewerCostOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		storedID   string
-		legacyZero *workmodel.Usage
-		ambiguity  int
 		wantReason string
 	}{
 		{name: "matched cost only"},
-		{name: "historical placeholder zero", storedID: "review-cost-only", legacyZero: &workmodel.Usage{}},
-		{name: "historical zero with reasoning", storedID: "review-cost-only", legacyZero: &workmodel.Usage{ReasoningOutputTokens: 8}},
-		{name: "conflicting stored session", storedID: "different-session", wantReason: "pi_session_recovery_conflicts_with_recorded_session"},
-		{name: "prior ambiguity", ambiguity: 2, wantReason: "prior_pi_session_ambiguity_unresolved"},
+		{name: "conflicting stored session", storedID: "different-session", wantReason: "session_recovery_conflicts_with_recorded_session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
@@ -734,15 +566,6 @@ func TestIntegrationWorkflowDoctorRecoversPiReviewerCostOnly(t *testing.T) {
 			if tc.storedID != "" {
 				step.Execution.Session = &workmodel.Session{ID: tc.storedID}
 			}
-			if tc.legacyZero != nil {
-				step.Execution.Usage = tc.legacyZero
-				step.Execution.Session.LogPath = "/fixture/sessions/review-cost-only.jsonl"
-				step.Execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_pi_session", CandidateCount: 1}
-				fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
-					return left != nil && right != nil && *left == *right, nil
-				}
-			}
-			step.Execution.SessionAmbiguityCount = tc.ambiguity
 			saveReaderHistory(t, fixture, snapshot)
 
 			capture := doctorCapturedUsage("pi", "review-cost-only", 0)
@@ -769,11 +592,6 @@ func TestIntegrationWorkflowDoctorRecoversPiReviewerCostOnly(t *testing.T) {
 				assert.Contains(t, fixed, "recovered")
 				assert.Regexp(t, `(?m)^alpha[ \t]+op-pi-review-cost.*[ \t]-[ \t]+\$0\.000000[ \t]+/fixture/sessions/review-cost-only\.jsonl[ \t]*$`, fixed)
 				original.UsageCost = capture.UsageCost
-				if tc.legacyZero != nil {
-					assert.Contains(t, fixed, "stored_pi_zero_usage_unverified")
-					again, _ := fixture.mustExecute("doctor")
-					assert.Regexp(t, `(?m)stored_pi_zero_usage_unverified.*-[ \t]+\$0\.000000[ \t]+-[ \t]*$`, again)
-				}
 				stats, _ := fixture.mustExecute("task", "stats", taskID)
 				assert.Contains(t, stats, "Pi-reported estimated cost=$0.000000")
 				assert.Regexp(t, `(?m)^review-agent\s+1\s+2m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+1\s+0$`, stats)
@@ -798,7 +616,7 @@ func TestIntegrationWorkflowDoctorShowsStoredZeroWhenOtherPiTelemetryIsMissing(t
 	}{
 		{
 			name: "missing cost", usage: &taskstate.AgentUsage{}, status: taskstate.UsageCaptureCaptured,
-			reason: agent.UsageCaptureReasonMeasuredPiZero, wantRow: `(?m)cost_only\s+unknown\s+matching_pi_session_has_no_reported_cost.*\b0[ \t]+-[ \t]+-[ \t]*$`,
+			reason: "matched_pi_session", wantRow: `(?m)cost_only\s+unknown\s+pi_reported_cost_not_captured.*\b0[ \t]+-[ \t]+-[ \t]*$`,
 		},
 		{
 			name: "missing tokens", cost: piReportedCost(0), status: taskstate.UsageCaptureUnknown,
@@ -825,7 +643,6 @@ func TestIntegrationWorkflowDoctorShowsStoredZeroWhenOtherPiTelemetryIsMissing(t
 			})
 			require.NoError(t, err)
 			if tc.usage == nil {
-				// These candidate values cannot be attached to this execution.
 				capture.UsageCost = piReportedCost(1240)
 				capture.UsageCapture.Status = taskstate.UsageCaptureUnknown
 				capture.UsageCapture.Reason = tc.reason
@@ -990,7 +807,7 @@ func TestIntegrationWorkflowDoctorReportsAmbiguousAndNoMatchWithoutMutating(t *t
 	is.Nil(missingState.Runs[0].Execution.Usage)
 }
 
-func TestIntegrationWorkflowDoctorFixRetainsNewPiAmbiguityAfterLogPruning(t *testing.T) {
+func TestIntegrationWorkflowDoctorReportsPiAmbiguityCandidatesWithoutMutating(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
@@ -1026,15 +843,9 @@ func TestIntegrationWorkflowDoctorFixRetainsNewPiAmbiguityAfterLogPruning(t *tes
 	prior := taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "read_pi_sessions_failed"}
 	_, err = store.SupplementUsage(run.Address, taskstate.RecordRunUsageOptions{UsageCapture: prior})
 	must.NoError(err)
-	logsPruned := false
-	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-		must.Equal("pi", opts.Harness)
-		must.Equal([]string{repoDir}, opts.ExecutionDirs)
-		if logsPruned {
-			return doctorCapturedUsage("pi", "pi-two", 180)
-		}
-		return ambiguous
-	})
+	before, err := store.Load("alpha", "op-pi-ambiguous")
+	must.NoError(err)
+	supplyDoctorUsage(t, fixture, "pi", repoDir, ambiguous)
 
 	stdout, stderr := fixture.mustExecute("doctor")
 	is.Empty(stderr)
@@ -1054,35 +865,18 @@ func TestIntegrationWorkflowDoctorFixRetainsNewPiAmbiguityAfterLogPruning(t *tes
 	is.Contains(stdout, "offset=2m0s")
 	is.Contains(stdout, "log="+doctorPiSessionLogPath(piSessionDir, repoDir, "pi-two"))
 
-	loaded, err := store.Load("alpha", "op-pi-ambiguous")
-	must.NoError(err)
-	is.Equal(taskstate.UsageCaptureUnknown, loaded.Runs[0].Execution.UsageCapture.Status)
-	is.Equal(prior.Reason, loaded.Runs[0].Execution.UsageCapture.Reason)
-
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
 	is.Contains(stdout, "multiple_matching_pi_sessions")
 	is.NotContains(stdout, "recovered")
-	loaded, err = store.Load("alpha", "op-pi-ambiguous")
+	loaded, err := store.Load("alpha", "op-pi-ambiguous")
 	must.NoError(err)
-	firstFix := loaded.Runs[0].Execution
-	is.Nil(firstFix.Session)
-	is.Nil(firstFix.Usage)
-	is.Nil(firstFix.UsageCost)
-	is.Empty(firstFix.ObservedModel)
-	is.Equal(taskstate.UsageCaptureAmbiguous, firstFix.UsageCapture.Status)
-	is.Equal(2, firstFix.UsageCapture.CandidateCount)
-
-	logsPruned = true
-	stdout, stderr = fixture.mustExecute("doctor", "--fix")
-	is.Empty(stderr)
-	is.Contains(stdout, "ambiguous")
-	is.Contains(stdout, "prior_pi_session_ambiguity_unresolved")
-	is.NotContains(stdout, "recovered")
-
-	loaded, err = store.Load("alpha", "op-pi-ambiguous")
-	must.NoError(err)
-	is.Equal(firstFix, loaded.Runs[0].Execution)
+	got := loaded.Runs[0].Execution
+	is.Nil(got.Session)
+	is.Nil(got.Usage)
+	is.Nil(got.UsageCost)
+	is.Empty(got.ObservedModel)
+	is.Equal(before.Runs[0].Execution, got, "ambiguity must not mutate persisted execution facts")
 }
 
 func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T) {
@@ -1113,6 +907,12 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 			require.Equal(t, codexStart, opts.StartedAt)
 			captured := doctorCapturedUsage("codex", "sync-codex-session", 165)
 			captured.Usage = &taskstate.AgentUsage{InputTokens: 120, CachedInputTokens: 20, OutputTokens: 45, ReasoningOutputTokens: 4, TotalTokens: 165}
+			captured.UsageCost = &taskstate.AgentUsageCost{
+				Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+				Currency:       "USD",
+				AmountMicroUSD: 578,
+				Pricing:        &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "capture fixture"},
+			}
 			return captured
 		}
 		require.Equal(t, "pi", opts.Harness)
@@ -1184,7 +984,7 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 	is.Regexp(`(?m)^sync-conflict-resolution\s+2\s+10m0s\s+345\s+270\s+40\s+75\s+9\s+\$0\.001818\s+0\s+0$`, statsOut)
 }
 
-func TestIntegrationWorkflowDoctorRetainsAmbiguityOnHistoricalDirectSync(t *testing.T) {
+func TestIntegrationWorkflowDoctorDoesNotMutateHistoricalDirectSyncOnAmbiguity(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
 	const taskID = "op-direct-sync-usage"
@@ -1206,7 +1006,7 @@ func TestIntegrationWorkflowDoctorRetainsAmbiguityOnHistoricalDirectSync(t *test
 		Harness: "pi", Command: "pi", StartedAt: start.Add(20 * time.Minute),
 		Process:      &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(21 * time.Minute)},
 		Usage:        &workmodel.Usage{TotalTokens: 17},
-		UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_pi_session_in_execution_window", CandidateCount: 1},
+		UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_pi_session", CandidateCount: 1},
 	}
 	w.Phases = append(w.Phases, &workmodel.PublicationPhase{
 		Review: owner.Review, Destination: owner.Destination, Target: &workmodel.DirectMergeTarget{},
@@ -1229,13 +1029,7 @@ func TestIntegrationWorkflowDoctorRetainsAmbiguityOnHistoricalDirectSync(t *test
 	assert.NotContains(t, stdout, "recovered")
 	loaded, err := store.Load("alpha", taskID)
 	require.NoError(t, err)
-	want := before.Work.Workflows[0].Phases
-	old := want[3].(*workmodel.PublicationPhase).DirectSync.Execution
-	newExecution := loaded.Work.Workflows[0].Phases[3].(*workmodel.PublicationPhase).DirectSync.Execution
-	assert.Equal(t, old.UsageCapture, newExecution.UsageCapture, "new ambiguity does not replace an earlier capture")
-	assert.Equal(t, 2, newExecution.SessionAmbiguityCount)
-	old.SessionAmbiguityCount = 2
-	assert.Equal(t, want, loaded.Work.Workflows[0].Phases, "only the historical resolver diagnostic changes")
+	assert.Equal(t, before.Work.Workflows[0].Phases, loaded.Work.Workflows[0].Phases, "ambiguity must not mutate historical direct-sync state")
 }
 
 func TestIntegrationWorkflowDoctorUsesRecordedSyncExecutionDirectory(t *testing.T) {

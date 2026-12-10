@@ -28,7 +28,7 @@ func (opts Options) withDefaults() Options {
 	}
 	e := &opts.Effects
 	if e.CaptureUsage == nil {
-		e.CaptureUsage = agent.NewUsageRecoveryCapture()
+		e.CaptureUsage = agent.NewUsageCollector().Capture
 	}
 	if e.SameSession == nil {
 		e.SameSession = agent.SameCanonicalSession

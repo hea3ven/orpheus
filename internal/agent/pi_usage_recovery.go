@@ -28,7 +28,7 @@ func (d *piSessionDiscovery) index(root string) piSessionIndex {
 	index.err = walkPiSessionLogs(root, func(path string) {
 		// Even an unreadable header can be a candidate. Keep what is known,
 		// including a native filename timestamp, as in a full scan.
-		header, _ := readPiSession(path, piUsageWindow{}, true, d.openLog)
+		header, _ := readPiSession(path, executionWindow{}, true, d.openLog)
 		index.headers = append(index.headers, header)
 	})
 	d.roots[root] = index
