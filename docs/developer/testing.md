@@ -21,8 +21,8 @@ Choose the simplest test that can distinguish the right outcome from that failur
 | If the question is about… | Test it by… |
 |---|---|
 | A rule, calculation, parser, or projection | Calling the owning package with inputs that distinguish the cases. For an interrupted reviewer, pass recorded history to the projection rather than launching a reviewer. |
-| What happens when an operator runs a command | Running the in-process CLI. Check what it reports, what persisted, or what happens on the next invocation. |
-| Behavior that depends on a filesystem, Git, Beads, or a child process | Calling the concrete adapter. To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
+| What happens when an operator runs a command | Running the in-process CLI with memory-backed stores and in-memory collaborators. Check what it reports, what persisted, what it passed across collaborator seams, or what happens on the next invocation. |
+| Behavior that depends on a filesystem, SQLite, session logs, OS paths, Git, Beads, or a child process | Calling the owning package's unit test or concrete adapter directly. To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
 | Compilation, startup, exit handling, or recursive CLI calls | Running the binary. Otherwise use the in-process command. |
 
 Extend the existing test when it owns the same behavior. Use a table for inputs
@@ -89,6 +89,12 @@ gh, Codex, Pi, or any other child executable.
 
 ## Canonical temporary directories
 
+This guidance applies only to unit, adapter-contract, and binary E2E tests that
+legitimately touch the host filesystem. It does **not** apply to CLI workflow
+tests (`TestIntegrationWorkflow…` in `internal/cli/*_workflow_test.go`), which
+must remain purely in memory and use virtual `/fixture/...` roots instead of
+temporary directories.
+
 Use `testutil.CanonicalTempDir(t)` for per-test directories. It returns a clean
 absolute path after resolving
 all existing symlink components, so a path created through macOS `/tmp` compares
@@ -134,20 +140,44 @@ Use `TestIntegrationWorkflow…` in `internal/cli/*_workflow_test.go`,
 `package cli_test`. Exercise real routing, services, review decisions, and
 memory-backed stores. Replace external effects, not the decision under test.
 Keep the journey in one place rather than replaying it at the service layer.
+
+CLI workflow tests must remain **purely in memory**. Never read or write the
+host filesystem, create temporary directories (`testutil.CanonicalTempDir` or
+`t.TempDir`), open or seed SQLite databases, spawn child processes, access the
+network, clear fixture stubs, or wire production disk/process adapters—including
+usage/session-log capture, canonical session comparison, resume session
+inspection, OS state path resolution, Git, PR hosting, task backends, and agent
+launchers.
+
+When behavior spans CLI orchestration and a concrete host boundary (filesystem,
+SQLite, session logs, OS paths, Git, or child processes), split it rather than
+letting a workflow test touch the host:
+
+1. In `internal/cli/*_workflow_test.go`, use in-memory stores and collaborator
+   seams to assert CLI orchestration, command output, persisted workflow state,
+   and the exact inputs and outputs exchanged across the seam.
+2. In the owning package's unit tests or `*_adapter_test.go`, call the concrete
+   boundary directly to assert the disk, SQLite, session-log, OS-path, Git, or
+   process contract.
+
 For an example, see [retaining an agent’s edits for manual review](../../internal/cli/implementation_capture_workflow_test.go).
 See [CLI test isolation](../../internal/cli/TESTING.md) for setup and fixture choices.
 
 ### Adapter contract
 
 Use `TestIntegrationAdapterContract…` in `*_adapter_test.go` in the owning
-package. Ask which assertion would stop proving its claim if the real boundary
-were replaced by a fake. A recording runner can prove command translation; it
-cannot prove that Git preserved a staged edit or that a canceled child was reaped.
-Call the adapter directly, not the CLI or a higher-level service. For example,
-test linked checkout creation and refusal against real Git; test which checkout
-Orpheus chooses through the CLI. Keep multi-step safety guarantees together at
-the boundary that owns them, rather than asserting an internal command sequence.
-The [attached launcher contract](../../internal/agentexec/launcher_cancellation_adapter_test.go)
+package for concrete host boundaries (real filesystem, SQLite, session logs, OS
+XDG path resolution, Git, Beads, gh, terminal PTYs, or child processes) when a
+hermetic unit test cannot prove the contract. Ask which assertion would stop
+proving its claim if the real boundary were replaced by a fake. A recording
+runner can prove command translation; it cannot prove that Git preserved a
+staged edit or that a canceled child was reaped. Call the owning package's
+concrete boundary directly, not an unrelated CLI command or higher-level service
+to retest a downstream adapter. For example, test linked checkout creation and
+refusal against real Git; test which checkout Orpheus chooses through the CLI.
+Keep multi-step safety guarantees together at the boundary that owns them,
+rather than asserting an internal command sequence. The
+[attached launcher contract](../../internal/agentexec/launcher_cancellation_adapter_test.go)
 illustrates this for process streaming and reaping.
 
 ### Binary E2E
