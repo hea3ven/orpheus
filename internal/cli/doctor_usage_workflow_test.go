@@ -1523,3 +1523,367 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	is.Equal("2026-09-22", stepPayload.Execution.UsageCost.PricingContributors[1].EffectiveDate)
 	is.Equal("4", stepPayload.Execution.UsageCost.PricingContributors[1].InputRate)
 }
+
+func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *testing.T) {
+	fixture := newCommandWorkflow(t)
+	t.Parallel()
+	is := assert.New(t)
+	must := require.New(t)
+
+	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{repoDir: {tasks: []taskmodel.Task{
+		taskWFTask("op-codex-sub", "Codex subagents", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+		taskWFTask("op-agy-sub", "Antigravity subagents", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
+	}}})
+
+	codexSourceSession := &taskstate.AgentSession{
+		ID:      "codex-parent-root",
+		LogPath: "/fixture/codex/sessions/2026/11/20/rollout-parent.jsonl",
+	}
+	agySourceSession := antigravityWorkflowSession("agy-parent-root")
+
+	// Seed Codex fresh Attempt 1 + interrupted resumed Attempt 2 + later resumed Attempt 3
+	// sharing the root rollout, verifying fresh, UpperBoundAt-bounded, and resumed subagent rollups.
+	codexStart1 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	codexExit1 := time.Date(2026, 11, 20, 10, 5, 0, 0, time.UTC)
+	codexStart2 := time.Date(2026, 11, 20, 10, 10, 0, 0, time.UTC)
+	codexStart3 := time.Date(2026, 11, 20, 10, 20, 0, 0, time.UTC)
+	codexExit3 := time.Date(2026, 11, 20, 10, 26, 0, 0, time.UTC)
+	codexStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(codexStart1, codexStart2, codexStart3))
+	codexOpts := doctorCodexStartOptions(repoDir)
+	codexOpts.Model = "gpt-6.2-astra"
+	codexRun1, err := codexStore.SeedImplementation("alpha", "op-codex-sub", codexOpts)
+	must.NoError(err)
+	_, err = codexStore.SupplementUsage(codexRun1.Address, taskstate.RecordRunUsageOptions{Session: codexSourceSession})
+	must.NoError(err)
+	_, err = codexStore.ObserveProcess(codexRun1.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: codexExit1}, 0)
+	must.NoError(err)
+
+	codexOpts.Launch = &taskstate.AgentLaunch{
+		Mode:            taskstate.AgentLaunchResumed,
+		SourceExecution: &codexRun1.Address,
+		SourceSession:   codexSourceSession,
+	}
+	codexRun2, err := codexStore.SeedImplementation("alpha", "op-codex-sub", codexOpts)
+	must.NoError(err)
+	_, err = codexStore.ObserveProcess(codexRun2.Address, &workmodel.InterruptedProcess{At: codexStart2.Add(4 * time.Minute), Reason: "interrupted"}, 0)
+	must.NoError(err)
+
+	codexRun3, err := codexStore.SeedImplementation("alpha", "op-codex-sub", codexOpts)
+	must.NoError(err)
+	_, err = codexStore.ObserveProcess(codexRun3.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: codexExit3}, 0)
+	must.NoError(err)
+
+	// Seed Antigravity fresh Attempt 1 + resumed Attempt 2 sharing the root conversation.
+	agyStart1 := time.Date(2026, 12, 5, 10, 0, 0, 650_000_000, time.UTC)
+	agyExit1 := time.Date(2026, 12, 5, 10, 5, 0, 0, time.UTC)
+	agyStart2 := time.Date(2026, 12, 5, 10, 10, 0, 400_000_000, time.UTC)
+	agyExit2 := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
+	agyStore := workfixture.NewStoreWithClock(fixture.paths, clockSequence(agyStart1, agyStart2))
+	agyOpts := implementation.Reservation{
+		Context:     &workmodel.WorkContext{Directory: repoDir, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
+		Agent:       "agy-profile",
+		Profile:     "agy-profile",
+		Harness:     "antigravity",
+		Model:       "gemini-4-neon",
+		Command:     "agy",
+		SessionName: "Implementing op-20 Subagents",
+		Branch:      "main",
+		Worktree:    repoDir,
+	}
+	agyRun1, err := agyStore.SeedImplementation("alpha", "op-agy-sub", agyOpts)
+	must.NoError(err)
+	_, err = agyStore.SupplementUsage(agyRun1.Address, taskstate.RecordRunUsageOptions{Session: &agySourceSession})
+	must.NoError(err)
+	_, err = agyStore.ObserveProcess(agyRun1.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: agyExit1}, 0)
+	must.NoError(err)
+
+	agyOpts.Launch = &taskstate.AgentLaunch{
+		Mode:            taskstate.AgentLaunchResumed,
+		SourceExecution: &agyRun1.Address,
+		SourceSession:   &agySourceSession,
+	}
+	agyRun2, err := agyStore.SeedImplementation("alpha", "op-agy-sub", agyOpts)
+	must.NoError(err)
+	_, err = agyStore.ObserveProcess(agyRun2.Address, &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: agyExit2}, 0)
+	must.NoError(err)
+
+	// Test doctor in-memory up to the CaptureUsage and SameSession seams, verifying exact
+	// execution windows, UpperBoundAt boundaries, and mixed-model rollup persistence.
+	fixture.options.Environment["CODEX_HOME"] = "/fixture/codex"
+	fixture.options.Environment["ANTIGRAVITY_CLI_DIR"] = antigravityWorkflowFixtureRoot
+	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		return left != nil && right != nil && *left == *right, nil
+	}
+
+	codexPricing := func(model, effectiveDate, inputRate, cachedRate, outputRate string) taskstate.AgentUsagePricing {
+		return taskstate.AgentUsagePricing{
+			Provider:                  "openai",
+			Model:                     model,
+			ServiceTier:               "standard",
+			EffectiveDate:             effectiveDate,
+			Unit:                      "usd_per_1m_tokens",
+			InputUSDPerMillionTokens:  inputRate,
+			CachedUSDPerMillionTokens: cachedRate,
+			OutputUSDPerMillionTokens: outputRate,
+			Source:                    "OpenAI API pricing",
+			SourceAccessed:            "2026-12-10",
+		}
+	}
+	codexAggregateCost := func(amount int64, contributors ...taskstate.AgentUsagePricing) *taskstate.AgentUsageCost {
+		return &taskstate.AgentUsageCost{
+			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Currency:       "USD",
+			AmountMicroUSD: amount,
+			Source:         "OpenAI API pricing",
+			Notes:          "API-equivalent estimate only; may not match subscription billing or vendor invoices. Summed across multiple turn models.",
+			Pricing: &taskstate.AgentUsagePricing{
+				Provider:       "openai",
+				Model:          "aggregate",
+				ServiceTier:    "standard",
+				Unit:           "usd_per_1m_tokens",
+				Source:         "OpenAI API pricing",
+				SourceAccessed: "2026-12-10",
+			},
+			PricingContributors: contributors,
+		}
+	}
+	agyPricing := func(provider, model, effectiveDate, inputRate, cachedRate, outputRate, source string) taskstate.AgentUsagePricing {
+		return taskstate.AgentUsagePricing{
+			Provider:                  provider,
+			Model:                     model,
+			ServiceTier:               "standard",
+			EffectiveDate:             effectiveDate,
+			Unit:                      "usd_per_1m_tokens",
+			InputUSDPerMillionTokens:  inputRate,
+			CachedUSDPerMillionTokens: cachedRate,
+			OutputUSDPerMillionTokens: outputRate,
+			Source:                    source,
+			SourceAccessed:            "2026-12-10",
+		}
+	}
+	agyAggregateCost := func(amount int64, contributors ...taskstate.AgentUsagePricing) *taskstate.AgentUsageCost {
+		return &taskstate.AgentUsageCost{
+			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Currency:       "USD",
+			AmountMicroUSD: amount,
+			Source:         "Google Gemini API pricing; Anthropic API pricing",
+			Notes:          "API-equivalent estimate only; unmeasured cache writes priced at 5m cache-write rate (1.25x input). May not match subscription billing or vendor invoices. Summed across multiple turn models.",
+			Pricing: &taskstate.AgentUsagePricing{
+				Provider:       "aggregate",
+				Model:          "aggregate",
+				ServiceTier:    "standard",
+				Unit:           "usd_per_1m_tokens",
+				Source:         "Google Gemini API pricing; Anthropic API pricing",
+				SourceAccessed: "2026-12-10",
+			},
+			PricingContributors: contributors,
+		}
+	}
+
+	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		must.Equal([]string{repoDir}, opts.ExecutionDirs)
+		switch opts.Harness {
+		case "codex":
+			must.Equal("/fixture/codex", opts.Env["CODEX_HOME"])
+			must.Equal(codexSourceSession.LogPath, opts.SessionPath)
+			switch opts.StartedAt {
+			case codexStart1:
+				must.Equal(codexExit1, opts.ObservedExitAt)
+				must.Equal(codexStart2, opts.UpperBoundAt)
+				must.Nil(opts.Launch)
+				return taskstate.RecordRunUsageOptions{
+					Session: codexSourceSession,
+					Model:   "gpt-6.2-astra",
+					Usage:   &taskstate.AgentUsage{InputTokens: 38_000, CachedInputTokens: 20_000, OutputTokens: 3_000, ReasoningOutputTokens: 300, TotalTokens: 41_000},
+					UsageCost: codexAggregateCost(136_380,
+						codexPricing("gpt-6.2-astra", "2026-10-15", "8", "0.4", "40"),
+						codexPricing("gpt-5.4-mini", "2026-03-17", "0.75", "0.075", "4.5"),
+						codexPricing("gpt-5.6-luna", "2026-07-30", "0.25", "0.02", "1.2"),
+					),
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session", CandidateCount: 1},
+				}
+			case codexStart2:
+				must.True(opts.ObservedExitAt.IsZero(), "interrupted attempt must not pass an observed exit")
+				must.Equal(codexStart3, opts.UpperBoundAt, "interrupted shared session must be bounded by the next resumed start")
+				must.NotNil(opts.Launch)
+				must.Equal(taskstate.AgentLaunchResumed, opts.Launch.Mode)
+				must.Equal(codexSourceSession, opts.Launch.SourceSession)
+				return taskstate.RecordRunUsageOptions{
+					Session: codexSourceSession,
+					Model:   "gpt-6.2-astra",
+					Usage:   &taskstate.AgentUsage{InputTokens: 28_000, CachedInputTokens: 20_000, OutputTokens: 1_900, ReasoningOutputTokens: 300, TotalTokens: 29_900},
+					UsageCost: codexAggregateCost(67_600,
+						codexPricing("gpt-6.2-astra", "2026-10-15", "8", "0.4", "40"),
+						codexPricing("gpt-5.4-mini", "2026-03-17", "0.75", "0.075", "4.5"),
+						codexPricing("gpt-6.2-sol", "2026-10-15", "2.5", "0.1", "10"),
+					),
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1},
+				}
+			case codexStart3:
+				must.Equal(codexExit3, opts.ObservedExitAt)
+				must.True(opts.UpperBoundAt.IsZero())
+				must.NotNil(opts.Launch)
+				must.Equal(taskstate.AgentLaunchResumed, opts.Launch.Mode)
+				must.Equal(codexSourceSession, opts.Launch.SourceSession)
+				return taskstate.RecordRunUsageOptions{
+					Session: codexSourceSession,
+					Model:   "gpt-6.2-astra",
+					Usage:   &taskstate.AgentUsage{InputTokens: 28_000, CachedInputTokens: 19_000, OutputTokens: 2_000, ReasoningOutputTokens: 400, TotalTokens: 30_000},
+					UsageCost: codexAggregateCost(116_400,
+						codexPricing("gpt-6.2-astra", "2026-10-15", "8", "0.4", "40"),
+						codexPricing("gpt-6.2-sol", "2026-10-15", "2.5", "0.1", "10"),
+					),
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_codex_session", CandidateCount: 1},
+				}
+			}
+		case "antigravity":
+			must.Equal(antigravityWorkflowFixtureRoot, opts.Env["ANTIGRAVITY_CLI_DIR"])
+			must.Equal("Implementing op-20 Subagents", opts.SessionName)
+			must.Equal(agySourceSession.LogPath, opts.SessionPath)
+			switch opts.StartedAt {
+			case agyStart1:
+				must.Equal(agyExit1, opts.ObservedExitAt)
+				must.Equal(agyStart2, opts.UpperBoundAt)
+				must.Nil(opts.Launch)
+				return taskstate.RecordRunUsageOptions{
+					Session: &agySourceSession,
+					Model:   "gemini-4-neon-high",
+					Usage:   &taskstate.AgentUsage{InputTokens: 24_000, CachedInputTokens: 13_000, OutputTokens: 1_600, TotalTokens: 38_600},
+					UsageCost: agyAggregateCost(84_550,
+						agyPricing("google", "gemini-4-neon", "2026-11-18", "3", "0.15", "15", "Google Gemini API pricing"),
+						agyPricing("google", "gemini-4-hydrogen", "2026-11-18", "1", "0.05", "5", "Google Gemini API pricing"),
+						agyPricing("google", "gemini-4-carbon", "2026-12-01", "4", "0.2", "20", "Google Gemini API pricing"),
+						agyPricing("anthropic", "claude-sonnet-5-5", "2026-09-22", "2", "0.1", "10", "Anthropic API pricing"),
+					),
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_antigravity_session", CandidateCount: 1},
+				}
+			case agyStart2:
+				must.Equal(agyExit2, opts.ObservedExitAt)
+				must.True(opts.UpperBoundAt.IsZero())
+				must.NotNil(opts.Launch)
+				must.Equal(taskstate.AgentLaunchResumed, opts.Launch.Mode)
+				must.Equal(&agySourceSession, opts.Launch.SourceSession)
+				return taskstate.RecordRunUsageOptions{
+					Session: &agySourceSession,
+					Model:   "gemini-4-neon-high",
+					Usage:   &taskstate.AgentUsage{InputTokens: 7_000, CachedInputTokens: 19_000, OutputTokens: 800, TotalTokens: 26_800},
+					UsageCost: agyAggregateCost(33_800,
+						agyPricing("google", "gemini-4-neon", "2026-11-18", "3", "0.15", "15", "Google Gemini API pricing"),
+						agyPricing("google", "gemini-4-hydrogen", "2026-11-18", "1", "0.05", "5", "Google Gemini API pricing"),
+						agyPricing("anthropic", "claude-opus-5-5", "2026-09-22", "4", "0.2", "20", "Anthropic API pricing"),
+					),
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_antigravity_session", CandidateCount: 1},
+				}
+			}
+		}
+		t.Fatalf("unexpected capture request: harness=%q startedAt=%v", opts.Harness, opts.StartedAt)
+		return taskstate.RecordRunUsageOptions{}
+	})
+
+	store := workfixture.NewStore(fixture.paths)
+	codexBefore, err := store.Load("alpha", "op-codex-sub")
+	must.NoError(err)
+	agyBefore, err := store.Load("alpha", "op-agy-sub")
+	must.NoError(err)
+
+	previewOut, previewErr := fixture.mustExecute("doctor")
+	is.Empty(previewErr)
+	is.Contains(previewOut, "would_recover")
+	is.Contains(previewOut, "41000")
+	is.Contains(previewOut, "$0.136380")
+	is.Contains(previewOut, "29900")
+	is.Contains(previewOut, "$0.067600")
+	is.Contains(previewOut, "30000")
+	is.Contains(previewOut, "$0.116400")
+	is.Contains(previewOut, "38600")
+	is.Contains(previewOut, "$0.084550")
+	is.Contains(previewOut, "26800")
+	is.Contains(previewOut, "$0.033800")
+
+	codexAfterPreview, err := store.Load("alpha", "op-codex-sub")
+	must.NoError(err)
+	is.Equal(codexBefore, codexAfterPreview, "doctor preview must not mutate Codex state")
+	agyAfterPreview, err := store.Load("alpha", "op-agy-sub")
+	must.NoError(err)
+	is.Equal(agyBefore, agyAfterPreview, "doctor preview must not mutate Antigravity state")
+
+	fixOut, fixErr := fixture.mustExecute("doctor", "--fix")
+	is.Empty(fixErr)
+	is.Contains(fixOut, "recovered")
+
+	codexLoaded, err := store.Load("alpha", "op-codex-sub")
+	must.NoError(err)
+	must.Len(codexLoaded.Runs, 3)
+	is.Equal(codexSourceSession, codexLoaded.Runs[0].Execution.Session)
+	is.Equal("gpt-6.2-astra", codexLoaded.Runs[0].Execution.ObservedModel)
+	is.Equal(&taskstate.AgentUsage{
+		InputTokens: 38_000, CachedInputTokens: 20_000, OutputTokens: 3_000, ReasoningOutputTokens: 300, TotalTokens: 41_000,
+	}, codexLoaded.Runs[0].Execution.Usage)
+	must.NotNil(codexLoaded.Runs[0].Execution.UsageCost)
+	is.Equal(int64(136_380), codexLoaded.Runs[0].Execution.UsageCost.AmountMicroUSD)
+	must.Len(codexLoaded.Runs[0].Execution.UsageCost.PricingContributors, 3)
+
+	is.Equal(codexSourceSession, codexLoaded.Runs[1].Execution.Session)
+	is.Equal("gpt-6.2-astra", codexLoaded.Runs[1].Execution.ObservedModel)
+	is.Equal(&taskstate.AgentUsage{
+		InputTokens: 28_000, CachedInputTokens: 20_000, OutputTokens: 1_900, ReasoningOutputTokens: 300, TotalTokens: 29_900,
+	}, codexLoaded.Runs[1].Execution.Usage)
+	must.NotNil(codexLoaded.Runs[1].Execution.UsageCost)
+	is.Equal(int64(67_600), codexLoaded.Runs[1].Execution.UsageCost.AmountMicroUSD)
+	must.Len(codexLoaded.Runs[1].Execution.UsageCost.PricingContributors, 3)
+
+	is.Equal(codexSourceSession, codexLoaded.Runs[2].Execution.Session)
+	is.Equal("gpt-6.2-astra", codexLoaded.Runs[2].Execution.ObservedModel)
+	is.Equal(&taskstate.AgentUsage{
+		InputTokens: 28_000, CachedInputTokens: 19_000, OutputTokens: 2_000, ReasoningOutputTokens: 400, TotalTokens: 30_000,
+	}, codexLoaded.Runs[2].Execution.Usage)
+	must.NotNil(codexLoaded.Runs[2].Execution.UsageCost)
+	is.Equal(int64(116_400), codexLoaded.Runs[2].Execution.UsageCost.AmountMicroUSD)
+	must.Len(codexLoaded.Runs[2].Execution.UsageCost.PricingContributors, 2)
+
+	agyLoaded, err := store.Load("alpha", "op-agy-sub")
+	must.NoError(err)
+	must.Len(agyLoaded.Runs, 2)
+	is.Equal(&agySourceSession, agyLoaded.Runs[0].Execution.Session)
+	is.Equal("gemini-4-neon-high", agyLoaded.Runs[0].Execution.ObservedModel)
+	is.Equal(&taskstate.AgentUsage{
+		InputTokens: 24_000, CachedInputTokens: 13_000, OutputTokens: 1_600, TotalTokens: 38_600,
+	}, agyLoaded.Runs[0].Execution.Usage)
+	must.NotNil(agyLoaded.Runs[0].Execution.UsageCost)
+	is.Equal(int64(84_550), agyLoaded.Runs[0].Execution.UsageCost.AmountMicroUSD)
+	must.Len(agyLoaded.Runs[0].Execution.UsageCost.PricingContributors, 4)
+
+	is.Equal(&agySourceSession, agyLoaded.Runs[1].Execution.Session)
+	is.Equal("gemini-4-neon-high", agyLoaded.Runs[1].Execution.ObservedModel)
+	is.Equal(&taskstate.AgentUsage{
+		InputTokens: 7_000, CachedInputTokens: 19_000, OutputTokens: 800, TotalTokens: 26_800,
+	}, agyLoaded.Runs[1].Execution.Usage)
+	must.NotNil(agyLoaded.Runs[1].Execution.UsageCost)
+	is.Equal(int64(33_800), agyLoaded.Runs[1].Execution.UsageCost.AmountMicroUSD)
+	must.Len(agyLoaded.Runs[1].Execution.UsageCost.PricingContributors, 3)
+
+	// Re-running doctor reports no remaining telemetry gaps.
+	cleanOut, cleanErr := fixture.mustExecute("doctor")
+	is.Empty(cleanErr)
+	is.Contains(cleanOut, "No supported agent usage telemetry issues found.")
+
+	// task stats displays persisted rolled-up totals and mixed-model pricing contributors.
+	codexStats, codexStatsErr := fixture.mustExecute("task", "stats", "op-codex-sub")
+	is.Empty(codexStatsErr)
+	is.Contains(codexStats, "total=41000")
+	is.Contains(codexStats, "$0.136380")
+	is.Contains(codexStats, "pricing=openai/aggregate/standard contributors=openai/gpt-6.2-astra/standard,openai/gpt-5.4-mini/standard,openai/gpt-5.6-luna/standard")
+	is.Contains(codexStats, "total=29900")
+	is.Contains(codexStats, "$0.067600")
+	is.Contains(codexStats, "total=30000")
+	is.Contains(codexStats, "$0.116400")
+
+	agyStats, agyStatsErr := fixture.mustExecute("task", "stats", "op-agy-sub")
+	is.Empty(agyStatsErr)
+	is.Contains(agyStats, "total=38600")
+	is.Contains(agyStats, "$0.084550")
+	is.Contains(agyStats, "pricing=aggregate/aggregate/standard contributors=google/gemini-4-neon/standard,google/gemini-4-hydrogen/standard,google/gemini-4-carbon/standard,anthropic/claude-sonnet-5-5/standard")
+	is.Contains(agyStats, "total=26800")
+	is.Contains(agyStats, "$0.033800")
+}

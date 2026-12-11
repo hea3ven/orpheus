@@ -63,6 +63,39 @@ func writeAntigravityFixtureDB(t *testing.T, root string, rows []antigravitySumm
 	return dbPath
 }
 
+type antigravityParentFixture struct {
+	conversationID string
+	parentID       string
+}
+
+func writeAntigravityFixtureDBWithParents(
+	t *testing.T,
+	root string,
+	rows []antigravitySummaryFixture,
+	parents []antigravityParentFixture,
+) string {
+	t.Helper()
+	dbPath := writeAntigravityFixtureDB(t, root, rows)
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS conversation_parents (
+		conversation_id TEXT PRIMARY KEY,
+		parent_id TEXT NOT NULL
+	) WITHOUT ROWID`)
+	require.NoError(t, err)
+
+	for _, link := range parents {
+		_, err = db.Exec(
+			`INSERT OR REPLACE INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)`,
+			link.conversationID, link.parentID,
+		)
+		require.NoError(t, err)
+	}
+	return dbPath
+}
+
 func writeAntigravityTranscript(t *testing.T, root, convID string, createdAt time.Time, prompt string) string {
 	t.Helper()
 	logPath := filepath.Join(root, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
@@ -124,11 +157,11 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		assert.Equal(t, expectedLog, got.Session.LogPath)
 		assert.Equal(t, "gemini-4-neon-high", got.Model)
 		assert.Equal(t, &taskstate.AgentUsage{
-			InputTokens: 100, CachedInputTokens: 0, OutputTokens: 20, TotalTokens: 120,
-		}, got.Usage)
+			InputTokens: 200, CachedInputTokens: 0, OutputTokens: 40, TotalTokens: 240,
+		}, got.Usage, "matched root session rolls up linked child conv-sub-parent while ignoring orphan conv-sub-depth")
 		require.NotNil(t, got.UsageCost)
 		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
-		assert.Equal(t, int64(600), got.UsageCost.AmountMicroUSD)
+		assert.Equal(t, int64(1_200), got.UsageCost.AmountMicroUSD)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 		assert.Equal(t, "matched_antigravity_session", got.UsageCapture.Reason)
 		assert.Equal(t, 1, got.UsageCapture.CandidateCount)
@@ -141,12 +174,18 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		sessionName := "Reviewing op-2 Check"
 		prompt := sessionName + " - " + agent.RenderBootstrapPrompt()
 
-		writeAntigravityFixtureDB(t, root, []antigravitySummaryFixture{
+		writeAntigravityFixtureDBWithParents(t, root, []antigravitySummaryFixture{
 			{conversationID: "sub-1", workspaceDirs: []string{workdir}, parentConversationID: "parent-1"},
 			{conversationID: "sub-2", workspaceDirs: []string{workdir}, nestingDepth: 2},
+			{conversationID: "sub-3-table", workspaceDirs: []string{workdir}},
+		}, []antigravityParentFixture{
+			{conversationID: "sub-3-table", parentID: "parent-1"},
+			{conversationID: "sub-4-parents-only", parentID: "parent-1"},
 		})
 		writeAntigravityTranscript(t, root, "sub-1", startedAt, prompt)
 		writeAntigravityTranscript(t, root, "sub-2", startedAt, prompt)
+		sub3Log := writeAntigravityTranscript(t, root, "sub-3-table", startedAt, prompt)
+		sub4Log := writeAntigravityTranscript(t, root, "sub-4-parents-only", startedAt, prompt)
 
 		got := agent.CaptureUsage(agent.UsageCaptureOptions{
 			Harness:        "antigravity",
@@ -160,6 +199,20 @@ func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
 		assert.Nil(t, got.Session)
 		assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
 		assert.Equal(t, "no_matching_antigravity_session", got.UsageCapture.Reason)
+
+		// Direct capture against a conversation_parents child must also be rejected as subagent.
+		for _, logPath := range []string{sub3Log, sub4Log} {
+			direct := agent.CaptureUsage(agent.UsageCaptureOptions{
+				Harness:        "antigravity",
+				ExecutionDir:   workdir,
+				SessionPath:    logPath,
+				StartedAt:      startedAt,
+				ObservedExitAt: startedAt.Add(time.Minute),
+				Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+			})
+			assert.Nil(t, direct.Usage)
+			assert.Equal(t, "antigravity_session_is_subagent", direct.UsageCapture.Reason)
+		}
 	})
 
 	t.Run("reports ambiguity with candidate details without setting Session", func(t *testing.T) {
@@ -817,5 +870,193 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 		// Post-Dec 1 ($4/$0.20/$20): 10k*4 (40k) + 5k*0.20 (1k) + 500*20 (10k) = 51_000 micro-USD.
 		assert.Equal(t, int64(51_000), postDec.UsageCost.AmountMicroUSD)
 		assert.Equal(t, "2026-12-01", postDec.UsageCost.Pricing.EffectiveDate)
+	})
+
+	t.Run("rolls up transitive subagents across conversation_parents and parent_conversation_id with mixed models and resumed windows", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+
+		writeAntigravityFixtureDBWithParents(t, root, []antigravitySummaryFixture{
+			{conversationID: "agy-parent-root", workspaceDirs: []string{workdir}},
+			{conversationID: "agy-sub-1", workspaceDirs: []string{workdir}, parentConversationID: "agy-parent-root", nestingDepth: 1},
+			// Present in summaries with empty parent_conversation_id and depth 0, but linked in conversation_parents.
+			{conversationID: "agy-sub-2", workspaceDirs: []string{workdir}},
+			{conversationID: "agy-other-root", workspaceDirs: []string{workdir}},
+			{conversationID: "agy-sub-other", workspaceDirs: []string{workdir}, parentConversationID: "agy-other-root", nestingDepth: 1},
+		}, []antigravityParentFixture{
+			// Depth-2 grandchild only in conversation_parents (absent from conversation_summaries).
+			{conversationID: "agy-sub-1-a", parentID: "agy-sub-1"},
+			{conversationID: "agy-sub-2", parentID: "agy-parent-root"},
+			// Missing transcript file on disk must be skipped cleanly.
+			{conversationID: "agy-sub-missing", parentID: "agy-parent-root"},
+			// Cycle edges must terminate without looping or double-counting.
+			{conversationID: "agy-cycle-a", parentID: "agy-sub-1"},
+			{conversationID: "agy-cycle-b", parentID: "agy-cycle-a"},
+		})
+
+		installTranscript := func(convID, fixtureName string) string {
+			dest := filepath.Join(root, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+			copySessionFixture(t, filepath.Join("antigravity", fixtureName), dest, workdir)
+			return dest
+		}
+		parentLog := installTranscript("agy-parent-root", "parent_with_subagents.jsonl")
+		installTranscript("agy-sub-1", "subagent_child_hydrogen.jsonl")
+		installTranscript("agy-sub-1-a", "subagent_grandchild_carbon_claude.jsonl")
+		installTranscript("agy-sub-2", "subagent_child_attempt2.jsonl")
+		writeAntigravityTranscript(t, root, "agy-sub-other", time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC), "unrelated subagent")
+
+		collector := agent.NewUsageCollector()
+
+		// Fresh Attempt 1 (10:00:00.650Z -> 10:05:00Z): parent step 1 + sub-1 steps 1&2 + grandchild 1a steps 0&1.
+		attempt1 := collector.Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			Model:          "gemini-4-neon",
+			ExecutionDir:   workdir,
+			SessionName:    "Implementing op-20 Subagents",
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 650_000_000, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 5, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, attempt1.Session)
+		assert.Equal(t, "agy-parent-root", attempt1.Session.ID)
+		assert.Equal(t, parentLog, attempt1.Session.LogPath)
+		assert.Equal(t, "gemini-4-neon-high", attempt1.Model, "parent observed model must not be overwritten by subagents")
+		assert.Equal(t, taskstate.UsageCaptureCaptured, attempt1.UsageCapture.Status)
+		assert.Equal(t, "matched_antigravity_session", attempt1.UsageCapture.Reason)
+		assert.Equal(t, 1, attempt1.UsageCapture.CandidateCount)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 24_000, CachedInputTokens: 13_000, OutputTokens: 1_600, TotalTokens: 38_600,
+		}, attempt1.Usage)
+		require.NotNil(t, attempt1.UsageCost)
+		// Parent (gemini-4-neon): 38_100
+		// Sub 1 (gemini-4-hydrogen, step 1 + CHECKPOINT): 16_950
+		// Grandchild 1a (gemini-4-carbon post-Dec 1: 22_400 + claude-sonnet-5-5 5m CW: 7_100): 29_500
+		// Total = 84_550 micro-USD.
+		assert.Equal(t, int64(84_550), attempt1.UsageCost.AmountMicroUSD)
+		require.NotNil(t, attempt1.UsageCost.Pricing)
+		assert.Equal(t, "aggregate", attempt1.UsageCost.Pricing.Provider)
+		assert.Equal(t, "aggregate", attempt1.UsageCost.Pricing.Model)
+		require.Len(t, attempt1.UsageCost.PricingContributors, 4)
+		assert.Equal(t, "gemini-4-neon", attempt1.UsageCost.PricingContributors[0].Model)
+		assert.Equal(t, "gemini-4-hydrogen", attempt1.UsageCost.PricingContributors[1].Model)
+		assert.Equal(t, "gemini-4-carbon", attempt1.UsageCost.PricingContributors[2].Model)
+		assert.Equal(t, "2026-12-01", attempt1.UsageCost.PricingContributors[2].EffectiveDate)
+		assert.Equal(t, "claude-sonnet-5-5", attempt1.UsageCost.PricingContributors[3].Model)
+		assert.Contains(t, attempt1.UsageCost.Notes, "5m cache-write rate (1.25x input)")
+		assert.Contains(t, attempt1.UsageCost.Notes, "multiple turn models")
+
+		// Interrupted Attempt 1 via direct SessionPath with UpperBoundAt=10:10:00.400Z matches Attempt 1 exactly.
+		interrupted1 := collector.Capture(agent.UsageCaptureOptions{
+			Harness:      "antigravity",
+			Model:        "gemini-4-neon",
+			ExecutionDir: workdir,
+			SessionPath:  parentLog,
+			StartedAt:    time.Date(2026, 12, 5, 10, 0, 0, 650_000_000, time.UTC),
+			UpperBoundAt: time.Date(2026, 12, 5, 10, 10, 0, 400_000_000, time.UTC),
+			Env:          map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		assert.Equal(t, attempt1.Usage, interrupted1.Usage)
+		require.NotNil(t, interrupted1.UsageCost)
+		assert.Equal(t, attempt1.UsageCost.AmountMicroUSD, interrupted1.UsageCost.AmountMicroUSD)
+
+		// Resumed Attempt 2 (10:10:00.400Z -> 10:15:00Z): parent step 2 + sub-1 step 3 + sub-2 step 1 only.
+		attempt2 := collector.Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			Model:          "gemini-4-neon",
+			ExecutionDir:   workdir,
+			StartedAt:      time.Date(2026, 12, 5, 10, 10, 0, 400_000_000, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+			Launch: &taskstate.AgentLaunch{
+				Mode:          taskstate.AgentLaunchResumed,
+				SourceSession: attempt1.Session,
+			},
+		})
+		require.NotNil(t, attempt2.Session)
+		assert.Equal(t, "agy-parent-root", attempt2.Session.ID)
+		assert.Equal(t, parentLog, attempt2.Session.LogPath)
+		assert.Equal(t, "gemini-4-neon-high", attempt2.Model)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, attempt2.UsageCapture.Status)
+		assert.Equal(t, "matched_resumed_antigravity_session", attempt2.UsageCapture.Reason)
+		assert.Equal(t, &taskstate.AgentUsage{
+			InputTokens: 7_000, CachedInputTokens: 19_000, OutputTokens: 800, TotalTokens: 26_800,
+		}, attempt2.Usage)
+		require.NotNil(t, attempt2.UsageCost)
+		// Parent step 2 (gemini-4-neon): 19_500
+		// Sub 1 step 3 (gemini-4-hydrogen): 5_100
+		// Sub 2 step 1 (claude-opus-5-5 5m CW): 9_200
+		// Total = 33_800 micro-USD.
+		assert.Equal(t, int64(33_800), attempt2.UsageCost.AmountMicroUSD)
+		require.Len(t, attempt2.UsageCost.PricingContributors, 3)
+		assert.Equal(t, "gemini-4-neon", attempt2.UsageCost.PricingContributors[0].Model)
+		assert.Equal(t, "gemini-4-hydrogen", attempt2.UsageCost.PricingContributors[1].Model)
+		assert.Equal(t, "claude-opus-5-5", attempt2.UsageCost.PricingContributors[2].Model)
+	})
+
+	t.Run("prices subagent with effective-dated rate and leaves unpriced or model-less subagent as unknown cost", func(t *testing.T) {
+		root := testutil.CanonicalTempDir(t)
+		workdir := testutil.CanonicalTempDir(t)
+
+		writeAntigravityFixtureDBWithParents(t, root, []antigravitySummaryFixture{
+			{conversationID: "agy-pre-root", workspaceDirs: []string{workdir}},
+			{conversationID: "agy-unpriced-root", workspaceDirs: []string{workdir}},
+		}, []antigravityParentFixture{
+			{conversationID: "agy-pre-sub", parentID: "agy-pre-root"},
+			{conversationID: "agy-unpriced-sub", parentID: "agy-unpriced-root"},
+		})
+
+		writeRaw := func(convID, content string) string {
+			dest := filepath.Join(root, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+			require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o755))
+			require.NoError(t, os.WriteFile(dest, []byte(content), 0o600))
+			return dest
+		}
+		preRootLog := writeRaw("agy-pre-root",
+			`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-30T10:00:00Z","content":"<USER_REQUEST>\nImplementing op-21 PreDec\n</USER_REQUEST>"}`+"\n"+
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T10:00:10Z","model":"gemini-4-neon-high","input_tokens":1000,"cache_read_tokens":0,"output_tokens":100}`+"\n",
+		)
+		writeRaw("agy-pre-sub",
+			`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T10:00:20Z","model":"gemini-4-carbon-low","input_tokens":10000,"cache_read_tokens":5000,"output_tokens":500}`+"\n",
+		)
+
+		preGot := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			Model:          "gemini-4-neon",
+			ExecutionDir:   workdir,
+			SessionPath:    preRootLog,
+			StartedAt:      time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, preGot.Usage)
+		assert.Equal(t, 16_600, preGot.Usage.TotalTokens)
+		require.NotNil(t, preGot.UsageCost)
+		// Parent (gemini-4-neon): 1k*$3 (3k) + 100*$15 (1.5k) = 4_500
+		// Subagent (gemini-4-carbon pre-Dec 1: $2/$0.10/$10): 10k*$2 (20k) + 5k*$0.10 (500) + 500*$10 (5k) = 25_500
+		assert.Equal(t, int64(30_000), preGot.UsageCost.AmountMicroUSD)
+		require.Len(t, preGot.UsageCost.PricingContributors, 2)
+		assert.Equal(t, "gemini-4-carbon", preGot.UsageCost.PricingContributors[1].Model)
+		assert.Equal(t, "2026-10-28", preGot.UsageCost.PricingContributors[1].EffectiveDate)
+
+		unpricedRootLog := writeRaw("agy-unpriced-root",
+			`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-05T10:00:00Z","content":"<USER_REQUEST>\nImplementing op-22 UnpricedSub\n</USER_REQUEST>"}`+"\n"+
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T10:00:10Z","model":"gemini-4-neon-high","input_tokens":1000,"cache_read_tokens":0,"output_tokens":100}`+"\n",
+		)
+		writeRaw("agy-unpriced-sub",
+			`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T10:00:20Z","input_tokens":2000,"cache_read_tokens":0,"output_tokens":200}`+"\n",
+		)
+		unpricedGot := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:        "antigravity",
+			Model:          "gemini-4-neon",
+			ExecutionDir:   workdir,
+			SessionPath:    unpricedRootLog,
+			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 5, 10, 5, 0, 0, time.UTC),
+			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
+		})
+		require.NotNil(t, unpricedGot.Usage)
+		assert.Equal(t, 3_300, unpricedGot.Usage.TotalTokens)
+		assert.Nil(t, unpricedGot.UsageCost)
+		assert.Equal(t, agent.UsageCostUnknownPricingMetadataMissing, unpricedGot.UsageCostUnknownReason)
 	})
 }

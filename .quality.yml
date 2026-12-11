@@ -21,10 +21,10 @@ timing:
 lanes:
   integration:
     coverage:
-      floor_percent: 73.871
+      floor_percent: 75.892
       packages:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
-        github.com/hea3ven/orpheus/internal/agent: 42.301
+        github.com/hea3ven/orpheus/internal/agent: 64.603
         github.com/hea3ven/orpheus/internal/agentexec: 82.441
         github.com/hea3ven/orpheus/internal/cli: 78.549
         github.com/hea3ven/orpheus/internal/doctor: 76.986
@@ -62,7 +62,7 @@ lanes:
       floor_percent: 41.471
       packages:
         github.com/hea3ven/orpheus/cmd/orpheus: 0
-        github.com/hea3ven/orpheus/internal/agent: 63.518
+        github.com/hea3ven/orpheus/internal/agent: 67.815
         github.com/hea3ven/orpheus/internal/agentexec: 0
         github.com/hea3ven/orpheus/internal/cli: 21.477
         github.com/hea3ven/orpheus/internal/doctor: 14.347

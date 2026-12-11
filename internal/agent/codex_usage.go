@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +27,14 @@ const (
 )
 
 type codexSessionHeader struct {
-	path      string
-	id        string
-	cwd       string
-	model     string
-	startedAt time.Time
-	subagent  bool
+	path           string
+	id             string
+	parentThreadID string
+	forkedFromID   string
+	cwd            string
+	model          string
+	startedAt      time.Time
+	subagent       bool
 }
 
 type codexHeaderCache struct {
@@ -52,10 +55,25 @@ func (c *codexHeaderCache) openLog(path string) (io.ReadCloser, error) {
 }
 
 func (c *codexHeaderCache) headersFor(sessionsRoot string, startedAt time.Time) ([]codexSessionHeader, error) {
+	return c.headersForDirs(sessionsRoot, codexCandidateDirs(sessionsRoot, startedAt))
+}
+
+func (c *codexHeaderCache) headersForSubagents(
+	sessionsRoot string,
+	rootStartedAt time.Time,
+	window executionWindow,
+) ([]codexSessionHeader, error) {
+	dirs, err := codexSubagentCandidateDirs(sessionsRoot, rootStartedAt, window)
+	if err != nil {
+		return nil, err
+	}
+	return c.headersForDirs(sessionsRoot, dirs)
+}
+
+func (c *codexHeaderCache) headersForDirs(sessionsRoot string, dirs []string) ([]codexSessionHeader, error) {
 	if c.byDir == nil {
 		c.byDir = make(map[string]codexDirHeaders)
 	}
-	dirs := codexCandidateDirs(sessionsRoot, startedAt)
 	var all []codexSessionHeader
 	for _, dir := range dirs {
 		entry, ok := c.byDir[dir]
@@ -78,22 +96,130 @@ func codexCandidateDirs(sessionsRoot string, startedAt time.Time) []string {
 	if startedAt.IsZero() {
 		return dirs
 	}
-	utc := startedAt.UTC()
-	seen := map[string]bool{sessionsRoot: true}
-	for _, delta := range []time.Duration{-24 * time.Hour, 0, 24 * time.Hour} {
-		day := utc.Add(delta)
-		candidate := filepath.Join(
-			sessionsRoot,
-			fmt.Sprintf("%04d", day.Year()),
-			fmt.Sprintf("%02d", int(day.Month())),
-			fmt.Sprintf("%02d", day.Day()),
-		)
-		if !seen[candidate] {
-			seen[candidate] = true
-			dirs = append(dirs, candidate)
-		}
+	baseDay := utcDateStart(startedAt)
+	for _, offset := range []int{-1, 0, 1} {
+		dirs = append(dirs, codexDateDir(sessionsRoot, baseDay.AddDate(0, 0, offset)))
 	}
 	return dirs
+}
+
+// codexSubagentCandidateDirs selects the sessions root plus every existing
+// YYYY/MM/DD date directory from the root session's lifetime start through the
+// execution window's upper cutoff (or through all existing later date
+// directories when the window has no upper cutoff). Keeping intermediate dates
+// ensures resumed executions still discover prior subagent ancestors and any
+// descendants spawned through them; execution time-window filtering happens on
+// turns rather than by pruning ancestor headers.
+func codexSubagentCandidateDirs(sessionsRoot string, rootStartedAt time.Time, window executionWindow) ([]string, error) {
+	dirs := []string{sessionsRoot}
+	var minBase time.Time
+	if !rootStartedAt.IsZero() {
+		minBase = rootStartedAt
+	}
+	if !window.start.IsZero() && (minBase.IsZero() || window.start.Before(minBase)) {
+		minBase = window.start
+	}
+	var minDay time.Time
+	if !minBase.IsZero() {
+		minDay = utcDateStart(minBase.UTC().Add(-24 * time.Hour))
+	}
+	var maxDay time.Time
+	if cutoff := window.upperCutoff(); !cutoff.IsZero() {
+		maxDay = utcDateStart(cutoff.UTC().Add(24 * time.Hour))
+	}
+	dateDirs, err := existingCodexDateDirsInRange(sessionsRoot, minDay, maxDay)
+	if err != nil {
+		return nil, err
+	}
+	dirs = append(dirs, dateDirs...)
+	return dirs, nil
+}
+
+func utcDateStart(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func codexDateDir(sessionsRoot string, day time.Time) string {
+	return filepath.Join(
+		sessionsRoot,
+		fmt.Sprintf("%04d", day.Year()),
+		fmt.Sprintf("%02d", int(day.Month())),
+		fmt.Sprintf("%02d", day.Day()),
+	)
+}
+
+func existingCodexDateDirsInRange(sessionsRoot string, minDay, maxDay time.Time) ([]string, error) {
+	if !minDay.IsZero() && !maxDay.IsZero() && maxDay.Before(minDay) {
+		return nil, nil
+	}
+	var minKey, maxKey string
+	if !minDay.IsZero() {
+		minKey = minDay.Format("2006-01-02")
+	}
+	if !maxDay.IsZero() {
+		maxKey = maxDay.Format("2006-01-02")
+	}
+	years, err := os.ReadDir(sessionsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var matched []string
+	for _, yearEntry := range years {
+		if !yearEntry.IsDir() || !isFourDigitYear(yearEntry.Name()) {
+			continue
+		}
+		year := yearEntry.Name()
+		if (minKey != "" && year < minKey[:4]) || (maxKey != "" && year > maxKey[:4]) {
+			continue
+		}
+		monthDirs, err := existingCodexMonthDirsInRange(sessionsRoot, year, minKey, maxKey)
+		if err != nil {
+			return nil, err
+		}
+		matched = append(matched, monthDirs...)
+	}
+	return matched, nil
+}
+
+func existingCodexMonthDirsInRange(sessionsRoot, year, minKey, maxKey string) ([]string, error) {
+	months, err := os.ReadDir(filepath.Join(sessionsRoot, year))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var matched []string
+	for _, monthEntry := range months {
+		if !monthEntry.IsDir() || !isTwoDigitNumber(monthEntry.Name()) {
+			continue
+		}
+		ym := year + "-" + monthEntry.Name()
+		if (minKey != "" && ym < minKey[:7]) || (maxKey != "" && ym > maxKey[:7]) {
+			continue
+		}
+		days, err := os.ReadDir(filepath.Join(sessionsRoot, year, monthEntry.Name()))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, dayEntry := range days {
+			if !dayEntry.IsDir() || !isTwoDigitNumber(dayEntry.Name()) {
+				continue
+			}
+			key := ym + "-" + dayEntry.Name()
+			if (minKey == "" || key >= minKey) && (maxKey == "" || key <= maxKey) {
+				matched = append(matched, filepath.Join(sessionsRoot, year, monthEntry.Name(), dayEntry.Name()))
+			}
+		}
+	}
+	return matched, nil
 }
 
 func (c *codexHeaderCache) scanDir(dir string, topLevelOnly bool) codexDirHeaders {
@@ -164,6 +290,45 @@ func isFourDigitYear(name string) bool {
 	return true
 }
 
+func isTwoDigitNumber(name string) bool {
+	return len(name) == 2 && name[0] >= '0' && name[0] <= '9' && name[1] >= '0' && name[1] <= '9'
+}
+
+func isPathWithinDir(rootDir, targetPath string) bool {
+	cleanRoot := filepath.Clean(strings.TrimSpace(rootDir))
+	cleanTarget := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleanRoot == "" || cleanTarget == "" {
+		return false
+	}
+	if canonicalRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		cleanRoot = filepath.Clean(canonicalRoot)
+	}
+	if canonicalTarget, err := filepath.EvalSymlinks(cleanTarget); err == nil {
+		cleanTarget = filepath.Clean(canonicalTarget)
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func codexSessionsRootForDirect(sessionPath string, env map[string]string) string {
+	if root, err := codexRoot(env); err == nil {
+		candidate := filepath.Join(root, "sessions")
+		if isPathWithinDir(candidate, sessionPath) {
+			return candidate
+		}
+	}
+	dir := filepath.Dir(filepath.Clean(sessionPath))
+	dayName := filepath.Base(dir)
+	monthDir := filepath.Dir(dir)
+	monthName := filepath.Base(monthDir)
+	yearDir := filepath.Dir(monthDir)
+	yearName := filepath.Base(yearDir)
+	if isTwoDigitNumber(dayName) && isTwoDigitNumber(monthName) && isFourDigitYear(yearName) {
+		return filepath.Dir(yearDir)
+	}
+	return dir
+}
+
 func (c *UsageCollector) captureCodex(opts UsageCaptureOptions) harnessObservation {
 	dirs := opts.cleanDirs()
 	window := newExecutionWindow(opts)
@@ -176,7 +341,8 @@ func (c *UsageCollector) captureCodex(opts UsageCaptureOptions) harnessObservati
 	if err != nil {
 		return unknownCodexObservation("codex_home_unavailable: "+err.Error(), 0)
 	}
-	headers, err := c.codex.headersFor(filepath.Join(root, "sessions"), opts.StartedAt)
+	sessionsRoot := filepath.Join(root, "sessions")
+	headers, err := c.codex.headersFor(sessionsRoot, opts.StartedAt)
 	if err != nil {
 		return unknownCodexObservation("read_codex_sessions_failed: "+err.Error(), 0)
 	}
@@ -192,11 +358,11 @@ func (c *UsageCollector) captureCodex(opts UsageCaptureOptions) harnessObservati
 	case 0:
 		return unknownCodexObservation("no_matching_codex_session", 0)
 	case 1:
-		return c.parseCodexObservation(matched[0].path, false, window, "matched_codex_session", 1, nil)
+		return c.parseCodexObservation(sessionsRoot, matched[0].path, false, window, "matched_codex_session", 1, nil)
 	default:
 		descriptors := codexCaptureCandidates(matched, opts.StartedAt)
 		if closest, ok := closestCodexHeader(matched, opts.StartedAt); ok {
-			return c.parseCodexObservation(closest.path, false, window, "matched_closest_codex_session", len(matched), descriptors)
+			return c.parseCodexObservation(sessionsRoot, closest.path, false, window, "matched_closest_codex_session", len(matched), descriptors)
 		}
 		return harnessObservation{
 			status:         taskstate.UsageCaptureAmbiguous,
@@ -233,6 +399,13 @@ func (c *UsageCollector) captureCodexDirect(
 			return obs
 		}
 	}
+	if header.subagent {
+		obs := unknownCodexObservation("codex_session_is_subagent", 1)
+		if opts.isResumed() && opts.Launch.SourceSession != nil {
+			obs.session = cloneAgentSession(opts.Launch.SourceSession)
+		}
+		return obs
+	}
 	if !cwdMatchesAny(header.cwd, dirs) {
 		obs := unknownCodexObservation("codex_session_cwd_mismatch", 1)
 		if opts.isResumed() && opts.Launch.SourceSession != nil {
@@ -245,10 +418,12 @@ func (c *UsageCollector) captureCodexDirect(
 	if opts.isResumed() {
 		reason = "matched_resumed_codex_session"
 	}
-	return c.parseCodexObservation(sessionPath, opts.isResumed(), window, reason, 1, nil)
+	sessionsRoot := codexSessionsRootForDirect(sessionPath, opts.Env)
+	return c.parseCodexObservation(sessionsRoot, sessionPath, opts.isResumed(), window, reason, 1, nil)
 }
 
 func (c *UsageCollector) parseCodexObservation(
+	sessionsRoot string,
 	path string,
 	resumed bool,
 	window executionWindow,
@@ -256,7 +431,11 @@ func (c *UsageCollector) parseCodexObservation(
 	candidateCount int,
 	candidates []taskstate.UsageCaptureCandidate,
 ) harnessObservation {
-	parsed, err := parseCodexSessionFile(path, resumed, window, c.codex.openLog)
+	parsed, err := parseCodexSessionFile(path, resumed, false, window, nil, c.codex.openLog)
+	if err != nil {
+		return unknownCodexObservation("read_codex_session_failed: "+err.Error(), candidateCount)
+	}
+	subTurns, err := c.codexSubagentTurns(sessionsRoot, parsed.header, parsed.records, resumed, window)
 	if err != nil {
 		return unknownCodexObservation("read_codex_session_failed: "+err.Error(), candidateCount)
 	}
@@ -269,7 +448,10 @@ func (c *UsageCollector) parseCodexObservation(
 		candidateCount: candidateCount,
 		candidates:     candidates,
 	}
-	if len(parsed.turns) == 0 {
+	turns := make([]apiTurnUsage, 0, len(parsed.turns)+len(subTurns))
+	turns = append(turns, parsed.turns...)
+	turns = append(turns, subTurns...)
+	if len(turns) == 0 {
 		obs.status = taskstate.UsageCaptureUnknown
 		if resumed {
 			obs.reason = "resumed_session_has_no_incremental_usage"
@@ -278,12 +460,127 @@ func (c *UsageCollector) parseCodexObservation(
 		}
 		return obs
 	}
-	usage := sumAPITurns(parsed.turns)
+	usage := sumAPITurns(turns)
 	obs.usage = &usage
-	obs.apiTurns = parsed.turns
+	obs.apiTurns = turns
 	obs.status = taskstate.UsageCaptureCaptured
 	obs.reason = matchedReason
 	return obs
+}
+
+type parsedCodexSubagent struct {
+	header codexSessionHeader
+	turns  []apiTurnUsage
+}
+
+func (c *UsageCollector) codexSubagentTurns(
+	sessionsRoot string,
+	root codexSessionHeader,
+	rootRecords []codexRecordSig,
+	resumed bool,
+	window executionWindow,
+) ([]apiTurnUsage, error) {
+	descendants, err := c.codexDescendantSubagents(sessionsRoot, root, window)
+	if err != nil || len(descendants) == 0 {
+		return nil, err
+	}
+	recordsByID := map[string][]codexRecordSig{
+		root.id: rootRecords,
+	}
+	parsedSubs := make([]parsedCodexSubagent, 0, len(descendants))
+	for _, sub := range descendants {
+		parentRecords := recordsByID[sub.parentThreadID]
+		if len(parentRecords) == 0 && sub.forkedFromID != "" {
+			parentRecords = recordsByID[sub.forkedFromID]
+		}
+		subParsed, err := parseCodexSessionFile(sub.path, resumed, true, window, parentRecords, c.codex.openLog)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		if sub.id != "" {
+			if _, exists := recordsByID[sub.id]; !exists {
+				recordsByID[sub.id] = subParsed.records
+			}
+		}
+		parsedSubs = append(parsedSubs, parsedCodexSubagent{
+			header: sub,
+			turns:  subParsed.turns,
+		})
+	}
+	sort.Slice(parsedSubs, func(i, j int) bool {
+		return codexHeaderLess(parsedSubs[i].header, parsedSubs[j].header)
+	})
+	var turns []apiTurnUsage
+	for _, sub := range parsedSubs {
+		turns = append(turns, sub.turns...)
+	}
+	return turns, nil
+}
+
+func codexHeaderLess(a, b codexSessionHeader) bool {
+	if !a.startedAt.Equal(b.startedAt) {
+		return a.startedAt.Before(b.startedAt)
+	}
+	if a.id != b.id {
+		return a.id < b.id
+	}
+	return a.path < b.path
+}
+
+// codexDescendantSubagents returns all transitive descendant subagents in BFS
+// topological order so each parent is guaranteed to precede its children.
+func (c *UsageCollector) codexDescendantSubagents(
+	sessionsRoot string,
+	root codexSessionHeader,
+	window executionWindow,
+) ([]codexSessionHeader, error) {
+	if strings.TrimSpace(sessionsRoot) == "" || strings.TrimSpace(root.id) == "" {
+		return nil, nil
+	}
+	headers, err := c.codex.headersForSubagents(sessionsRoot, root.startedAt, window)
+	if err != nil {
+		return nil, err
+	}
+	childrenByParent := make(map[string][]codexSessionHeader)
+	for _, header := range headers {
+		if header.subagent && header.parentThreadID != "" {
+			childrenByParent[header.parentThreadID] = append(childrenByParent[header.parentThreadID], header)
+		}
+	}
+	if len(childrenByParent) == 0 {
+		return nil, nil
+	}
+	for parentID, children := range childrenByParent {
+		sort.Slice(children, func(i, j int) bool {
+			return codexHeaderLess(children[i], children[j])
+		})
+		childrenByParent[parentID] = children
+	}
+
+	visitedIDs := map[string]bool{root.id: true}
+	visitedPaths := map[string]bool{filepath.Clean(root.path): true}
+	queue := []string{root.id}
+	var descendants []codexSessionHeader
+	for len(queue) > 0 {
+		parentID := queue[0]
+		queue = queue[1:]
+		for _, child := range childrenByParent[parentID] {
+			cleanPath := filepath.Clean(child.path)
+			if visitedPaths[cleanPath] {
+				continue
+			}
+			visitedPaths[cleanPath] = true
+			descendants = append(descendants, child)
+			if child.id != "" && !visitedIDs[child.id] {
+				visitedIDs[child.id] = true
+				queue = append(queue, child.id)
+			}
+		}
+	}
+	return descendants, nil
 }
 
 func codexHeaderMatches(header codexSessionHeader, dirs []string, startedAt, upperCutoff time.Time) bool {
@@ -393,6 +690,172 @@ type parsedCodexSession struct {
 	header        codexSessionHeader
 	observedModel string
 	turns         []apiTurnUsage
+	records       []codexRecordSig
+}
+
+// codexRecordSig captures the timestamp-independent identity and token payload
+// of one Codex rollout record so forked subagent logs can distinguish inherited
+// parent history from child-owned turns without retaining raw JSON payloads.
+type codexRecordSig struct {
+	recordedAt  time.Time
+	kind        string
+	sessionID   string
+	turnID      string
+	traceID     string
+	model       string
+	hasTotal    bool
+	total       codexWireUsage
+	hasLast     bool
+	last        codexWireUsage
+	payloadHash [32]byte
+	forkProof   bool
+}
+
+func codexSignatureForRecord(record codexLogRecord) codexRecordSig {
+	sig := codexRecordSig{kind: record.Type}
+	if parsed, err := time.Parse(time.RFC3339Nano, record.Timestamp); err == nil {
+		sig.recordedAt = parsed.UTC()
+	}
+	switch record.Type {
+	case "session_meta":
+		var meta map[string]any
+		if json.Unmarshal(record.Payload, &meta) == nil {
+			sig.sessionID = firstString(meta, "session_id", "id")
+		}
+	case "turn_context":
+		var turn struct {
+			TurnID  string `json:"turn_id"`
+			TraceID string `json:"trace_id"`
+			Model   string `json:"model"`
+		}
+		if json.Unmarshal(record.Payload, &turn) == nil {
+			sig.turnID = strings.TrimSpace(turn.TurnID)
+			sig.traceID = strings.TrimSpace(turn.TraceID)
+			sig.model = strings.TrimSpace(turn.Model)
+			sig.forkProof = sig.turnID != "" || sig.traceID != ""
+		}
+	case "event_msg":
+		var event struct {
+			Type string          `json:"type"`
+			Info json.RawMessage `json:"info"`
+		}
+		if json.Unmarshal(record.Payload, &event) == nil && event.Type == "token_count" {
+			sig.kind = "event_msg:token_count"
+			if len(event.Info) > 0 && string(bytes.TrimSpace(event.Info)) != "null" {
+				var info struct {
+					Total json.RawMessage `json:"total_token_usage"`
+					Last  json.RawMessage `json:"last_token_usage"`
+				}
+				if json.Unmarshal(event.Info, &info) == nil {
+					sig.total, sig.hasTotal = decodeCodexWireUsage(info.Total)
+					sig.last, sig.hasLast = decodeCodexWireUsage(info.Last)
+					sig.forkProof = sig.hasTotal && sig.hasLast && sig.total != sig.last
+				}
+			}
+			return sig
+		}
+		sig.kind = "event_msg:" + strings.TrimSpace(event.Type)
+		sig.payloadHash = canonicalJSONHash(record.Payload)
+		sig.forkProof = true
+	default:
+		sig.payloadHash = canonicalJSONHash(record.Payload)
+		sig.forkProof = true
+	}
+	return sig
+}
+
+func canonicalJSONHash(raw json.RawMessage) [32]byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return sha256.Sum256(nil)
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return sha256.Sum256(trimmed)
+	}
+	canonical, err := json.Marshal(decoded)
+	if err != nil {
+		return sha256.Sum256(trimmed)
+	}
+	return sha256.Sum256(canonical)
+}
+
+func codexRecordSigMatches(child, parent codexRecordSig) bool {
+	if child.kind != parent.kind {
+		return false
+	}
+	switch child.kind {
+	case "session_meta":
+		return child.sessionID != "" && child.sessionID == parent.sessionID
+	case "turn_context":
+		return child.turnID == parent.turnID &&
+			child.traceID == parent.traceID &&
+			child.model == parent.model
+	case "event_msg:token_count":
+		return child.hasTotal == parent.hasTotal &&
+			child.total == parent.total &&
+			child.hasLast == parent.hasLast &&
+			child.last == parent.last
+	default:
+		return child.payloadHash == parent.payloadHash
+	}
+}
+
+// codexForkedReplayEnd returns the first index after headerIdx in childSigs
+// that belongs to the child itself rather than replayed history copied from its
+// parent rollout during InitialHistory::Forked initialization.
+func codexForkedReplayEnd(
+	childHeader codexSessionHeader,
+	childHeaderRecordedAt time.Time,
+	headerIdx int,
+	childSigs []codexRecordSig,
+	parentSigs []codexRecordSig,
+) int {
+	start := headerIdx + 1
+	if len(parentSigs) == 0 || start >= len(childSigs) {
+		return start
+	}
+	forkCutoff := childHeader.startedAt
+	if !childHeaderRecordedAt.IsZero() && (forkCutoff.IsZero() || childHeaderRecordedAt.After(forkCutoff)) {
+		forkCutoff = childHeaderRecordedAt
+	}
+	eligibleParent := make([]codexRecordSig, 0, len(parentSigs))
+	for _, pSig := range parentSigs {
+		if forkCutoff.IsZero() || pSig.recordedAt.IsZero() || !pSig.recordedAt.After(forkCutoff) {
+			eligibleParent = append(eligibleParent, pSig)
+		}
+	}
+	if len(eligibleParent) == 0 {
+		return start
+	}
+
+	pIdx := 0
+	matchedEnd := start
+	forkConfirmed := childHeader.forkedFromID != ""
+	for cIdx := start; cIdx < len(childSigs); cIdx++ {
+		cSig := childSigs[cIdx]
+		found := -1
+		for j := pIdx; j < len(eligibleParent); j++ {
+			if codexRecordSigMatches(cSig, eligibleParent[j]) {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			break
+		}
+		if cSig.forkProof || (cSig.kind == "session_meta" && cSig.sessionID != childHeader.id) {
+			forkConfirmed = true
+		}
+		pIdx = found + 1
+		matchedEnd = cIdx + 1
+	}
+	if !forkConfirmed {
+		return start
+	}
+	return matchedEnd
 }
 
 // readCodexSessionHeader reads only up to the first session_meta line.
@@ -430,47 +893,42 @@ func readCodexSessionHeader(path string, open func(string) (io.ReadCloser, error
 }
 
 type codexParseState struct {
-	path          string
 	resumed       bool
+	subagent      bool
 	window        executionWindow
 	parsed        parsedCodexSession
-	headerSeen    bool
 	currentModel  string
 	prevTotalSeen bool
 	prevTotal     codexWireUsage
 }
 
-func (s *codexParseState) apply(record codexLogRecord) {
-	switch record.Type {
-	case "session_meta":
-		if s.headerSeen {
-			return
-		}
-		if header, ok := decodeCodexSessionMeta(s.path, record); ok {
-			s.parsed.header = header
-			s.headerSeen = true
-			if header.model != "" {
-				s.currentModel = header.model
-			}
-		}
+func (s *codexParseState) applyReplayed(sig codexRecordSig) {
+	if sig.kind != "event_msg:token_count" || !sig.hasTotal {
+		return
+	}
+	if s.prevTotalSeen {
+		s.prevTotal = mergeCodexWireMax(s.prevTotal, sig.total)
+		return
+	}
+	s.prevTotalSeen = true
+	s.prevTotal = sig.total
+}
+
+func (s *codexParseState) applySig(sig codexRecordSig) {
+	switch sig.kind {
 	case "turn_context":
-		var turn struct {
-			Model string `json:"model"`
+		if sig.model != "" {
+			s.currentModel = sig.model
 		}
-		if json.Unmarshal(record.Payload, &turn) == nil {
-			if model := strings.TrimSpace(turn.Model); model != "" {
-				s.currentModel = model
-			}
-		}
-	case "event_msg":
-		turn, ok := decodeCodexTokenEvent(record, s.currentModel, &s.prevTotalSeen, &s.prevTotal)
+	case "event_msg:token_count":
+		turn, ok := codexTokenTurnFromSig(sig, s.currentModel, &s.prevTotalSeen, &s.prevTotal)
 		if !ok {
 			return
 		}
-		recordedAt, _ := time.Parse(time.RFC3339Nano, record.Timestamp)
-		if !codexEventInWindow(recordedAt, s.resumed, s.window) {
+		if !codexEventInWindow(sig.recordedAt, s.resumed, s.subagent, s.window) {
 			return
 		}
+		turn.fromSubagent = s.subagent
 		s.parsed.turns = append(s.parsed.turns, turn)
 		if turn.model != "" {
 			s.parsed.observedModel = turn.model
@@ -478,20 +936,28 @@ func (s *codexParseState) apply(record codexLogRecord) {
 	}
 }
 
-func parseCodexSessionFile(
+type scannedCodexSession struct {
+	header           codexSessionHeader
+	headerIdx        int
+	headerRecordedAt time.Time
+	sigs             []codexRecordSig
+}
+
+func readCodexSessionRecords(
 	path string,
-	resumed bool,
-	window executionWindow,
 	open func(string) (io.ReadCloser, error),
-) (parsedCodexSession, error) {
+) (scannedCodexSession, error) {
 	file, err := open(path)
 	if err != nil {
-		return parsedCodexSession{}, err
+		return scannedCodexSession{}, err
 	}
 	defer func() { _ = file.Close() }()
 
-	state := codexParseState{path: path, resumed: resumed, window: window}
-	var pendingBad error
+	var (
+		out        scannedCodexSession
+		headerSeen bool
+		pendingBad error
+	)
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -502,7 +968,7 @@ func parseCodexSessionFile(
 		}
 		if pendingBad != nil {
 			// A malformed line in the middle of the file (not trailing EOF) is an error.
-			return parsedCodexSession{}, pendingBad
+			return scannedCodexSession{}, pendingBad
 		}
 		var record codexLogRecord
 		if err := json.Unmarshal(line, &record); err != nil {
@@ -510,13 +976,70 @@ func parseCodexSessionFile(
 			pendingBad = fmt.Errorf("decode codex record: %w", err)
 			continue
 		}
-		state.apply(record)
+		sig := codexSignatureForRecord(record)
+		if !headerSeen && record.Type == "session_meta" {
+			if decoded, ok := decodeCodexSessionMeta(path, record); ok {
+				out.header = decoded
+				out.headerIdx = len(out.sigs)
+				out.headerRecordedAt = sig.recordedAt
+				headerSeen = true
+			}
+		}
+		out.sigs = append(out.sigs, sig)
 	}
 	if err := scanner.Err(); err != nil {
+		return scannedCodexSession{}, err
+	}
+	if !headerSeen {
+		return scannedCodexSession{}, errors.New("missing session metadata")
+	}
+	return out, nil
+}
+
+func parseCodexSessionFile(
+	path string,
+	resumed bool,
+	subagent bool,
+	window executionWindow,
+	parentSigs []codexRecordSig,
+	open func(string) (io.ReadCloser, error),
+) (parsedCodexSession, error) {
+	scanned, err := readCodexSessionRecords(path, open)
+	if err != nil {
 		return parsedCodexSession{}, err
 	}
-	if !state.headerSeen {
-		return parsedCodexSession{}, errors.New("missing session metadata")
+
+	replayEnd := scanned.headerIdx + 1
+	if subagent && len(parentSigs) > 0 {
+		replayEnd = codexForkedReplayEnd(
+			scanned.header,
+			scanned.headerRecordedAt,
+			scanned.headerIdx,
+			scanned.sigs,
+			parentSigs,
+		)
+	}
+
+	state := codexParseState{
+		resumed:  resumed,
+		subagent: subagent,
+		window:   window,
+		parsed: parsedCodexSession{
+			header:  scanned.header,
+			records: scanned.sigs,
+		},
+	}
+	for i := 0; i < scanned.headerIdx; i++ {
+		state.applySig(scanned.sigs[i])
+	}
+	if scanned.header.model != "" {
+		state.currentModel = scanned.header.model
+	}
+	for i := scanned.headerIdx + 1; i < replayEnd; i++ {
+		state.applyReplayed(scanned.sigs[i])
+	}
+	for i := replayEnd; i < len(scanned.sigs); i++ {
+		state.applySig(scanned.sigs[i])
 	}
 	if state.parsed.observedModel == "" {
 		state.parsed.observedModel = firstNonEmptyString(state.currentModel, state.parsed.header.model)
@@ -524,13 +1047,13 @@ func parseCodexSessionFile(
 	return state.parsed, nil
 }
 
-func codexEventInWindow(recordedAt time.Time, resumed bool, window executionWindow) bool {
+func codexEventInWindow(recordedAt time.Time, resumed, subagent bool, window executionWindow) bool {
 	if recordedAt.IsZero() {
 		// Undated token_count lines (seen in minimal fixtures) apply to fresh
 		// executions without a tighter upper cutoff, not shared resumed windows.
 		return !resumed && window.upperBound.IsZero()
 	}
-	if resumed && !window.start.IsZero() && recordedAt.Before(window.start) {
+	if (resumed || subagent) && !window.start.IsZero() && recordedAt.Before(window.start) {
 		return false
 	}
 	if !window.exitAt.IsZero() && recordedAt.After(window.exitAt) {
@@ -547,12 +1070,15 @@ func decodeCodexSessionMeta(path string, record codexLogRecord) (codexSessionHea
 	if err := json.Unmarshal(record.Payload, &meta); err != nil {
 		return codexSessionHeader{}, false
 	}
+	parentThreadID := codexSubagentParentThreadID(meta)
 	header := codexSessionHeader{
-		path:     path,
-		id:       firstString(meta, "session_id", "id"),
-		cwd:      firstString(meta, "cwd"),
-		model:    firstString(meta, "model", "model_slug"),
-		subagent: isCodexSubagentMeta(meta),
+		path:           path,
+		id:             firstString(meta, "session_id", "id"),
+		parentThreadID: parentThreadID,
+		forkedFromID:   firstString(meta, "forked_from_id"),
+		cwd:            firstString(meta, "cwd"),
+		model:          firstString(meta, "model", "model_slug"),
+		subagent:       isCodexSubagentMeta(meta) || parentThreadID != "",
 	}
 	if value := firstString(meta, "timestamp"); value != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
@@ -564,10 +1090,27 @@ func decodeCodexSessionMeta(path string, record codexLogRecord) (codexSessionHea
 			header.startedAt = parsed.UTC()
 		}
 	}
-	if header.startedAt.IsZero() || strings.TrimSpace(header.cwd) == "" {
+	if header.startedAt.IsZero() || (!header.subagent && strings.TrimSpace(header.cwd) == "") {
 		return codexSessionHeader{}, false
 	}
 	return header, true
+}
+
+func codexSubagentParentThreadID(meta map[string]any) string {
+	src, ok := meta["source"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	sub, ok := src["subagent"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if spawn, ok := sub["thread_spawn"].(map[string]any); ok {
+		if id := firstString(spawn, "parent_thread_id"); id != "" {
+			return id
+		}
+	}
+	return firstString(sub, "parent_thread_id")
 }
 
 func isCodexSubagentMeta(meta map[string]any) bool {
@@ -582,51 +1125,31 @@ func isCodexSubagentMeta(meta map[string]any) bool {
 	return false
 }
 
-func decodeCodexTokenEvent(
-	record codexLogRecord,
+func codexTokenTurnFromSig(
+	sig codexRecordSig,
 	model string,
 	prevSeen *bool,
 	prev *codexWireUsage,
 ) (apiTurnUsage, bool) {
-	var event struct {
-		Type string          `json:"type"`
-		Info json.RawMessage `json:"info"`
-	}
-	if err := json.Unmarshal(record.Payload, &event); err != nil || event.Type != "token_count" {
-		return apiTurnUsage{}, false
-	}
-	if len(event.Info) == 0 || string(bytes.TrimSpace(event.Info)) == "null" {
-		return apiTurnUsage{}, false
-	}
-	var info struct {
-		Total json.RawMessage `json:"total_token_usage"`
-		Last  json.RawMessage `json:"last_token_usage"`
-	}
-	if err := json.Unmarshal(event.Info, &info); err != nil {
-		return apiTurnUsage{}, false
-	}
-
-	total, hasTotal := decodeCodexWireUsage(info.Total)
-	if hasTotal {
-		delta := total
+	if sig.hasTotal {
+		delta := sig.total
 		if *prevSeen {
-			delta = codexWireDelta(*prev, total)
-			*prev = mergeCodexWireMax(*prev, total)
+			delta = codexWireDelta(*prev, sig.total)
+			*prev = mergeCodexWireMax(*prev, sig.total)
 			if !delta.hasValues() {
 				return apiTurnUsage{}, false
 			}
-			return codexTurnFromWire(model, delta, total.Total == 0), true
+			return codexTurnFromWire(model, delta, sig.total.Total == 0), true
 		}
 		*prevSeen = true
-		*prev = total
-		return codexTurnFromWire(model, delta, total.Total == 0), true
+		*prev = sig.total
+		return codexTurnFromWire(model, delta, sig.total.Total == 0), true
 	}
 
-	last, hasLast := decodeCodexWireUsage(info.Last)
-	if !hasLast || !last.hasValues() {
+	if !sig.hasLast || !sig.last.hasValues() {
 		return apiTurnUsage{}, false
 	}
-	return codexTurnFromWire(model, last, true), true
+	return codexTurnFromWire(model, sig.last, true), true
 }
 
 func mergeCodexWireMax(prev, total codexWireUsage) codexWireUsage {

@@ -102,6 +102,9 @@ type apiTurnUsage struct {
 	// additiveInput is true when inputTokens excludes cachedInputTokens
 	// (Antigravity) rather than including cachedInputTokens (Codex).
 	additiveInput bool
+	// fromSubagent prevents empty subagent turn models from falling back to the
+	// parent execution's model.
+	fromSubagent bool
 }
 
 type usagePrice struct {
@@ -303,7 +306,10 @@ func estimateTurnsCost(
 			continue
 		}
 		hasBillable = true
-		model := firstNonEmptyString(turn.model, fallbackModel)
+		model := strings.TrimSpace(turn.model)
+		if model == "" && !turn.fromSubagent {
+			model = fallbackModel
+		}
 		price, ok := usagePriceForModelAt(model, startedAt)
 		if !ok {
 			return nil, UsageCostUnknownPricingMetadataMissing
