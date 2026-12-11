@@ -65,7 +65,7 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts gitmeta.TaskBranch
 			return phaseexec.Prepared{}, err
 		}
 		files := append([]string(nil), s.branchResult.ConflictFiles...)
-		return phaseexec.Prepared{Reload: true, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
 			_, err := s.Checkpoint(context.WithoutCancel(ctx), branchChange(ref, func(sync *work.BranchSync) error {
 				sync.ConflictResolution = &work.ConflictResolution{Files: files, Execution: execution}
 				return nil

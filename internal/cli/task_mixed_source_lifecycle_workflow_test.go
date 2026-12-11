@@ -75,7 +75,7 @@ func TestIntegrationWorkflowGigRegistrationToCompletionAndSyncInMixedWorkspace(t
 	_, published := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, published.OrpheusMetadata().PRURL)
 	pr.state = pullrequest.StateMerged
-	stdout, _ = f.run("", "task", "sync", id)
+	stdout, _ = f.run("", "task", "run", id)
 	assert.Contains(t, stdout, "Backend task was closed")
 	state, item = f.loadFinalTask(id)
 	assert.Equal(t, taskmodel.StatusClosed, item.Status)

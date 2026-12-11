@@ -275,12 +275,20 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 	require.NoError(t, err)
 	boundary := &candidateReadinessGit{}
 	backend := interactionBackend{item: task.Task{ID: "op-review", Title: "Task intent", Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-review", task.MetadataWorktree: "/fixture/task"}, IssueType: task.IssueTypeTask, Status: task.StatusInProgress}}
-	controller := Controller{Delivery: DeliveryService{BackendFactory: func(task.RepositorySource) (delivery.Backend, error) { return backend, nil }, Paths: paths, Store: store, Git: interactionPublicationGit{boundary: boundary}}, ReviewLifecycleService: ReviewLifecycleService{Paths: paths, RunStore: taskstate.NewStore(paths), WorkStore: store, CandidateGit: boundary, Sources: []task.RepositorySource{{Repository: task.Repository{ID: "alpha", TaskIDPrefix: "op"}}}, BackendFactory: func(task.RepositorySource) (ReviewLifecycleBackend, error) { return backend, nil }}}
+	controller := Controller{
+		Paths:          paths,
+		RunStore:       taskstate.NewStore(paths),
+		WorkStore:      store,
+		CandidateGit:   boundary,
+		PublicationGit: interactionPublicationGit{boundary: boundary},
+		Sources:        []task.RepositorySource{{Repository: task.Repository{ID: "alpha", TaskIDPrefix: "op"}}},
+		BackendFactory: func(task.RepositorySource) (ControllerBackend, error) { return backend, nil },
+	}
 	return controller, store, boundary
 }
 
 type interactionBackend struct {
-	ReviewLifecycleBackend
+	ControllerBackend
 	item task.Task
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/workflow"
 )
 
 func TestTaskRunStateIndexLoadsOnlyPersistedProjectionCandidates(t *testing.T) {
@@ -28,6 +29,7 @@ func TestTaskRunStateIndexLoadsOnlyPersistedProjectionCandidates(t *testing.T) {
 		t.Fatalf("state inventory calls = %#v, want %#v", got, want)
 	}
 	if got, want := store.loadCalls, []string{
+		stateReaderKey(repoID, "has-pr"),
 		stateReaderKey(repoID, "open-history"),
 		stateReaderKey(repoID, "corrupt-in-progress"),
 		stateReaderKey(repoID, "completion-candidate"),
@@ -38,8 +40,8 @@ func TestTaskRunStateIndexLoadsOnlyPersistedProjectionCandidates(t *testing.T) {
 		!strings.Contains(failures[0].Err.Error(), "invalid YAML") {
 		t.Fatalf("failures = %#v, want one relevant task-state load failure", failures)
 	}
-	if len(index) != 2 {
-		t.Fatalf("local state index = %#v, want two loaded states", index)
+	if len(index) != 3 {
+		t.Fatalf("local state index = %#v, want three loaded states", index)
 	}
 }
 
@@ -73,6 +75,9 @@ func taskStateLoadingFixture() (task.SnapshotResult, *countingTaskStateReader) {
 	store := &countingTaskStateReader{
 		taskIDs: map[string][]string{repoID: persistedTaskIDs},
 		states: map[string]taskstate.TaskState{
+			stateReaderKey(repoID, "has-pr"): {
+				Runs: []taskstate.RunAttempt{{Attempt: 1, Status: taskstate.RunStatusSucceeded}},
+			},
 			stateReaderKey(repoID, "open-history"): {
 				Runs: []taskstate.RunAttempt{{Attempt: 1, Status: taskstate.RunStatusFailed}},
 			},
@@ -83,7 +88,6 @@ func taskStateLoadingFixture() (task.SnapshotResult, *countingTaskStateReader) {
 		loadErrors: map[string]error{
 			stateReaderKey(repoID, "corrupt-in-progress"): errors.New("invalid YAML"),
 			stateReaderKey(repoID, "closed-000"):          errors.New("irrelevant closed state"),
-			stateReaderKey(repoID, "has-pr"):              errors.New("irrelevant PR state"),
 			stateReaderKey(repoID, "snapshot-blocked"):    errors.New("irrelevant blocked state"),
 		},
 	}
@@ -102,7 +106,7 @@ func TestTaskRunStateIndexIgnoresIrrelevantInventoryFailure(t *testing.T) {
 		Repository: task.Repository{ID: "alpha"},
 		Tasks: []task.Task{
 			{ID: "closed", Status: task.StatusClosed},
-			{ID: "has-pr", Status: task.StatusOpen, Metadata: task.Metadata{task.MetadataPRURL: "https://example.test/pr/1"}},
+			{ID: "cancelled", Status: task.StatusCancelled},
 		},
 	}}}
 
@@ -334,6 +338,7 @@ func renderedStatusTaskLine(t *testing.T, output, taskID string) string {
 func TestRenderStatusProjectionSemanticDetailsAcrossBoundary(t *testing.T) {
 	tests := []projectedStatusDetailCase{
 		projectedPRDetailCase(),
+		projectedUnexpectedPRDetailCase(),
 		projectedEpicProgressDetailCase(),
 		projectedRunDetailCase("run running", "op-run", task.StatusInProgress, taskstate.RunAttempt{Attempt: 2, Status: taskstate.RunStatusRunning}, status.GroupWorking, status.Detail{Kind: status.DetailRunRunning, Attempt: 2}, "run attempt 2 is running", "run #2"),
 		projectedRunDetailCase("run failed", "op-run-failed", task.StatusInProgress, taskstate.RunAttempt{Attempt: 3, Status: taskstate.RunStatusFailed}, status.GroupNeedsAttention, status.Detail{Kind: status.DetailRunFailed, Attempt: 3}, "run attempt 3 failed", "run #3 failed"),
@@ -427,16 +432,35 @@ type projectedStatusDetailCase struct {
 }
 
 func projectedPRDetailCase() projectedStatusDetailCase {
-	taskItem := projectedStatusTask("op-pr", task.StatusOpen)
+	taskItem := projectedStatusTask("op-pr", task.StatusInProgress)
 	taskItem.Metadata = task.Metadata{task.MetadataPRURL: "https://github.test/org/alpha/pull/44"}
 	return projectedStatusDetailCase{
-		name:       "pull request",
-		snapshot:   projectedStatusSnapshot(taskItem),
+		name:     "pull request",
+		snapshot: projectedStatusSnapshot(taskItem),
+		localStates: status.LocalTaskStateIndex{
+			status.RunStateKey("alpha", taskItem.ID): {
+				Workflow: &workflow.View{Next: workflow.TaskRunRoute{Action: workflow.TaskRunActionOpenPR, PRURL: "https://github.test/org/alpha/pull/44"}},
+			},
+		},
 		groupID:    status.GroupInReview,
 		taskID:     taskItem.ID,
 		wantDetail: status.Detail{Kind: status.DetailPullRequest, URL: "https://github.test/org/alpha/pull/44"},
 		wantWide:   "https://github.test/org/alpha/pull/44",
 		wantNarrow: "PR #44",
+	}
+}
+
+func projectedUnexpectedPRDetailCase() projectedStatusDetailCase {
+	taskItem := projectedStatusTask("op-unexpected-pr", task.StatusOpen)
+	taskItem.Metadata = task.Metadata{task.MetadataPRURL: "https://github.test/org/alpha/pull/44"}
+	return projectedStatusDetailCase{
+		name:       "unexpected pull request metadata",
+		snapshot:   projectedStatusSnapshot(taskItem),
+		groupID:    status.GroupNeedsAttention,
+		taskID:     taskItem.ID,
+		wantDetail: status.Detail{Kind: status.DetailUnexpectedPRURL, URL: "https://github.test/org/alpha/pull/44"},
+		wantWide:   "unexpected orpheus.pr_url=https://github.test/org/alpha/pull/44",
+		wantNarrow: "unexpected PR URL",
 	}
 }
 

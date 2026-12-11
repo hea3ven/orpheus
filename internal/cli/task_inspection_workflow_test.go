@@ -26,6 +26,7 @@ func TestIntegrationWorkflowTaskListListsAllActiveItemsWithStatusProjectionPrese
 	is := assert.New(t)
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("local-alpha", "Local Alpha", "la"), taskWorkflowRepoSpec("managed-beta", "Managed Beta", "mb"))
+	seedPublishedPollingTask(t, fixture, "managed-beta", "mb-1", repos["managed-beta"], "https://example.test/pr/1")
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{
 		repos["local-alpha"]: {tasks: []taskmodel.Task{
 			taskWFTask("la-1", "Local active", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFDetails("Private requirements", "Private design", "Private acceptance"), taskWFMetadata(map[string]string{taskmodel.MetadataBranch: "task/la-1", taskmodel.MetadataWorktree: "/fixture/la-1"})),

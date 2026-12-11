@@ -22,7 +22,7 @@ type ResetDisclosure struct {
 // Reset owns confirmation and state-only scheduling. The frontend supplies the
 // explicit operator decision; unavailable input never authorizes a restart.
 func (s Controller) Reset(ctx context.Context, taskID string, confirm func(ResetDisclosure) (bool, error)) (bool, error) {
-	base, err := s.resolveReviewTask(ctx, taskID)
+	base, err := s.resolveTask(ctx, taskID, "task run", true)
 	if err != nil {
 		return false, err
 	}
@@ -64,7 +64,7 @@ func (s Controller) scheduleReset(ctx context.Context, base ReviewContext) (bool
 		return false, err
 	}
 	// Reuse T12 reconciliation, rather than inventing reset process ownership.
-	prepared, err := PrepareTaskRun(ctx, PrepareTaskRunOptions{Runner: s.reviewRunner(base.RepoID(), base.TaskID()), Task: base.Task, Probe: s.ProcessProbe, Trigger: "task_reset"})
+	prepared, err := PrepareTaskRun(ctx, PrepareTaskRunOptions{Runner: s.runner(base.RepoID(), base.TaskID()), Task: base.Task, Probe: s.ProcessProbe, Trigger: "task_reset"})
 	if err != nil {
 		return false, err
 	}

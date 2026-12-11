@@ -43,7 +43,6 @@ func configureTaskCompletions(task *cobra.Command, complete completionProvider) 
 	taskDir := commandAt(task, "dir")
 	taskRun := commandAt(task, "run")
 	taskShowReview := commandAt(taskShow, "review")
-	taskSync := commandAt(task, "sync")
 	taskEdit := commandAt(task, "edit")
 	taskStart := commandAt(task, "start")
 	taskClose := commandAt(task, "close")
@@ -54,7 +53,6 @@ func configureTaskCompletions(task *cobra.Command, complete completionProvider) 
 	taskRun.ValidArgsFunction = complete.activeTasks
 	taskShowReview.ValidArgsFunction = complete.inspectItems
 	commandAt(taskShow, "thread").ValidArgsFunction = complete.inspectItems
-	taskSync.ValidArgsFunction = complete.activeTasks
 	commandAt(task, "cancel").ValidArgsFunction = complete.activeTasks
 	taskEdit.ValidArgsFunction = complete.activeItems
 	commandAt(task, "block").ValidArgsFunction = complete.activeItems

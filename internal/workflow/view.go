@@ -117,7 +117,7 @@ type Progress struct {
 
 // Inspect reads without recovery, reservation, prompting, or external effects.
 func (s Controller) Inspect(ctx context.Context, taskID string) (View, error) {
-	base, err := s.resolveInspectionTask(ctx, taskID)
+	base, err := s.resolveTask(ctx, taskID, "inspect", false)
 	if err != nil {
 		return View{}, err
 	}
@@ -429,7 +429,7 @@ func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
 	v.Publication = info
 }
 
-func (s ReviewLifecycleService) notify(repoID string, item task.Task, resumed bool, step *StepView) error {
+func (s Controller) notify(repoID string, item task.Task, resumed bool, adjust func(*View)) error {
 	if s.Progress == nil {
 		return nil
 	}
@@ -441,16 +441,10 @@ func (s ReviewLifecycleService) notify(repoID string, item task.Task, resumed bo
 	if err != nil {
 		return fmt.Errorf("inspect workflow progress: %w", err)
 	}
-	if step != nil {
-		view.Step = step
-	}
-	if err := s.Progress(Progress{View: view, Resumed: resumed}); err != nil {
-		return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
-	}
-	return nil
+	return s.emitProgress(view, resumed, adjust)
 }
 
-func (s DeliveryService) reportSnapshot(item task.Task, snapshot work.State, resumed bool) error {
+func (s Controller) notifySnapshot(item task.Task, snapshot work.State, resumed bool, adjust func(*View)) error {
 	if s.Progress == nil {
 		return nil
 	}
@@ -458,29 +452,17 @@ func (s DeliveryService) reportSnapshot(item task.Task, snapshot work.State, res
 	if err != nil {
 		return err
 	}
+	return s.emitProgress(view, resumed, adjust)
+}
+
+func (s Controller) emitProgress(view View, resumed bool, adjust func(*View)) error {
+	if adjust != nil {
+		adjust(&view)
+	}
 	if err := s.Progress(Progress{View: view, Resumed: resumed}); err != nil {
 		return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
 	}
 	return nil
-}
-
-func (s Controller) resolveInspectionTask(ctx context.Context, taskID string) (ReviewContext, error) {
-	source, err := task.ResolveTaskSource(s.Sources, taskID)
-	if err != nil {
-		return ReviewContext{}, err
-	}
-	backend, err := s.BackendFactory(source.Source)
-	if err != nil {
-		return ReviewContext{}, err
-	}
-	item, err := backend.Get(ctx, source.TaskID)
-	if err != nil {
-		return ReviewContext{}, err
-	}
-	if item.ID != source.TaskID {
-		return ReviewContext{}, fmt.Errorf("task source returned a different task identity")
-	}
-	return ReviewContext{Source: source.Source, Task: item}, nil
 }
 
 // ErrProgressUnavailable means frontend output failed without answering a decision.

@@ -43,6 +43,7 @@ type TaskRunAttentionReason string
 const (
 	TaskRunAttentionSourceConflict   TaskRunAttentionReason = "source_conflict"
 	TaskRunAttentionPRClosedUnmerged TaskRunAttentionReason = "pr_closed_unmerged"
+	TaskRunAttentionUnexpectedPRURL  TaskRunAttentionReason = "unexpected_pr_url"
 )
 
 // TaskRunRoute is read-only advice derived from current task state.
@@ -128,15 +129,20 @@ func reconcileTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (Prepared
 	return PreparedTaskRun{State: taskState, Inspection: inspection, ReviewInspection: reviewInspection}, nil
 }
 
-// SelectTaskRunRoute derives legal work from the last typed occurrence. Source
-// metadata can describe an unowned PR, but cannot override controller-owned work.
+// SelectTaskRunRoute derives legal work from the last typed occurrence.
+// Unexpected source PR metadata without local workflow history surfaces as needing attention.
 func SelectTaskRunRoute(item task.Task, view taskstate.TaskState) (TaskRunRoute, error) {
 	if item.Status.Terminal() {
 		return TaskRunRoute{}, fmt.Errorf("task %s is %s", item.ID, item.Status)
 	}
 	if view.Work == nil || len(view.Work.Workflows) == 0 {
-		if url := importedPR(item); url != "" {
-			return TaskRunRoute{Action: TaskRunActionOpenPR, PRURL: url}, nil
+		if url := unexpectedPRURL(item); url != "" {
+			return TaskRunRoute{
+				Action:          TaskRunActionNeedsAttention,
+				AttentionReason: TaskRunAttentionUnexpectedPRURL,
+				PRURL:           url,
+				Advice:          unexpectedPRURLAdvice(url),
+			}, nil
 		}
 		return TaskRunRoute{Action: TaskRunActionStartImplementation}, nil
 	}
@@ -247,8 +253,12 @@ func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) 
 	return route
 }
 
-func importedPR(item task.Task) string {
+func unexpectedPRURL(item task.Task) string {
 	return strings.TrimSpace(item.OrpheusMetadata().PRURL)
+}
+
+func unexpectedPRURLAdvice(url string) string {
+	return fmt.Sprintf("task has %s=%s without local workflow history; inspect or clear the metadata before continuing", task.MetadataPRURL, url)
 }
 
 const prClosedUnmergedAdvice = "PR is closed without merge; use `orpheus task cancel` to retire this task"

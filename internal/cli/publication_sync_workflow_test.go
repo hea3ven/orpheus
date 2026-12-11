@@ -35,20 +35,22 @@ func TestIntegrationWorkflowPRSyncUsesVerifiedDeliveryAndOnlyRemovesDedicatedChe
 			f.backend.tasks[item.ID] = item
 			stdout, _ = f.run("", "task", "run", f.taskID)
 			assert.Contains(t, stdout, fixturePRURL)
-			assert.Contains(t, stdout, "task sync")
+			assert.Contains(t, stdout, "is still open for review")
 			afterRun, item := f.loadFinalTask(f.taskID)
-			assert.Equal(t, published, afterRun)
+			assert.Equal(t, published.Runs, afterRun.Runs)
+			assert.Equal(t, published.Reviews, afterRun.Reviews)
 			assert.Empty(t, item.OrpheusMetadata().PRURL)
+			assert.Equal(t, observations+1, f.pr.statusReads)
 			f.pr.state = pullrequest.StateMerged
 
-			stdout, _ = f.run("", "task", "sync", f.taskID)
+			stdout, _ = f.run("", "task", "run", f.taskID)
 
 			assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
 			assert.Contains(t, stdout, "Backend task was closed")
 			state, item := f.loadFinalTask(f.taskID)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.Empty(t, item.OrpheusMetadata().PRURL)
-			assert.Equal(t, observations+1, f.pr.statusReads)
+			assert.Equal(t, observations+2, f.pr.statusReads)
 			last := len(state.Events) - 1
 			if mode == "repository root" {
 				assert.Equal(t, taskWorkflowRepoRoot, f.checkout.dir)

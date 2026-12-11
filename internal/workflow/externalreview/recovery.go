@@ -82,7 +82,13 @@ func (s *Service) recoverFailure(ctx context.Context, ref work.AttemptRef, opts 
 }
 
 func (s *Service) checkResolverRecovery(ctx context.Context) error {
-	current, err := s.Checkpoint(context.WithoutCancel(ctx), nil)
+	load := s.Load
+	if load == nil {
+		load = func(loadCtx context.Context) (work.State, error) {
+			return s.Checkpoint(loadCtx, nil)
+		}
+	}
+	current, err := load(context.WithoutCancel(ctx))
 	if err != nil {
 		return err
 	}

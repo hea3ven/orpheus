@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -102,32 +101,27 @@ func InterruptionChange(owner work.AttemptRef, reason, trigger string) phaseexec
 // evidence even if its receipt fails. It never retries an external observation.
 func ReconcileRun(ctx context.Context, runner phaseexec.Runner, expectedAttempt int, trigger string, probe phaseexec.ProcessProbe) (phaseexec.AttachedExecutionInspection, error) {
 	phase := ExecutionRecovery{ExpectedAttempt: expectedAttempt, Trigger: trigger, Probe: probe}
-	var inspection phaseexec.AttachedExecutionInspection
-	err := state.WithGlobalMutationLockLogger(ctx, runner.Paths, reconcileImplementationRunLockOperation, runner.Logger, func() error {
-		current, err := runner.Load(ctx)
+	current, err := runner.Load(ctx)
+	if err != nil {
+		return phaseexec.AttachedExecutionInspection{}, err
+	}
+	for {
+		selected, err := phase.Next(current)
 		if err != nil {
-			return err
+			return phaseexec.AttachedExecutionInspection{}, err
 		}
-		for {
-			selected, err := phase.Next(current)
+		if op, ok := selected.Operation(); ok {
+			current, err = runner.Execute(ctx, current, op)
 			if err != nil {
-				return err
-			}
-			if op, ok := selected.Operation(); ok {
-				// The initial load already happened inside this lock.
-				op.ReloadBeforePrepare = false
-				current, err = runner.ExecuteHeld(ctx, current, op)
-				if err != nil {
-					if phase.observed != nil {
-						inspection = *phase.observed
-					}
-					return err
+				var inspection phaseexec.AttachedExecutionInspection
+				if phase.observed != nil {
+					inspection = *phase.observed
 				}
-				continue
+				return inspection, err
 			}
-			inspection, _ = selected.Outcome()
-			return nil
+			continue
 		}
-	})
-	return inspection, err
+		inspection, _ := selected.Outcome()
+		return inspection, nil
+	}
 }

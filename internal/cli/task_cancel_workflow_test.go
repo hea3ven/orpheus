@@ -133,7 +133,7 @@ func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.
 	_, published := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, published.OrpheusMetadata().PRURL)
 	pr.state = pullrequest.StateClosed
-	_, _, err = f.runError("", "task", "sync", id)
+	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorContains(t, err, "closed without merge")
 	observed, _ := f.loadFinalTask(id)
 

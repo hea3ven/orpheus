@@ -73,7 +73,7 @@ func (s BlockService) SetBlocked(ctx context.Context, backend BlockBackend, repo
 
 func (s BlockService) verifyInactive(item task.Task, local taskstate.TaskState) error {
 	if strings.TrimSpace(item.OrpheusMetadata().PRURL) != "" || local.Finalization != nil || local.ActiveSyncConflict != nil {
-		return fmt.Errorf("item %s is at a publication boundary; continue its existing workflow with `orpheus task run %s` or `orpheus task sync %s`", item.ID, item.ID, item.ID)
+		return fmt.Errorf("item %s is at a publication boundary; continue its existing workflow with `orpheus task run %s`", item.ID, item.ID)
 	}
 	if err := s.verifyExecutions(item.ID, local); err != nil {
 		return err

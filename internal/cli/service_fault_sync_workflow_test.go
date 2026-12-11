@@ -123,7 +123,7 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 			consumed := injectSyncObservationWriteFailure(t, f.paths, f.taskID, tc.name)
 			before := f.remoteHead()
 
-			stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
+			stdout, stderr, err := f.runError("", "task", "run", f.taskID)
 
 			require.ErrorIs(t, err, errInjectedSyncReceiptWrite)
 			assert.Empty(t, stdout)
@@ -160,12 +160,12 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 				require.ErrorContains(t, err, "sync conflict resolver is still live")
 				require.NotNil(t, view.ActiveSyncConflict.Execution)
 				assert.Contains(t, probed, view.ActiveSyncConflict.Execution.SupervisorPID, "immediate recovery uses the configured probe")
-				for _, target := range []string{f.taskID, "--all"} {
+				for _, args := range [][]string{{"task", "run", f.taskID}, {"task", "sync"}} {
 					probed = nil
-					stdout, _, err := f.runError("", "task", "sync", target)
-					if target == "--all" {
+					_, stderr, err := f.runError("", args...)
+					if args[1] == "sync" {
 						require.ErrorContains(t, err, "failed for 1 item")
-						assert.Contains(t, stdout, "sync conflict resolver is still live")
+						assert.Contains(t, stderr, "sync conflict resolver is still live")
 					} else {
 						require.ErrorContains(t, err, "sync conflict resolver is still live")
 					}
@@ -179,7 +179,7 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 			if tc.name == "local result" {
 				shown, _ := f.mustExecute("task", "show", f.taskID)
 				assert.Contains(t, shown, "Status: needs_attention")
-				assert.Contains(t, shown, "unresolved sync conflict recovery; inspect the checkout before retrying task sync")
+				assert.Contains(t, shown, "unresolved sync conflict recovery; inspect the checkout before retrying task run or task sync")
 				shownJSON, _ := f.mustExecute("task", "show", f.taskID, "--json")
 				var detail struct {
 					Status string
@@ -206,7 +206,7 @@ func TestIntegrationWorkflowTaskSyncConflictRecoversObservedPushWithoutRepeating
 	f.options.Dependencies.SyncGit = observed
 	consumed := injectSyncObservationWriteFailure(t, f.paths, f.taskID, "remote observation")
 
-	_, _, err := f.runError("", "task", "sync", f.taskID)
+	_, _, err := f.runError("", "task", "run", f.taskID)
 
 	require.ErrorIs(t, err, errInjectedSyncReceiptWrite)
 	require.True(t, *consumed)
@@ -219,7 +219,7 @@ func TestIntegrationWorkflowTaskSyncConflictRecoversObservedPushWithoutRepeating
 	assert.Equal(t, head, f.remoteHead())
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
-	stdout, stderr := f.run("", "task", "sync", f.taskID)
+	stdout, stderr := f.run("", "task", "run", f.taskID)
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "is still open for review")

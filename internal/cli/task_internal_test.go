@@ -11,6 +11,7 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/spf13/cobra"
 )
 
 func TestTaskEditRecognizesExplicitlyEmptyPlanningInput(t *testing.T) {
@@ -47,7 +48,15 @@ func TestTaskSyncOutputPreservesCleanupRecoveryDetails(t *testing.T) {
 	} {
 		t.Run(string(cleanup.Outcome), func(t *testing.T) {
 			var output bytes.Buffer
-			err := renderTaskSyncResult(&output, workflow.SyncResult{Status: workflow.SyncStatusPRMerged, Task: taskmodel.Task{ID: "op-1"}, PRURL: "https://github.test/org/repo/pull/1", WorktreeCleanup: cleanup})
+			cmd := &cobra.Command{}
+			cmd.SetOut(&output)
+			err := renderTaskRunAdvanceResult(cmd, "op-1", workflow.AdvanceResult{
+				Finalization: &finalization.Outcome{
+					Task:    taskmodel.Task{ID: "op-1"},
+					PRURL:   "https://github.test/org/repo/pull/1",
+					Cleanup: cleanup,
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

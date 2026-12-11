@@ -179,7 +179,7 @@ func (s CancelService) checkCancellation(item task.Task, snapshot *work.State) e
 		}
 	}
 	if metadataURL != "" && !closedURL {
-		return fmt.Errorf("PR %s has no verified closed-unmerged outcome; run `orpheus task sync`", metadataURL)
+		return fmt.Errorf("PR %s has no verified closed-unmerged outcome; run `orpheus task run %s`", metadataURL, item.ID)
 	}
 	return nil
 }
@@ -199,7 +199,7 @@ func supersededPackaging(phases []work.Phase, index int) bool {
 // cancellationPublication returns the PR URL only when closed without delivery.
 func cancellationPublication(phase work.Phase, outcome work.PRState) (string, error) {
 	if _, finalizing := phase.(*work.FinalizationPhase); finalizing {
-		return "", errors.New("delivery must follow normal finalization; run `orpheus task sync`")
+		return "", errors.New("delivery must follow normal finalization; run `orpheus task run`")
 	}
 	p, ok := phase.(*work.PublicationPhase)
 	if !ok {
@@ -207,15 +207,15 @@ func cancellationPublication(phase work.Phase, outcome work.PRState) (string, er
 	}
 	switch delivery := p.Delivery.(type) {
 	case *work.DirectDelivery:
-		return "", errors.New("delivery must follow normal finalization; run `orpheus task sync`")
+		return "", errors.New("delivery must follow normal finalization; run `orpheus task run`")
 	case *work.PullRequestDelivery:
 		switch outcome {
 		case work.PRClosedUnmerged:
 			return delivery.PullRequest.URL, nil
 		case work.PRMerged:
-			return "", errors.New("merged PR must follow normal finalization; run `orpheus task sync`")
+			return "", errors.New("merged PR must follow normal finalization; run `orpheus task run`")
 		default:
-			return "", fmt.Errorf("PR %s may still be open; run `orpheus task sync` to record its outcome", delivery.PullRequest.URL)
+			return "", fmt.Errorf("PR %s may still be open; run `orpheus task run` to record its outcome", delivery.PullRequest.URL)
 		}
 	case nil:
 		if p.Operation != nil || p.DirectSync != nil || p.Integration != nil {

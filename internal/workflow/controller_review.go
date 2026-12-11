@@ -29,7 +29,7 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 		Admission: review.Admission{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Git: s.CandidateGit,
 			HasAgentLauncher: s.AgentLauncher != nil, ReportSelection: s.Frontend.ReportReviewSelection},
 		CandidateGit: s.CandidateGit,
-		Runner:       s.reviewRunner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe, PipelineName: inv.pipelineName,
+		Runner:       s.runner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe, PipelineName: inv.pipelineName,
 		ValidateOptions: func(controls bool) error { return validateFixedWorkOptions(base.TaskID(), inv.options, controls) },
 		PipelineOptions: func(ctx context.Context, admitted review.AdmittedReview) (review.PipelineRunOptions, error) {
 			attempt := reviewAttemptContext(base, admitted)

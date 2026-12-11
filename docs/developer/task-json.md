@@ -33,7 +33,8 @@ The Go DTOs and their JSON tags define the fields, types, and omission rules:
   the task lifecycle; `detail.attempt` identifies the affected run. For
   `review_checkout_recovery`, `detail.attempt` identifies the review waiting
   for a checkout recovery decision. `sync_conflict_recovery` identifies an
-  unresolved branch-sync operation.
+  unresolved branch-sync operation. `unexpected_pr_url` identifies an unstarted
+  task carrying `orpheus.pr_url` metadata without local workflow history.
 - [Detailed serializer](../../internal/cli/task_show_json.go):
   `taskViewJSONTask` embeds the summary and adds `description`, `design`,
   `acceptance_criteria`, and `external_ref` strings, plus `labels`. It also

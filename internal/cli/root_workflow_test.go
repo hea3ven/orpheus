@@ -77,7 +77,7 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 	{name: "task show", args: []string{"task", "show", "--help"}, want: []string{"--history", "chronological order", "--json", "closed and cancelled"}},
 	{name: "task block", args: []string{"task", "block", "--help"}, want: []string{"block <id>", "safely inactive", "review/publication boundaries", "without stopping existing executions", "not a persistent manual hold"}},
 	{name: "task unblock", args: []string{"task", "unblock", "--help"}, want: []string{"unblock <id>", "recorded pre-block lifecycle", "automatic reopening takes precedence", "existing workflow gates still apply"}},
-	{name: "task sync", args: []string{"task", "sync", "--help"}, want: []string{"integration branch", "conflict-free branches unchanged", "configured conflict resolver"}},
+	{name: "task sync", args: []string{"task", "sync", "--help"}, want: []string{"registered repositories", "conflict-free branches unchanged", "configured conflict resolver", "orpheus task run <task-id>"}},
 	{
 		name: "task run",
 		args: []string{"task", "run", "--help"},
@@ -87,7 +87,7 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 			"Use `task show review` for outcomes and check results",
 			"Direct delivery closes the task and attempts safe cleanup in the same run",
 			"PR delivery stops for external review",
-			"`task sync` to reconcile PRs or retry unfinished finalization",
+			"Use `task sync` to batch-reconcile published tasks across all registered repositories",
 			"Operator decisions require interactive stdin",
 			"Publication authorization continues delivery in this invocation",
 			"Rerun `task run <task-id>` to retry interrupted publication",

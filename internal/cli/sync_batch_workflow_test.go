@@ -18,18 +18,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowTaskSyncAllPollsPRBoundaryTasks(t *testing.T) {
+func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMetadata(t *testing.T) {
 	f := newDeliveredSyncFixture(t)
 	unpublished := f.createOpenTask("Not published")
 	f.implementerEditsAndHandsOff(f.pr.repo, func(w *memoryWorktree) { w.write("unpublished.txt", "local output\n") })
 	f.captureImplementationBeforeReview(unpublished, f.pr.repo)
+	unexpectedPROpen := f.createOpenTask("Unexpected PR metadata without workflow")
+	unexpectedPRInProgress := f.createOpenTask("Unexpected in-progress PR metadata")
 	epic := f.createOpenTask("Tracking epic", "--type", "epic")
 	closed := f.createOpenTask("Already closed")
-	for id, url := range map[string]string{epic: "https://github.test/org/alpha/pull/88", closed: "https://github.test/org/alpha/pull/99"} {
+	for id, url := range map[string]string{
+		unexpectedPROpen:       "https://github.test/org/alpha/pull/77",
+		unexpectedPRInProgress: "https://github.test/org/alpha/pull/78",
+		epic:                   "https://github.test/org/alpha/pull/88",
+		closed:                 "https://github.test/org/alpha/pull/99",
+	} {
 		item := f.backend.tasks[id]
 		item.Metadata = taskmodel.Metadata{taskmodel.MetadataPRURL: url}
-		if id == closed {
+		switch id {
+		case closed:
 			item.Status = taskmodel.StatusClosed
+		case unexpectedPRInProgress:
+			item.Status = taskmodel.StatusInProgress
 		}
 		f.backend.tasks[id] = item
 	}
@@ -37,19 +47,22 @@ func TestIntegrationWorkflowTaskSyncAllPollsPRBoundaryTasks(t *testing.T) {
 	before, item := f.loadFinalTask(unpublished)
 	reads := f.pr.statusReads
 
-	guarded := &batchLockBackend{memoryTaskBackend: f.backend, check: func() {
-		err := state.WithGlobalMutationLock(f.paths, "competing mutation", func() error { return nil })
-		var busy *state.LockAcquisitionError
-		require.ErrorAs(t, err, &busy)
-	}}
-	f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return guarded, nil }
-	stdout, stderr := f.run("", "task", "sync", "--all")
+	// Unstarted tasks with unexpected orpheus.pr_url surface as Needs attention and are refused by task run.
+	statusOut, statusErr := f.run("", "status", "--no-truncate")
+	assert.Empty(t, statusErr)
+	assert.Contains(t, tableRowForTask(statusOut, unexpectedPROpen), "Needs attention")
+	assert.Contains(t, tableRowForTask(statusOut, unexpectedPRInProgress), "Needs attention")
+	_, _, runOpenErr := f.runError("", "task", "run", unexpectedPROpen)
+	require.ErrorContains(t, runOpenErr, "orpheus.pr_url")
+	_, _, runInProgressErr := f.runError("", "task", "run", unexpectedPRInProgress)
+	require.ErrorContains(t, runInProgressErr, "orpheus.pr_url")
+
+	stdout, stderr := f.run("", "task", "sync")
 	require.NoError(t, state.WithGlobalMutationLock(f.paths, "next mutation", func() error { return nil }))
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	assert.Contains(t, stdout, "Open/in-review PRs (1):")
-	assert.Contains(t, stdout, f.taskID+" (alpha): PR "+fixturePRURL+" is still open for review")
-	for _, omitted := range []string{unpublished, epic, closed} {
+	assert.Contains(t, stdout, "Synced "+f.taskID+": PR "+fixturePRURL+" is still open for review")
+	for _, omitted := range []string{unpublished, unexpectedPROpen, unexpectedPRInProgress, epic, closed} {
 		assert.NotContains(t, stdout, omitted)
 	}
 	assert.Equal(t, reads+1, f.pr.statusReads)
@@ -59,25 +72,9 @@ func TestIntegrationWorkflowTaskSyncAllPollsPRBoundaryTasks(t *testing.T) {
 	assert.Empty(t, got.OrpheusMetadata().PRURL)
 }
 
-// A competing mutation must be excluded during both discovery and selected sync.
-type batchLockBackend struct {
-	*memoryTaskBackend
-	check func()
-}
-
-func (b *batchLockBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
-	b.check()
-	return b.memoryTaskBackend.List(ctx)
-}
-
-func (b *batchLockBackend) Get(ctx context.Context, id string) (taskmodel.Task, error) {
-	b.check()
-	return b.memoryTaskBackend.Get(ctx, id)
-}
-
 type unavailableSyncTasks struct{ *memoryTaskBackend }
 
-func TestIntegrationWorkflowTaskSyncAllContinuesAfterGitAndConflictAgentFailures(t *testing.T) {
+func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t *testing.T) {
 	for _, failure := range []string{"Git update", "conflict agent"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newDeliveredSyncFixture(t)
@@ -94,13 +91,13 @@ func TestIntegrationWorkflowTaskSyncAllContinuesAfterGitAndConflictAgentFailures
 			head := f.checkout.head
 			remote := f.remoteHead()
 
-			stdout, stderr, err := f.runError("", "task", "sync", "--all")
+			stdout, stderr, err := f.runError("", "task", "sync")
 
-			require.ErrorContains(t, err, "task sync --all failed for 1 item", "stdout: %s; stderr: %s", stdout, stderr)
+			require.ErrorContains(t, err, "task sync failed for 1 item", "stdout: %s; stderr: %s", stdout, stderr)
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			assert.Contains(t, stdout, "repair unavailable")
-			assert.Contains(t, stdout, current+" (alpha): PR")
-			assert.Contains(t, stdout, "Open/in-review PRs (1):")
+			assert.Contains(t, stderr, "Error: "+f.taskID+" (alpha): sync:")
+			assert.Contains(t, stderr, "repair unavailable")
+			assert.Contains(t, stdout, "Synced "+current+": PR https://github.test/org/alpha/pull/99 is still open for review")
 			assert.Equal(t, head, f.checkout.head)
 			assert.Equal(t, remote, f.remoteHead())
 			state, item := f.loadFinalTask(f.taskID)
@@ -123,7 +120,6 @@ func TestIntegrationWorkflowTaskSyncAllContinuesAfterGitAndConflictAgentFailures
 				assert.Empty(t, resolverEvents(state.Events))
 				assert.Len(t, f.agent.launches, 1)
 			}
-
 		})
 	}
 }
@@ -132,7 +128,7 @@ func (*unavailableSyncTasks) List(context.Context) ([]taskmodel.Task, error) {
 	return nil, errors.New("task source unavailable")
 }
 
-func TestIntegrationWorkflowTaskSyncAllGroupsCrossRepoResultsAndReturnsNonZeroAfterFailures(t *testing.T) {
+func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfterFailures(t *testing.T) {
 	for _, factoryFailure := range []bool{false, true} {
 		t.Run(fmt.Sprintf("factory failure=%t", factoryFailure), func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
@@ -145,8 +141,6 @@ func TestIntegrationWorkflowTaskSyncAllGroupsCrossRepoResultsAndReturnsNonZeroAf
 			mergedURL, closedURL := "https://github.test/org/beta/pull/88", "https://github.test/org/beta/pull/99"
 			betaTasks := newMemoryTaskBackend([]taskmodel.Task{syncTask("beta-merged", mergedURL), syncTask("beta-closed", closedURL)})
 			gammaTasks := &unavailableSyncTasks{newMemoryTaskBackend(nil)}
-			// Keep this case at the batch routing boundary: Alpha already has a
-			// verified receipt, and Beta contributes imported external PR histories.
 			pr.statuses = map[string]pullrequest.State{fixturePRURL: pullrequest.StateOpen, mergedURL: pullrequest.StateMerged, closedURL: pullrequest.StateClosed}
 			f.backend.tasks[openID] = syncTask(openID, fixturePRURL)
 			reads := pr.statusReads
@@ -172,23 +166,22 @@ func TestIntegrationWorkflowTaskSyncAllGroupsCrossRepoResultsAndReturnsNonZeroAf
 			failedStateBefore, err := f.taskStore.Load("beta", "beta-closed")
 			require.NoError(t, err)
 
-			stdout, stderr, err := f.runError("", "task", "sync", "--all")
+			stdout, stderr, err := f.runError("", "task", "sync")
 
-			require.ErrorContains(t, err, "task sync --all failed for 2 item")
+			require.ErrorContains(t, err, "task sync failed for 2 item")
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			for _, want := range []string{
-				"Open/in-review PRs (1):", openID + " (alpha): PR " + fixturePRURL + " is still open for review",
-				"Merged/closed tasks (1):", "beta-merged (beta): PR " + mergedURL + " is merged; backend task was closed",
-				"Errors (2):", "repo gamma:", "task source unavailable", "beta-closed (beta): sync:", "closed without merge",
-			} {
-				assert.Contains(t, stdout, want)
-			}
-			if factoryFailure {
-				assert.Contains(t, stdout, "create_scan_backend:")
-			} else {
-				assert.Contains(t, stdout, "scan_tasks:")
-			}
+			assert.Contains(t, stdout, "Synced "+openID+": PR "+fixturePRURL+" is still open for review")
+			assert.Contains(t, stdout, "Finalized beta-merged: PR "+mergedURL+" is merged. Backend task was closed.")
 			assert.NotContains(t, stdout, unpublished)
+			assert.Contains(t, stderr, "Error: repo gamma:")
+			assert.Contains(t, stderr, "task source unavailable")
+			assert.Contains(t, stderr, "Error: beta-closed (beta): sync:")
+			assert.Contains(t, stderr, "closed without merge")
+			if factoryFailure {
+				assert.Contains(t, stderr, "create_scan_backend:")
+			} else {
+				assert.Contains(t, stderr, "scan_tasks:")
+			}
 			assert.Equal(t, reads+3, pr.statusReads)
 			merged, err := betaTasks.Get(t.Context(), "beta-merged")
 			require.NoError(t, err)

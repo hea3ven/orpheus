@@ -105,6 +105,7 @@ func setupWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T, fixture *workflow
 	require.NoError(t, err)
 	_, err = seedFixtureExit(stateStore, "alpha", "ar-succeeded", succeededRun.Attempt, 0)
 	require.NoError(t, err)
+	seedPublishedPollingTask(t, fixture, "alpha", "ar-review", repoDir, "https://example.test/pr/3")
 
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{repoDir: {tasks: workflowStatusTasks(repoDir)}})
 	return stateStore, repoDir, reads
@@ -119,7 +120,7 @@ func workflowStatusTasks(_ string) []taskmodel.Task {
 		taskWFTask("ar-failed", "Failed attached agent", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(2)),
 		taskWFTask("ar-succeeded", "Succeeded attached agent", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(3)),
 		taskWFTask("ar-blocked", "Blocked task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFBlocks("ar-dep")),
-		taskWFTask("ar-review", "Review task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(3), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/3"})),
+		taskWFTask("ar-review", "Review task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(3), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/3"})),
 		taskWFTask("ar-missing", "Needs inspection", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFBlocks("ar-bug")),
 		taskWFTask("ar-closed", "Closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFPriority(1)),
 	}
@@ -137,24 +138,24 @@ func assertFullStatusGroupOutput(t *testing.T, fullStdout string) {
 	is.Less(strings.Index(header, "TITLE"), strings.Index(header, "DETAIL"))
 }
 
-func TestIntegrationWorkflowStatusFullIgnoresCorruptClosedAndPullRequestStates(t *testing.T) {
+func TestIntegrationWorkflowStatusFullIgnoresCorruptTerminalStates(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "ar"))
 	writeMismatchedTaskState(t, fixture, "alpha", "ar-closed")
-	writeMismatchedTaskState(t, fixture, "alpha", "ar-pr")
+	writeMismatchedTaskState(t, fixture, "alpha", "ar-cancelled")
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["alpha"]: {tasks: []taskmodel.Task{
 		taskWFTask("ar-closed", "Closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
-		taskWFTask("ar-pr", "PR task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
+		taskWFTask("ar-cancelled", "Cancelled task", taskmodel.StatusCancelled, taskmodel.IssueTypeTask),
 	}}})
 
 	stdout, stderr := fixture.mustExecute("status", "--full")
 
 	is.Empty(stderr)
 	is.Contains(stdout, "ar-closed")
-	is.Contains(stdout, "ar-pr")
+	is.Contains(stdout, "ar-cancelled")
 }
 
 func TestIntegrationWorkflowStatusShowsSuccessfulHandoffAwaitingOutputCapture(t *testing.T) {
@@ -413,9 +414,10 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 	t.Parallel()
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("beta", "Beta", "b"), taskWorkflowRepoSpec("alpha", "Alpha", "a"))
+	seedPublishedPollingTask(t, fixture, "beta", "b-review", repos["beta"], "https://example.test/pr/1")
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{
 		repos["beta"]: {tasks: []taskmodel.Task{
-			taskWFTask("b-review", "Review", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFCreated("2026-01-04T00:00:00Z"), taskWFUpdated("2026-01-01T00:00:00Z"), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
+			taskWFTask("b-review", "Review", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFCreated("2026-01-04T00:00:00Z"), taskWFUpdated("2026-01-01T00:00:00Z"), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
 			taskWFTask("b-ready", "Ready", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-01-03T00:00:00Z"), taskWFUpdated("2026-01-05T00:00:00Z")),
 			taskWFTask("b-undated", "No timestamps", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4)),
 		}},
