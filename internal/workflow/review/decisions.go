@@ -182,7 +182,7 @@ func (s Assessments) validateConfiguration(current work.State) error {
 	if !ok {
 		return phaseexec.ErrStaleInput
 	}
-	pipeline, err := ResolvePausedTaskReviewPipeline(s.Paths, s.Repository, latest, "")
+	pipeline, err := ResolvePausedTaskReviewPipeline(s.Paths, latest)
 	if err != nil {
 		return err
 	}

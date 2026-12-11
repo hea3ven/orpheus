@@ -36,44 +36,52 @@ func configureRepoCompletions(repo *cobra.Command, complete completionProvider) 
 }
 
 func configureTaskCompletions(task *cobra.Command, complete completionProvider) {
-	taskList := commandAt(task, "list")
-	taskCreate := commandAt(task, "create")
 	taskShow := commandAt(task, "show")
-	taskStats := commandAt(task, "stats")
-	taskDir := commandAt(task, "dir")
-	taskRun := commandAt(task, "run")
-	taskShowReview := commandAt(taskShow, "review")
-	taskEdit := commandAt(task, "edit")
-	taskStart := commandAt(task, "start")
-	taskClose := commandAt(task, "close")
-
 	taskShow.ValidArgsFunction = complete.inspectItems
-	taskStats.ValidArgsFunction = complete.inspectItems
-	taskDir.ValidArgsFunction = complete.activeTasks
-	taskRun.ValidArgsFunction = complete.activeTasks
-	taskShowReview.ValidArgsFunction = complete.inspectItems
+	commandAt(taskShow, "review").ValidArgsFunction = complete.inspectItems
 	commandAt(taskShow, "thread").ValidArgsFunction = complete.inspectItems
+	commandAt(task, "stats").ValidArgsFunction = complete.inspectItems
+	commandAt(task, "dir").ValidArgsFunction = complete.activeTasks
+	commandAt(task, "run").ValidArgsFunction = complete.activeTasks
 	commandAt(task, "cancel").ValidArgsFunction = complete.activeTasks
-	taskEdit.ValidArgsFunction = complete.activeItems
+	commandAt(task, "config").ValidArgsFunction = complete.activeTasks
+	commandAt(task, "edit").ValidArgsFunction = complete.activeItems
 	commandAt(task, "block").ValidArgsFunction = complete.activeItems
 	commandAt(task, "unblock").ValidArgsFunction = complete.activeItems
-	taskStart.ValidArgsFunction = complete.openEpics
-	taskClose.ValidArgsFunction = complete.inProgressEpics
+	commandAt(task, "start").ValidArgsFunction = complete.openItems
+	commandAt(task, "close").ValidArgsFunction = complete.inProgressEpics
 
+	configureTaskFlagCompletions(task, complete)
+}
+
+func configureTaskFlagCompletions(task *cobra.Command, complete completionProvider) {
+	taskList := commandAt(task, "list")
 	registerCompletion(taskList, "repo", complete.repositories)
 	registerCompletion(taskList, "sort", fixedCompletion(taskViewSortValues()...))
 	registerCompletion(taskList, "status", fixedCompletion(taskListStatusValues()...))
+
+	taskCreate := commandAt(task, "create")
 	registerCompletion(taskCreate, "repo", complete.repositories)
 	registerCompletion(taskCreate, "type", fixedCompletion("task", "epic"))
 	registerCompletion(taskCreate, "parent", complete.activeEpicsForRepository)
 	registerCompletion(taskCreate, "blocked-by", complete.dependenciesForRepository)
+
+	taskStats := commandAt(task, "stats")
 	registerCompletion(taskStats, "repo", complete.repositories)
 	registerCompletion(taskStats, "group", fixedCompletion("day", "week", "month"))
 	registerCompletion(taskStats, "view", fixedCompletion(
 		"throughput", "implementation", "review", "consumption", "implementation-model", "reviewer-model", "model-pair",
 	))
-	registerCompletion(taskRun, "agent", complete.agentProfiles)
-	registerCompletion(taskRun, "pipeline", complete.pipelinesForTask)
+
+	taskStart := commandAt(task, "start")
+	registerCompletion(taskStart, "agent", complete.agentProfiles)
+	registerCompletion(taskStart, "pipeline", complete.pipelinesForTask)
+
+	taskConfig := commandAt(task, "config")
+	registerCompletion(taskConfig, "agent", complete.agentProfiles)
+	registerCompletion(taskConfig, "pipeline", complete.pipelinesForTask)
+
+	taskEdit := commandAt(task, "edit")
 	registerCompletion(taskEdit, "parent", complete.activeEpicsForTask)
 	registerCompletion(taskEdit, "add-block", complete.dependenciesForTask)
 	registerCompletion(taskEdit, "remove-block", complete.existingDependenciesForTask)
@@ -220,12 +228,12 @@ func (p completionProvider) activeTasks(command *cobra.Command, args []string, t
 	return p.tasks(command, toComplete, isActiveTask, "")
 }
 
-func (p completionProvider) openEpics(command *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+func (p completionProvider) openItems(command *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	return p.tasks(command, toComplete, func(item taskmodel.Task) bool {
-		return item.IssueType == taskmodel.IssueTypeEpic && item.Status == taskmodel.StatusOpen
+		return isTaskOrEpic(item) && item.Status == taskmodel.StatusOpen
 	}, "")
 }
 

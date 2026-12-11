@@ -9,6 +9,7 @@ import (
 
 // Git prepares repository-root and worktree execution targets.
 type Git interface {
+	HasPreparedTaskCheckout(context.Context, gitmeta.PreparedCheckoutProbe) (bool, error)
 	PrepareBaseline(context.Context, string, string, string, *gitmeta.Revision) (gitmeta.Revision, error)
 	SetupRepoRootTaskBranch(context.Context, gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error)
 	SetupTaskWorktree(context.Context, gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error)
@@ -24,6 +25,9 @@ type ResetGit interface {
 // LocalGit uses the native Git adapters.
 type LocalGit struct{}
 
+func (LocalGit) HasPreparedTaskCheckout(ctx context.Context, probe gitmeta.PreparedCheckoutProbe) (bool, error) {
+	return gitmeta.HasPreparedTaskCheckout(ctx, probe)
+}
 func (LocalGit) PrepareBaseline(ctx context.Context, dir, branch, ref string, recorded *gitmeta.Revision) (gitmeta.Revision, error) {
 	return gitmeta.PrepareBaseline(ctx, dir, branch, ref, recorded)
 }

@@ -118,19 +118,21 @@ func assertLocalM4PolicyProjectionDetails(t *testing.T, got status.Projection) {
 
 func TestProjectNativeBlockedPreservesNeedsAttentionDiagnostics(t *testing.T) {
 	for _, tt := range []struct {
-		name       string
-		relations  task.RelationSummary
-		policy     string
-		failures   []task.RelationshipContextFailure
-		localState status.LocalTaskState
-		wantKind   status.DetailKind
-		wantText   string
+		name           string
+		relations      task.RelationSummary
+		policy         string
+		branchTemplate string
+		failures       []task.RelationshipContextFailure
+		localState     status.LocalTaskState
+		wantKind       status.DetailKind
+		wantText       string
 	}{
 		{name: "missing dependency", relations: task.RelationSummary{DependencyIDs: []string{"a-missing"}}, wantKind: status.DetailMissingDependency},
 		{name: "missing dependency details", relations: task.RelationSummary{BlockedByCount: 1}, wantKind: status.DetailDependencyDetailsMissing},
 		{name: "missing parent", relations: task.RelationSummary{ParentID: "a-missing"}, wantKind: status.DetailParentMissing},
 		{name: "non-epic parent", relations: task.RelationSummary{ParentID: "a-dependency"}, wantKind: status.DetailParentNotEpic},
 		{name: "publication policy", policy: "[{{external_ref}}] {{summary}}", wantKind: status.DetailMissingExternalRef},
+		{name: "branch template policy", branchTemplate: "feature/{{external_ref}}/{{task_id}}", wantKind: status.DetailMissingExternalRef},
 		{
 			name: "unavailable relationship", relations: task.RelationSummary{DependencyIDs: []string{"a-dependency"}},
 			failures: []task.RelationshipContextFailure{{TaskID: "a-blocked", ReferenceID: "a-dependency"}},
@@ -163,7 +165,7 @@ func TestProjectNativeBlockedPreservesNeedsAttentionDiagnostics(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			snapshot := task.SnapshotResult{Repositories: []task.RepositorySnapshot{{
-				Repository: task.Repository{ID: "alpha", TitleTemplate: tt.policy},
+				Repository: task.Repository{ID: "alpha", TitleTemplate: tt.policy, BranchTemplate: tt.branchTemplate},
 				Tasks: []task.Task{
 					{ID: "a-blocked", Status: task.StatusBlocked, IssueType: task.IssueTypeTask, Relations: tt.relations},
 					{ID: "a-dependency", Status: task.StatusOpen, IssueType: task.IssueTypeTask},
@@ -305,6 +307,38 @@ func TestProjectGatesChildReadinessOnImmediateParentEpic(t *testing.T) {
 		}
 	}
 
+}
+
+func TestProjectStartedUnpreparedTaskFollowsOpenReadinessWithoutLifecycleConflict(t *testing.T) {
+	snapshot := task.SnapshotResult{Repositories: []task.RepositorySnapshot{{
+		Repository: task.Repository{ID: "alpha", Name: "Alpha", TaskIDPrefix: "a"},
+		Tasks: []task.Task{
+			{ID: "a-dep", Status: task.StatusOpen, IssueType: task.IssueTypeTask},
+			{ID: "a-started-ready", Status: task.StatusOpen, IssueType: task.IssueTypeTask},
+			{ID: "a-started-blocked", Status: task.StatusOpen, IssueType: task.IssueTypeTask, Relations: task.RelationSummary{DependencyIDs: []string{"a-dep"}}},
+		},
+	}}}
+	unpreparedView := func(id string) *workflow.View {
+		return &workflow.View{
+			TaskID:        id,
+			Workflow:      1,
+			WorkflowCount: 1,
+			Phase:         workflow.PhasePreparation,
+			PhaseNumber:   0,
+			Next:          workflow.TaskRunRoute{Action: workflow.TaskRunActionStartImplementation},
+		}
+	}
+	localStates := status.LocalTaskStateIndex{
+		status.RunStateKey("alpha", "a-started-ready"):   {Workflow: unpreparedView("a-started-ready")},
+		status.RunStateKey("alpha", "a-started-blocked"): {Workflow: unpreparedView("a-started-blocked")},
+	}
+
+	projection := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, localStates)
+
+	assertGroupTaskIDs(t, projection, status.GroupReadyToRun, []string{"a-dep", "a-started-ready"})
+	assertGroupTaskIDs(t, projection, status.GroupBlocked, []string{"a-started-blocked"})
+	assertGroupTaskIDs(t, projection, status.GroupIdle, nil)
+	assertGroupTaskIDs(t, projection, status.GroupNeedsAttention, nil)
 }
 
 func externalRefGateFixture() (task.SnapshotResult, status.LocalTaskStateIndex) {

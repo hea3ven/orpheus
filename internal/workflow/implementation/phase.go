@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -12,41 +11,33 @@ import (
 
 // PhaseOptions supplies Implementation's effects and reporting hooks.
 type PhaseOptions struct {
-	Runner          phaseexec.Runner
-	OutputGit       OutputGit
-	Probe           phaseexec.ProcessProbe
-	ValidateOptions func(reviewControls bool) error
-	BeforeCapture   func() error
-	Finished        func(ExecutionFinished) error
-	Inspected       func(phaseexec.AttachedExecutionInspection)
-	StillActive     func() error
+	Runner        phaseexec.Runner
+	OutputGit     OutputGit
+	Probe         phaseexec.ProcessProbe
+	BeforeCapture func() error
+	Finished      func(ExecutionFinished) error
+	Inspected     func(phaseexec.AttachedExecutionInspection)
+	StillActive   func() error
 }
 
-// Phase selects Implementation work for both successor admission and the saved
-// effort. Next selects a durable reservation before it selects a launch.
+// Phase selects Implementation work for both a new effort in a prepared checkout
+// and a saved effort. Next selects a durable reservation before it selects a launch.
 type Phase struct {
 	opts      PhaseOptions
 	dispatch  *Dispatch
-	entry     *DispatchStartOptions
-	setup     gitmeta.TaskWorktreeSetupResult
+	startOpts *DispatchStartOptions
 	recovery  *ExecutionRecovery
-	initial   bool
 	capturing bool
 }
 
 // NewPhase resumes a saved implementation effort.
 func NewPhase(opts PhaseOptions) *Phase {
-	return &Phase{opts: opts, initial: true, recovery: &ExecutionRecovery{Trigger: "task_run", Probe: opts.Probe}}
+	return &Phase{opts: opts, recovery: &ExecutionRecovery{Trigger: "task_run", Probe: opts.Probe}}
 }
 
-// NewEntry selects admission operations for a new implementation effort.
+// NewEntry selects operations for a new implementation effort in a prepared checkout.
 func NewEntry(opts PhaseOptions, dispatch *Dispatch, entry DispatchStartOptions) *Phase {
-	return &Phase{opts: opts, dispatch: dispatch, entry: &entry}
-}
-
-// UseCheckout supplies prepared context for the next implementation attempt.
-func (s *Phase) UseCheckout(setup gitmeta.TaskWorktreeSetupResult) {
-	s.setup, s.entry = setup, nil
+	return &Phase{opts: opts, dispatch: dispatch, startOpts: &entry}
 }
 
 // PhaseOutcome is a stop or a handoff for the workflow controller.
@@ -60,29 +51,17 @@ type RetryRequested struct {
 	Review   taskstate.ReviewAttempt
 }
 
-func (Stopped) phaseOutcome()          {}
-func (CheckoutRequired) phaseOutcome() {}
-func (OutputCaptured) phaseOutcome()   {}
-func (RetryRequested) phaseOutcome()   {}
+func (Stopped) phaseOutcome()        {}
+func (OutputCaptured) phaseOutcome() {}
+func (RetryRequested) phaseOutcome() {}
 
 // PhaseSelection is the result of asking this phase for its next operation.
 type PhaseSelection = phaseexec.Selection[struct{}, PhaseOutcome]
 
-// Next selects one operation or hands off checkout, retry, or captured output.
+// Next selects one operation or hands off retry or captured output.
 func (s *Phase) Next(_ context.Context, current work.State) (PhaseSelection, error) {
-	if s.entry != nil {
-		selected, err := s.dispatch.Prepare(current, *s.entry)
-		if err != nil {
-			return PhaseSelection{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			return phaseexec.Run[struct{}, PhaseOutcome](op), nil
-		}
-		checkout, _ := selected.Outcome()
-		return phaseexec.Return[struct{}, PhaseOutcome](checkout), nil
-	}
 	if s.dispatch != nil {
-		selected, err := s.dispatch.Next(current, s.setup)
+		selected, err := s.dispatch.Next(current, *s.startOpts)
 		if err != nil {
 			return PhaseSelection{}, err
 		}
@@ -134,9 +113,6 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 	s.opts.Inspected(inspection)
 	switch inspection.Condition {
 	case phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
-		if err := s.opts.ValidateOptions(false); err != nil {
-			return PhaseSelection{}, false, err
-		}
 		return phaseexec.Return[struct{}, PhaseOutcome](Stopped{}), true, s.opts.StillActive()
 	default:
 		return PhaseSelection{}, false, nil
@@ -144,11 +120,6 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 }
 
 func (s *Phase) capture(current work.State, owner work.AttemptRef) (PhaseSelection, error) {
-	if s.initial {
-		if err := s.opts.ValidateOptions(true); err != nil {
-			return PhaseSelection{}, err
-		}
-	}
 	output := Service{Git: s.opts.OutputGit}
 	selected, err := output.Next(current, Intent{Owner: owner})
 	if err != nil {

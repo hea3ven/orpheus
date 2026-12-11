@@ -66,7 +66,12 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 			"br-open\tBeta task (beta)",
 		})
 	}
-	assertCompletionChoices(t, fixture, []string{"task", "start", ""}, []string{"ar-epic-open\tOpen epic (alpha)"})
+	assertCompletionChoices(t, fixture, []string{"task", "start", ""}, []string{
+		"ar-epic-open\tOpen epic (alpha)",
+		"ar-open\tOpen task (alpha)",
+		"br-open\tBeta task (beta)",
+	})
+	assertCompletionChoices(t, fixture, []string{"task", "config", ""}, []string{"ar-open\tOpen task (alpha)", "br-open\tBeta task (beta)"})
 	assertCompletionChoices(t, fixture, []string{"task", "close", ""}, []string{"br-epic-running\tRunning epic (beta)"})
 	assertCompletionChoices(t, fixture, []string{"task", "list", "--repo", ""}, []string{
 		"alpha\tAlpha Repo (" + alpha + ")",
@@ -75,8 +80,10 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 	})
 	assertCompletionChoices(t, fixture, []string{"task", "create", "--repo", "alpha", "--parent", ""}, []string{"ar-epic-open\tOpen epic (alpha)"})
 	assertCompletionChoices(t, fixture, []string{"task", "edit", "ar-open", "--add-block", ""}, []string{"ar-epic-open\tOpen epic (alpha)"})
-	assertCompletionChoices(t, fixture, []string{"task", "run", "ar-open", "--agent", ""}, []string{"builder", "fast"})
-	assertCompletionChoices(t, fixture, []string{"task", "run", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
+	assertCompletionChoices(t, fixture, []string{"task", "start", "ar-open", "--agent", ""}, []string{"builder", "fast"})
+	assertCompletionChoices(t, fixture, []string{"task", "start", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
+	assertCompletionChoices(t, fixture, []string{"task", "config", "ar-open", "--agent", ""}, []string{"builder", "fast"})
+	assertCompletionChoices(t, fixture, []string{"task", "config", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
 	assertCompletionChoices(t, fixture, []string{"repo", "config", "set", "alpha", "integration-flow", ""}, []string{"direct-merge", "pull-request"})
 }
 

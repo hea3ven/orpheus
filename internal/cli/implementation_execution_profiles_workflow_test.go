@@ -209,7 +209,8 @@ func TestIntegrationWorkflowTaskRunAgentFlagOverridesConfiguredDefault(t *testin
 		"custom":  {Command: "selected-agent", Args: []string{"selected", "{{prompt}}"}},
 	})
 
-	_, stderr, err := fixture.execute("task", "run", "--agent", "custom", taskID)
+	fixture.mustExecute("task", "start", "--agent", "custom", taskID)
+	_, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.NoError(t, err, "stderr: %s", stderr)
 	launch := fixture.onlyAgentLaunch()
@@ -227,7 +228,7 @@ func TestIntegrationWorkflowTaskRunUnknownProfilePreventsLaunch(t *testing.T) {
 	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.configureImplementer("known", agent.Profile{Command: "unused-agent"})
 
-	stdout, stderr, err := fixture.execute("task", "run", "--agent", "missing", taskID)
+	stdout, stderr, err := fixture.execute("task", "start", "--agent", "missing", taskID)
 
 	assert.ErrorContains(t, err, "resolve agent profile")
 	assert.ErrorContains(t, err, `agent profile "missing" is not configured`)

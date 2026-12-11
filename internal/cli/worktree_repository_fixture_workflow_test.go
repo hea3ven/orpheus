@@ -202,6 +202,13 @@ func (r *memoryWorktreeRepo) AddWorktree(ctx context.Context, dir, path, branch 
 	if r.worktrees[path] != nil || path == r.root {
 		return fmt.Errorf("worktree path %q already exists", path)
 	}
+	targetCommon, _ := r.CommonDir(ctx, dir)
+	for otherPath, wt := range r.worktrees {
+		otherCommon, _ := r.CommonDir(ctx, otherPath)
+		if otherCommon == targetCommon && wt.branch == branch {
+			return fmt.Errorf("branch %q is already checked out at %q", branch, otherPath)
+		}
+	}
 	r.addCheckout(path, branch, commit)
 	return nil
 }
@@ -228,6 +235,13 @@ func (r *memoryWorktreeRepo) CheckoutBranch(ctx context.Context, dir, branch str
 	commit, err := r.RefCommit(ctx, dir, "refs/heads/"+branch)
 	if err != nil {
 		return err
+	}
+	targetCommon, _ := r.CommonDir(ctx, dir)
+	for otherPath, wt := range r.worktrees {
+		otherCommon, _ := r.CommonDir(ctx, otherPath)
+		if otherPath != dir && otherCommon == targetCommon && wt.branch == branch {
+			return fmt.Errorf("branch %q is already checked out at %q", branch, otherPath)
+		}
 	}
 	checkout.branch, checkout.head = branch, commit
 	checkout.files, checkout.index = checkout.filesAt(commit), checkout.filesAt(commit)

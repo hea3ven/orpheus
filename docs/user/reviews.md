@@ -190,7 +190,7 @@ progression; a successful rollback requires a fresh review next time.
 
 Selection order:
 
-1. `orpheus task run --pipeline <name-or-alias> <task-id>`
+1. Workflow `review_pipeline` override (`task start --pipeline <name-or-alias> <task-id>` or `task config --pipeline <name-or-alias> <task-id>`)
 2. Repository `review-pipeline`
 3. Global `reviews.default_pipeline`
 4. Built-in manual pipeline
@@ -199,13 +199,16 @@ Selection order:
 orpheus repo config get my-repo review-pipeline
 orpheus repo config set my-repo review-pipeline standard
 orpheus repo config set my-repo review-pipeline-alias.quick standard
-orpheus task run --pipeline quick op-123
+orpheus task start --pipeline quick op-123
+orpheus task run op-123
 ```
 
 Aliases are repository shorthand for global pipelines, not repository-local
-step definitions. Orpheus records the resolved pipeline name. Clear a repository
-setting or alias by setting its value to `''`. A paused attempt keeps its stored
-pipeline; an override cannot replace it.
+step definitions. Orpheus records the resolved pipeline name on each review
+attempt. Clear a repository setting or alias by setting its value to `''`, or
+clear a workflow override with `orpheus task config --pipeline '' <task-id>`.
+A paused attempt continues on its stored pipeline; updating workflow config
+applies only to future fresh reviews.
 
 ### Review the task diff with Hunk
 

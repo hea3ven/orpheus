@@ -52,6 +52,13 @@ func (v *validator) check(ok bool, format string, args ...any) {
 func (v *validator) err() error { return errors.Join(v.errors...) }
 
 func (v *validator) workflow() {
+	switch v.w.Config.WorkDirectory {
+	case "", WorkDirectoryWorktree, WorkDirectoryRepoRoot:
+	default:
+		v.check(false, "unsupported work directory mode %q", v.w.Config.WorkDirectory)
+	}
+	v.check(strings.TrimSpace(v.w.Config.Implementer) == v.w.Config.Implementer, "workflow implementer override cannot have surrounding whitespace")
+	v.check(strings.TrimSpace(v.w.Config.ReviewPipeline) == v.w.Config.ReviewPipeline, "workflow review pipeline override cannot have surrounding whitespace")
 	if v.w.ResetRequestedAt != nil {
 		v.check(!v.w.ResetRequestedAt.IsZero() && v.w.Context() == nil, "reset authorization must be pending preparation")
 		v.check(len(v.w.Phases) <= 1, "pending reset has only one preparation checkpoint")

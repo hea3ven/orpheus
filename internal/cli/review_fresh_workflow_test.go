@@ -66,7 +66,8 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 				{"kind": "check", "name": "first", "command": first}, findingStep,
 			}})
 
-			_, stderr := fixture.run("p\n", "task", "run", "--repo-root", "--agent", "selected", taskID)
+			fixture.mustExecute("task", "start", "--repo-root", "--agent", "selected", taskID)
+			_, stderr := fixture.run("p\n", "task", "run", taskID)
 			assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")
 			paused, item := fixture.loadFinalTask(taskID)
 			require.Len(t, paused.Reviews, 1)

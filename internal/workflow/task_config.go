@@ -1,0 +1,311 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/hea3ven/orpheus/internal/agent"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
+)
+
+// StartTaskOptions specifies initial workflow configuration for an open task.
+type StartTaskOptions struct {
+	TaskID       string
+	RepoRoot     bool
+	AgentName    string
+	PipelineName string
+}
+
+// StartTaskResult reports the persisted workflow configuration created by StartTask.
+type StartTaskResult struct {
+	TaskID string
+	Config work.WorkflowConfig
+}
+
+// ConfigureTaskOptions specifies partial updates to an active workflow's Config.
+// Nil fields are left unchanged; empty strings clear overrides back to defaults.
+type ConfigureTaskOptions struct {
+	TaskID         string
+	RepoRoot       *bool
+	Implementer    *string
+	ReviewPipeline *string
+}
+
+// ConfigureTaskResult reports the active workflow's Config after ConfigureTask.
+type ConfigureTaskResult struct {
+	TaskID  string
+	Config  work.WorkflowConfig
+	Changed bool
+}
+
+// StartTask validates eligibility and workflow configuration overrides, captures
+// experiments, and persists a new intent-only Workflow (Phases: nil) without
+// running Git or mutating task-source status.
+func (s Controller) StartTask(ctx context.Context, opts StartTaskOptions) (StartTaskResult, error) {
+	base, err := s.resolveTask(ctx, opts.TaskID, "task start", false)
+	if err != nil {
+		return StartTaskResult{}, err
+	}
+	if base.Task.IssueType == task.IssueTypeEpic {
+		return StartTaskResult{}, fmt.Errorf("task start %s: epics use epic lifecycle activation, not task workflow start", base.TaskID())
+	}
+
+	cfg, err := s.validateStartConfig(base.Source.Repository, base.TaskID(), opts)
+	if err != nil {
+		return StartTaskResult{}, err
+	}
+	if err := s.validateStartTaskStatus(ctx, base); err != nil {
+		return StartTaskResult{}, err
+	}
+
+	runner := s.runner(base.RepoID(), base.TaskID())
+	current, err := runner.Load(ctx)
+	if err != nil {
+		return StartTaskResult{}, err
+	}
+	if current.ActiveWorkflow() != nil {
+		return StartTaskResult{}, alreadyStartedError(base.TaskID())
+	}
+	if err := checkRunSource(base.Task, current); err != nil {
+		return StartTaskResult{}, fmt.Errorf("task start %s: %w", base.TaskID(), err)
+	}
+	if err := s.validateInitialEligibility(ctx, base, "task start"); err != nil {
+		return StartTaskResult{}, err
+	}
+
+	selections, err := s.captureExperiments()
+	if err != nil {
+		return StartTaskResult{}, err
+	}
+	_, err = runner.Commit(ctx, func(snapshot *work.State) (bool, error) {
+		if snapshot.ActiveWorkflow() != nil {
+			return false, alreadyStartedError(base.TaskID())
+		}
+		if err := s.recheckInitialParent(ctx, base, "task start"); err != nil {
+			return false, err
+		}
+		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{Config: cfg, Experiments: selections})
+		return true, nil
+	})
+	if err != nil {
+		return StartTaskResult{}, err
+	}
+	return StartTaskResult{TaskID: base.TaskID(), Config: cfg}, nil
+}
+
+func (s Controller) validateStartConfig(repo task.Repository, taskID string, opts StartTaskOptions) (work.WorkflowConfig, error) {
+	agentName := strings.TrimSpace(opts.AgentName)
+	pipelineName := strings.TrimSpace(opts.PipelineName)
+	if agentName != "" {
+		if err := validateWorkflowImplementer(s.Paths, agentName); err != nil {
+			return work.WorkflowConfig{}, fmt.Errorf("task start %s: %w", taskID, err)
+		}
+	}
+	if pipelineName != "" {
+		if err := validateWorkflowPipeline(s.Paths, repo, pipelineName); err != nil {
+			return work.WorkflowConfig{}, fmt.Errorf("task start %s: %w", taskID, err)
+		}
+	}
+	workDir := work.WorkDirectoryWorktree
+	if opts.RepoRoot {
+		workDir = work.WorkDirectoryRepoRoot
+	}
+	return work.WorkflowConfig{WorkDirectory: workDir, Implementer: agentName, ReviewPipeline: pipelineName}, nil
+}
+
+func (s Controller) validateStartTaskStatus(ctx context.Context, base ReviewContext) error {
+	switch base.Task.Status {
+	case task.StatusCancelled, task.StatusClosed:
+		return fmt.Errorf("task start %s: task is %s", base.TaskID(), base.Task.Status)
+	case task.StatusInProgress:
+		return fmt.Errorf("task start %s: task is already %s; use `orpheus task config %s` to update workflow configuration or `orpheus task run %s` to continue", base.TaskID(), base.Task.Status, base.TaskID(), base.TaskID())
+	case task.StatusOpen:
+		return nil
+	default:
+		return s.validateInitialEligibility(ctx, base, "task start")
+	}
+}
+
+func alreadyStartedError(taskID string) error {
+	return fmt.Errorf("task start %s: task already has an active workflow; use `orpheus task config %s` to update configuration or `orpheus task run %s` to continue", taskID, taskID, taskID)
+}
+
+// ConfigureTask updates durable workflow configuration on an active workflow
+// using normal CAS persistence. Empty strings clear overrides back to defaults;
+// work-directory mode can only be changed before Preparation prepares, records, or establishes a checkout.
+func (s Controller) ConfigureTask(ctx context.Context, opts ConfigureTaskOptions) (ConfigureTaskResult, error) {
+	if opts.RepoRoot == nil && opts.Implementer == nil && opts.ReviewPipeline == nil {
+		return ConfigureTaskResult{}, fmt.Errorf("task config %s: specify at least one of --agent, --pipeline, or --repo-root", strings.TrimSpace(opts.TaskID))
+	}
+	base, err := s.resolveTask(ctx, opts.TaskID, "task config", false)
+	if err != nil {
+		return ConfigureTaskResult{}, err
+	}
+	if base.Task.IssueType == task.IssueTypeEpic {
+		return ConfigureTaskResult{}, fmt.Errorf("task config %s: epics do not have a task workflow", base.TaskID())
+	}
+	if base.Task.Status.Terminal() {
+		return ConfigureTaskResult{}, fmt.Errorf("task config %s: task is %s", base.TaskID(), base.Task.Status)
+	}
+
+	patch, err := s.validateConfigPatch(base, opts)
+	if err != nil {
+		return ConfigureTaskResult{}, err
+	}
+
+	runner := s.runner(base.RepoID(), base.TaskID())
+	if err := s.probePreparedCheckout(ctx, runner, base, &patch); err != nil {
+		return ConfigureTaskResult{}, err
+	}
+	var resultCfg work.WorkflowConfig
+	var changed bool
+	_, err = runner.Commit(ctx, func(snapshot *work.State) (bool, error) {
+		var applyErr error
+		resultCfg, changed, applyErr = applyWorkflowConfigPatch(snapshot, base.TaskID(), patch)
+		return changed, applyErr
+	})
+	if err != nil {
+		return ConfigureTaskResult{}, err
+	}
+	return ConfigureTaskResult{TaskID: base.TaskID(), Config: resultCfg, Changed: changed}, nil
+}
+
+type workflowConfigPatch struct {
+	repoRoot            *bool
+	hasRecordedTarget   bool
+	recordedTargetErr   error
+	hasPreparedCheckout bool
+	implementer         *string
+	reviewPipeline      *string
+}
+
+func (p workflowConfigPatch) needsCheckoutProbe() bool {
+	return p.repoRoot != nil && !p.hasRecordedTarget && p.recordedTargetErr == nil
+}
+
+func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.Runner, base ReviewContext, patch *workflowConfigPatch) error {
+	if !patch.needsCheckoutProbe() || s.DispatchGit == nil {
+		return nil
+	}
+	current, err := runner.Load(ctx)
+	if err != nil {
+		return err
+	}
+	w := current.ActiveWorkflow()
+	if w == nil || w.Context() != nil || w.ResetRequestedAt != nil {
+		return nil
+	}
+	repo := base.Source.Repository
+	probe := gitmeta.PreparedCheckoutProbe{
+		RepoPath:    repo.Path,
+		BaselineRef: preparation.BaselineRef(repo.ID, base.TaskID(), len(current.Workflows)-1),
+	}
+	if targets, err := tasktarget.ExpectedTargetsForTaskItem(repo, base.Task, s.Paths); err == nil {
+		probe.Branch = targets.WorktreeTeam.Branch
+		probe.WorktreePath = targets.WorktreeTeam.Worktree
+	}
+	prepared, err := s.DispatchGit.HasPreparedTaskCheckout(ctx, probe)
+	if err != nil {
+		return fmt.Errorf("task config %s: inspect prepared checkout: %w", base.TaskID(), err)
+	}
+	patch.hasPreparedCheckout = prepared
+	return nil
+}
+
+func (s Controller) validateConfigPatch(base ReviewContext, opts ConfigureTaskOptions) (workflowConfigPatch, error) {
+	repo, taskID := base.Source.Repository, base.TaskID()
+	patch := workflowConfigPatch{repoRoot: opts.RepoRoot}
+	if opts.RepoRoot != nil {
+		_, patch.hasRecordedTarget, patch.recordedTargetErr = preparation.RecordedMetadataTarget(repo, base.Task, s.Paths)
+	}
+	if opts.Implementer != nil {
+		trimmed := strings.TrimSpace(*opts.Implementer)
+		if trimmed != "" {
+			if err := validateWorkflowImplementer(s.Paths, trimmed); err != nil {
+				return workflowConfigPatch{}, fmt.Errorf("task config %s: %w", taskID, err)
+			}
+		}
+		patch.implementer = &trimmed
+	}
+	if opts.ReviewPipeline != nil {
+		trimmed := strings.TrimSpace(*opts.ReviewPipeline)
+		if trimmed != "" {
+			if err := validateWorkflowPipeline(s.Paths, repo, trimmed); err != nil {
+				return workflowConfigPatch{}, fmt.Errorf("task config %s: %w", taskID, err)
+			}
+		}
+		patch.reviewPipeline = &trimmed
+	}
+	return patch, nil
+}
+
+func applyWorkflowConfigPatch(snapshot *work.State, taskID string, patch workflowConfigPatch) (work.WorkflowConfig, bool, error) {
+	w := snapshot.ActiveWorkflow()
+	if w == nil {
+		return work.WorkflowConfig{}, false, fmt.Errorf("task config %s: task has no active workflow; run `orpheus task start %s` first", taskID, taskID)
+	}
+	next := w.Config
+	if patch.repoRoot != nil {
+		if err := validateRepoRootConfigChange(w, taskID, patch); err != nil {
+			return work.WorkflowConfig{}, false, err
+		}
+		if *patch.repoRoot {
+			next.WorkDirectory = work.WorkDirectoryRepoRoot
+		} else {
+			next.WorkDirectory = work.WorkDirectoryWorktree
+		}
+	}
+	if patch.implementer != nil {
+		next.Implementer = *patch.implementer
+	}
+	if patch.reviewPipeline != nil {
+		next.ReviewPipeline = *patch.reviewPipeline
+	}
+	reported := next
+	reported.WorkDirectory = reported.EffectiveWorkDirectory()
+	if next == w.Config {
+		return reported, false, nil
+	}
+	w.Config = next
+	return reported, true, nil
+}
+
+func validateRepoRootConfigChange(w *work.Workflow, taskID string, patch workflowConfigPatch) error {
+	if w.Context() != nil || w.ResetRequestedAt != nil {
+		return fmt.Errorf("task config %s: --repo-root cannot be changed once preparation has established a checkout", taskID)
+	}
+	if patch.recordedTargetErr != nil {
+		return fmt.Errorf("task config %s: --repo-root cannot be changed while task-source checkout metadata is invalid: %w", taskID, patch.recordedTargetErr)
+	}
+	if patch.hasRecordedTarget {
+		return fmt.Errorf("task config %s: --repo-root cannot be changed once preparation has recorded a checkout in the task source", taskID)
+	}
+	if patch.hasPreparedCheckout {
+		return fmt.Errorf("task config %s: --repo-root cannot be changed once preparation has prepared a checkout", taskID)
+	}
+	return nil
+}
+
+func validateWorkflowImplementer(paths state.Paths, name string) error {
+	cfg, err := agent.LoadConfig(paths)
+	if err != nil {
+		return fmt.Errorf("resolve agent profile %q: %w", name, err)
+	}
+	if _, _, err := cfg.ResolveImplementerProfile(name); err != nil {
+		return fmt.Errorf("resolve agent profile %q: %w", name, err)
+	}
+	return nil
+}
+
+func validateWorkflowPipeline(paths state.Paths, repo task.Repository, name string) error {
+	_, err := review.ResolveTaskReviewPipeline(paths, repo, name)
+	return err
+}

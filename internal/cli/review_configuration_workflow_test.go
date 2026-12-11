@@ -77,9 +77,9 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 			}
 			if kind == "check" {
 				_, _, err := f.runError("", "task", "run", taskID, "--pipeline", "other")
-				require.ErrorContains(t, err, "--pipeline cannot affect")
+				require.ErrorContains(t, err, "unknown flag: --pipeline")
 				unchanged, _ := f.loadFinalTask(taskID)
-				assert.Equal(t, paused, unchanged, "invalid options must not capture a forward contract")
+				assert.Equal(t, paused, unchanged, "unknown flags must not capture a forward contract")
 			}
 			if !boundary.answered {
 				f.run("p\n", "task", "run", taskID)
@@ -173,12 +173,11 @@ func TestIntegrationWorkflowTaskReviewPipelineOverridePrecedence(t *testing.T) {
 			})
 			f.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "repo")
 			f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "cli")
-			args := []string{"task", "run", id}
 			if tc.flag != "" {
-				args = append(args, "--pipeline", tc.flag)
+				f.mustExecute("task", "config", "--pipeline", tc.flag, id)
 			}
 
-			stdout, stderr := f.run("", args...)
+			stdout, stderr := f.run("", "task", "run", id)
 
 			assert.Equal(t, []string{tc.want}, commands.checkCalls)
 			assert.Contains(t, stdout, tc.want+" pipeline")
@@ -199,11 +198,11 @@ func TestIntegrationWorkflowTaskReviewUnknownPipelineIncludesRepoAliases(t *test
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "standard-review"}}})
 	fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "standard")
 
-	stdout, _, err := fixture.runError("", "task", "run", "--pipeline", "unknown", taskID)
+	stdout, _, err := fixture.runError("", "task", "config", "--pipeline", "unknown", taskID)
 
 	must.Error(err)
 	is.Empty(stdout)
-	is.ErrorContains(err, `CLI --pipeline "unknown" does not match a configured review pipeline`)
+	is.ErrorContains(err, `review pipeline "unknown" does not match a configured review pipeline`)
 	is.ErrorContains(err, "configured pipelines: standard")
 	is.ErrorContains(err, "configured repo aliases: quick=standard")
 }

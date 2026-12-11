@@ -73,7 +73,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/pathutil: 85.474
         github.com/hea3ven/orpheus/internal/publication: 88.683
         github.com/hea3ven/orpheus/internal/pullrequest: 2.122
-        github.com/hea3ven/orpheus/internal/readiness: 87.892
+        github.com/hea3ven/orpheus/internal/readiness: 92.667
         github.com/hea3ven/orpheus/internal/registry: 85.692
         github.com/hea3ven/orpheus/internal/state: 73.13
         github.com/hea3ven/orpheus/internal/status: 90.857
@@ -90,7 +90,7 @@ lanes:
         github.com/hea3ven/orpheus/internal/workflow/delivery: 21.88
         github.com/hea3ven/orpheus/internal/workflow/externalreview: 7.83
         github.com/hea3ven/orpheus/internal/workflow/finalization: 23.523
-        github.com/hea3ven/orpheus/internal/workflow/implementation: 28.46
+        github.com/hea3ven/orpheus/internal/workflow/implementation: 38.699
         github.com/hea3ven/orpheus/internal/workflow/phaseexec: 86.244
         github.com/hea3ven/orpheus/internal/workflow/preparation: 0
         github.com/hea3ven/orpheus/internal/workflow/review: 32.667

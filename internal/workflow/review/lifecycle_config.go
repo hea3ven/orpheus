@@ -9,6 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 )
 
 func ResolveReviewAgentConfig(paths state.Paths, pipeline Pipeline) (agent.Config, error) {
@@ -52,7 +53,7 @@ func ResolveTaskReviewPipeline(paths state.Paths, repo task.Repository, pipeline
 		if target, ok := repo.ReviewPipelineAliases[name]; ok {
 			pipeline, err := ResolvePipeline(config, target, "")
 			if err != nil {
-				return Pipeline{}, fmt.Errorf("CLI --pipeline alias %q targets %q: %w", name, target, err)
+				return Pipeline{}, fmt.Errorf("review pipeline alias %q targets %q: %w", name, target, err)
 			}
 			return pipeline, nil
 		}
@@ -66,22 +67,15 @@ func ResolveTaskReviewPipeline(paths state.Paths, repo task.Repository, pipeline
 }
 
 // ResolvePausedTaskReviewPipeline resolves the recorded configuration, not current defaults or aliases.
-func ResolvePausedTaskReviewPipeline(paths state.Paths, repo task.Repository, paused taskstate.ReviewAttempt, pipelineName string) (Pipeline, error) {
-	pipeline, err := resolveRecordedTaskReviewPipeline(paths, paused)
-	if err != nil {
-		return Pipeline{}, err
-	}
-	if strings.TrimSpace(pipelineName) == "" {
-		return pipeline, nil
-	}
-	requested, err := ResolveTaskReviewPipeline(paths, repo, pipelineName)
-	if err != nil {
-		return Pipeline{}, err
-	}
-	if requested.Name != pipeline.Name || requested.builtinManual != pipeline.builtinManual {
-		return Pipeline{}, fmt.Errorf("review attempt %d is waiting at step %q in pipeline %q; --pipeline %q resolves to %q and cannot replace a paused review", paused.Attempt, paused.Step, pipeline.Name, strings.TrimSpace(pipelineName), requested.Name)
-	}
-	return pipeline, nil
+func ResolvePausedTaskReviewPipeline(paths state.Paths, paused taskstate.ReviewAttempt) (Pipeline, error) {
+	return resolveRecordedTaskReviewPipeline(paths, paused)
+}
+
+// ResolveFollowUpReviewPipeline resolves the review pipeline that will evaluate
+// a follow-up repair from the effective workflow configuration (persisted
+// override when set, falling back to repository/global defaults when empty).
+func ResolveFollowUpReviewPipeline(paths state.Paths, repo task.Repository, workflowConfig work.WorkflowConfig) (Pipeline, error) {
+	return ResolveTaskReviewPipeline(paths, repo, workflowConfig.ReviewPipeline)
 }
 
 func resolveRecordedTaskReviewPipeline(paths state.Paths, attempt taskstate.ReviewAttempt) (Pipeline, error) {

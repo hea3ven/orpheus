@@ -66,31 +66,25 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 		attempt, ok := w.LastPhase().(*work.ImplementationPhase)
 		return ok && attempt.FollowUp != nil
 	})
-	_, _, err := f.runError("", "task", "run", id, "--pipeline", "strict")
+	f.mustExecute("task", "config", id, "--pipeline", "strict")
+	_, _, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, interrupted)
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	sentBack, _ := f.loadFinalTask(id)
 	require.Len(t, sentBack.Runs, 1)
 	require.Equal(t, taskstate.ReviewStatusBlocked, sentBack.Reviews[0].Status)
 	assertGenericFollowUpInspection(t, f, id)
-	for _, tc := range []struct{ override, want string }{
-		{"typo", "does not match a configured review pipeline"},
-		{"quick", "cannot replace a paused review"},
-		{"", `cannot resolve recorded pipeline "strict"`},
-	} {
-		args := []string{"task", "run", id}
-		if tc.override == "" {
-			f.pipelines("quick", map[string][]map[string]any{"quick": pipelines["quick"]})
-		} else {
-			args = append(args, "--pipeline", tc.override)
-		}
-		_, _, err := f.runError("", args...)
-		require.ErrorContains(t, err, tc.want)
-		retained, _ := f.loadFinalTask(id)
-		assert.Equal(t, sentBack.Work, retained.Work, "invalid pipeline must not reserve a follow-up")
-		assert.Len(t, f.agent.launches, 2, "invalid pipeline must not launch an implementer")
-		assert.Equal(t, commit, checkout.head)
-	}
+	_, _, err = f.runError("", "task", "config", id, "--pipeline", "typo")
+	require.ErrorContains(t, err, "does not match a configured review pipeline")
+	retained, _ := f.loadFinalTask(id)
+	assert.Equal(t, sentBack.Work, retained.Work, "invalid pipeline must not mutate workflow")
+	f.pipelines("quick", map[string][]map[string]any{"quick": pipelines["quick"]})
+	_, _, err = f.runError("", "task", "run", id)
+	require.ErrorContains(t, err, `review pipeline "strict" does not match a configured review pipeline`)
+	retained, _ = f.loadFinalTask(id)
+	assert.Equal(t, sentBack.Work, retained.Work, "missing configured pipeline must not reserve a follow-up")
+	assert.Len(t, f.agent.launches, 2, "missing configured pipeline must not launch an implementer")
+	assert.Equal(t, commit, checkout.head)
 	f.pipelines("quick", pipelines)
 	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, crash)

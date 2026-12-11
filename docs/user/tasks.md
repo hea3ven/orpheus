@@ -247,9 +247,10 @@ even after its repository is unregistered. Repeated additions and removals are
 safe. These edges belong to the consuming task source; native source commands do
 not enforce cross-repository readiness or show incoming cross-repository links.
 
-`orpheus task start <epic-id>` starts an eligible epic;
+`orpheus task start <epic-id>` activates an eligible epic;
 `orpheus task close <epic-id>` requires every direct child across registered
-repositories to be verified as done or cancelled.
+repositories to be verified as done or cancelled. Task-only workflow flags
+(`--repo-root`, `--agent`, `--pipeline`) are rejected on epics.
 Task completion instead goes through review and publication. When working on the
 Orpheus repository itself, agents must also follow the task-management restrictions
 in [AGENTS.md](../../AGENTS.md).
@@ -331,26 +332,54 @@ or recording failure, inspect existing source tasks before repeating creation to
 avoid duplicates. SDK calls cannot be interrupted directly while in flight.
 See [task sources](../developer/task-sources.md) for mapping and storage limits.
 
-## Run a task
+## Start, configure, and run a task
 
 ```sh
+orpheus task start op-123 [--repo-root] [--agent <profile>] [--pipeline <name>]
+orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root]
 orpheus task run op-123
 orpheus task dir op-123
 ```
 
-Before an open task starts, `task run` checks its status projection. Blocked and
-needs-attention tasks are rejected with the projected reason, before work directory
-setup, lifecycle changes, or a new execution record. Fix the reported problem and
-retry. In-progress tasks skip this eligibility gate, including dependency and parent
-checks, so later relationship changes do not prevent retries, reviews, or repairs.
-Run-state and target protections still apply.
+`task start <task-id>` initializes an intent-only workflow for an open task
+with optional durable workflow settings: `--repo-root` (use the registered
+repository checkout instead of a dedicated worktree), `--agent <profile>`
+(implementer profile override), and `--pipeline <name>` (review pipeline name
+or repository alias override). It validates task eligibility and configured
+profile/pipeline names, captures experiment selections, and persists the
+workflow without running Git commands or changing task-source status from
+`open`. Started-but-unprepared tasks remain `Ready to run` in `status` and
+`task list`, and their recorded configuration is visible in
+`task show workflow <task-id>` (text and `--json`).
 
-Orpheus creates or reuses a deterministic task worktree and branch, then launches
-the selected [agent profile](agents.md). Use `--agent <profile>` to override the
-implementer. Use `--repo-root` on first dispatch to work in the registered
-repository checkout instead. Both modes prepare the selected task branch from
-`origin/<default-branch>` before launching the agent and record its starting commit
-as the task baseline. Inspect it with text `orpheus task show <task-id>`.
+`task config <task-id>` edits durable workflow configuration on an active
+workflow. Pass an empty string (`""`) to `--agent` or `--pipeline` to clear an
+override back to repository/global defaults. `--repo-root` and
+`--repo-root=false` are permitted only before Preparation establishes a
+checkout; once Preparation has established the work directory, work-directory
+mode is fixed while `--agent` and `--pipeline` remain editable.
+
+Running `task run <task-id>` directly on an unstarted eligible task auto-starts
+a workflow with default settings (dedicated worktree, default implementer,
+repository/global review pipeline) and advances cleanly in one command.
+`task run` accepts no setup or override flags; it always reads the persisted
+workflow configuration.
+
+Before an open task starts or prepares, Orpheus checks its initial eligibility
+(parent epic, dependencies, required external reference, and absence of
+unexpected PR metadata). Blocked and needs-attention tasks are rejected before
+work directory setup, lifecycle changes, or a new execution record. Fix the
+reported problem and retry. In-progress tasks skip this eligibility gate,
+including dependency and parent checks, so later relationship changes do not
+prevent retries, reviews, or repairs. Run-state and target protections still
+apply.
+
+Preparation establishes or reconciles the task checkout in the recorded
+work-directory mode, activates the task in the task source, prepares the
+selected task branch from `origin/<default-branch>`, and records its starting
+commit as the task baseline. Implementation then launches the selected
+[agent profile](agents.md). Inspect the baseline with text
+`orpheus task show <task-id>`.
 The baseline does not change when a different integration destination is selected.
 If prior runs exist without a recorded baseline, dispatch stops before preparation.
 Preserve the checkout and explicitly repair the baseline using verified starting
@@ -361,7 +390,7 @@ branch or the matching task branch. Unrelated branches and divergent existing ta
 branches are refused rather than reset. Another non-closed task cannot own the
 same repository root; branch names also cannot belong to another task.
 
-The work directory is selected on first dispatch and stays fixed across retries,
+Once Preparation establishes the work directory, it stays fixed across retries,
 repairs, and publication, even if the checked-out branch changes. Rerunning
 `task run` advances the existing workflow rather than blindly launching another
 implementer. It can resume [review](reviews.md), dispatch targeted repairs, or
@@ -376,7 +405,7 @@ safe cleanup. Use `task sync` to batch-reconcile published PRs and pending
 finalization across all registered repositories.
 
 If a repo-root agent exits without recording completion, rerun
-`orpheus task run <task-id>` without `--repo-root`. Matching local run history and
+`orpheus task run <task-id>`. Matching local run history and
 task metadata allow continuation in the recorded directory and branch, preserving staged,
 unstaged, and untracked changes. Setup does not fetch, merge, switch branches,
 stash, reset, or commit. This also applies after failure or an interruption that

@@ -92,10 +92,14 @@ func TestIntegrationWorkflowTaskReviewRejectsConflictingPipelineForManualWaiting
 	must.Equal(taskstate.ReviewStatusWaitingForManual, paused.Status)
 
 	stdout, _, err := fixture.runError("", "task", "run", "--pipeline", "other", taskID)
-
 	must.Error(err)
 	is.Empty(stdout)
-	is.ErrorContains(err, "--pipeline cannot affect the selected workflow path")
+	is.ErrorContains(err, "unknown flag: --pipeline")
+
+	// Updating workflow config while paused records the override for future fresh
+	// reviews without replacing the paused review attempt's recorded pipeline.
+	fixture.mustExecute("task", "config", "--pipeline", "other", taskID)
+	fixture.run("q\n", "task", "run", taskID)
 	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)

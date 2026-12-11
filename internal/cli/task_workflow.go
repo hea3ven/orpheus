@@ -49,6 +49,9 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 		if err := headers.Render(workflow.Progress{View: view}); err != nil {
 			return err
 		}
+		if err := renderWorkflowConfig(command.OutOrStdout(), view.Config); err != nil {
+			return err
+		}
 		if err := renderWorkflowExperiments(command.OutOrStdout(), view.Experiments); err != nil {
 			return err
 		}
@@ -61,6 +64,22 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 	}}
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write semantic workflow facts and interaction identity as JSON")
 	return cmd
+}
+
+func renderWorkflowConfig(output io.Writer, config *work.WorkflowConfig) error {
+	if config == nil {
+		return nil
+	}
+	implementer := "(default)"
+	if config.Implementer != "" {
+		implementer = config.Implementer
+	}
+	pipeline := "(default)"
+	if config.ReviewPipeline != "" {
+		pipeline = config.ReviewPipeline
+	}
+	_, err := fmt.Fprintf(output, "Work directory: %s\nImplementer: %s\nReview pipeline: %s\n", config.EffectiveWorkDirectory(), implementer, pipeline)
+	return err
 }
 
 func renderWorkflowExperiments(output io.Writer, selections map[string]string) error {

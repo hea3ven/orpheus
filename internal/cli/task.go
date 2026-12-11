@@ -60,6 +60,7 @@ func newTaskCommand(opts *rootOptions) *cobra.Command {
 	cmd.AddCommand(
 		newTaskCreateCommand(opts),
 		newTaskStartCommand(opts),
+		newTaskConfigCommand(opts),
 		newTaskCloseCommand(opts),
 		newTaskBlockCommand(opts, true),
 		newTaskBlockCommand(opts, false),

@@ -52,9 +52,9 @@ the task and attempts safe worktree cleanup in the same run.
 
 The work directory and integration flow are independent. Both worktree and
 repository-root tasks publish a reviewed task branch. Choosing `--repo-root`
-does not select direct merge. Preparation selects the task branch before the
-agent starts; publication uses that recorded branch without moving changes from
-the default branch.
+with `task start` or `task config` does not select direct merge. Preparation
+selects the task branch before the agent starts; publication uses that recorded
+branch without moving changes from the default branch.
 
 ## Integration flow and destination
 

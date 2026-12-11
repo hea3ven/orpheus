@@ -16,11 +16,46 @@ type State struct {
 	Workflows    []Workflow
 }
 
+// WorkDirectoryMode selects where a workflow checks out task work.
+type WorkDirectoryMode string
+
+const (
+	// WorkDirectoryWorktree uses a dedicated Orpheus Git worktree.
+	WorkDirectoryWorktree WorkDirectoryMode = "worktree"
+	// WorkDirectoryRepoRoot uses the registered repository root checkout.
+	WorkDirectoryRepoRoot WorkDirectoryMode = "repo_root"
+)
+
+// WorkflowConfig records durable workflow-level operator choices.
+// WorkDirectory freezes once Preparation establishes Context; Implementer and
+// ReviewPipeline remain mutable on an active workflow.
+type WorkflowConfig struct {
+	WorkDirectory  WorkDirectoryMode
+	Implementer    string
+	ReviewPipeline string
+}
+
+// EffectiveWorkDirectory returns the work-directory mode, defaulting empty
+// values (including pre-config format-3 records) to WorkDirectoryWorktree.
+func (c WorkflowConfig) EffectiveWorkDirectory() WorkDirectoryMode {
+	if c.WorkDirectory == WorkDirectoryRepoRoot {
+		return WorkDirectoryRepoRoot
+	}
+	return WorkDirectoryWorktree
+}
+
+// IsRepoRoot reports whether the workflow targets the registered repository root.
+func (c WorkflowConfig) IsRepoRoot() bool {
+	return c.EffectiveWorkDirectory() == WorkDirectoryRepoRoot
+}
+
 // Workflow owns typed occurrences and immutable captured review requirements.
 // Reset appends a workflow. It never replaces a referenced slot in history.
 type Workflow struct {
 	// ResetRequestedAt is pending destructive authorization, consumed by Preparation.
 	ResetRequestedAt *time.Time
+	// Config records durable workflow-level operator choices.
+	Config WorkflowConfig
 	// Experiments contains the named selections captured at workflow creation.
 	Experiments     map[string]string
 	Publication     *PublicationContent

@@ -46,6 +46,7 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 		"phase_number": float64(3), "phase_attempt": float64(1),
 		"step":        map[string]any{"name": "local-review", "kind": "manual", "attempt": float64(1), "number": float64(1)},
 		"branch_sync": nil,
+		"config":      map[string]any{"work_directory": "worktree", "implementer": nil, "review_pipeline": nil},
 		"experiments": map[string]any{},
 		"work": map[string]any{
 			"directory": checkout.dir, "branch": checkout.branch, "checkpoint_ref": before.Work.ActiveWorkflow().Context().CheckpointRef,
@@ -91,15 +92,14 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			lostObservation := errors.New("could not observe checkout after commit")
 			lostResult := interruptImplementationCapture(t, fixture, repo, tc.loseReceipt, tc.loseObservation, lostObservation)
 			_, dir := fixture.expectedTarget(taskID)
-			args := []string{"task", "run", taskID}
 			if tc.repoRoot {
 				dir = taskWorkflowRepoRoot
-				args = append(args, "--repo-root")
+				fixture.mustExecute("task", "start", "--repo-root", taskID)
 				captured := aCapturedPiUsage()
 				fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions { return captured }
 			}
 
-			_, _, err := fixture.execute(args...)
+			_, _, err := fixture.execute("task", "run", taskID)
 
 			require.ErrorIs(t, err, lostResult)
 			assert.ErrorContains(t, err, "retry this effort without changing its input")

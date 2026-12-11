@@ -253,31 +253,6 @@ func fetchTask(
 	return taskItem, nil
 }
 
-func resumedReviewImplementerName(ctx ReviewAttemptContext) (string, error) {
-	taskState, err := ctx.store.Load(ctx.RepoID(), ctx.TaskID())
-	if err != nil {
-		return "", fmt.Errorf("load task state for resumed review implementer: %w", err)
-	}
-	completions, err := manualReviewCompletions(taskState)
-	if err != nil {
-		return "", fmt.Errorf("resolve resumed review implementer: %w", err)
-	}
-	agentName := strings.TrimSpace(completions.Latest.Execution.Agent)
-	if agentName == "" {
-		agentName = strings.TrimSpace(completions.Latest.Execution.Profile)
-	}
-	if agentName == "" {
-		return "", fmt.Errorf("resolve resumed review implementer: latest completed run attempt %d has no recorded agent profile", completions.Latest.Attempt)
-	}
-	return agentName, nil
-}
-
-type manualReviewCompletionContext = taskstate.CompletionRunHistory
-
-func manualReviewCompletions(taskState taskstate.TaskState) (manualReviewCompletionContext, error) {
-	return taskstate.CompletionRunsForReview(taskState)
-}
-
 func formatLifecycleTaskField(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {

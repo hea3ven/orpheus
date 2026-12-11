@@ -6,21 +6,44 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/spf13/cobra"
 )
 
 func newTaskStartCommand(opts *rootOptions) *cobra.Command {
+	var (
+		repoRoot     bool
+		agentName    string
+		pipelineName string
+	)
 	cmd := &cobra.Command{
-		Use:   "start <epic-id>",
-		Short: "Start an eligible epic",
-		Long:  "Start an open epic after confirming its parent epic and blocking dependencies permit activation. Use `task run` for ordinary task workflow transitions.",
-		Args:  cobra.ExactArgs(1),
+		Use:   "start <id>",
+		Short: "Start an eligible epic or configure a task workflow",
+		Long: "Start an open epic or initialize an intent-only workflow for an open task.\n\n" +
+			"For epics, task start confirms the parent epic and blocking dependencies permit activation and marks the epic in progress. Task-only flags (--repo-root, --agent, --pipeline) are rejected for epics.\n\n" +
+			"For tasks, task start validates eligibility and configured overrides, captures experiment selections, and persists an intent-only workflow without running Git commands or changing task-source status from open. Run `task run <task-id>` to prepare the checkout and advance work, or `task config <task-id>` to edit workflow configuration.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			return runTaskEpicLifecycle(command, opts, args[0], true)
+			return runTaskStart(command, opts, args[0], taskStartFlags{
+				repoRoot:      repoRoot,
+				agentName:     agentName,
+				pipelineName:  pipelineName,
+				hasTaskOption: command.Flags().Changed("repo-root") || command.Flags().Changed("agent") || command.Flags().Changed("pipeline"),
+			})
 		},
 	}
+	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "run task work from the registered repository root instead of a dedicated worktree")
+	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile name to use instead of agents.defaults.implementer")
+	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias to use instead of repo/global defaults")
 	return cmd
+}
+
+type taskStartFlags struct {
+	repoRoot      bool
+	agentName     string
+	pipelineName  string
+	hasTaskOption bool
 }
 
 func newTaskCloseCommand(opts *rootOptions) *cobra.Command {
@@ -34,6 +57,55 @@ func newTaskCloseCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	return cmd
+}
+
+func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags taskStartFlags) error {
+	deps, err := opts.invocation(command)
+	if err != nil {
+		return err
+	}
+	resolvedCtx, err := resolveTaskRunContextFromInvocation(deps, id)
+	if err != nil {
+		return err
+	}
+	backend, err := deps.taskBackendFactory(resolvedCtx.Resolved.Source)
+	if err != nil {
+		return epicLifecycleCommandFailure{
+			message: fmt.Sprintf("task start %s: cannot prepare task operations for repository %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.Source.Repository.ID),
+			cause:   err,
+		}
+	}
+	item, err := backend.Get(command.Context(), resolvedCtx.Resolved.TaskID)
+	if err != nil {
+		message := fmt.Sprintf("task start %s: cannot inspect item %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.TaskID)
+		if errors.Is(err, task.ErrNotFound) {
+			message = fmt.Sprintf("task start %s: item %s was not found", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.TaskID)
+		}
+		return epicLifecycleCommandFailure{message: message, cause: err}
+	}
+	if item.IssueType == task.IssueTypeEpic {
+		if flags.hasTaskOption {
+			return fmt.Errorf("task start %s: --repo-root, --agent, and --pipeline apply only to tasks, not epics", resolvedCtx.Resolved.TaskID)
+		}
+		return runTaskEpicLifecycle(command, opts, resolvedCtx.Resolved.TaskID, true)
+	}
+
+	taskCtx, err := loadTaskContextFromInvocation(deps)
+	if err != nil {
+		return err
+	}
+	controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal))
+	result, err := controller.StartTask(command.Context(), workflow.StartTaskOptions{
+		TaskID:       resolvedCtx.Resolved.TaskID,
+		RepoRoot:     flags.repoRoot,
+		AgentName:    flags.agentName,
+		PipelineName: flags.pipelineName,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(command.OutOrStdout(), "Task %s started (%s). Run `orpheus task run %s` to advance.\n", result.TaskID, formatWorkflowConfigSummary(result.Config), result.TaskID)
+	return err
 }
 
 func runTaskEpicLifecycle(command *cobra.Command, opts *rootOptions, taskID string, start bool) error {
@@ -118,4 +190,16 @@ func renderEpicLifecycleResult(command *cobra.Command, taskID string, start bool
 	}
 	_, err := fmt.Fprintf(command.OutOrStdout(), "Epic %s is already closed.\n", taskID)
 	return err
+}
+
+func formatWorkflowConfigSummary(cfg work.WorkflowConfig) string {
+	implementer := "(default)"
+	if cfg.Implementer != "" {
+		implementer = cfg.Implementer
+	}
+	pipeline := "(default)"
+	if cfg.ReviewPipeline != "" {
+		pipeline = cfg.ReviewPipeline
+	}
+	return fmt.Sprintf("work directory: %s, implementer: %s, review pipeline: %s", cfg.EffectiveWorkDirectory(), implementer, pipeline)
 }

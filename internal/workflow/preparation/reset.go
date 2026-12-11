@@ -21,7 +21,7 @@ func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, Co
 		return phaseexec.Selection[Request, ContextEstablished]{}, errors.New("git adapter does not support workflow reset")
 	}
 	owner := len(current.Workflows) - 1
-	req := gitmeta.WorkflowResetRequest{RepoPath: s.Repository.Path, Directory: previous.Directory, Branch: previous.TaskBranch, DefaultBranch: s.Repository.DefaultBranch, Ref: baselineRef(s.Repository.ID, s.Task.ID, owner)}
+	req := gitmeta.WorkflowResetRequest{RepoPath: s.Repository.Path, Directory: previous.Directory, Branch: previous.TaskBranch, DefaultBranch: s.Repository.DefaultBranch, Ref: BaselineRef(s.Repository.ID, s.Task.ID, owner)}
 	p, _ := current.ActiveWorkflow().LastPhase().(*work.PreparationPhase)
 	if p == nil || p.ResetTarget == nil {
 		return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "resolve workflow reset target", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
@@ -65,7 +65,7 @@ func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, Co
 					return false, err
 				}
 				// Consume authorization before backend activation or agent work.
-				return establish(snapshot, &target, time.Now().UTC(), nil)
+				return establish(snapshot, &target, time.Now().UTC())
 			}}
 		}}, nil
 	}}), nil

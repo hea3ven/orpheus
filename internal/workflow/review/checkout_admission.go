@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -38,7 +37,7 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 				return checkoutAdmissionFailure(intent, err)
 			}
 			if intent.Mode != AdmissionResume {
-				observed.pipeline, err = s.freshPipeline(frozen, intent)
+				observed.pipeline, err = s.freshPipeline(frozen)
 				if err != nil {
 					return phaseexec.Result{Err: fmt.Errorf("task run %s: %w", s.Task.ID, err)}
 				}
@@ -65,44 +64,12 @@ func validateAdmissionOwner(current work.State, intent AdmissionIntent) error {
 	return validateAdmissionInput(current, intent.Owner)
 }
 
-func (s *Admission) freshPipeline(current work.State, intent AdmissionIntent) (Pipeline, error) {
-	if name := strings.TrimSpace(intent.PipelineName); name != "" {
-		return ResolveTaskReviewPipeline(s.Paths, s.Repository, name)
+func (s *Admission) freshPipeline(current work.State) (Pipeline, error) {
+	name := ""
+	if w := current.ActiveWorkflow(); w != nil {
+		name = w.Config.ReviewPipeline
 	}
-	view, err := taskstate.Project(current)
-	if err != nil {
-		return Pipeline{}, err
-	}
-	w := current.ActiveWorkflow()
-	if owner, ok := followUpReviewPhase(w.LastPhase()); ok {
-		// Retain the sending pipeline even when this invocation recovered
-		// the follow-up output or its commit did not change.
-		for _, prior := range view.Reviews {
-			if prior.Address.Workflow == view.CurrentWorkflow && prior.Address.Phase == owner {
-				return resolveRecordedTaskReviewPipeline(s.Paths, prior)
-			}
-		}
-		return Pipeline{}, errors.New("repair has no owning review")
-	}
-	if latest, ok := taskstate.LatestReview(view); ok &&
-		(latest.AutomatedBlockerDecisionInterrupted || endedWithFailedCheck(w)) {
-		return resolveRecordedTaskReviewPipeline(s.Paths, latest)
-	}
-	return ResolveTaskReviewPipeline(s.Paths, s.Repository, "")
-}
-
-func followUpReviewPhase(phase work.Phase) (int, bool) {
-	effort, ok := phase.(*work.ImplementationPhase)
-	if !ok {
-		return 0, false
-	}
-	if effort.FollowUp != nil {
-		return effort.FollowUp.Phase, true
-	}
-	if len(effort.TargetFindings) > 0 {
-		return effort.TargetFindings[0].Phase, true
-	}
-	return 0, false
+	return ResolveTaskReviewPipeline(s.Paths, s.Repository, name)
 }
 
 func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) {
