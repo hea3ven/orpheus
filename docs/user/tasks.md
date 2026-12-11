@@ -516,6 +516,16 @@ reads `conversation_summaries.db` and
   Antigravity child subagent conversations) and require a unique match starting
   within the execution window. Resumed runs read the recorded source session
   directly and sum only turns/messages inside the execution's time window.
+- **Subagent rollup (Codex and Antigravity):** After matching a root Codex or
+  Antigravity session, Orpheus traverses transitive descendant subagent logs
+  (Codex `parent_thread_id` rollouts and Antigravity `conversation_parents` /
+  `parent_conversation_id` child conversations), slices each subagent's turns to
+  the execution's time window, prices each subagent turn under its own observed
+  model and effective-dated rate, and rolls those tokens and costs into the
+  execution's totals for both live capture and `orpheus doctor --fix`. Subagents
+  remain excluded from top-level session matching and follow-up resume, and the
+  execution's recorded session ID and log path continue to point to the root
+  session.
 - **Interrupted runs and truncated logs:** Interrupted executions without an
   observed exit timestamp can still be recovered by `orpheus doctor`, bounded by
   the start of any later execution that resumed the same session. Incomplete

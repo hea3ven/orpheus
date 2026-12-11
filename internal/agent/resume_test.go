@@ -341,6 +341,24 @@ func TestPrepareFollowUpResumeFallsBackWhenCodexHomeChanged(t *testing.T) {
 			assert.Contains(t, launch.FallbackReason, "active Codex sessions root")
 		})
 	}
+
+	t.Run("rejects codex subagent rollout on resume", func(t *testing.T) {
+		codexHome := testutil.CanonicalTempDir(t)
+		subPath := filepath.Join(codexHome, "sessions", "2026", "10", "14", "rollout-subagent.jsonl")
+		copySessionFixture(t, filepath.Join("codex", "subagent_rollout.jsonl"), subPath, workdir)
+		subSession := taskstate.AgentSession{ID: "codex-subagent-1", LogPath: subPath}
+		subState := resumeTestState(1, "implementer", "codex", subSession)
+
+		command := resumeTestCommand("codex", true)
+		got, launch := agent.PrepareFollowUpResume(agent.FollowUpResumeOptions{
+			Command: command, State: subState, ExecutionDir: workdir,
+			Env: map[string]string{"CODEX_HOME": codexHome},
+		})
+		assert.Equal(t, command.Args, got.Args)
+		require.NotNil(t, launch)
+		assert.Equal(t, taskstate.AgentLaunchFresh, launch.Mode)
+		assert.Contains(t, launch.FallbackReason, "child subagent rollout")
+	})
 }
 
 func TestPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
@@ -386,6 +404,16 @@ func TestPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
 			{conversationID: "sub-conv", workspaceDirs: []string{workdir}, parentConversationID: "parent-conv", nestingDepth: 1},
 		}, "Implementation - "+agent.RenderBootstrapPrompt(), startedAt)
 
+		parentTableRoot := testutil.CanonicalTempDir(t)
+		writeAntigravityFixtureDBWithParents(t, parentTableRoot, []antigravitySummaryFixture{
+			{conversationID: "sub-parent-table", workspaceDirs: []string{workdir}},
+		}, []antigravityParentFixture{
+			{conversationID: "sub-parent-table", parentID: "parent-conv"},
+		})
+		parentTableLog := writeAntigravityTranscript(t, parentTableRoot, "sub-parent-table", startedAt, "Implementation - "+agent.RenderBootstrapPrompt())
+		parentTableSession := taskstate.AgentSession{ID: "sub-parent-table", LogPath: parentTableLog}
+		parentTableEnv := map[string]string{"ANTIGRAVITY_CLI_DIR": parentTableRoot}
+
 		wrongDirSession, wrongDirEnv := newEnvSession(t, "wrong-dir", []antigravitySummaryFixture{
 			{conversationID: "wrong-dir", workspaceDirs: []string{otherWorkdir}},
 		}, "Implementation - "+agent.RenderBootstrapPrompt(), startedAt)
@@ -427,6 +455,7 @@ func TestPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
 		}{
 			{"session id mismatch", resumeTestState(1, "implementer", "antigravity", idMismatchSession), idMismatchEnv, "session id mismatch"},
 			{"subagent conversation", resumeTestState(1, "implementer", "antigravity", subagentSession), subagentEnv, "child subagent conversation"},
+			{"subagent in conversation_parents", resumeTestState(1, "implementer", "antigravity", parentTableSession), parentTableEnv, "child subagent conversation"},
 			{"workspace mismatch", resumeTestState(1, "implementer", "antigravity", wrongDirSession), wrongDirEnv, "session working directory mismatch"},
 			{"missing summaries db", resumeTestState(1, "implementer", "antigravity", missingDBSession), missingDBEnv, "conversation summaries database is unavailable"},
 			{"session name mismatch", wrongNameState, wrongNameEnv, "session name does not match its source launch"},

@@ -207,6 +207,9 @@ func inspectResumeSession(
 		if err != nil {
 			return ResumeSessionSnapshot{}, fmt.Errorf("parse Codex session log: %w", err)
 		}
+		if header.subagent {
+			return ResumeSessionSnapshot{}, fmt.Errorf("codex session %q is a child subagent rollout", session.ID)
+		}
 		if err := validateResumeSessionIdentity(session, header.id, header.cwd, executionDir); err != nil {
 			return ResumeSessionSnapshot{}, err
 		}
@@ -288,6 +291,9 @@ func validateAntigravityResumeSummary(root, conversationID, executionDir string)
 	}
 	if !idx.found {
 		return fmt.Errorf("antigravity conversation summaries database is unavailable under %q", root)
+	}
+	if _, isChild := idx.parentByID[conversationID]; isChild {
+		return fmt.Errorf("antigravity conversation %q is a child subagent conversation", conversationID)
 	}
 	row, ok := idx.byID[conversationID]
 	if !ok {
