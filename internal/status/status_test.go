@@ -42,9 +42,16 @@ func TestProjectGroupsItemsByLocalM4Policy(t *testing.T) {
 			{
 				ID:        "a-review",
 				Title:     "review",
-				Status:    task.StatusOpen,
+				Status:    task.StatusInProgress,
 				IssueType: task.IssueTypeTask,
 				Metadata:  task.Metadata{task.MetadataPRURL: "https://example.test/pr/1"},
+			},
+			{
+				ID:        "a-unexpected-pr",
+				Title:     "unexpected pr metadata",
+				Status:    task.StatusOpen,
+				IssueType: task.IssueTypeTask,
+				Metadata:  task.Metadata{task.MetadataPRURL: "https://example.test/pr/unowned"},
 			},
 			{ID: "a-idle", Title: "idle", Status: task.StatusInProgress, IssueType: task.IssueTypeTask},
 			{ID: "a-epic-idle", Title: "epic idle", Status: task.StatusInProgress, IssueType: task.IssueTypeEpic},
@@ -54,7 +61,11 @@ func TestProjectGroupsItemsByLocalM4Policy(t *testing.T) {
 		},
 	}}}
 
-	got := status.Project(snapshot)
+	got := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, status.LocalTaskStateIndex{
+		status.RunStateKey("alpha", "a-review"): {
+			Workflow: &workflow.View{Next: workflow.TaskRunRoute{Action: workflow.TaskRunActionOpenPR, PRURL: "https://example.test/pr/1"}},
+		},
+	})
 
 	assertProjectionGroupOrder(t, got, []status.GroupID{
 		status.GroupNeedsAttention,
@@ -73,11 +84,14 @@ func TestProjectGroupsItemsByLocalM4Policy(t *testing.T) {
 	assertGroupTaskIDs(t, got, status.GroupInReview, []string{"a-review"})
 	assertGroupTaskIDs(t, got, status.GroupDoneClosed, []string{"a-done", "a-epic-done"})
 	assertGroupTaskIDs(t, got, status.GroupCancelled, []string{"a-cancelled"})
-	assertGroupTaskIDs(t, got, status.GroupNeedsAttention, []string{"a-missing-dependency", "a-unknown"})
+	assertGroupTaskIDs(t, got, status.GroupNeedsAttention, []string{"a-missing-dependency", "a-unexpected-pr", "a-unknown"})
 
 	assertLocalM4PolicyProjectionDetails(t, got)
 	if entry := projectionEntryByTaskID(t, got, "a-missing-dependency"); entry.Detail != "missing dependency a-missing" {
 		t.Fatalf("missing dependency detail = %q", entry.Detail)
+	}
+	if entry := projectionEntryByTaskID(t, got, "a-unexpected-pr"); entry.SemanticDetail.Kind != status.DetailUnexpectedPRURL || entry.SemanticDetail.URL != "https://example.test/pr/unowned" {
+		t.Fatalf("unexpected PR detail = %#v / %q, want unexpected_pr_url", entry.SemanticDetail, entry.Detail)
 	}
 }
 
@@ -203,11 +217,11 @@ func TestProjectCarriesEpicProgressWithoutReplacingStatusDetail(t *testing.T) {
 
 	projection := status.Project(snapshot)
 	entry := projectionEntryByTaskID(t, projection, "a-epic")
-	if entry.Detail != "https://github.test/org/alpha/pull/44" {
+	if !strings.Contains(entry.Detail, "https://github.test/org/alpha/pull/44") {
 		t.Fatalf("epic detail = %q, want PR URL", entry.Detail)
 	}
-	if entry.SemanticDetail.Kind != status.DetailPullRequest {
-		t.Fatalf("epic semantic detail kind = %q, want %q", entry.SemanticDetail.Kind, status.DetailPullRequest)
+	if entry.SemanticDetail.Kind != status.DetailUnexpectedPRURL {
+		t.Fatalf("epic semantic detail kind = %q, want %q", entry.SemanticDetail.Kind, status.DetailUnexpectedPRURL)
 	}
 	if entry.EpicProgress.Kind != status.DetailEpicProgress {
 		t.Fatalf("epic progress kind = %q, want %q", entry.EpicProgress.Kind, status.DetailEpicProgress)
@@ -224,8 +238,8 @@ func TestProjectCarriesEpicProgressWithoutReplacingStatusDetail(t *testing.T) {
 func TestProjectRequiresExternalReferenceBeforePrePRWorkflowStates(t *testing.T) {
 	const missingRefDetail = "missing required external reference; set it with `orpheus task edit gated-open --external-ref <reference>`"
 
-	snapshot, runStates := externalRefGateFixture()
-	projection := status.ProjectWithRunStates(snapshot, runStates)
+	snapshot, localStates := externalRefGateFixture()
+	projection := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, localStates)
 	attention := groupEntries(t, projection, status.GroupNeedsAttention)
 	if len(attention) != 3 {
 		t.Fatalf("needs-attention entries = %#v, want three missing-reference tasks", attention)
@@ -263,11 +277,14 @@ func TestProjectGatesChildReadinessOnImmediateParentEpic(t *testing.T) {
 			{ID: "a-done", Status: task.StatusClosed, IssueType: task.IssueTypeTask, Relations: task.RelationSummary{ParentID: "a-paused"}},
 		},
 	}}}
-	runStates := status.RunStateIndex{
-		status.RunStateKey("alpha", "a-running"): {Attempt: 1, Status: taskstate.RunStatusRunning},
+	localStates := status.LocalTaskStateIndex{
+		status.RunStateKey("alpha", "a-running"): {LatestRun: &taskstate.RunAttempt{Attempt: 1, Status: taskstate.RunStatusRunning}},
+		status.RunStateKey("alpha", "a-reviewing"): {
+			Workflow: &workflow.View{Next: workflow.TaskRunRoute{Action: workflow.TaskRunActionOpenPR, PRURL: "https://example.test/pr/1"}},
+		},
 	}
 
-	projection := status.ProjectWithRunStates(snapshot, runStates)
+	projection := status.ProjectWithLocalTaskStates(state.Paths{}, snapshot, localStates)
 	assertGroupTaskIDs(t, projection, status.GroupReadyToRun, []string{"a-paused", "a-child-task", "a-child-epic"})
 	assertGroupTaskIDs(t, projection, status.GroupBlocked, []string{"a-active", "a-blocked-child"})
 	assertGroupTaskIDs(t, projection, status.GroupNeedsAttention, []string{"a-missing-parent", "a-non-epic-parent", "a-closed-parent-child", "a-unknown-parent", "a-unknown-parent-child"})
@@ -290,7 +307,7 @@ func TestProjectGatesChildReadinessOnImmediateParentEpic(t *testing.T) {
 
 }
 
-func externalRefGateFixture() (task.SnapshotResult, status.RunStateIndex) {
+func externalRefGateFixture() (task.SnapshotResult, status.LocalTaskStateIndex) {
 	const titleTemplate = "[{{external_ref}}] {{summary}}"
 
 	snapshot := task.SnapshotResult{Repositories: []task.RepositorySnapshot{
@@ -331,18 +348,24 @@ func externalRefGateFixture() (task.SnapshotResult, status.RunStateIndex) {
 			},
 		},
 	}}
-	runStates := status.RunStateIndex{
+	localReviewRun := taskstate.RunAttempt{
+		Attempt: 1,
+		Status:  taskstate.RunStatusSucceeded,
+		Completion: &taskstate.Completion{
+			CommitSubject:        "Ready for review",
+			TechnicalExplanation: "Technical explanation.",
+		},
+	}
+	localStates := status.LocalTaskStateIndex{
 		status.RunStateKey("gated", "gated-local-review"): {
-			Attempt: 1,
-			Status:  taskstate.RunStatusSucceeded,
-			Completion: &taskstate.Completion{
-				CommitSubject:        "Ready for review",
-				TechnicalExplanation: "Technical explanation.",
-			},
+			LatestRun: &localReviewRun,
+		},
+		status.RunStateKey("gated", "gated-pr"): {
+			Workflow: &workflow.View{Next: workflow.TaskRunRoute{Action: workflow.TaskRunActionOpenPR, PRURL: "https://example.test/pr/1"}},
 		},
 	}
 
-	return snapshot, runStates
+	return snapshot, localStates
 }
 
 func TestProjectCompletionRequiresRecordedCompletionRegardlessOfCommitOutcome(t *testing.T) {

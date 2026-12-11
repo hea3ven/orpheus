@@ -44,19 +44,9 @@ func (r Runner) lock(ctx context.Context, name string, f func() error) error {
 // Callers must not reuse the input or its aliases. ReleaseForEffect reloads
 // independent checkpoints before recording the result, even without an update.
 func (r Runner) Execute(ctx context.Context, current work.State, op Operation) (work.State, error) {
-	return r.execute(ctx, current, op, r.lock, true)
-}
-
-// ExecuteHeld takes ownership of current like Execute, but uses the caller's
-// existing global mutation lock. Operations cannot release that lock.
-func (r Runner) ExecuteHeld(ctx context.Context, current work.State, op Operation) (work.State, error) {
-	return r.execute(ctx, current, op, func(_ context.Context, _ string, f func() error) error { return f() }, false)
-}
-
-func (r Runner) execute(ctx context.Context, current work.State, op Operation, lock func(context.Context, string, func() error) error, canRelease bool) (work.State, error) {
 	var prepared Prepared
 	var observed Result
-	err := lock(ctx, op.Name, func() error {
+	err := r.lock(ctx, op.Name, func() error {
 		if op.ReloadBeforePrepare {
 			latest, err := r.Load(ctx)
 			if err != nil {
@@ -69,9 +59,6 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 		if err != nil {
 			return r.discardEdit(&current, err)
 		}
-		if prepared.Scope == ReleaseForEffect && !canRelease {
-			return r.discardEdit(&current, errors.New("operation cannot release a caller-owned mutation scope"))
-		}
 		if prepared.Changed {
 			if err := r.save(&current); err != nil {
 				return err
@@ -82,13 +69,6 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 		}
 		if prepared.Run != nil {
 			observed = prepared.Run(ctx)
-		}
-		if prepared.Reload {
-			latest, err := r.Store.Load(r.RepositoryID, r.TaskID)
-			if err != nil {
-				return errors.Join(observed.Err, err)
-			}
-			current = latest
 		}
 		return errors.Join(observed.Err, r.record(&current, observed.Update))
 	})
@@ -102,7 +82,7 @@ func (r Runner) execute(ctx context.Context, current work.State, op Operation, l
 		observed = prepared.Run(ctx)
 	}
 	// Observed exits and recovery facts survive cancellation of their effect.
-	recordErr := lock(context.WithoutCancel(ctx), op.Name, func() error {
+	recordErr := r.lock(context.WithoutCancel(ctx), op.Name, func() error {
 		latest, err := r.Store.Load(r.RepositoryID, r.TaskID)
 		if err != nil {
 			return err

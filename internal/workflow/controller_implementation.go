@@ -49,7 +49,7 @@ func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskst
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	runner := s.runner(base.RepoID(), base.TaskID())
 	dispatch := &implementation.Dispatch{
 		Paths: s.Paths, Parents: s.Parents, Logger: s.Logger,
 		UsageCaptureEnv: s.UsageCaptureEnv, InspectResumeSession: s.InspectResumeSession,
@@ -88,10 +88,12 @@ func (s Controller) preparationDriver(current work.State, inv *advanceInvocation
 func (s Controller) implementationOptions(inv *advanceInvocation) implementation.PhaseOptions {
 	base := inv.base
 	return implementation.PhaseOptions{
-		Runner: s.reviewRunner(base.RepoID(), base.TaskID()), OutputGit: s.OutputGit, Probe: s.ProcessProbe,
+		Runner: s.runner(base.RepoID(), base.TaskID()), OutputGit: s.OutputGit, Probe: s.ProcessProbe,
 		ValidateOptions: func(controls bool) error { return validateFixedWorkOptions(base.TaskID(), inv.options, controls) },
 		BeforeCapture: func() error {
-			return s.notify(base.RepoID(), base.Task, false, &StepView{Name: "record-revision", Kind: "system", Attempt: 1})
+			return s.notify(base.RepoID(), base.Task, false, func(view *View) {
+				view.Step = &StepView{Name: "record-revision", Kind: "system", Attempt: 1}
+			})
 		},
 		Finished: func(finished implementation.ExecutionFinished) error {
 			attempt := finished.Start.Attempt

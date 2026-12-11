@@ -296,34 +296,44 @@ generated PR section, not the supplied body, titles, review state, or execution.
 ## Sync after publication
 
 ```sh
-orpheus task sync op-123
-orpheus task sync --all
+orpheus task run op-123
+orpheus task sync
 ```
 
-Sync reconciles External review and retries unfinished Finalization; it does not
-repeat publication. It also finds verified direct deliveries without a PR URL
-and retries cleanup for closed tasks.
+After PR publication completes and stops at external review, rerunning
+`orpheus task run <task-id>` reconciles that task's PR state and retries
+unfinished finalization (including worktree cleanup on already-closed tasks).
+`orpheus task sync` takes no arguments and batch-reconciles all tasks across
+registered repositories in external review or pending finalization (including
+verified direct deliveries and closed-task cleanup), streaming each task
+through the same workflow output as `task run`, continuing past per-repo or
+per-task failures, and exiting nonzero if any item failed. When no tasks await
+sync, `task sync` prints an empty-state message and exits zero.
 
 External review leaves open PRs waiting and durably records terminal provider
 outcomes before any source-closure effect. Only a recorded merge or verified
 direct delivery permits Finalization. Its first write records closure intent before
 any attempt to close the task. A closed-unmerged PR leaves the source unchanged;
-both the first sync and later attempts direct you to
+both the first observation and later runs direct you to
 [`orpheus task cancel`](tasks.md#cancel-a-task).
 Finalization checks the authoritative task source before closing it or recording
 an already-observed closure. Lost responses or failed local recording do not repeat
-completed delivery. Retained worktree cleanup is separately retryable with sync.
+completed delivery. Retained worktree cleanup is separately retryable with
+`task run <task-id>` or `task sync`.
 Task-source lifecycle, delivery, PR outcomes, and closure remain distinct facts.
 The operator coordinates remote merges with ongoing local work; PR observations
-do not replace controller-selected implementation or repair.
+do not replace controller-selected implementation or repair. Unstarted tasks with
+unexpected `orpheus.pr_url` metadata and no local workflow are not polled; they
+surface as `Needs attention`.
 
-Sync does not create PRs. For open PRs, an explicit task-ID sync
-incorporates the integration destination into the public task branch. It does not
-need discarded private revision objects or initial squash machinery. Batch sync
-leaves a branch unchanged when it would merge cleanly and updates it only when
-conflict repair is required. Content-changing sync review/authorization and
-post-publication repair routing retain their existing owners; this publication
-change does not add that automation.
+Reconciliation does not create PRs. For open PRs, `orpheus task run <task-id>`
+incorporates the integration destination into the public task branch (`always`
+policy), even when Git can merge it cleanly. Batch `orpheus task sync` uses the
+`conflicts_only` policy, leaving a branch unchanged when it would merge cleanly
+and updating it only when conflict repair is required. Conflict resolution
+releases the mutation lock while the attached resolver agent runs. Content-changing
+sync review/authorization and post-publication repair routing retain their existing
+owners; this publication change does not add that automation.
 
 Conflict repair uses `agents.defaults.sync_conflict_resolver`, falling back to
 `agents.defaults.implementer` when unset. See [agent profiles](agents.md).

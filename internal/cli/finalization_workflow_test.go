@@ -111,7 +111,7 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Equal(t, checkout.initial, repo.originHeads["main"])
 			assert.Equal(t, public, repo.worktrees[repo.root].head)
-			f.run("", "task", "sync", id)
+			f.run("", "task", "sync")
 			stillPending, stillOpen := f.loadFinalTask(id)
 			assert.Equal(t, pending, stillPending, "Sync cannot finalize a local integration without delivery")
 			assert.Equal(t, item, stillOpen)

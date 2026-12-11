@@ -4,17 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
-	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"io"
-	"log/slog"
 	"strconv"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -23,22 +17,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
-
-// ReviewLifecycleBackend is the backend capability set needed by the review
-// lifecycle. It intentionally describes backend semantics, not a CLI adapter.
-type ReviewLifecycleBackend interface {
-	implementation.DispatchBackend
-	delivery.Backend
-	task.CreateMutator
-}
-
-// ReviewLifecycleBackendFactory creates a review-lifecycle backend for one repository.
-type ReviewLifecycleBackendFactory func(task.RepositorySource) (ReviewLifecycleBackend, error)
-
-// ReviewLifecycleStore persists and reads lifecycle state used by review orchestration.
-type ReviewLifecycleStore interface {
-	Load(repoID, taskID string) (taskstate.TaskState, error)
-}
 
 // ReviewPipelinePresentation contains frontend-owned review presentation hooks.
 // Core pipeline execution facts are assembled by workflow from ReviewAttemptContext.
@@ -72,31 +50,6 @@ type ReviewLifecycleFrontend interface {
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
 }
 
-// ReviewLifecycleService coordinates specialized review execution and its typed
-// records. Review owns repair admission; Controller coordinates phase transitions.
-type ReviewLifecycleService struct {
-	Progress             func(Progress) error
-	ReviewEffects        review.Effects
-	ReviewStatus         func(context.Context, string) (string, error)
-	Paths                state.Paths
-	Sources              []task.RepositorySource
-	BackendFactory       ReviewLifecycleBackendFactory
-	RunStore             ReviewLifecycleStore
-	WorkStore            phaseexec.Store
-	CandidateGit         review.ReviewCandidateGit
-	OutputGit            implementation.OutputGit
-	DispatchGit          preparation.Git
-	AgentRunner          implementation.AgentRunner
-	AgentLauncher        agentexec.Launcher
-	Environment          []string
-	UsageCaptureEnv      map[string]string
-	InspectResumeSession agent.ResumeSessionInspector
-	Frontend             ReviewLifecycleFrontend
-	Logger               *slog.Logger
-	ProcessProbe         phaseexec.ProcessProbe
-	Parents              task.Getter
-}
-
 // ReviewLifecycleOutcomeKind identifies the terminal lifecycle outcome.
 type ReviewLifecycleOutcomeKind string
 
@@ -124,7 +77,7 @@ type ReviewLifecycleOutcome struct {
 // It deliberately excludes pipeline execution and continuation state.
 type ReviewContext struct {
 	paths   state.Paths
-	store   ReviewLifecycleStore
+	store   ControllerStore
 	Source  task.RepositorySource
 	Task    task.Task
 	Workdir string
@@ -165,7 +118,7 @@ func reviewLifecycleOutcome(ctx ReviewAttemptContext, inspection phaseexec.Attac
 	}
 }
 
-func (s ReviewLifecycleService) resolveReviewTask(ctx context.Context, taskID string) (ReviewContext, error) {
+func (s Controller) resolveTask(ctx context.Context, taskID, operation string, requireActive bool) (ReviewContext, error) {
 	resolved, err := task.ResolveTaskSource(s.Sources, strings.TrimSpace(taskID))
 	if err != nil {
 		return ReviewContext{}, err
@@ -173,7 +126,8 @@ func (s ReviewLifecycleService) resolveReviewTask(ctx context.Context, taskID st
 	backend, err := s.BackendFactory(resolved.Source)
 	if err != nil {
 		return ReviewContext{}, fmt.Errorf(
-			"task run %s: create backend for repo %s (%s; prefix %s): %w",
+			"%s %s: create backend for repo %s (%s; prefix %s): %w",
+			operation,
 			resolved.TaskID,
 			resolved.Source.Repository.ID,
 			resolved.Source.Repository.Name,
@@ -181,27 +135,29 @@ func (s ReviewLifecycleService) resolveReviewTask(ctx context.Context, taskID st
 			err,
 		)
 	}
-	taskItem, err := fetchReviewTask(ctx, backend, resolved)
+	taskItem, err := fetchTask(ctx, backend, resolved, operation, requireActive)
 	if err != nil {
 		return ReviewContext{}, err
 	}
 	return ReviewContext{
-		paths: s.Paths, store: s.RunStore, Source: resolved.Source, Task: taskItem,
+		paths:  s.Paths,
+		store:  s.RunStore,
+		Source: resolved.Source,
+		Task:   taskItem,
 	}, nil
 }
 
-func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx ReviewAttemptContext) (review.PipelineRunOptions, error) {
+func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttemptContext) (review.PipelineRunOptions, error) {
 	presentation, err := s.Frontend.PipelinePresentation(ctx)
 	if err != nil {
 		return review.PipelineRunOptions{}, fmt.Errorf("task run %s: %w", ctx.TaskID(), err)
 	}
 
-	runner := s.reviewRunner(ctx.RepoID(), ctx.TaskID())
+	runner := s.runner(ctx.RepoID(), ctx.TaskID())
 	return review.PipelineRunOptions{
 		Effects: s.ReviewEffects,
-
 		ValidateAnswer: func(responseCtx context.Context, id phaseexec.InputID) error {
-			_, _, err := (Controller{ReviewLifecycleService: s}).inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
+			_, _, err := s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
 			return err
 		},
 		Source:                  ctx.Source,
@@ -244,24 +200,27 @@ func (s ReviewLifecycleService) pipelineRunOptions(runCtx context.Context, ctx R
 
 // RecordReviewChildPID persists a newly started reviewer's
 // direct PID under the same mutation protection used for implementation runs.
-func (s ReviewLifecycleService) RecordReviewChildPID(ref work.AttemptRef, pid int) error {
-	return review.RecordChildPID(s.reviewRunner(ref.RepositoryID, ref.TaskID), ref, pid)
+func (s Controller) RecordReviewChildPID(ref work.AttemptRef, pid int) error {
+	return review.RecordChildPID(s.runner(ref.RepositoryID, ref.TaskID), ref, pid)
 }
 
-func (s ReviewLifecycleService) reviewRunner(repoID, taskID string) phaseexec.Runner {
+func (s Controller) runner(repoID, taskID string) phaseexec.Runner {
 	return phaseexec.Runner{Paths: s.Paths, Store: s.WorkStore, RepositoryID: repoID, TaskID: taskID, Logger: s.Logger}
 }
 
-func fetchReviewTask(
+func fetchTask(
 	ctx context.Context,
-	backend ReviewLifecycleBackend,
+	backend task.Getter,
 	resolved task.ResolvedTaskSource,
+	operation string,
+	requireActive bool,
 ) (task.Task, error) {
 	taskItem, err := backend.Get(ctx, resolved.TaskID)
 	if err != nil {
 		if errors.Is(err, task.ErrNotFound) {
 			return task.Task{}, fmt.Errorf(
-				"task run %s: task was not found in repo %s (%s; prefix %s): %w",
+				"%s %s: task was not found in repo %s (%s; prefix %s): %w",
+				operation,
 				resolved.TaskID,
 				resolved.Source.Repository.ID,
 				resolved.Source.Repository.Name,
@@ -270,7 +229,8 @@ func fetchReviewTask(
 			)
 		}
 		return task.Task{}, fmt.Errorf(
-			"task run %s: query repo %s (%s; prefix %s): %w",
+			"%s %s: query repo %s (%s; prefix %s): %w",
+			operation,
 			resolved.TaskID,
 			resolved.Source.Repository.ID,
 			resolved.Source.Repository.Name,
@@ -278,9 +238,13 @@ func fetchReviewTask(
 			err,
 		)
 	}
-	if !task.IsM2TaskViewItem(taskItem) {
+	if taskItem.ID != resolved.TaskID {
+		return task.Task{}, fmt.Errorf("%s %s: task source returned a different task identity", operation, resolved.TaskID)
+	}
+	if requireActive && !task.IsM2TaskViewItem(taskItem) {
 		return task.Task{}, fmt.Errorf(
-			"task run %s: item is out of scope for M2 task views; expected an active item, got issue_type=%s status=%s",
+			"%s %s: item is out of scope for M2 task views; expected an active item, got issue_type=%s status=%s",
+			operation,
 			resolved.TaskID,
 			formatLifecycleTaskField(string(taskItem.IssueType)),
 			formatLifecycleTaskField(string(taskItem.Status)),

@@ -14,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -38,7 +39,7 @@ func TestIntegrationWorkflowTaskSyncPollsExistingPRURLWithoutPushOrMutation(t *t
 			reads := pr.statusReads
 			public := checkout.head
 
-			stdout, stderr := f.run("", "task", "sync", item.ID)
+			stdout, stderr := f.run("", "task", "run", item.ID)
 
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			assert.Contains(t, stdout, "Synced "+taskID)
@@ -73,6 +74,16 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			f.resolvingAgent(nil)
 			f.agent.outcomes[0].captureContext = true
 			f.agent.outcomes[0].runCommands = checkConflictContextOwnership(t)
+			origMutate := f.agent.outcomes[0].mutateCandidate
+			lockFreeDuringAgent := false
+			f.agent.outcomes[0].mutateCandidate = func() {
+				// Conflict-resolution agent execution must run without holding the global mutation lock.
+				require.NoError(t, state.WithGlobalMutationLock(f.paths, "competing mutation during conflict resolution", func() error {
+					lockFreeDuringAgent = true
+					return nil
+				}))
+				origMutate()
+			}
 			files := []string{"conflict.txt", " café\n.txt "}
 			f.syncGit.conflicts = files
 			const usageRoot = "/fixture/sync-usage/codex"
@@ -93,12 +104,13 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			}
 			before := f.checkout.head
 
-			command := []string{"task", "sync", f.taskID}
+			command := []string{"task", "run", f.taskID}
 			if batch {
-				command = []string{"task", "sync", "--all"}
+				command = []string{"task", "sync"}
 			}
 			stdout, stderr := f.run("", command...)
 
+			assert.True(t, lockFreeDuringAgent, "conflict resolver must execute without holding the global mutation lock")
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			assert.Contains(t, stdout, f.taskID)
 			assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
@@ -164,7 +176,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.NotContains(t, instructions, "one-time completion handoff")
 			assert.NotContains(t, instructions, "PR-ready completion data")
 			assert.Equal(t, f.checkout.branch, launch.environment["ORPHEUS_BRANCH"])
-			f.run("", "task", "sync", f.taskID)
+			f.run("", "task", "run", f.taskID)
 			assert.Len(t, f.agent.launches, 2)
 			assert.Equal(t, 1, f.syncGit.commits)
 			require.NotEmpty(t, f.syncGit.calls)
@@ -210,10 +222,10 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 	reads := f.pr.statusReads
 	f.pr.state = pullrequest.StateMerged
 
-	stdout, stderr := f.run("", "task", "sync", item.ID)
+	stdout, stderr := f.run("", "task", "run", item.ID)
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	assert.Contains(t, stdout, "Synced "+f.taskID)
+	assert.Contains(t, stdout, "Finalized "+f.taskID)
 	assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
 	assert.Contains(t, stdout, "Backend task was closed")
 	assert.Equal(t, reads+1, f.pr.statusReads)
@@ -221,11 +233,11 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 	assert.Equal(t, taskmodel.StatusClosed, item.Status)
 	require.Len(t, state.Events, len(initial.Events)+2)
 	assertMergedAudit(t, state.Events[len(state.Events)-2], fixturePRURL)
-	retryOut, retryErr := f.run("", "task", "sync", item.ID)
-	assert.Empty(t, retryErr)
-	for _, want := range []string{"Skipped " + f.taskID, "task is closed", "No backend changes were made"} {
-		assert.Contains(t, retryOut, want)
-	}
+	_, _, retryRunErr := f.runError("", "task", "run", item.ID)
+	require.ErrorContains(t, retryRunErr, "task is closed")
+	retrySyncOut, retrySyncErr := f.run("", "task", "sync")
+	assert.Empty(t, retrySyncErr)
+	assert.Contains(t, retrySyncOut, "No published tasks awaiting sync across registered repositories.")
 	after, _ := f.loadFinalTask(item.ID)
 	assert.Equal(t, state, after)
 	assert.Equal(t, reads+1, f.pr.statusReads)
@@ -248,7 +260,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 			f := newDeliveredSyncFixture(t)
 			if message == "closed without merge" {
 				f.syncGit.behind = true
-				f.run("", "task", "sync", f.taskID)
+				f.run("", "task", "run", f.taskID)
 			}
 			initial, before := f.loadFinalTask(f.taskID)
 			reads, syncCalls := f.pr.statusReads, len(f.syncGit.calls)
@@ -263,7 +275,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				f.pr.statusError = errors.New(message)
 			}
 
-			stdout, stderr, err := f.runError("", "task", "sync", f.taskID)
+			stdout, stderr, err := f.runError("", "task", "run", f.taskID)
 
 			require.ErrorContains(t, err, message)
 			if f.pr.statusError != nil {
@@ -301,7 +313,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				}
 				require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
 				assert.Equal(t, "pr_closed_unmerged", detail.Detail.Kind)
-				_, _, retryErr := f.runError("", "task", "sync", before.ID)
+				_, _, retryErr := f.runError("", "task", "run", before.ID)
 				require.ErrorContains(t, retryErr, "orpheus task cancel "+before.ID)
 				assert.Equal(t, reads+1, f.pr.statusReads)
 				assertSyncUnchanged(t, f, saved, item)
@@ -330,12 +342,10 @@ func TestIntegrationWorkflowTaskSyncSkipsUnpublishedTargetsWithoutEffects(t *tes
 			}
 			before, item := f.loadFinalTask(taskID)
 
-			stdout, stderr := f.run("", "task", "sync", item.ID)
+			stdout, stderr := f.run("", "task", "sync")
 
 			assert.Empty(t, stderr)
-			for _, want := range []string{"Skipped " + taskID, "orpheus.pr_url is not set", "No backend changes were made"} {
-				assert.Contains(t, stdout, want)
-			}
+			assert.Contains(t, stdout, "No published tasks awaiting sync across registered repositories.")
 			after, got := f.loadFinalTask(item.ID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)
@@ -358,7 +368,7 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 		sessions := f.captureAntigravitySession("agy-sync-conv")
 		before := f.checkout.head
 
-		stdout, stderr := f.run("", "task", "sync", f.taskID)
+		stdout, stderr := f.run("", "task", "run", f.taskID)
 
 		assert.Contains(t, stderr, "EXTERNAL REVIEW")
 		assert.NotContains(t, stderr, "session attribution is ambiguous")
@@ -417,7 +427,7 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 		})
 		sessions := f.captureAntigravityAmbiguousSessions("agy-sync-a", "agy-sync-b")
 
-		stdout, stderr := f.run("", "task", "sync", f.taskID)
+		stdout, stderr := f.run("", "task", "run", f.taskID)
 
 		assert.Contains(t, stderr, "EXTERNAL REVIEW")
 		assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")

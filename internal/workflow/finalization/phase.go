@@ -156,24 +156,6 @@ func (s *Service) logClosure(ctx context.Context, committed work.State) {
 	)
 }
 
-// Run drives Finalization for sync, which supplies its held-lock executor.
-func (s *Service) Run(ctx context.Context, current work.State, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, Outcome, error) {
-	for {
-		op, err := s.Next(current)
-		if err != nil {
-			return current, Outcome{}, err
-		}
-		saved, outcome, err := s.Execute(ctx, current, op, execute)
-		if err != nil {
-			return saved, Outcome{}, err
-		}
-		if outcome != nil {
-			return saved, *outcome, nil
-		}
-		current = saved
-	}
-}
-
 func selected(current *work.State) (*work.Workflow, *work.FinalizationPhase, error) {
 	if len(current.Workflows) == 0 {
 		return nil, nil, errors.New("closure handler requires a controller-selected finalization phase")

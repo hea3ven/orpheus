@@ -266,8 +266,8 @@ path and asks for interactive confirmation, defaulting to no. Repository-root
 changes and local branches are left for you to handle.
 
 An open PR, unresolved publication, or live or unverifiable execution blocks
-cancellation. For a PR closed without merging, first run `orpheus task sync
-<task-id>` to record that outcome. Merged PRs go through normal finalization.
+cancellation. For a PR closed without merging, first run `orpheus task run
+<task-id>` (or `orpheus task sync`) to record that outcome. Merged PRs go through normal finalization.
 
 `task show` displays the outcome and optional reason. Use `task list --status
 cancelled` to find retired tasks. A cancelled prerequisite still blocks its
@@ -286,7 +286,7 @@ in-progress work, retaining content, relationships, Git facts, and all execution
 and review history. Active or unverifiable executions, completion handoffs,
 review decisions, and publication boundaries are refused without changes.
 Wait for active work to finish; inspect `orpheus doctor` for unverifiable history,
-or continue review/publication through `task run` or `task sync` as directed.
+or continue review/publication through `task run` as directed.
 Blocking does not take a reason or stop a running process.
 
 Blocking an epic prevents new child starts and presents waiting children as
@@ -366,12 +366,14 @@ repairs, and publication, even if the checked-out branch changes. Rerunning
 `task run` advances the existing workflow rather than blindly launching another
 implementer. It can resume [review](reviews.md), dispatch targeted repairs, or
 prepare [publication](publication.md) after approval. A separate publication
-decision supplies consent; approval alone does not authorize delivery. The last
-recorded phase selects continuation: a PR URL does not prevent an already selected
-implementation or repair. Use sync to reconcile external PR state. Verified direct
+decision supplies consent; approval alone does not authorize delivery. The last recorded phase selects continuation: a PR URL does not prevent an
+already selected implementation or repair. After PR delivery stops for external
+review, rerun `task run <task-id>` to poll PR state, merge the integration
+branch into an open PR branch, finalize a merged PR, or retry pending closure
+and worktree cleanup (including on already-closed tasks). Verified direct
 delivery skips external review: the same `task run` closes the task and attempts
-safe cleanup. Use `task sync` to retry unfinished closure or cleanup without
-repeating delivery.
+safe cleanup. Use `task sync` to batch-reconcile published PRs and pending
+finalization across all registered repositories.
 
 If a repo-root agent exits without recording completion, rerun
 `orpheus task run <task-id>` without `--repo-root`. Matching local run history and
@@ -626,7 +628,7 @@ without testing cleanliness or removing files.
 Git permits ignored build outputs but refuses tracked or non-ignored untracked
 changes. A failed cleanup leaves the task closed or cancelled and reports the
 retained path and reason. After addressing the issue, run `doctor --fix` to retry.
-For completed delivery, `task sync <task-id>` and `task sync --all` can also retry.
+For completed delivery, `task run <task-id>` and `task sync` can also retry.
 If preparation was interrupted before Orpheus recorded a Git target, inspect
 that checkout and remove it manually if appropriate.
 Cleanup never forces removal or runs clean, stash, reset, or commit. It preserves

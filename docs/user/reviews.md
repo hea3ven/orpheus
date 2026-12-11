@@ -321,7 +321,7 @@ then stop all older Orpheus processes. Format-2 records cannot be resumed by the
 new version. Older binaries reject format-3 files.
 
 Leave old files in place. History and stats can inspect closed or cancelled
-format-2 records without showing their findings. `doctor` and `task sync --all`
+format-2 records without showing their findings. `doctor` and `task sync`
 leave these records alone. Orpheus does not convert or rewrite them.
 
 ## Follow-up session resumption

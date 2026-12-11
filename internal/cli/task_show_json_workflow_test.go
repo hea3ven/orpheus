@@ -60,7 +60,7 @@ func TestIntegrationWorkflowTaskShowJSONSharesEverySummaryFieldWithTaskList(t *t
 	require.NoError(t, json.Unmarshal([]byte(terminal), &terminalSummaries))
 	wantStatuses := map[string]string{
 		"op-ready": "ready", "op-blocked": "blocked", "op-native-blocked": "blocked", "op-missing": "needs_attention",
-		"op-epic": "idle", "op-empty": "ready", "op-waits": "blocked", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "reviewing", "op-working": "working", "op-delivered": "reviewing",
+		"op-epic": "idle", "op-empty": "ready", "op-waits": "blocked", "op-child": "ready", "op-closed": "closed", "op-retired": "cancelled", "op-pr": "needs_attention", "op-working": "working", "op-delivered": "reviewing",
 	}
 	wantParents := map[string]string{"op-waits": "op-epic", "op-child": "op-epic", "op-closed": "op-epic", "op-retired": "op-epic"}
 	var activeIDs, terminalIDs []any
@@ -194,7 +194,7 @@ func assertTaskShowWork(t *testing.T, id, repo string, detail map[string]any) {
 	case "op-pr":
 		assert.Nil(t, detail["work"], "a link alone does not establish a work location")
 		assert.Equal(t, map[string]any{"url": "https://example.test/pr/1"}, detail["pull_request"])
-		assert.Equal(t, "open_pr", detail["next_action"])
+		assert.Equal(t, "needs_attention", detail["next_action"])
 	default:
 		assert.Nil(t, detail["work"])
 		assert.Nil(t, detail["pull_request"])

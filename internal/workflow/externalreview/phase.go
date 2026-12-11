@@ -28,6 +28,7 @@ type Service struct {
 	PRProvider       pullrequest.Provider
 	ConflictResolver phaseexec.ConflictResolver
 	ProcessProbe     phaseexec.ProcessProbe
+	Load             func(context.Context) (work.State, error)
 	Checkpoint       func(context.Context, phaseexec.Change) (work.State, error)
 	Observed         func(pullrequest.State) error
 	Logger           *slog.Logger
@@ -77,6 +78,13 @@ func AdmitDelivery(current work.State, publication work.AttemptRef) (phaseexec.O
 	}}, true
 }
 
+// HasActiveSync reports whether the active external review phase has an
+// unsettled branch synchronization that still requires recovery.
+func HasActiveSync(current work.State) bool {
+	_, sync := activeSync(current)
+	return sync != nil
+}
+
 // Next never enters Finalization or selects a new publication or task review.
 func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, Outcome], error) {
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {
@@ -89,12 +97,12 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		s.reconciled = true
 	}
 	_, external, publication, err := externalAt(&current)
-	url := strings.TrimSpace(s.Task.OrpheusMetadata().PRURL)
-	if publication != nil {
-		url = publication.Delivery.(*work.PullRequestDelivery).PullRequest.URL
+	if err != nil {
+		return phaseexec.Selection[Request, Outcome]{}, err
 	}
+	url := publication.Delivery.(*work.PullRequestDelivery).PullRequest.URL
 	// An already-closed source does not supersede a recorded PR outcome.
-	if external != nil && external.Outcome != nil {
+	if external.Outcome != nil {
 		if external.Outcome.State == work.PRClosedUnmerged {
 			return phaseexec.Return[Request, Outcome](ClosedUnmerged{PRURL: url}), nil
 		}
@@ -102,9 +110,6 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 	}
 	if intent.RecoveryOnly {
 		return phaseexec.Return[Request, Outcome](Reconciled{}), nil
-	}
-	if err != nil && len(current.Workflows) > 0 {
-		return phaseexec.Selection[Request, Outcome]{}, err
 	}
 	if s.status == nil {
 		return phaseexec.Run[Request, Outcome](s.pollOperation(url)), nil

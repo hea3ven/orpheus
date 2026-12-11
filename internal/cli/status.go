@@ -815,6 +815,8 @@ func compactStatusDetail(detail status.Detail, fallback string) string {
 		return ""
 	case status.DetailPullRequest:
 		return compactPullRequestDetail(detail.URL)
+	case status.DetailUnexpectedPRURL:
+		return "unexpected PR URL"
 	case status.DetailPRClosedUnmerged:
 		return "PR closed unmerged"
 	case status.DetailSyncConflictRecovery:

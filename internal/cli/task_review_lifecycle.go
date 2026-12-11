@@ -17,7 +17,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -175,29 +174,32 @@ func newTaskWorkflowController(
 	if effects.CaptureUsage == nil {
 		effects.CaptureUsage = deps.captureUsage
 	}
-	service := workflow.ReviewLifecycleService{
-		Progress:      newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
-		ReviewEffects: effects,
-		ReviewStatus:  deps.reviewStatus,
-		Paths:         deps.paths,
-		Sources:       taskCtx.Sources,
-		RunStore:      deps.taskStateStore,
-		WorkStore:     deps.workStore,
-		BackendFactory: func(source taskmodel.RepositorySource) (workflow.ReviewLifecycleBackend, error) {
-			return invocationTaskBackend[workflow.ReviewLifecycleBackend](deps, source)
+	return workflow.Controller{
+		Paths:   deps.paths,
+		Sources: taskCtx.Sources,
+		BackendFactory: func(source taskmodel.RepositorySource) (workflow.ControllerBackend, error) {
+			return invocationTaskBackend[workflow.ControllerBackend](deps, source)
 		},
-		CandidateGit:         deps.reviewCandidateGit,
+		ScanFactory:  deps.taskBackendFactory,
+		RunStore:     deps.taskStateStore,
+		WorkStore:    deps.workStore,
+		Progress:     newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
+		Logger:       logger,
+		ProcessProbe: deps.processProbe,
+		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
+			return deps.taskBackendFactory(source)
+		}},
+		CaptureExperiments:   workflowExperimentCapture(deps, root.commandOptions.Dependencies),
 		DispatchGit:          deps.dispatchGit,
 		OutputGit:            deps.outputGit,
+		CandidateGit:         deps.reviewCandidateGit,
+		ReviewEffects:        effects,
+		ReviewStatus:         deps.reviewStatus,
+		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger},
 		AgentLauncher:        deps.agentLauncher,
 		Environment:          environmentEntries(deps.environment),
 		UsageCaptureEnv:      deps.usageCaptureEnvironment(),
 		InspectResumeSession: deps.inspectResumeSession,
-		Logger:               logger,
-		ProcessProbe:         deps.processProbe,
-		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
-			return deps.taskBackendFactory(source)
-		}},
 		Frontend: &taskReviewLifecycleFrontend{
 			terminal:    deps.terminal,
 			noColor:     deps.noColor(),
@@ -206,16 +208,20 @@ func newTaskWorkflowController(
 			diagnostics: root.diagnostics,
 			reader:      reader,
 		},
-	}
-	service.AgentRunner = taskImplementationRunner{command: command, deps: deps, logger: logger}
-	return workflow.Controller{
-		ReviewLifecycleService: service,
-		Delivery:               newTaskDeliveryService(command, deps, logger, service.Progress),
-		FinalizationBackendFactory: func(source taskmodel.RepositorySource) (finalization.Backend, error) {
-			return invocationTaskBackend[finalization.Backend](deps, source)
+		PublicationGit:    deps.finalizationGit,
+		DirectGit:         deps.directPublicationGit,
+		ExternalReviewGit: deps.syncGit,
+		CleanupGit:        deps.cleanupGit,
+		ConflictResolver: syncConflictAgentResolver{
+			paths:            deps.paths,
+			stdout:           command.OutOrStdout(),
+			stderr:           command.ErrOrStderr(),
+			launcher:         deps.agentLauncher,
+			usageEnvironment: deps.usageCaptureEnvironment(),
+			captureUsage:     deps.captureUsage,
+			logger:           logger,
 		},
-		CleanupGit:         deps.cleanupGit,
-		CaptureExperiments: workflowExperimentCapture(deps, root.commandOptions.Dependencies),
+		PRProvider: newInvocationGHProvider(deps, logger),
 	}
 }
 

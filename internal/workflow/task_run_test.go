@@ -149,10 +149,12 @@ func TestSelectTaskRunRoutePublicationAcceptanceAndClosureHaveSeparateOwners(t *
 	history.Workflows = append(history.Workflows, work.Workflow{})
 	route := assertRoute(t, history, task.Task{ID: "op-1", Status: task.StatusInProgress, Metadata: task.Metadata{task.MetadataPRURL: "https://example.test/pr/old"}}, TaskRunActionStartImplementation)
 	assert.Nil(t, route.Owner)
-	// Without local history a native PR remains advice, not invented local work.
+	// Without local workflow history, unexpected PR metadata surfaces as needing attention.
 	route, err = SelectTaskRunRoute(task.Task{ID: "op-1", Metadata: task.Metadata{task.MetadataPRURL: "https://example.test/pr/import"}}, taskstate.TaskState{})
 	require.NoError(t, err)
-	assert.Equal(t, TaskRunActionOpenPR, route.Action)
+	assert.Equal(t, TaskRunActionNeedsAttention, route.Action)
+	assert.Equal(t, TaskRunAttentionUnexpectedPRURL, route.AttentionReason)
+	assert.Contains(t, route.Advice, task.MetadataPRURL)
 	route, err = SelectTaskRunRoute(task.Task{ID: "op-1"}, taskstate.TaskState{})
 	require.NoError(t, err)
 	assert.Equal(t, TaskRunActionStartImplementation, route.Action)

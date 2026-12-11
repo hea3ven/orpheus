@@ -50,7 +50,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 
 			var stdout, stderr string
 			if pr != nil {
-				stdout, stderr = f.run("", "task", "sync", "--all")
+				stdout, stderr = f.run("", "task", "sync")
 			} else {
 				stdout, stderr = f.run("p\n", "task", "run", taskID)
 			}
@@ -82,13 +82,13 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 				}
 				return nil
 			}))
-			output, _ := f.run("", "task", "sync", "--all")
+			output, _ := f.run("", "task", "run", taskID)
 			assert.Contains(t, output, "cleanup receipt lost")
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 			unrecorded, _ := f.loadFinalTask(taskID)
 			assert.Equal(t, taskstate.EventTaskClosed, unrecorded.Events[len(unrecorded.Events)-1].Type)
 			assert.NotContains(t, repo.worktrees, dir, "native removal survives a failed cleanup receipt")
-			f.run("", "task", "sync", "--all")
+			f.run("", "task", "sync")
 			cleaned, _ := f.loadFinalTask(taskID)
 			assert.Equal(t, 1, closes, "cleanup retries must not repeat source closure")
 			assert.NotContains(t, repo.worktrees, dir)

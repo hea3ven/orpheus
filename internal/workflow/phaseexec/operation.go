@@ -32,8 +32,6 @@ const (
 type Prepared struct {
 	Changed bool
 	Scope   LockScope
-	// Reload adopts independent checkpoint writes even in a caller-held scope.
-	Reload bool
 	// Run may read prepared state but proposes edits through Result.Update.
 	Run func(context.Context) Result
 }

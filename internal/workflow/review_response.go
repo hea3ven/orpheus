@@ -17,7 +17,7 @@ func (s Controller) respondReview(ctx context.Context, id InteractionID, respons
 	if err != nil {
 		return View{}, err
 	}
-	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	runner := s.runner(base.RepoID(), base.TaskID())
 
 	answer, ok := response.(review.Answer)
 	if _, pause := response.(PauseResponse); pause {
@@ -41,14 +41,14 @@ func (s Controller) respondReview(ctx context.Context, id InteractionID, respons
 // inspectReviewResponse is the existing source/owner/version gate shared by
 // attached conversations and the public response facade. It performs no save.
 func (s Controller) inspectReviewResponse(ctx context.Context, id InteractionID) (ReviewContext, work.State, error) {
-	base, err := s.resolveReviewTask(ctx, id.Owner.TaskID)
+	base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
 	if err != nil {
 		return ReviewContext{}, work.State{}, err
 	}
 	if base.RepoID() != id.Owner.RepositoryID {
 		return ReviewContext{}, work.State{}, phaseexec.ErrStaleInput
 	}
-	runner := s.reviewRunner(base.RepoID(), base.TaskID())
+	runner := s.runner(base.RepoID(), base.TaskID())
 	current, err := runner.Load(ctx)
 	if err != nil {
 		return ReviewContext{}, work.State{}, err

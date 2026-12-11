@@ -61,6 +61,7 @@ const (
 
 	DetailClosed                         DetailKind = "closed"
 	DetailPullRequest                    DetailKind = "pull_request"
+	DetailUnexpectedPRURL                DetailKind = "unexpected_pr_url"
 	DetailPRClosedUnmerged               DetailKind = "pr_closed_unmerged"
 	DetailSyncConflictRecovery           DetailKind = "sync_conflict_recovery"
 	DetailLocalReview                    DetailKind = "local_review"
@@ -238,7 +239,7 @@ func localTaskStateCanAffectProjection(
 		return false
 	}
 	if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" {
-		return metadata.HasBranch && strings.TrimSpace(metadata.Branch) != "" && metadata.HasWorktree && strings.TrimSpace(metadata.Worktree) != ""
+		return true
 	}
 
 	if metadata.HasBranch && strings.TrimSpace(metadata.Branch) != "" &&
@@ -315,12 +316,8 @@ func classify(
 	if result, ok := classifyRetainedWorkflow(taskItem.Status, localState); ok {
 		return result
 	}
-	if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" {
-		return newPolicyResult(
-			readinessReview,
-			metadata.PRURL,
-			Detail{Kind: DetailPullRequest, URL: metadata.PRURL},
-		)
+	if result, ok := classifyUnexpectedPRURL(metadata); ok {
+		return result
 	}
 	expectedTargets := expectedTargetsFrom(localState)
 	taskTarget := taskTargetFrom(localState)
@@ -353,8 +350,20 @@ func classify(
 	return classifyOpenOrUnknownTask(taskItem, index, latestRun, relationshipFailures)
 }
 
+func classifyUnexpectedPRURL(metadata task.OrpheusMetadata) (policyResult, bool) {
+	url := strings.TrimSpace(metadata.PRURL)
+	if !metadata.HasPRURL || url == "" {
+		return policyResult{}, false
+	}
+	return newPolicyResult(
+		readinessAttention,
+		fmt.Sprintf("unexpected %s=%s without local workflow history; inspect or clear the metadata before continuing", task.MetadataPRURL, url),
+		Detail{Kind: DetailUnexpectedPRURL, URL: url},
+	), true
+}
+
 func classifySyncConflictRecovery(operation *taskstate.SyncConflictOperation) policyResult {
-	detail := "unresolved sync conflict recovery; inspect the checkout before retrying task sync"
+	detail := "unresolved sync conflict recovery; inspect the checkout before retrying task run or task sync"
 	if reason := strings.TrimSpace(operation.Reason); reason != "" {
 		detail = "unresolved sync conflict recovery: " + reason
 	}
@@ -1057,6 +1066,8 @@ func classifyWorkflowAttention(local *LocalTaskState) policyResult {
 		}
 	case workflow.TaskRunAttentionPRClosedUnmerged:
 		detail = Detail{Kind: DetailPRClosedUnmerged}
+	case workflow.TaskRunAttentionUnexpectedPRURL:
+		detail = Detail{Kind: DetailUnexpectedPRURL, URL: next.PRURL}
 	}
 	return newPolicyResult(readinessAttention, next.Advice, detail)
 }
@@ -1085,7 +1096,7 @@ func classifyWorkflow(local *LocalTaskState) policyResult {
 	case workflow.TaskRunActionPublish:
 		return newPolicyResult(readinessReview, "publication authorized; run task run", Detail{Kind: DetailPublicationAuthorized, State: string(view.Phase)})
 	case workflow.TaskRunActionRetryFinalization:
-		return newPolicyResult(readinessAttention, "delivery verified; run task sync for closure", Detail{Kind: DetailFinalizationPending})
+		return newPolicyResult(readinessAttention, "delivery verified; run task run for closure", Detail{Kind: DetailFinalizationPending})
 	case workflow.TaskRunActionOpenPR:
 		return newPolicyResult(readinessReview, view.Next.PRURL, Detail{Kind: DetailPullRequest, URL: view.Next.PRURL})
 	case workflow.TaskRunActionCompleted:

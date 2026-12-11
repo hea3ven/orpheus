@@ -30,7 +30,7 @@ func (g *disappearingConflictGit) BeginTaskBranchConflictResolution(
 	return g.result(opts, gitmeta.TaskBranchSyncAlreadyCurrent), nil
 }
 
-func TestIntegrationWorkflowTaskSyncAllClearsConflictThatDisappearsAfterPreflight(t *testing.T) {
+func TestIntegrationWorkflowTaskSyncClearsConflictThatDisappearsAfterPreflight(t *testing.T) {
 	f := newDeliveredSyncFixture(t)
 	f.syncGit.behind = true
 	f.syncGit.conflicts = []string{"conflict.txt"}
@@ -38,11 +38,10 @@ func TestIntegrationWorkflowTaskSyncAllClearsConflictThatDisappearsAfterPrefligh
 	f.options.Dependencies.SyncGit = git
 	head := f.checkout.head
 
-	stdout, stderr := f.run("", "task", "sync", "--all")
+	stdout, stderr := f.run("", "task", "sync")
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	assert.Contains(t, stdout, "Open/in-review PRs (1):")
-	assert.Contains(t, stdout, f.taskID+" (alpha): PR "+fixturePRURL+" is still open for review")
+	assert.Contains(t, stdout, "Synced "+f.taskID+": PR "+fixturePRURL+" is still open for review")
 	assert.Equal(t, 1, git.beginCalls)
 	assert.Equal(t, head, f.checkout.head)
 	assert.Equal(t, head, f.remoteHead())
