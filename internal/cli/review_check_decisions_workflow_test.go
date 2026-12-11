@@ -34,7 +34,8 @@ func TestIntegrationWorkflowTaskReviewCheckBlockerReasonEOFRecordsInterrupted(t 
 				"standard": []map[string]any{{"kind": "check", "name": "unit", "command": check}},
 			})
 
-			stdout, stderr := fixture.run(test.input, "task", "run", "--pipeline", "standard", taskID)
+			fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+			stdout, stderr := fixture.run(test.input, "task", "run", taskID)
 
 			is.Empty(stdout)
 			is.Contains(stderr, test.label)
@@ -68,7 +69,8 @@ func TestIntegrationWorkflowTaskReviewCheckStartFailureMarksOperationalFailure(t
 		},
 	})
 
-	stdout, stderr, err := fixture.runError("", "task", "run", "--pipeline", "standard", taskID)
+	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+	stdout, stderr, err := fixture.runError("", "task", "run", taskID)
 
 	must.Error(err)
 	is.Empty(stdout)
@@ -144,7 +146,8 @@ func TestIntegrationWorkflowTaskReviewInterruptedAutomatedBlockerRecoveryReusesR
 	})
 
 	fixture.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "default")
-	firstStdout, firstStderr := fixture.run("", "task", "run", "--pipeline", "strict", taskID)
+	fixture.mustExecute("task", "config", "--pipeline", "strict", taskID)
+	firstStdout, firstStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(firstStdout, "strict pipeline")
 	is.NotContains(firstStdout, "default pipeline")
 	is.Contains(firstStderr, "Automated blocker decisions for "+taskID+" were interrupted")
@@ -199,7 +202,8 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 				fixture.repairExitsWithoutCompletion()
 			}
 
-			stdout, stderr := fixture.run(test.input, "task", "run", "--pipeline", "standard", taskID)
+			fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+			stdout, stderr := fixture.run(test.input, "task", "run", taskID)
 
 			assert.Contains(t, stderr, test.prompt)
 			if !test.interrupted {
@@ -263,7 +267,8 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 	check := script.check("check", checkResult{stdout: "check stdout 1 unit\n", stderr: "check stderr review\n"})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
 
-	stdout, stderr := fixture.run("a\n", "task", "run", "--pipeline", "standard", taskID)
+	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
 	is.Contains(stdout, "check stdout 1 unit")
 	is.Contains(stdout, "Review passed for "+taskID)
@@ -291,7 +296,8 @@ func TestIntegrationWorkflowTaskReviewNonZeroCheckRecordsBlockingFindingAndStops
 	check := script.check("check", checkResult{code: 7, stdout: "failing check output\n"})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
 
-	stdout, stderr := fixture.run("", "task", "run", "--pipeline", "standard", taskID)
+	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+	stdout, stderr := fixture.run("", "task", "run", taskID)
 
 	is.Contains(stdout, "failing check output")
 	is.Contains(stderr, "-- STEP: unit (check) --")

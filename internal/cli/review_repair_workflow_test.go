@@ -32,7 +32,8 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	repair.CommitSubject = "fix: repair discovered issue"
 	fixture.agent.outcomes[0].completion = &original
 	fixture.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "pass\n") })
-	stdout, stderr := fixture.run("k\n", "task", "run", "--repo-root", taskID)
+	fixture.mustExecute("task", "start", "--repo-root", taskID)
+	stdout, stderr := fixture.run("k\n", "task", "run", taskID)
 
 	is.Contains(stdout, "Review passed for "+taskID)
 	is.Contains(stdout, "publication awaits explicit authorization")
@@ -98,7 +99,8 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalKeepPublicationUncon
 	fixture.budget(4)
 	fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("original.txt", "original\n") })
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("repair.txt", "manual blocker repaired\n") })
-	stdout, stderr, err := fixture.runError("b\na\n", "task", "run", "--repo-root", taskID)
+	fixture.mustExecute("task", "start", "--repo-root", taskID)
+	stdout, stderr, err := fixture.runError("b\na\n", "task", "run", taskID)
 
 	must.NoError(err)
 	is.Contains(stdout, "Recorded completion for "+taskID)
@@ -212,7 +214,8 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "first fix still failing\n") })
 			fixture.repairExitsWithoutCompletion()
 
-			fixture.run("k\nk\n", "task", "run", "--repo-root", taskID)
+			fixture.mustExecute("task", "start", "--repo-root", "--pipeline", "default", taskID)
+			fixture.run("k\nk\n", "task", "run", taskID)
 			interrupted, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, interrupted.Runs, 3, "initial implementation plus two permitted repair launches")
 			require.Len(t, interrupted.Reviews, 2, "incomplete repair cannot enter review")
@@ -266,7 +269,7 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 
 			fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "pass\n") })
 			_, _, err := fixture.runError("b\n", "task", "run", taskID)
-			require.ErrorContains(t, err, "cannot resolve recorded pipeline \"default\"")
+			require.ErrorContains(t, err, `review pipeline "default" does not match a configured review pipeline`)
 			retained, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, fixture.agent.launches, 4, "missing pipeline must stop dispatch")
 			assert.Equal(t, snapshot.Runs, retained.Runs)
@@ -303,7 +306,8 @@ func TestIntegrationWorkflowTaskReviewResumedAutonomousFollowUpPreservesSelected
 	original, repair := aCompletion(), aRepairCompletion()
 	fixture.agent.outcomes[0].completion = &original
 	fixture.queueRepair(repo, repair, func(w *memoryWorktree) { w.write("filters.conf", "pass\n") })
-	runStdout, runStderr := fixture.run("", "task", "run", "--repo-root", "--agent", "selected", taskID)
+	fixture.mustExecute("task", "start", "--repo-root", "--agent", "selected", taskID)
+	runStdout, runStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID)
 	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
 	is.Equal("fail\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])

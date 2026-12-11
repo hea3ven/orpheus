@@ -225,9 +225,10 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				})
 				assertPausedCheckInspectionAndDirtyRefusal(t, f, taskID, checkout, before)
 
-				// Explicit pipeline selection is allowed for replacement, even
-				// though inspection still presents the saved resume action.
-				_, stderr := f.run("k\n", "task", "run", taskID, "--pipeline", "quick")
+				// Updating workflow pipeline config before replacement is allowed and
+				// does not mutate the paused review's contract.
+				f.mustExecute("task", "config", taskID, "--pipeline", "quick")
+				_, stderr := f.run("k\n", "task", "run", taskID)
 				assert.Contains(t, stderr, fixCommit[:7]+" Fix check environment")
 				assert.Contains(t, stderr, "addressed manually")
 				assert.NotContains(t, stderr, "Resuming review attempt")
@@ -237,6 +238,7 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				assert.Len(t, f.agent.launches, 1, "only the initial implementer ran")
 				assert.Len(t, observed, 2, "keeping an unresolved blocker prevents fresh review")
 				assert.Equal(t, before.Work.ActiveWorkflow().ReviewContracts, stopped.Work.ActiveWorkflow().ReviewContracts)
+				f.mustExecute("task", "config", taskID, "--pipeline", "")
 			}
 
 			input := ""

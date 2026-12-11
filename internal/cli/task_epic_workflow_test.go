@@ -30,13 +30,24 @@ func TestIntegrationWorkflowTaskStartActivatesEligibleEpicAndRejectsOrdinaryTask
 	assert.Equal(t, parent, active.Relations.ParentID)
 	assert.Equal(t, []string{dependency}, active.Relations.DependencyIDs)
 
+	// Epics reject task-only flags without activating.
+	otherEpic := f.createOpenTask("Rejected flags", "--type", "epic", "--parent", parent)
+	for _, flag := range [][]string{{"--repo-root"}, {"--agent", "impl"}, {"--pipeline", "standard"}} {
+		_, _, err := f.execute(append([]string{"task", "start", otherEpic}, flag...)...)
+		require.ErrorContains(t, err, "apply only to tasks, not epics")
+		_, untouchedEpic := f.loadFinalTask(otherEpic)
+		assert.Equal(t, taskmodel.StatusOpen, untouchedEpic.Status)
+	}
+
 	ordinary := f.createOpenTask("Implementation")
-	_, _, err := f.execute("task", "start", ordinary)
-	require.ErrorIs(t, err, workflow.ErrNotEpic)
-	assert.ErrorContains(t, err, "item is not an epic")
-	assert.ErrorContains(t, err, "use \x60orpheus task run "+ordinary+"\x60 for the normal task workflow")
-	_, untouched := f.loadFinalTask(ordinary)
+	startOut, startErr := f.mustExecute("task", "start", ordinary)
+	assert.Empty(t, startErr)
+	assert.Contains(t, startOut, "Task "+ordinary+" started")
+	startedState, untouched := f.loadFinalTask(ordinary)
 	assert.Equal(t, taskmodel.StatusOpen, untouched.Status)
+	require.NotNil(t, startedState.Work)
+	require.Len(t, startedState.Work.Workflows, 1)
+	assert.Empty(t, startedState.Work.Workflows[0].Phases)
 }
 
 func TestIntegrationWorkflowTaskStartHonorsParentDependencyAndIdempotency(t *testing.T) {

@@ -157,7 +157,8 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 			}},
 	)
 
-	runStdout, runStderr := fixture.run("", "task", "run", "--repo-root", "--agent", "pi-impl", taskID)
+	fixture.mustExecute("task", "start", "--repo-root", "--agent", "pi-impl", taskID)
+	runStdout, runStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID+"")
 	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
 	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)

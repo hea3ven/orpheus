@@ -13,6 +13,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -21,15 +22,17 @@ import (
 // Service is scoped to one dispatch. Setup observations are transient; a fresh
 // invocation reconciles Git and task-source metadata rather than resuming a cursor.
 type Service struct {
-	Paths       state.Paths
-	Repository  task.Repository
-	Task        task.Task
-	Git         Git
-	Backend     task.DispatchBackend
-	Experiments map[string]string
-	Logger      *slog.Logger
-	setup       *gitmeta.TaskWorktreeSetupResult
-	activated   bool
+	Paths      state.Paths
+	Repository task.Repository
+	Task       task.Task
+	Git        Git
+	Backend    Backend
+	Parents    task.Getter
+	FollowUp   *taskstate.ReviewFollowUp
+	Logger     *slog.Logger
+	intent     *Intent
+	setup      *gitmeta.TaskWorktreeSetupResult
+	activated  bool
 }
 
 // Intent carries the admitted checkout choice, not a queued execution plan.
@@ -45,8 +48,9 @@ type ContextEstablished struct {
 	Setup gitmeta.TaskWorktreeSetupResult
 }
 
-// Next establishes or reconciles the selected checkout without choosing another phase.
-func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, ContextEstablished], error) {
+// Next establishes or reconciles the selected checkout from persisted
+// Workflow.Config without choosing another phase.
+func (s *Service) Next(current work.State) (phaseexec.Selection[Request, ContextEstablished], error) {
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {
 		return phaseexec.Selection[Request, ContextEstablished]{}, errors.New("preparation state belongs to a different task")
 	}
@@ -54,7 +58,10 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		if w := current.ActiveWorkflow(); w != nil && w.ResetRequestedAt != nil {
 			return s.nextReset(current)
 		}
-		return phaseexec.Run[Request, ContextEstablished](s.setupOperation(intent)), nil
+		if s.intent == nil {
+			return phaseexec.Run[Request, ContextEstablished](s.planOperation()), nil
+		}
+		return phaseexec.Run[Request, ContextEstablished](s.setupOperation(*s.intent)), nil
 	}
 	if !s.activated {
 		return phaseexec.Run[Request, ContextEstablished](s.activationOperation()), nil
@@ -64,7 +71,7 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		return phaseexec.Return[Request](ContextEstablished{Setup: *s.setup}), nil
 	}
 	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "retain prepared work context", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-		changed, err := establish(snapshot, &observed, time.Now().UTC(), s.Experiments)
+		changed, err := establish(snapshot, &observed, time.Now().UTC())
 		return phaseexec.Prepared{Changed: changed}, err
 	}}), nil
 }
@@ -75,7 +82,7 @@ func (s *Service) setupOperation(intent Intent) phaseexec.Operation {
 		if workflowIndex < 0 {
 			workflowIndex = 0
 		}
-		ref := baselineRef(s.Repository.ID, s.Task.ID, workflowIndex)
+		ref := BaselineRef(s.Repository.ID, s.Task.ID, workflowIndex)
 		var recorded *gitmeta.Revision
 		if w := current.ActiveWorkflow(); w != nil && w.Context() != nil {
 			c := w.Context()
@@ -150,6 +157,7 @@ func setupContext(setup gitmeta.TaskWorktreeSetupResult) work.WorkContext {
 	return work.WorkContext{Directory: setup.WorktreePath, TaskBranch: setup.Branch, CheckpointRef: setup.CheckpointRef, Baseline: work.CodeIdentity{Commit: setup.StartingCommit, Tree: setup.StartingTree}}
 }
 
-func baselineRef(repoID, taskID string, workflow int) string {
+// BaselineRef returns the workflow-owned retention ref for a task's prepared baseline.
+func BaselineRef(repoID, taskID string, workflow int) string {
 	return fmt.Sprintf("refs/orpheus/baselines/%s/%s/%d", hex.EncodeToString([]byte(repoID)), hex.EncodeToString([]byte(taskID)), workflow)
 }

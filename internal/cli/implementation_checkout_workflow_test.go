@@ -3,12 +3,14 @@
 package cli_test
 
 import (
+	"bytes"
 	"errors"
 	"maps"
 	"os"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/state"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -29,20 +31,58 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			const branch = "feature/PROJ-7/Search-filters"
 			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "feature/{{external_ref}}/{{task_title}}")
 			baseline := repo.advanceOriginMain("Advance before task preparation")
-			args := []string{"task", "run", taskID}
 			if mode == "repo-root" {
 				dir = taskWorkflowRepoRoot
-				args = append(args, "--repo-root")
+				fixture.mustExecute("task", "start", "--repo-root", taskID)
 			}
-			fixture.withAgentExitingWithoutCompletion(1)
+			fixture.withAgentExitingWithoutCompletion(2)
+			fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "default-impl"}, map[string]agent.Profile{
+				"default-impl":  {Command: "default-agent", Args: []string{"default", "{{prompt}}"}},
+				"recovery-impl": {Command: "recovery-agent", Args: []string{"recovery", "{{prompt}}"}},
+			})
 
-			fixture.mustExecute(args...)
+			// Interrupt preparation after task-source activation and before persisting WorkContext.
+			persistErr := errors.New("simulated context persistence failure")
+			failNextEstablish := true
+			require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, func(_ string, data []byte) error {
+				if failNextEstablish && bytes.Contains(data, []byte("kind: preparation")) {
+					failNextEstablish = false
+					return persistErr
+				}
+				return nil
+			}))
+
+			_, _, err := fixture.execute("task", "run", taskID)
+			require.ErrorIs(t, err, persistErr)
+			require.False(t, failNextEstablish, "injected failure must trigger on preparation context persistence")
+			interrupted, interruptedItem := fixture.loadFinalTask(taskID)
+			require.NotNil(t, interrupted.Work)
+			require.NotNil(t, interrupted.Work.ActiveWorkflow())
+			assert.Nil(t, interrupted.Work.ActiveWorkflow().Context(), "context persistence failed before establishing Context")
+			assert.Equal(t, taskmodel.StatusInProgress, interruptedItem.Status)
+			assert.Equal(t, branch, interruptedItem.OrpheusMetadata().Branch)
+			assert.Equal(t, dir, interruptedItem.OrpheusMetadata().Worktree)
+			assert.Empty(t, fixture.agent.launches)
+
+			toggleFlag := "--repo-root"
+			if mode == "repo-root" {
+				toggleFlag = "--repo-root=false"
+			}
+			_, _, err = fixture.execute("task", "config", taskID, toggleFlag)
+			require.ErrorContains(t, err, "--repo-root cannot be changed once preparation has recorded a checkout in the task source")
+			unchangedAfterReject, unchangedItemAfterReject := fixture.loadFinalTask(taskID)
+			assert.Equal(t, interrupted, unchangedAfterReject)
+			assert.Equal(t, interruptedItem, unchangedItemAfterReject)
+
+			fixture.mustExecute("task", "config", taskID, "--agent", "recovery-impl")
+			fixture.mustExecute("task", "run", taskID)
 
 			checkout, err := repo.checkout(dir)
 			require.NoError(t, err)
 			before, item := fixture.loadFinalTask(taskID)
 			assertPersistedTaskTarget(t, before, item, branch, dir)
 			require.Len(t, before.Runs, 1)
+			assert.Equal(t, "recovery-impl", before.Runs[0].Execution.Profile)
 			assert.Equal(t, taskstate.RunStatusSucceeded, before.Runs[0].Status)
 			assertEventTypes(t, before.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunFinished)
 			assert.Equal(t, baseline, before.BaselineCommit)
@@ -61,9 +101,8 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			assert.Contains(t, inspection, baseline)
 			assert.Contains(t, inspection, branch)
 
-			_, _, err = fixture.execute("task", "run", "--repo-root", taskID)
-			require.ErrorContains(t, err, "already has target branch")
-			assert.ErrorContains(t, err, "retry without --repo-root")
+			_, _, err = fixture.execute("task", "config", "--repo-root", taskID)
+			require.ErrorContains(t, err, "--repo-root cannot be changed once preparation has established a checkout")
 			unchanged, unchangedItem := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, unchanged)
 			assert.Equal(t, item, unchangedItem)
@@ -82,7 +121,6 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			repo.remotes["origin"] = "/fixture/offline-origin.git"
 			delete(repo.originHeads, "main")
 			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "changed/{{task_title}}")
-			fixture.withAgentExitingWithoutCompletion(1)
 
 			fixture.mustExecute("task", "run", taskID)
 
@@ -119,12 +157,10 @@ func TestIntegrationWorkflowTaskRunBackendOwnedTargetWithoutLocalHistory(t *test
 			taskID := fixture.withOpenTask()
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			branch, dir := fixture.expectedTarget(taskID)
-			args := []string{"task", "run", taskID}
 			require.NoError(t, repo.CreateBranch(t.Context(), taskWorkflowRepoRoot, branch, "refs/heads/main"))
 			if mode == "repo-root" {
 				dir = taskWorkflowRepoRoot
 				require.NoError(t, repo.CheckoutBranch(t.Context(), dir, branch))
-				args = append(args, "--repo-root")
 			} else {
 				require.NoError(t, repo.AddWorktree(t.Context(), repo.root, dir, branch))
 			}
@@ -142,7 +178,7 @@ func TestIntegrationWorkflowTaskRunBackendOwnedTargetWithoutLocalHistory(t *test
 			require.Empty(t, before.Runs)
 			fixture.withAgentExitingWithoutCompletion(1)
 
-			fixture.mustExecute(args...)
+			fixture.mustExecute("task", "run", taskID)
 
 			final, finalTask := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 1)
@@ -164,11 +200,20 @@ func TestIntegrationWorkflowTaskRunRefusesRenderedDefaultBranchBeforeSetup(t *te
 	taskID := fixture.createOpenTask("main")
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "{{task_title}}")
-	before, item := fixture.loadFinalTask(taskID)
-	for _, options := range [][]string{nil, {"--repo-root"}} {
-		_, _, err := fixture.execute(append([]string{"task", "run", taskID}, options...)...)
+	_, item := fixture.loadFinalTask(taskID)
+	for _, repoRoot := range []bool{false, true} {
+		if repoRoot {
+			fixture.mustExecute("task", "config", "--repo-root", taskID)
+		}
+		_, _, err := fixture.execute("task", "run", taskID)
 		require.ErrorContains(t, err, "matches registered default branch")
-		assertPreparationRefused(t, fixture, repo, taskID, before, item)
+		final, finalTask := fixture.loadFinalTask(taskID)
+		assert.Empty(t, final.Runs)
+		assert.Empty(t, final.Events)
+		require.NotNil(t, final.Work.ActiveWorkflow())
+		assert.Nil(t, final.Work.ActiveWorkflow().Context())
+		assert.Equal(t, item, finalTask)
+		assertInitialCheckoutUntouched(t, fixture, repo)
 	}
 }
 
@@ -181,12 +226,9 @@ func TestIntegrationWorkflowTaskRunBackendRepoRootMetadataRequiresExplicitMode(t
 
 	stdout, stderr, err := fixture.execute("task", "run", taskID)
 
-	require.ErrorContains(t, err, "repository-root metadata")
-	assert.ErrorContains(t, err, "retry with `orpheus task run --repo-root "+taskID+"`")
+	require.ErrorContains(t, err, "recorded repository-root context is on the default branch")
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
-	_, _, err = fixture.execute("task", "run", "--repo-root", taskID)
-	require.ErrorContains(t, err, "recorded repository-root context is on the default branch")
 	assertPreparationRefused(t, fixture, repo, taskID, before, item)
 }
 
@@ -203,20 +245,22 @@ func TestIntegrationWorkflowTaskRunOtherOwnerRefusesConflictingBranch(t *testing
 				fixture.backend.tasks[id] = item
 			}
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			args := []string{"task", "run", taskID}
 			if mode == "repo-root" {
 				fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "feature/shared")
-				args = append(args, "--repo-root")
+				fixture.mustExecute("task", "start", "--repo-root", taskID)
 			}
 			fixture.withAgentExitingWithoutCompletion(1)
 			fixture.mustExecute("task", "run", owner)
-			before, item := fixture.loadFinalTask(taskID)
+			_, item := fixture.loadFinalTask(taskID)
 
-			_, _, err := fixture.execute(args...)
+			_, _, err := fixture.execute("task", "run", taskID)
 
 			require.ErrorContains(t, err, "already recorded for task "+owner)
 			final, finalTask := fixture.loadFinalTask(taskID)
-			assert.Equal(t, before, final)
+			assert.Empty(t, final.Runs)
+			assert.Empty(t, final.Events)
+			require.NotNil(t, final.Work.ActiveWorkflow())
+			assert.Nil(t, final.Work.ActiveWorkflow().Context())
 			assert.Equal(t, item, finalTask)
 			assert.Len(t, fixture.agent.launches, 1)
 			assert.Len(t, repo.worktrees, 2, "only the repository root and owner's checkout exist")
@@ -231,10 +275,12 @@ func TestIntegrationWorkflowTaskRunOtherRepoRootOwnerDoesNotBlockWorktreeDispatc
 	next := fixture.createOpenTask("Take over the repository root")
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.withAgentExitingWithoutCompletion(1)
-	fixture.mustExecute("task", "run", "--repo-root", owner)
+	fixture.mustExecute("task", "start", "--repo-root", owner)
+	fixture.mustExecute("task", "run", owner)
+	fixture.mustExecute("task", "start", "--repo-root", taskID)
 	before, item := fixture.loadFinalTask(taskID)
 
-	stdout, stderr, err := fixture.execute("task", "run", "--repo-root", taskID)
+	stdout, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.ErrorContains(t, err, "already has non-closed task "+owner+" owning repo-root metadata")
 	assert.Empty(t, stdout)
@@ -245,6 +291,7 @@ func TestIntegrationWorkflowTaskRunOtherRepoRootOwnerDoesNotBlockWorktreeDispatc
 	assert.Len(t, fixture.agent.launches, 1)
 	assert.Len(t, repo.worktrees, 1)
 
+	fixture.mustExecute("task", "config", "--repo-root=false", taskID)
 	fixture.withAgentExitingWithoutCompletion(1)
 	fixture.mustExecute("task", "run", taskID)
 	final, _ := fixture.loadFinalTask(taskID)
@@ -262,7 +309,8 @@ func TestIntegrationWorkflowTaskRunOtherRepoRootOwnerDoesNotBlockWorktreeDispatc
 	// The operator returns the clean root to main before selecting another task.
 	require.NoError(t, repo.CheckoutBranch(t.Context(), taskWorkflowRepoRoot, "main"))
 	fixture.withAgentExitingWithoutCompletion(1)
-	fixture.mustExecute("task", "run", "--repo-root", next)
+	fixture.mustExecute("task", "start", "--repo-root", next)
+	fixture.mustExecute("task", "run", next)
 	assert.Equal(t, "orpheus/"+next, repo.worktrees[taskWorkflowRepoRoot].branch)
 }
 
@@ -273,9 +321,10 @@ func TestIntegrationWorkflowTaskRunDirtyRepoRootDoesNotBlockWorktreeDispatch(t *
 	root := repo.worktrees[taskWorkflowRepoRoot]
 	root.write("draft.txt", "operator draft")
 	fixture.withAgentExitingWithoutCompletion(2)
+	fixture.mustExecute("task", "start", "--repo-root", taskID)
 	before, item := fixture.loadFinalTask(taskID)
 
-	stdout, stderr, err := fixture.execute("task", "run", "--repo-root", taskID)
+	stdout, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.ErrorContains(t, err, "uncommitted changes")
 	assert.Empty(t, stdout)
@@ -290,11 +339,18 @@ func TestIntegrationWorkflowTaskRunDirtyRepoRootDoesNotBlockWorktreeDispatch(t *
 	require.NoError(t, repo.CheckoutBranch(t.Context(), taskWorkflowRepoRoot, branch))
 	root.write("draft.txt", "operator draft")
 	require.NoError(t, fixture.backend.MarkInProgress(t.Context(), withTarget, branch, taskWorkflowRepoRoot))
-	before, item = fixture.loadFinalTask(withTarget)
-	_, _, err = fixture.execute("task", "run", "--repo-root", withTarget)
+	_, item = fixture.loadFinalTask(withTarget)
+	_, _, err = fixture.execute("task", "run", withTarget)
 	require.ErrorContains(t, err, "uncommitted changes")
-	assertPreparationRefused(t, fixture, repo, withTarget, before, item)
+	refusedTarget, refusedTargetTask := fixture.loadFinalTask(withTarget)
+	assert.Empty(t, refusedTarget.Runs)
+	assert.Empty(t, refusedTarget.Events)
+	require.NotNil(t, refusedTarget.Work.ActiveWorkflow())
+	assert.Nil(t, refusedTarget.Work.ActiveWorkflow().Context())
+	assert.Equal(t, item, refusedTargetTask)
+	assertInitialCheckoutUntouched(t, fixture, repo)
 
+	fixture.mustExecute("task", "config", "--repo-root=false", taskID)
 	fixture.mustExecute("task", "run", taskID)
 
 	final, _ := fixture.loadFinalTask(taskID)
@@ -306,7 +362,7 @@ func TestIntegrationWorkflowTaskRunDirtyRepoRootDoesNotBlockWorktreeDispatch(t *
 	assert.Equal(t, branch, root.branch)
 
 	root.remove("draft.txt")
-	fixture.mustExecute("task", "run", "--repo-root", withTarget)
+	fixture.mustExecute("task", "run", withTarget)
 	assert.Equal(t, branch, root.branch)
 }
 
@@ -318,7 +374,7 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationRejectsConflictingTargets
 	}{
 		{"branch mismatch", func(f *taskWorkflowFixture, _ *memoryWorktree, id string) {
 			f.withBackendTarget(id, "other", taskWorkflowRepoRoot)
-		}, "repository-root metadata"},
+		}, "not tied to"},
 		{"directory mismatch", func(f *taskWorkflowFixture, _ *memoryWorktree, id string) {
 			f.withBackendTarget(id, "orpheus/"+id, "/fixture/other")
 		}, "not tied to"},
@@ -345,7 +401,8 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationRejectsConflictingTargets
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			agentFailed := errors.New("implementer stopped")
 			fixture.withFailingAgent(agentFailed)
-			_, _, err := fixture.execute("task", "run", "--repo-root", taskID)
+			fixture.mustExecute("task", "start", "--repo-root", taskID)
+			_, _, err := fixture.execute("task", "run", taskID)
 			require.ErrorIs(t, err, agentFailed)
 			root := repo.worktrees[taskWorkflowRepoRoot]
 			root.write("draft.txt", "operator draft")
@@ -367,29 +424,66 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationRejectsConflictingTargets
 }
 
 func TestIntegrationWorkflowTaskRunMutationConflictPreventsAttemptAndLaunch(t *testing.T) {
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
-	fixture.backend.markError = taskmodel.MutationConflictError{TaskID: taskID, Reason: "orpheus.branch is missing"}
+	for _, mode := range []string{"worktree", "repo-root"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID := fixture.withOpenTask()
+			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			branch, dir := fixture.expectedTarget(taskID)
+			if mode == "repo-root" {
+				dir = taskWorkflowRepoRoot
+				fixture.mustExecute("task", "start", "--repo-root", taskID)
+			}
+			fixture.withAgentExitingWithoutCompletion(1)
+			fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "recorder"}, map[string]agent.Profile{
+				"recorder":      {Command: "unused-agent"},
+				"recovery-impl": {Command: "recovery-agent"},
+			})
+			fixture.backend.markError = taskmodel.MutationConflictError{TaskID: taskID, Reason: "orpheus.branch is missing"}
 
-	stdout, stderr, err := fixture.execute("task", "run", taskID)
+			stdout, stderr, err := fixture.execute("task", "run", taskID)
 
-	assert.ErrorIs(t, err, taskmodel.ErrMutationConflict)
-	assert.ErrorContains(t, err, "mark task in progress")
-	assert.ErrorContains(t, err, "orpheus.branch is missing")
-	assert.Empty(t, stdout)
-	assert.Empty(t, stderr)
-	checkout := fixture.requireTaskWorktree(repo, taskID)
-	assert.Equal(t, repo.originHeads["main"], checkout.head)
-	final, item := fixture.loadFinalTask(taskID)
-	assert.Empty(t, final.Runs)
-	assert.Empty(t, final.Events)
-	require.NotNil(t, final.Work)
-	assert.Empty(t, final.Work.Workflows, "ordinary setup is not established before source activation succeeds")
-	assert.Equal(t, taskmodel.StatusOpen, item.Status)
-	assert.False(t, item.OrpheusMetadata().HasWorktree)
-	assert.Empty(t, fixture.agent.launches)
+			assert.ErrorIs(t, err, taskmodel.ErrMutationConflict)
+			assert.ErrorContains(t, err, "mark task in progress")
+			assert.ErrorContains(t, err, "orpheus.branch is missing")
+			assert.Empty(t, stdout)
+			assert.Empty(t, stderr)
+			checkout, checkoutErr := repo.checkout(dir)
+			require.NoError(t, checkoutErr)
+			assert.Equal(t, branch, checkout.branch)
+			assert.Equal(t, repo.originHeads["main"], checkout.head)
+			final, item := fixture.loadFinalTask(taskID)
+			assert.Empty(t, final.Runs)
+			assert.Empty(t, final.Events)
+			require.NotNil(t, final.Work)
+			require.NotNil(t, final.Work.ActiveWorkflow())
+			assert.Nil(t, final.Work.ActiveWorkflow().Context(), "ordinary setup is not established before source activation succeeds")
+			assert.Equal(t, taskmodel.StatusOpen, item.Status)
+			assert.False(t, item.OrpheusMetadata().HasWorktree)
+			assert.Empty(t, fixture.agent.launches)
+
+			toggleFlag := "--repo-root"
+			if mode == "repo-root" {
+				toggleFlag = "--repo-root=false"
+			}
+			_, _, err = fixture.execute("task", "config", taskID, toggleFlag)
+			require.ErrorContains(t, err, "--repo-root cannot be changed once preparation has prepared a checkout")
+			unchanged, unchangedItem := fixture.loadFinalTask(taskID)
+			assert.Equal(t, final, unchanged)
+			assert.Equal(t, item, unchangedItem)
+
+			fixture.mustExecute("task", "config", taskID, "--agent", "recovery-impl")
+			fixture.backend.markError = nil
+			fixture.mustExecute("task", "run", taskID)
+
+			recovered, recoveredItem := fixture.loadFinalTask(taskID)
+			assertPersistedTaskTarget(t, recovered, recoveredItem, branch, dir)
+			require.Len(t, recovered.Runs, 1)
+			assert.Equal(t, "recovery-impl", recovered.Runs[0].Execution.Profile)
+			assert.Equal(t, taskstate.RunStatusSucceeded, recovered.Runs[0].Status)
+			assert.Equal(t, dir, fixture.onlyAgentLaunch().dir)
+		})
+	}
 }
 
 func TestIntegrationWorkflowTaskRunHeldMutationLockPreventsSetup(t *testing.T) {

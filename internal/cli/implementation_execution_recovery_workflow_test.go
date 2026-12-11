@@ -43,7 +43,8 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 				}
 				return err
 			}
-			_, stderr, err := fixture.execute("task", "run", "--repo-root", taskID)
+			fixture.mustExecute("task", "start", "--repo-root", taskID)
+			_, stderr, err := fixture.execute("task", "run", taskID)
 			if test.failure != nil {
 				require.ErrorIs(t, err, test.failure)
 			} else {

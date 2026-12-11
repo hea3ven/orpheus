@@ -199,25 +199,22 @@ func TestIntegrationWorkflowReviewFailedFollowUpCanRetry(t *testing.T) {
 					"standard": {{"kind": "manual", "name": "approval"}},
 					"other":    {{"kind": "check", "name": "wrong", "command": "must-not-run"}},
 				})
-				for _, choice := range []struct{ name, want string }{
-					{"typo", "does not match a configured review pipeline"},
-					{"other", "cannot replace a paused review"},
-				} {
-					_, _, err := fixture.runError("", "task", "run", taskID, "--pipeline", choice.name)
-					require.ErrorContains(t, err, choice.want)
-					retained, _ := fixture.loadFinalTask(taskID)
-					require.Len(t, fixture.agent.launches, 2, "pipeline rejection must precede launch")
-					assert.Equal(t, failed.Work, retained.Work, "pipeline rejection must precede repair reservation")
-				}
-				fixture.pipelines("other", map[string][]map[string]any{"other": {{"kind": "check", "name": "wrong", "command": "must-not-run"}}})
-				_, _, err := fixture.runError("", args...)
-				require.ErrorContains(t, err, "cannot resolve recorded pipeline \"standard\"")
+				fixture.mustExecute("task", "config", taskID, "--pipeline", "standard")
+				configured, _ := fixture.loadFinalTask(taskID)
+				_, _, err := fixture.runError("", "task", "config", taskID, "--pipeline", "typo")
+				require.ErrorContains(t, err, "does not match a configured review pipeline")
 				retained, _ := fixture.loadFinalTask(taskID)
-				require.Len(t, fixture.agent.launches, 2, "missing recorded pipeline must stop the retry")
-				assert.Equal(t, failed.Work, retained.Work)
+				require.Len(t, fixture.agent.launches, 2, "pipeline rejection must precede launch")
+				assert.Equal(t, configured.Work, retained.Work, "pipeline rejection must precede repair reservation")
+
+				fixture.pipelines("other", map[string][]map[string]any{"other": {{"kind": "check", "name": "wrong", "command": "must-not-run"}}})
+				_, _, err = fixture.runError("", args...)
+				require.ErrorContains(t, err, `review pipeline "standard" does not match a configured review pipeline`)
+				retained, _ = fixture.loadFinalTask(taskID)
+				require.Len(t, fixture.agent.launches, 2, "missing configured pipeline must stop the retry")
+				assert.Equal(t, configured.Work, retained.Work)
 
 				fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "approval"}}})
-				args = append(args, "--pipeline", "standard")
 			}
 			stdout, _ := fixture.run("a\n", args...)
 

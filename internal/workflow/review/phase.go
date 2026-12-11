@@ -17,8 +17,6 @@ type PhaseOptions struct {
 	CandidateGit    ReviewCandidateGit
 	Runner          phaseexec.Runner
 	Probe           phaseexec.ProcessProbe
-	PipelineName    string
-	ValidateOptions func(reviewControls bool) error
 	PipelineOptions func(context.Context, AdmittedReview) (PipelineRunOptions, error)
 	PriorFindings   func([]FreshReviewBlocker) ([]FreshReviewBlockerDisposition, error)
 	CheckoutOptions func(work.State, taskstate.ReviewAttempt) (CheckoutRecoveryOptions, error)
@@ -109,14 +107,8 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 	}
 	switch next {
 	case ReviewActive:
-		if err := s.validate(false); err != nil {
-			return PhaseSelection{}, err
-		}
 		return finish(Stopped{}), s.opts.Progress()
 	case ReviewRecoverCheckout:
-		if err := s.validate(false); err != nil {
-			return PhaseSelection{}, err
-		}
 		return s.resumeCheckoutRecovery(ctx, current, latest)
 	case ReviewContinue:
 		if s.continueMode == nil {
@@ -125,16 +117,10 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		s.beginAdmission(latest.Address, *s.continueMode)
 		return s.nextAdmission(ctx, current)
 	case ReviewHandoff:
-		if err := s.validate(false); err != nil {
-			return PhaseSelection{}, err
-		}
 		return run(openAgentHandoff(s.opts.Paths, latest, nil)), nil
 	case ReviewRequestRepair:
 		return s.nextRepair(current)
 	case ReviewPassed:
-		if err := s.validate(false); err != nil {
-			return PhaseSelection{}, err
-		}
 		// An externally answered final step may have new forward requirements.
 		if s.initial && s.continueMode == nil {
 			return run(s.continuation(latest.Address)), nil
@@ -145,37 +131,24 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 	case ReviewBlocked:
 		return finish(Stopped{}), nil
 	default:
-		if err := s.validate(true); err != nil {
-			return PhaseSelection{}, err
-		}
 		s.beginAdmission(latest.Address, AdmissionFresh)
 		return s.nextAdmission(ctx, current)
 	}
 }
 
-func (s *Phase) validate(reviewControls bool) error {
-	if !s.initial {
-		return nil
-	}
-	return s.opts.ValidateOptions(reviewControls)
-}
-
 func (s *Phase) continuation(owner work.AttemptRef) phaseexec.Operation {
 	return Continue(s.opts.Paths, owner, s.opts.CandidateGit,
-		func(mode AdmissionMode) error { return s.validate(mode == AdmissionReplacePausedCheck) },
 		func(mode AdmissionMode) { s.continueMode = &mode })
 }
 
 func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
-	admission := RepairAdmission{Paths: s.opts.Paths, Repository: s.opts.Repository, PipelineName: s.opts.PipelineName}
+	admission := RepairAdmission{Paths: s.opts.Paths, Repository: s.opts.Repository}
 	selected, err := admission.Next(current)
 	if err != nil {
 		return PhaseSelection{}, err
 	}
 	if op, ok := selected.Operation(); ok {
-		// Overrides are for repair, not for a pending manual step.
 		s.initial = false
-		s.opts.PipelineName = ""
 		return run(op), nil
 	}
 	if repair, ok := selected.Outcome(); ok {
@@ -187,7 +160,7 @@ func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
 func (s *Phase) beginAdmission(owner work.AttemptRef, mode AdmissionMode) {
 	admission := s.opts.Admission
 	s.admission = &admission
-	s.intent = AdmissionIntent{Owner: owner, Mode: mode, PipelineName: s.opts.PipelineName}
+	s.intent = AdmissionIntent{Owner: owner, Mode: mode}
 }
 
 func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSelection, error) {
@@ -236,7 +209,6 @@ func (s *Phase) answerPriorFindings(current work.State, request PriorFindingsReq
 func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt AdmittedReview) (PhaseSelection, error) {
 	s.admission = nil
 	s.initial = false
-	s.opts.PipelineName = ""
 	s.attempt = attempt
 	opts, err := s.opts.PipelineOptions(ctx, attempt)
 	if err != nil {

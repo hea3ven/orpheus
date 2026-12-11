@@ -155,6 +155,7 @@ no native task-source status, repository ID, or persistence version field.
 | --- | --- |
 | `task_id`, `repository_name`, `title` | Strings from the resolved task and registered repository. |
 | `workflow`, `workflow_count` | Latest workflow number (integer or null) and number of recorded workflows (integer). |
+| `config` | Object or null (null before a workflow exists): `work_directory` (`worktree` or `repo_root`), `implementer` (profile string or null when using defaults), and `review_pipeline` (pipeline/alias string or null when using defaults). |
 | `phase` | String: `preparation`, `implementation`, `review`, `publication`, `external_review`, or `finalization`. With no recorded phase, `preparation` is the initial workflow position, not a recorded attempt. |
 | `phase_number`, `phase_attempt` | Integers or null. Phase occurrence within this workflow, and attempt among phases of the same kind. |
 | `step` | Object or null: `name` and `kind` are strings; `attempt` is the integer attempt of that step. `number` is the recorded review step occurrence (integer), or null for a phase-owned operation. |

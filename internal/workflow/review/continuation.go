@@ -13,9 +13,8 @@ import (
 )
 
 // Continue selects the effective admission mode under the mutation lock.
-// A replacement leaves the paused review's contract unchanged. Validate the
-// operator's options before capturing any forward requirements.
-func Continue(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, validate func(AdmissionMode) error, selected func(AdmissionMode)) phaseexec.Operation {
+// A replacement leaves the paused review's contract unchanged.
+func Continue(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, selected func(AdmissionMode)) phaseexec.Operation {
 	return phaseexec.Operation{Name: "capture forward review requirements", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			replace, err := pausedCheckCommitChanged(ctx, *current, owner, git)
@@ -25,9 +24,6 @@ func Continue(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, 
 			mode := AdmissionResume
 			if replace {
 				mode = AdmissionReplacePausedCheck
-			}
-			if err := validate(mode); err != nil {
-				return phaseexec.Result{Err: err}
 			}
 			selected(mode)
 			if replace {

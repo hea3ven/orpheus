@@ -84,7 +84,7 @@ exit 9
 	})
 
 	withFakeGHPRResponses(t, fakeGHPRResponses{listStdout: "[]", createStdout: "https://github.test/org/alpha/pull/1\n"})
-	stdout, _ := executeCommandWithScriptedInput(t, []string{"task", "run", "--repo-root", "op-main"}, "", "q\n")
+	stdout, _ := executeCommandWithScriptedInput(t, []string{"task", "run", "op-main"}, "", "q\n")
 
 	is.Contains(stdout, "Review passed for op-main")
 	state, err := taskstate.NewStore(paths).Load("alpha", "op-main")

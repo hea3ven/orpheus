@@ -4,17 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"os"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 )
 
 // AgentRunner supplies the frontend's attached launcher and execution streams.
@@ -28,45 +24,24 @@ type ImplementationRun struct {
 	Start  DispatchStartResult
 }
 
-// CheckoutRequired is the admitted target that Preparation will establish or
-// reconcile before an implementation execution is reserved.
-type CheckoutRequired struct {
-	Task    task.Task
-	Intent  preparation.Intent
-	Backend task.DispatchBackend
-}
-
 type ExecutionFinished struct {
 	Start     DispatchStartResult
 	Completed bool
 }
 
-// Prepare selects dispatch admission without reserving or executing an effort.
-func (s *Dispatch) Prepare(current work.State, opts DispatchStartOptions) (phaseexec.Selection[struct{}, CheckoutRequired], error) {
-	if s.plan == nil {
-		view, err := taskstate.Project(current)
-		if err != nil {
-			return phaseexec.Selection[struct{}, CheckoutRequired]{}, err
-		}
-		s.history = view
-		return phaseexec.Run[struct{}, CheckoutRequired](s.admissionOperation(opts)), nil
+// Next resolves the implementer command from persisted Workflow.Config,
+// reserves the effort, and selects its attached execution.
+func (s *Dispatch) Next(current work.State, opts DispatchStartOptions) (phaseexec.Selection[struct{}, ExecutionFinished], error) {
+	if s.prepared == nil {
+		return phaseexec.Run[struct{}, ExecutionFinished](s.resolveOperation(opts)), nil
 	}
-	p := s.plan
-	return phaseexec.Return[struct{}](CheckoutRequired{Task: p.taskItem, Backend: opts.Backend, Intent: preparation.Intent{
-		Expected: p.expected, TargetKind: p.targetKind, AllowDirty: p.followUp != nil || p.continuing,
-		OwnedContext: dispatchMetadataMatches(s.Paths, p.taskItem.OrpheusMetadata(), p.expected),
-	}}), nil
-}
-
-// Next reserves the effort before selecting its attached execution.
-func (s *Dispatch) Next(current work.State, setup gitmeta.TaskWorktreeSetupResult) (phaseexec.Selection[struct{}, ExecutionFinished], error) {
 	if s.owner == nil {
-		return phaseexec.Run[struct{}, ExecutionFinished](s.reserve(setup)), nil
+		return phaseexec.Run[struct{}, ExecutionFinished](s.reserve(opts)), nil
 	}
 	if !s.executed {
-		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(setup)), nil
+		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(opts)), nil
 	}
-	start, err := s.startResult(current, setup)
+	start, err := s.startResult(current, opts)
 	if err != nil {
 		return phaseexec.Selection[struct{}, ExecutionFinished]{}, err
 	}
@@ -75,32 +50,39 @@ func (s *Dispatch) Next(current work.State, setup gitmeta.TaskWorktreeSetupResul
 	return phaseexec.Return[struct{}](ExecutionFinished{Start: start, Completed: completed}), nil
 }
 
-func (s *Dispatch) admissionOperation(opts DispatchStartOptions) phaseexec.Operation {
-	return phaseexec.Operation{Name: "admit implementation", Prepare: func(*work.State) (phaseexec.Prepared, error) {
+func (s *Dispatch) resolveOperation(opts DispatchStartOptions) phaseexec.Operation {
+	return phaseexec.Operation{Name: "resolve implementation agent", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		snapshot := *current
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			plan, err := s.validateStartPhase(ctx, opts)
+			prepared, err := s.resolveCommandPhase(ctx, snapshot, opts)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			if plan.followUp == nil {
-				if err := validateImplementationReference(opts.Source.Repository, plan.taskItem); err != nil {
-					return phaseexec.Result{Err: err}
-				}
-			}
-			prepared, err := s.resolveCommandPhase(ctx, opts, plan)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			s.plan, s.prepared = &plan, &prepared
+			s.prepared = &prepared
 			return phaseexec.Result{}
 		}}, nil
 	}}
 }
 
-func (s *Dispatch) reserve(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Operation {
+func (s *Dispatch) reserve(opts DispatchStartOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "reserve implementation execution", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		e := s.prepared.Execution()
-		changed, err := ReserveChange(Reservation{Agent: e.Agent, Profile: e.Profile, Selection: e.AgentSelection(), Interactive: e.Interactive, Command: e.Command, Args: e.Args, SessionName: e.SessionName, WorkDirectory: setup.WorktreePath, BaselineCommit: setup.StartingCommit, Branch: setup.Branch, Worktree: setup.WorktreePath, ReviewFollowUp: taskstateReviewFollowUp(s.plan.followUp), Launch: e.Launch, SupervisorPID: os.Getpid()}, time.Now().UTC())(current)
+		changed, err := ReserveChange(Reservation{
+			Agent:          e.Agent,
+			Profile:        e.Profile,
+			Selection:      e.AgentSelection(),
+			Interactive:    e.Interactive,
+			Command:        e.Command,
+			Args:           e.Args,
+			SessionName:    e.SessionName,
+			WorkDirectory:  opts.Setup.WorktreePath,
+			BaselineCommit: opts.Setup.StartingCommit,
+			Branch:         opts.Setup.Branch,
+			Worktree:       opts.Setup.WorktreePath,
+			ReviewFollowUp: cloneReviewFollowUp(opts.ReviewFollowUp),
+			Launch:         e.Launch,
+			SupervisorPID:  os.Getpid(),
+		}, time.Now().UTC())(current)
 		if err != nil {
 			return phaseexec.Prepared{}, fmt.Errorf("record run start: %w", err)
 		}
@@ -110,7 +92,7 @@ func (s *Dispatch) reserve(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Oper
 	}}
 }
 
-func (s *Dispatch) startResult(current work.State, setup gitmeta.TaskWorktreeSetupResult) (DispatchStartResult, error) {
+func (s *Dispatch) startResult(current work.State, opts DispatchStartOptions) (DispatchStartResult, error) {
 	view, err := taskstate.Project(current)
 	if err != nil {
 		return DispatchStartResult{}, err
@@ -119,10 +101,10 @@ func (s *Dispatch) startResult(current work.State, setup gitmeta.TaskWorktreeSet
 	if !ok || s.owner == nil || !s.owner.Equal(run.Address) {
 		return DispatchStartResult{}, errors.New("implementation no longer owns its result")
 	}
-	return DispatchStartResult{Repository: s.plan.repository, Task: s.plan.taskItem, Setup: setup, Prepared: *s.prepared, Attempt: run, ExecutionDir: s.plan.expected.WorktreePath}, nil
+	return DispatchStartResult{Repository: opts.Source.Repository, Task: opts.Task, Setup: opts.Setup, Prepared: *s.prepared, Attempt: run, ExecutionDir: opts.Setup.WorktreePath}, nil
 }
 
-func (s *Dispatch) executionOperation(setup gitmeta.TaskWorktreeSetupResult) phaseexec.Operation {
+func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "execute implementation", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		p, err := currentImplementation(current, *s.owner)
 		if err != nil {
@@ -134,7 +116,7 @@ func (s *Dispatch) executionOperation(setup gitmeta.TaskWorktreeSetupResult) pha
 		if s.Run == nil || s.Results.Commit == nil {
 			return phaseexec.Prepared{}, errors.New("implementation execution and result recorder are required")
 		}
-		start, err := s.startResult(*current, setup)
+		start, err := s.startResult(*current, opts)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}

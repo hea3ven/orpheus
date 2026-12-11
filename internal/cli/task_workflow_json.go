@@ -19,6 +19,7 @@ type workflowRead struct {
 	Title                    string                   `json:"title"`
 	Workflow                 *int                     `json:"workflow"`
 	WorkflowCount            int                      `json:"workflow_count"`
+	Config                   *workflowReadConfig      `json:"config"`
 	Experiments              map[string]string        `json:"experiments"`
 	Phase                    string                   `json:"phase"`
 	PhaseNumber              *int                     `json:"phase_number"`
@@ -40,6 +41,12 @@ type workflowRead struct {
 	Closure                  *workflowReadClosure     `json:"closure"`
 	Next                     workflowReadNext         `json:"next"`
 	Pending                  *workflowReadDecision    `json:"pending"`
+}
+
+type workflowReadConfig struct {
+	WorkDirectory  string  `json:"work_directory"`
+	Implementer    *string `json:"implementer"`
+	ReviewPipeline *string `json:"review_pipeline"`
 }
 
 type workflowReadStep struct {
@@ -187,6 +194,13 @@ func newWorkflowRead(repositoryName string, view workflow.View, reviews []taskst
 }
 
 func (r *workflowRead) fillFacts(view workflow.View) {
+	if cfg := view.Config; cfg != nil {
+		r.Config = &workflowReadConfig{
+			WorkDirectory:  string(cfg.EffectiveWorkDirectory()),
+			Implementer:    optionalTaskShowString(cfg.Implementer),
+			ReviewPipeline: optionalTaskShowString(cfg.ReviewPipeline),
+		}
+	}
 	if c := view.Context; c != nil {
 		r.Work = &workflowReadWork{Directory: c.Directory, Branch: c.TaskBranch, CheckpointRef: c.CheckpointRef, Baseline: readWorkflowCode(c.Baseline)}
 	}

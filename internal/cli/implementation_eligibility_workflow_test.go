@@ -292,26 +292,30 @@ func (g unavailableEligibilityPublication) ObservePublicationInput(context.Conte
 }
 
 func TestIntegrationWorkflowTaskRunMissingExternalReferenceBlocksSetup(t *testing.T) {
-	for _, source := range []string{"repository", "global"} {
+	for _, source := range []string{"repository", "global", "branch-template"} {
 		t.Run(source, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
 			taskID := fixture.withOpenTask()
 			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			before, item := fixture.loadFinalTask(taskID)
-			template := "[{{external_ref}}] {{summary}}"
-			if source == "global" {
-				fixture.setConfig("publication", map[string]any{"title_template": template})
-			} else {
-				fixture.mustExecute("repo", "config", "set", "alpha", "title-template", template)
+			switch source {
+			case "global":
+				fixture.setConfig("publication", map[string]any{"title_template": "[{{external_ref}}] {{summary}}"})
+			case "branch-template":
+				fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "feature/{{external_ref}}/{{task_id}}")
+			default:
+				fixture.mustExecute("repo", "config", "set", "alpha", "title-template", "[{{external_ref}}] {{summary}}")
 			}
 
 			statusOutput, statusStderr, statusErr := fixture.execute("status", "--no-truncate")
 			require.NoError(t, statusErr)
+			_, _, startErr := fixture.execute("task", "start", taskID)
 			stdout, stderr, err := fixture.execute("task", "run", taskID)
 
 			assert.Contains(t, statusOutput, taskID)
 			assert.Contains(t, statusOutput, "missing required external reference")
 			assert.Empty(t, statusStderr)
+			assert.ErrorContains(t, startErr, "missing required external reference")
 			assert.ErrorContains(t, err, "missing required external reference")
 			assert.ErrorContains(t, err, "orpheus task edit "+taskID+" --external-ref <reference>")
 			assert.Empty(t, stdout)

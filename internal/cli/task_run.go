@@ -23,28 +23,21 @@ import (
 )
 
 func newTaskRunCommand(opts *rootOptions) *cobra.Command {
-	var agentName string
-	var pipelineName string
-	var repoRootMode bool
 	cmd := &cobra.Command{
 		Use:   "run <task-id>",
 		Short: "Advance or resume a task's workflow",
 		Long: "Advance or resume a task's persisted implement-review-fix-publish-finalize workflow.\n\n" +
-			"task run selects the next safe transition: implementation, review, a paused review resume, targeted repair, publication, external pull-request reconciliation, or finalization retry. It reports active runs without starting inappropriate work. " +
-			"By default, implementation runs use a deterministic task branch and worktree. " +
-			"Use --repo-root to run from the registered repository root. Both directory modes prepare a task-specific branch before implementation; the integration flow is independent of directory selection.\n\n" +
-			"Review pipeline selection uses --pipeline, then the repo registry review_pipeline, reviews.default_pipeline, and finally the built-in manual local-review step. --pipeline accepts configured global pipeline names and repo-local aliases. Configured pipelines may include check, manual, and agent_review steps. A pipeline override cannot replace the pipeline stored on a paused attempt. Approval records a passed review attempt and prepares publication without granting delivery consent.\n\n" +
+			"task run selects the next safe transition: preparation, implementation, review, a paused review resume, targeted repair, publication, external pull-request reconciliation, or finalization retry. It reports active runs without starting inappropriate work. " +
+			"Unstarted eligible tasks auto-start with default workflow settings (a deterministic task branch and dedicated worktree, default implementer profile, and repository/global review pipeline). Use `task start <task-id>` before running to configure `--repo-root`, `--agent`, or `--pipeline`, or `task config <task-id>` to update an active workflow's configuration.\n\n" +
+			"Review pipeline selection uses the workflow's recorded review pipeline override, then the repo registry review_pipeline, reviews.default_pipeline, and finally the built-in manual local-review step. Configured pipelines may include check, manual, and agent_review steps. A paused review attempt continues on its recorded pipeline. Approval records a passed review attempt and prepares publication without granting delivery consent.\n\n" +
 			"A reviewer must submit an explicit verdict. Send back starts a generic follow-up; at the autonomous limit, an agent send-back stops without another launch. A completed follow-up starts fresh review at step one, even if the commit is unchanged. Failed checks retain their separate decision path, including restart or pause. In manual review, Finish submits thread edits and the step decision together. Pausing discards draft edits and retains the unanswered assessment.\n\n" +
 			"Operator decisions require interactive stdin; redirected stdout/stderr remain supported. Noninteractive input returns an actionable error and preserves pending work. Publication authorization continues delivery in this invocation.\n\n" +
 			"Fix operational review failures, then rerun task run. Use `task show review` for outcomes and check results, and `task show thread` for conversations. Rerun `task run <task-id>` to retry interrupted publication. Direct delivery closes the task and attempts safe cleanup in the same run. PR delivery stops for external review; rerun `task run <task-id>` to poll the PR, incorporate the integration branch into an open PR branch, finalize a merged PR, or retry pending closure and worktree cleanup (including on already-closed tasks). Use `task sync` to batch-reconcile published tasks across all registered repositories.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			return runTaskRun(command, opts, args[0], agentName, pipelineName, repoRootMode)
+			return runTaskRun(command, opts, args[0])
 		},
 	}
-	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile name to use instead of agents.defaults.implementer")
-	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name to use after implementation instead of repo/global defaults")
-	cmd.Flags().BoolVar(&repoRootMode, "repo-root", false, "run from the registered repository root")
 	return cmd
 }
 
@@ -52,22 +45,13 @@ func runTaskRun(
 	command *cobra.Command,
 	opts *rootOptions,
 	taskID string,
-	agentName string,
-	pipelineName string,
-	repoRootMode bool,
 ) error {
 	execution, err := resolveTaskRunTaskAndBackend(command, opts, taskID)
 	if err != nil {
 		return err
 	}
-	if err := validateTaskRunInitialEligibility(command, execution); err != nil {
-		return err
-	}
 	return executeTaskRun(command, opts, execution, workflow.AdvanceOptions{
-		TaskID:       execution.resolved.TaskID,
-		AgentName:    agentName,
-		PipelineName: pipelineName,
-		RepoRootMode: repoRootMode,
+		TaskID: execution.resolved.TaskID,
 	})
 }
 

@@ -44,9 +44,8 @@ const (
 
 // AdmissionIntent authorizes admission at the selected owner. It is never persisted.
 type AdmissionIntent struct {
-	Owner        work.AttemptRef
-	Mode         AdmissionMode
-	PipelineName string
+	Owner work.AttemptRef
+	Mode  AdmissionMode
 }
 
 type AdmissionOutcome interface{ admissionOutcome() }
@@ -185,7 +184,7 @@ func (s *Admission) configuration(intent AdmissionIntent, paused taskstate.Revie
 	if intent.Mode != AdmissionResume {
 		return s.prepareConfiguration(s.checkout.pipeline, s.checkout.pipeline, FreshExecution())
 	}
-	pipeline, err := ResolvePausedTaskReviewPipeline(s.Paths, s.Repository, paused, intent.PipelineName)
+	pipeline, err := ResolvePausedTaskReviewPipeline(s.Paths, paused)
 	if err != nil {
 		return AdmittedReview{}, fmt.Errorf("task run %s: %w", s.Task.ID, err)
 	}

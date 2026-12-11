@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -14,6 +13,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
@@ -25,9 +25,9 @@ import (
 )
 
 // ControllerBackend is the task-source capability set required by workflow
-// progression across implementation, review, publication, and finalization.
+// progression across preparation, implementation, review, publication, and finalization.
 type ControllerBackend interface {
-	implementation.DispatchBackend
+	preparation.Backend
 	delivery.Backend
 	finalization.Backend
 	task.CreateMutator
@@ -86,13 +86,9 @@ const (
 	BranchUpdateConflictsOnly BranchUpdatePolicy = "conflicts_only"
 )
 
-// AdvanceOptions contains operator choices, not a preselected workflow action.
-// Applicability is validated once, against the invocation's initial work.
+// AdvanceOptions controls workflow progression without ephemeral setup overrides.
 type AdvanceOptions struct {
 	TaskID             string
-	AgentName          string
-	PipelineName       string
-	RepoRootMode       bool
 	BranchUpdatePolicy BranchUpdatePolicy
 }
 
@@ -123,12 +119,10 @@ type AdvanceResult struct {
 	View           View
 }
 
-// advanceInvocation retains operator choices across phases, not a workflow cursor.
+// advanceInvocation retains invocation-scoped context, not a workflow cursor.
 type advanceInvocation struct {
 	options            AdvanceOptions
 	base               ReviewContext
-	agentName          string
-	pipelineName       string
 	branchUpdatePolicy BranchUpdatePolicy
 	result             AdvanceResult
 }
@@ -182,15 +176,74 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 	if err := checkRunSource(base.Task, current); err != nil {
 		return AdvanceResult{}, err
 	}
+	if len(current.Workflows) == 0 {
+		current, err = s.autoStartTask(ctx, runner, base, current)
+		if err != nil {
+			return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
+		}
+	} else if w := current.ActiveWorkflow(); w != nil && w.Context() == nil && w.ResetRequestedAt == nil && base.Task.Status == task.StatusOpen {
+		if err := s.validateInitialEligibility(ctx, base, "task run"); err != nil {
+			return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
+		}
+	}
 	inv := advanceInvocation{
 		options:            opts,
 		base:               base,
-		agentName:          strings.TrimSpace(opts.AgentName),
-		pipelineName:       strings.TrimSpace(opts.PipelineName),
 		branchUpdatePolicy: policy,
 	}
 	err = s.advance(ctx, runner, current, &inv)
 	return s.inspectAdvanceResult(ctx, opts.TaskID, inv.result, err)
+}
+
+func (s Controller) autoStartTask(ctx context.Context, runner phaseexec.Runner, base ReviewContext, current work.State) (work.State, error) {
+	if url := unexpectedPRURL(base.Task); url != "" {
+		return work.State{}, errors.New(unexpectedPRURLAdvice(url))
+	}
+	var cfg work.WorkflowConfig
+	switch base.Task.Status {
+	case task.StatusOpen:
+		if err := s.validateInitialEligibility(ctx, base, "task run"); err != nil {
+			return work.State{}, err
+		}
+		cfg = work.WorkflowConfig{WorkDirectory: work.WorkDirectoryWorktree}
+	case task.StatusInProgress:
+		recorded, ok, err := preparation.RecordedMetadataTarget(base.Source.Repository, base.Task, s.Paths)
+		if err != nil {
+			return work.State{}, err
+		}
+		if !ok {
+			return work.State{}, fmt.Errorf("task %s is in_progress but is not tied to the deterministic Orpheus branch/worktree: %s is missing; %s is missing", base.TaskID(), task.MetadataBranch, task.MetadataWorktree)
+		}
+		if recorded.Kind == tasktarget.TargetMainSolo {
+			return work.State{}, errors.New("recorded repository-root context is on the default branch; preserve its files and repair the task context before dispatching on a task branch")
+		}
+		if recorded.Kind == tasktarget.TargetRepoRootTeam {
+			cfg = work.WorkflowConfig{WorkDirectory: work.WorkDirectoryRepoRoot}
+		} else {
+			cfg = work.WorkflowConfig{WorkDirectory: work.WorkDirectoryWorktree}
+		}
+	default:
+		return work.State{}, s.validateInitialEligibility(ctx, base, "task run")
+	}
+	selections, err := s.captureExperiments()
+	if err != nil {
+		return work.State{}, err
+	}
+	return runner.Commit(ctx, func(snapshot *work.State) (bool, error) {
+		if len(snapshot.Workflows) != 0 {
+			return false, nil
+		}
+		if base.Task.Status == task.StatusOpen {
+			if err := s.recheckInitialParent(ctx, base, "task run"); err != nil {
+				return false, err
+			}
+		}
+		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{
+			Config:      cfg,
+			Experiments: selections,
+		})
+		return true, nil
+	})
 }
 
 func closedTaskCanAdvance(current work.State, repoPath string) bool {
@@ -266,36 +319,29 @@ func isFinalizationStart(current work.State) bool {
 // driverFor selects ongoing work by persisted phase. Successor admission is
 // explicit transition work; it does not change the persisted phase on its own.
 func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phaseDriver, error) {
-	if len(current.Workflows) == 0 {
-		if url := unexpectedPRURL(inv.base.Task); url != "" {
-			return phaseDriver{}, errors.New(unexpectedPRURLAdvice(url))
-		}
-	}
 	if _, ok := latestWorkflow(&current).LastPhase().(*work.FinalizationPhase); ok {
-		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
-			return phaseDriver{}, err
-		}
 		return s.finalizationDriver(inv, true)
 	}
-	switch phase := current.ActiveWorkflow().LastPhase().(type) {
+	w := current.ActiveWorkflow()
+	if w == nil {
+		return phaseDriver{}, errors.New("task has no active workflow")
+	}
+	if w.Context() == nil {
+		return s.preparationDriver(inv, nil)
+	}
+	switch phase := w.LastPhase().(type) {
 	case nil, *work.PreparationPhase:
-		return s.implementationEntry(inv, nil)
+		return s.preparationDriver(inv, nil)
 	case *work.ImplementationPhase:
 		return implementationDriver(implementation.NewPhase(s.implementationOptions(inv))), nil
 	case *work.ReviewPhase:
 		return reviewDriver(inv.base, s.reviewPhase(inv, nil)), nil
 	case *work.PublicationPhase:
-		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
-			return phaseDriver{}, err
-		}
 		if _, direct := phase.Delivery.(*work.DirectDelivery); direct {
 			return s.finalizationDriver(inv, true)
 		}
 		return s.publicationDriver(inv.base)
 	case *work.ExternalReviewPhase:
-		if err := validateFixedWorkOptions(inv.base.TaskID(), inv.options, false); err != nil {
-			return phaseDriver{}, err
-		}
 		return s.externalReviewDriver(inv), nil
 	default:
 		return phaseDriver{}, errors.New("unsupported workflow phase")
@@ -314,27 +360,29 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	switch outcome := outcome.(type) {
 	case phaseStopped:
 		return phaseDriver{}, nil
-	case checkoutRequested:
-		return s.preparationDriver(current, inv, outcome)
+	case preparationCompleted:
+		// Preparation may have activated the task source from open to in_progress.
+		base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
+		if err != nil {
+			return phaseDriver{}, err
+		}
+		inv.base = base
+		return s.implementationEntry(inv, outcome.followUp, outcome.Setup), nil
 	case implementationRetry:
-		return s.retryImplementation(inv, outcome.RetryRequested)
+		return s.retryImplementation(current, inv, outcome.RetryRequested)
 	case repairRequested:
 		prior := ReviewAttemptContext{ReviewContext: inv.base, Review: outcome.Review}
 		if err := s.Frontend.AutonomousFollowUp(prior, prior.Review.Attempt, outcome.FollowUp.FindingIndexes); err != nil {
 			return phaseDriver{}, err
 		}
-		return s.implementationEntry(inv, &outcome.FollowUp)
+		return s.preparationDriver(inv, &outcome.FollowUp)
 	case implementationCaptured:
-		// Preparation may have activated the source since the invocation began.
 		base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
 		if err != nil {
 			return phaseDriver{}, err
 		}
 		inv.base = base
 		return reviewDriver(base, s.reviewPhase(inv, &outcome.owner)), nil
-	case implementationReady:
-		outcome.phase.UseCheckout(outcome.Setup)
-		return implementationDriver(outcome.phase), nil
 	case publicationReady:
 		return s.enterPublication(inv, outcome.review)
 	case publicationDelivered:
@@ -392,20 +440,4 @@ func (s Controller) inspectAdvanceResult(ctx context.Context, taskID string, res
 		return result, fmt.Errorf("inspect task %s after workflow progress: %w", taskID, inspectErr)
 	}
 	return result, inspectErr
-}
-
-func validateFixedWorkOptions(taskID string, opts AdvanceOptions, reviewControls bool) error {
-	if opts.RepoRootMode {
-		return fmt.Errorf("task run %s: --repo-root only applies when launching implementation work", taskID)
-	}
-	if reviewControls {
-		return nil
-	}
-	if strings.TrimSpace(opts.AgentName) != "" {
-		return fmt.Errorf("task run %s: --agent cannot affect the selected workflow path", taskID)
-	}
-	if strings.TrimSpace(opts.PipelineName) != "" {
-		return fmt.Errorf("task run %s: --pipeline cannot affect the selected workflow path", taskID)
-	}
-	return nil
 }

@@ -187,3 +187,47 @@ func TestWorkflowCodecRejectsAmbiguousMappingsAndPreservesOptionalIndexes(t *tes
 		assert.Nil(t, into.BranchSync)
 	}
 }
+
+func TestWorkflowCodecDecodesLegacyFormat3WithoutConfigAndRoundTripsConfig(t *testing.T) {
+	const legacyYAML = `format_version: 3
+state:
+  version: 2
+  repository_id: alpha
+  task_id: op-1
+  workflows:
+    - reset_requested_at: null
+      experiments: null
+      publication: null
+      review_contracts: null
+      threads: null
+      phases:
+        - kind: preparation
+          value:
+            reset_target: null
+            context:
+              directory: /fixture/worktree
+              task_branch: orpheus/op-1
+              checkpoint_ref: refs/orpheus/baselines/alpha/op-1/0
+              baseline:
+                commit: abc123
+                tree: tree123
+            established_at: 2026-01-01T12:00:00Z
+`
+	decoded, err := Decode([]byte(legacyYAML))
+	require.NoError(t, err)
+	require.Len(t, decoded.Workflows, 1)
+	assert.Equal(t, work.WorkflowConfig{}, decoded.Workflows[0].Config)
+	assert.Equal(t, work.WorkDirectoryWorktree, decoded.Workflows[0].Config.EffectiveWorkDirectory())
+	assert.False(t, decoded.Workflows[0].Config.IsRepoRoot())
+
+	decoded.Workflows[0].Config = work.WorkflowConfig{
+		WorkDirectory:  work.WorkDirectoryRepoRoot,
+		Implementer:    "custom",
+		ReviewPipeline: "strict",
+	}
+	encoded, err := Encode(decoded)
+	require.NoError(t, err)
+	reloaded, err := Decode(encoded)
+	require.NoError(t, err)
+	assert.Equal(t, decoded.Workflows[0].Config, reloaded.Workflows[0].Config)
+}

@@ -1,4 +1,4 @@
-package implementation
+package preparation
 
 import (
 	"path/filepath"
@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDispatchKeepsDirtyCheckoutGuardForIncompleteContinuationHistory(t *testing.T) {
+func TestPreparationKeepsDirtyCheckoutGuardForIncompleteContinuationHistory(t *testing.T) {
 	// The normal projection derives Git facts and the working directory together.
 	// Exercise incomplete projections here, not by manufacturing invalid CLI histories.
 	root := testutil.CanonicalTempDir(t)
@@ -34,9 +34,9 @@ func TestDispatchKeepsDirtyCheckoutGuardForIncompleteContinuationHistory(t *test
 			repo := task.Repository{ID: "alpha", Path: "/fixture/repo", DefaultBranch: "main"}
 			item := task.Task{ID: "op-continue", Status: task.StatusInProgress, Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-continue", task.MetadataWorktree: repo.Path}}
 			history := taskstate.TaskState{RepoID: repo.ID, TaskID: item.ID, Runs: test.runs, BaselineCommit: "initial-commit", GitFacts: taskstate.GitFacts{Branch: "orpheus/op-continue", Worktree: repo.Path}, WorkDirectory: taskstate.WorkDirectory{Path: test.directory}}
-			service := Dispatch{Paths: paths, history: history}
+			service := Service{Paths: paths}
 			target := gitmeta.TaskWorktreeSetupResult{Branch: "orpheus/op-continue", WorktreePath: repo.Path}
-			assert.False(t, service.continuingRepoRootRun(item, target, tasktarget.TargetRepoRootTeam), "this history must not authorize dirty checkout reuse")
+			assert.False(t, service.continuingRepoRootRun(history, item, target, tasktarget.TargetRepoRootTeam), "this history must not authorize dirty checkout reuse")
 		})
 	}
 }

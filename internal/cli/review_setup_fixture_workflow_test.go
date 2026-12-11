@@ -30,11 +30,14 @@ func (f *taskWorkflowFixture) withCapturedImplementation() (string, *memoryWorkt
 
 func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, repo *memoryWorktreeRepo, options ...string) *memoryWorktree {
 	f.t.Helper()
+	if len(options) > 0 {
+		f.mustExecute(append([]string{"task", "start", taskID}, options...)...)
+	}
 	// task run normally enters review immediately after capture. A post-commit
 	// edit lets capture finish but stops admission before any review starts.
 	const leftover = "review-setup.txt"
 	repo.writeAfterNextCommit(leftover, "untracked setup file\n")
-	_, stderr, err := f.execute(append([]string{"task", "run", taskID}, options...)...)
+	_, stderr, err := f.execute("task", "run", taskID)
 	require.ErrorContains(f.t, err, "uncommitted changes", "task run; stderr: %s", stderr)
 	view := inspectTaskRunWorkflow(f.t, f, taskID)
 	require.NotNil(f.t, view.Work)

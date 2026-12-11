@@ -12,7 +12,8 @@ func (s Store) ScheduleReset(repoID, taskID string, selections map[string]string
 			return false, errors.New("workflow reset requires an established task checkout")
 		}
 		at := s.nowUTC()
-		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{ResetRequestedAt: &at, Experiments: selections})
+		prev := snapshot.Workflows[len(snapshot.Workflows)-1]
+		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{ResetRequestedAt: &at, Config: prev.Config, Experiments: selections})
 		return true, nil
 	})
 	return err

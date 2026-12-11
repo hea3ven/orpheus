@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -360,6 +361,84 @@ func ExpectedRepoRootTaskBranch(opts TaskWorktreeOptions) (TaskWorktreeSetupResu
 // paths or Git state that do not match the deterministic task plan.
 func SetupTaskWorktree(ctx context.Context, opts TaskWorktreeOptions) (TaskWorktreeSetupResult, error) {
 	return SetupTaskWorktreeWithCommands(ctx, opts, nativeWorktreeCommands{})
+}
+
+// PreparedCheckoutProbe identifies a task's candidate checkout locations and
+// owned baseline retention ref to check whether preparation already touched Git.
+type PreparedCheckoutProbe struct {
+	RepoPath     string
+	WorktreePath string
+	Branch       string
+	BaselineRef  string
+}
+
+// HasPreparedTaskCheckout reports whether Git already holds a prepared checkout
+// or retained workflow baseline for the task.
+func HasPreparedTaskCheckout(ctx context.Context, probe PreparedCheckoutProbe) (bool, error) {
+	return HasPreparedTaskCheckoutWithCommands(ctx, probe, nativeWorktreeCommands{})
+}
+
+// HasPreparedTaskCheckoutWithCommands checks for an existing prepared checkout
+// or retained baseline using the supplied Git and path effects.
+func HasPreparedTaskCheckoutWithCommands(ctx context.Context, probe PreparedCheckoutProbe, commands WorktreeCommands) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	repoPath := strings.TrimSpace(probe.RepoPath)
+	if repoPath == "" {
+		return false, nil
+	}
+	if ref := strings.TrimSpace(probe.BaselineRef); ref != "" {
+		if err := commands.VerifyRef(ctx, repoPath, ref); err == nil {
+			return true, nil
+		} else if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+	}
+	branch := strings.TrimSpace(probe.Branch)
+	if branch == "" {
+		return false, nil
+	}
+	if wt := strings.TrimSpace(probe.WorktreePath); wt != "" {
+		ok, err := hasPreparedTaskWorktree(ctx, commands, repoPath, wt, branch)
+		if err != nil || ok {
+			return ok, err
+		}
+	}
+	if current, err := commands.CurrentBranch(ctx, repoPath); err == nil && current == branch {
+		return true, nil
+	} else if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return false, nil
+}
+
+func hasPreparedTaskWorktree(ctx context.Context, commands WorktreeCommands, repoPath, wt, branch string) (bool, error) {
+	mode, err := commands.PathMode(wt)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !mode.IsDir() {
+		return false, nil
+	}
+	canonicalWT, err := commands.CanonicalPath(wt)
+	if err != nil {
+		return false, err
+	}
+	repoCommonDir, err := commands.CommonDir(ctx, repoPath)
+	if err != nil {
+		return false, ctx.Err()
+	}
+	if err := checkExistingTaskWorktree(ctx, commands, canonicalWT, branch, repoCommonDir); err != nil {
+		return false, ctx.Err()
+	}
+	return true, nil
 }
 
 // SetupTaskWorktreeWithCommands prepares a task worktree using the supplied native effects.

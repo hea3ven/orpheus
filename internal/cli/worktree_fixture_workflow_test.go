@@ -197,6 +197,10 @@ func (g worktreeFixtureGit) revisionsAt(dir string) (gitmeta.RevisionOperations,
 	return gitmeta.NewRevisionOperations(checkout), nil
 }
 
+func (g worktreeFixtureGit) HasPreparedTaskCheckout(ctx context.Context, probe gitmeta.PreparedCheckoutProbe) (bool, error) {
+	return gitmeta.HasPreparedTaskCheckoutWithCommands(ctx, probe, g.repo)
+}
+
 func (g worktreeFixtureGit) SetupTaskWorktree(ctx context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
 	return gitmeta.SetupTaskWorktreeWithCommands(ctx, opts, g.repo)
 }

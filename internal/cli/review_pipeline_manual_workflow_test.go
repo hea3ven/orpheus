@@ -28,7 +28,8 @@ func TestIntegrationWorkflowReviewPipelineHunkManualCommandFailureRemainsOperati
 	manual := script.hunkCommand("hunk-manual", hunkCommandResult{code: 42, stdout: "hunk stdout before failure\n"})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "inspect", "command": manual, "hunk_notes": true}}})
 
-	stdout, stderr, err := fixture.runError("\n", "task", "run", "--pipeline", "standard", taskID)
+	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+	stdout, stderr, err := fixture.runError("\n", "task", "run", taskID)
 
 	must.Error(err)
 	is.Contains(stdout, "hunk stdout before failure")
@@ -64,7 +65,8 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 			repo.originHeads["main"] = reviewedDestination
 			fixture.forceInteractiveReviewOutput(100)
 
-			stdout, stderr := fixture.run("\nq\n", "task", "run", "--pipeline", "standard", taskID)
+			fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+			stdout, stderr := fixture.run("\nq\n", "task", "run", taskID)
 			assert.Contains(t, stdout, "manual command ran inspect")
 			assert.Contains(t, stderr, confirmation)
 			assert.Contains(t, stderr, "Review for "+taskID+" is waiting for manual step")
@@ -137,7 +139,8 @@ func TestIntegrationWorkflowTaskReviewManualCommandEOFConfirmationHandlesUnavail
 			manual := script.check("manual")
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "manual", "name": "inspect", "command": manual}}})
 
-			stdout, stderr, err := fixture.runError(test.input, "task", "run", "--pipeline", "standard", taskID)
+			fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+			stdout, stderr, err := fixture.runError(test.input, "task", "run", taskID)
 
 			must.NoError(err)
 			is.Empty(stdout)

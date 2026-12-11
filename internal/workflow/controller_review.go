@@ -29,23 +29,14 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 		Admission: review.Admission{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Git: s.CandidateGit,
 			HasAgentLauncher: s.AgentLauncher != nil, ReportSelection: s.Frontend.ReportReviewSelection},
 		CandidateGit: s.CandidateGit,
-		Runner:       s.runner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe, PipelineName: inv.pipelineName,
-		ValidateOptions: func(controls bool) error { return validateFixedWorkOptions(base.TaskID(), inv.options, controls) },
+		Runner:       s.runner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe,
 		PipelineOptions: func(ctx context.Context, admitted review.AdmittedReview) (review.PipelineRunOptions, error) {
 			attempt := reviewAttemptContext(base, admitted)
 			if attempt.Resumed() {
 				if err := s.Frontend.ReviewResumed(attempt); err != nil {
 					return review.PipelineRunOptions{}, fmt.Errorf("%w: %w", review.ErrPresentationUnavailable, err)
 				}
-				if inv.agentName == "" {
-					name, err := resumedReviewImplementerName(attempt)
-					if err != nil {
-						return review.PipelineRunOptions{}, fmt.Errorf("%w: %w", review.ErrInvalidExecution, err)
-					}
-					inv.agentName = name
-				}
 			}
-			inv.pipelineName = ""
 			return s.pipelineRunOptions(ctx, attempt)
 		},
 		PriorFindings: func(blockers []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error) {

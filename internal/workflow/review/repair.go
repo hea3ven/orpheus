@@ -21,9 +21,8 @@ type RepairNeeded struct {
 // RepairAdmission drives the boundary where a blocked Review would otherwise
 // request another repair. It does not own retries of an entered Implementation.
 type RepairAdmission struct {
-	Paths        state.Paths
-	Repository   task.Repository
-	PipelineName string
+	Paths      state.Paths
+	Repository task.Repository
 }
 
 // Next presents an existing manual assessment before considering another repair.
@@ -61,19 +60,14 @@ func (s RepairAdmission) Next(current work.State) (phaseexec.Selection[DecisionR
 	threaded := threadedReturn(current, latest)
 	atCap := streak >= config.MaxAutonomousReviewAttempts
 	if atCap && endedWithAgentSendBack(latest) {
-		if s.PipelineName != "" {
-			if _, err := ResolvePausedTaskReviewPipeline(s.Paths, s.Repository, latest, s.PipelineName); err != nil {
-				return none, err
-			}
-		}
 		stop := &work.RepairBudgetStop{Used: streak, Maximum: config.MaxAutonomousReviewAttempts}
 		return phaseexec.Run[DecisionRequest, RepairNeeded](openAgentHandoff(s.Paths, latest, stop)), nil
 	}
 	needsAssessment := !threaded && atCap
-	// The built-in assessment needs no live pipeline, but an explicit override
-	// must still be valid before advancing the review.
-	if !needsAssessment || s.PipelineName != "" {
-		if _, err := ResolvePausedTaskReviewPipeline(s.Paths, s.Repository, latest, s.PipelineName); err != nil {
+	// The built-in assessment needs no live pipeline; otherwise ensure the
+	// follow-up's review pipeline is resolvable before requesting repair.
+	if !needsAssessment {
+		if _, err := ResolveFollowUpReviewPipeline(s.Paths, s.Repository, w.Config); err != nil {
 			return none, err
 		}
 	}

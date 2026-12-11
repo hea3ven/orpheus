@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,25 +71,41 @@ func TestIntegrationWorkflowTaskRunRefusesForeignOrDivergentCheckoutWithoutMutat
 				existing.write("draft.txt", "unstaged draft\n")
 				existing.write("untracked.txt", "keep this\n")
 			}
-			before, item := f.loadFinalTask(id)
 			rootBefore := snapshotFixtureCheckout(root)
 			existingBefore := snapshotFixtureCheckout(existing)
 			localRefs := fixtureLocalBranches(repo.refs)
-			args := []string{"task", "run", id}
 			if scenario.repoRoot {
-				args = append(args, "--repo-root")
+				f.mustExecute("task", "start", "--repo-root", id)
 			}
+			_, item := f.loadFinalTask(id)
 
-			_, _, err := f.execute(args...)
+			_, _, err := f.execute("task", "run", id)
 
 			require.ErrorContains(t, err, scenario.want)
 			after, afterItem := f.loadFinalTask(id)
-			assert.Equal(t, before, after)
+			assert.Empty(t, after.Runs)
+			assert.Empty(t, after.Events)
+			require.NotNil(t, after.Work)
+			require.NotNil(t, after.Work.ActiveWorkflow())
+			assert.Nil(t, after.Work.ActiveWorkflow().Context())
 			assert.Equal(t, item, afterItem)
 			assert.Empty(t, f.agent.launches)
 			assert.Equal(t, rootBefore, snapshotFixtureCheckout(root))
 			assert.Equal(t, existingBefore, snapshotFixtureCheckout(repo.worktrees[dir]))
 			assert.Equal(t, localRefs, fixtureLocalBranches(repo.refs), "fetch may update remote-tracking refs, not local branches")
+
+			if scenario.name == "wrong branch" || scenario.name == "foreign repository" {
+				f.mustExecute("task", "config", id, "--repo-root")
+				f.withAgentExitingWithoutCompletion(1)
+				f.mustExecute("task", "run", id)
+
+				recovered, recoveredItem := f.loadFinalTask(id)
+				assertPersistedTaskTarget(t, recovered, recoveredItem, branch, repo.root)
+				require.Len(t, recovered.Runs, 1)
+				assert.Equal(t, taskstate.RunStatusSucceeded, recovered.Runs[0].Status)
+				assert.Equal(t, repo.root, f.onlyAgentLaunch().dir)
+				assert.Equal(t, existingBefore, snapshotFixtureCheckout(repo.worktrees[dir]), "unrelated checkout remains untouched after switching to repo-root")
+			}
 		})
 	}
 }

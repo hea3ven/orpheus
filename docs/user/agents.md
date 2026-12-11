@@ -69,7 +69,8 @@ agents:
 
 Choose models available through your installed harness and account. `model` is
 required for structured profiles. `thinking` is optional. Override the implementer
-for one task with `orpheus task run --agent pi-implementer <task-id>`.
+for one task with `orpheus task start --agent pi-implementer <task-id>` (or
+update an active workflow with `orpheus task config --agent pi-implementer <task-id>`).
 
 Codex profiles launch `codex` interactively or `codex exec` non-interactively,
 with `--model` and `--dangerously-bypass-approvals-and-sandbox`. These launches

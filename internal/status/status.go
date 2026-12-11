@@ -4,10 +4,8 @@ package status
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/readiness"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -251,15 +249,7 @@ func localTaskStateCanAffectProjection(
 	case task.StatusInProgress:
 		return true
 	case task.StatusOpen:
-		if _, blocked := classifyParentEpicGate(taskItem, index); blocked {
-			return false
-		}
-		if publication.RequiresExternalRef(repository.TitleTemplate) && strings.TrimSpace(taskItem.ExternalRef) == "" {
-			return false
-		}
-		deps := dependencyIDs(taskItem)
-		missingDetail, _ := missingDependencyDetail(taskItem, deps, index)
-		return missingDetail == "" && len(openDependencyIDs(deps, index)) == 0
+		return readiness.EvaluateInitialReadiness(repository, taskItem, index, nil).Ready()
 	default:
 		return false
 	}
@@ -327,18 +317,8 @@ func classify(
 	if taskItem.Status == task.StatusInProgress && latestRun != nil && latestRun.Status == taskstate.RunStatusRunning {
 		return classifyInProgress(latestRun)
 	}
-	if relationshipFailure, unavailable := relationshipFailureAffectsParentGate(taskItem, relationshipFailures); unavailable {
-		return unavailableRelationshipContext(relationshipFailure)
-	}
-	if result, ok := classifyParentEpicGate(taskItem, index); ok {
-		return result
-	}
-	if publication.RequiresExternalRef(repository.TitleTemplate) && strings.TrimSpace(taskItem.ExternalRef) == "" {
-		return newPolicyResult(
-			readinessAttention,
-			missingExternalRefDetail(taskItem.ID),
-			Detail{Kind: DetailMissingExternalRef, ID: taskItem.ID},
-		)
+	if pre, blocked := readiness.EvaluatePreconditions(repository, taskItem, index, relationshipFailures); blocked {
+		return policyResultFromInitialReadiness(taskItem.ID, pre)
 	}
 	if result, ok := classifyUnexpectedCompletionTarget(paths, repository, taskItem, taskTarget, latestRun); ok {
 		return result
@@ -347,7 +327,7 @@ func classify(
 	if taskItem.Status == task.StatusInProgress {
 		return classifyInProgress(latestRun)
 	}
-	return classifyOpenOrUnknownTask(taskItem, index, latestRun, relationshipFailures)
+	return classifyOpenOrUnknownTask(repository, taskItem, index, latestRun, relationshipFailures)
 }
 
 func classifyUnexpectedPRURL(metadata task.OrpheusMetadata) (policyResult, bool) {
@@ -385,54 +365,8 @@ func relationshipContextFailureIndex(
 	return index
 }
 
-func relationshipFailureAffectsParentGate(
-	taskItem task.Task,
-	failures []task.RelationshipContextFailure,
-) (task.RelationshipContextFailure, bool) {
-	parentID := strings.TrimSpace(taskItem.Relations.ParentID)
-	for _, failure := range failures {
-		if failure.ReferenceID == "" || (parentID != "" && failure.ReferenceID == parentID) {
-			return failure, true
-		}
-	}
-	return task.RelationshipContextFailure{}, false
-}
-
-func relationshipFailureAffectsDependencyCheck(
-	taskItem task.Task,
-	failures []task.RelationshipContextFailure,
-) (task.RelationshipContextFailure, bool) {
-	dependencies := make(map[string]struct{}, len(taskItem.Relations.DependencyIDs))
-	for _, dependencyID := range taskItem.Relations.DependencyIDs {
-		if dependencyID = strings.TrimSpace(dependencyID); dependencyID != "" {
-			dependencies[dependencyID] = struct{}{}
-		}
-	}
-	for _, failure := range failures {
-		if failure.ReferenceID == "" {
-			return failure, true
-		}
-		if _, exists := dependencies[failure.ReferenceID]; exists {
-			return failure, true
-		}
-	}
-	return task.RelationshipContextFailure{}, false
-}
-
-func unavailableRelationshipContext(failure task.RelationshipContextFailure) policyResult {
-	referenceID := valueOrUnknown(failure.ReferenceID)
-	detail := "relationship context unavailable for " + referenceID
-	if repositoryID := strings.TrimSpace(failure.ReferenceRepository.ID); repositoryID != "" {
-		detail += " in repository " + repositoryID
-	}
-	return newPolicyResult(
-		readinessAttention,
-		detail,
-		Detail{Kind: DetailRelationshipContextUnavailable, ID: failure.ReferenceID},
-	)
-}
-
 func classifyOpenOrUnknownTask(
+	repository task.Repository,
 	taskItem task.Task,
 	index map[string]task.Task,
 	latestRun *taskstate.RunAttempt,
@@ -445,35 +379,66 @@ func classifyOpenOrUnknownTask(
 			lifecycleRunConflictDetail(*latestRun),
 		)
 	}
-	deps := dependencyIDs(taskItem)
-	if relationshipFailure, unavailable := relationshipFailureAffectsDependencyCheck(taskItem, relationshipFailures); unavailable {
-		return unavailableRelationshipContext(relationshipFailure)
-	}
-	missingDetail, missingSemanticDetail := missingDependencyDetail(taskItem, deps, index)
-	if missingDetail != "" {
-		return newPolicyResult(readinessAttention, missingDetail, missingSemanticDetail)
-	}
-	openDeps := openDependencyIDs(deps, index)
-	if len(openDeps) > 0 {
+	return policyResultFromInitialReadiness(
+		taskItem.ID,
+		readiness.EvaluateInitialReadiness(repository, taskItem, index, relationshipFailures),
+	)
+}
+
+func policyResultFromInitialReadiness(taskID string, result readiness.InitialReadiness) policyResult {
+	switch result.Reason {
+	case readiness.InitialReadinessRelationshipContextUnavailable:
+		refID := ""
+		if result.RelationshipFailure != nil {
+			refID = result.RelationshipFailure.ReferenceID
+		}
+		return newPolicyResult(
+			readinessAttention,
+			result.Detail(taskID),
+			Detail{Kind: DetailRelationshipContextUnavailable, ID: refID},
+		)
+	case readiness.InitialReadinessParentEpicGate:
+		state := readinessAttention
+		if result.ParentGate.State == readiness.ParentEpicGateBlocked {
+			state = readinessBlocked
+		}
+		return newPolicyResult(state, result.Detail(taskID), parentEpicDetail(result.ParentGate))
+	case readiness.InitialReadinessMissingExternalRef:
+		return newPolicyResult(
+			readinessAttention,
+			result.Detail(taskID),
+			Detail{Kind: DetailMissingExternalRef, ID: taskID},
+		)
+	case readiness.InitialReadinessMissingDependencies:
+		detail := Detail{Kind: DetailMissingDependencies, IDs: cloneStrings(result.MissingDependencyIDs), Count: len(result.MissingDependencyIDs)}
+		if len(result.MissingDependencyIDs) == 1 {
+			detail.Kind = DetailMissingDependency
+			detail.ID = result.MissingDependencyIDs[0]
+		}
+		return newPolicyResult(readinessAttention, result.Detail(taskID), detail)
+	case readiness.InitialReadinessMissingDependencyDetails:
+		return newPolicyResult(
+			readinessAttention,
+			result.Detail(taskID),
+			Detail{Kind: DetailDependencyDetailsMissing, Count: result.MissingBlockerCount},
+		)
+	case readiness.InitialReadinessBlockedByDependencies:
 		return newPolicyResult(
 			readinessBlocked,
-			"blocked by "+strings.Join(openDeps, ", "),
-			blockedDependencyDetail(openDeps),
+			result.Detail(taskID),
+			blockedDependencyDetail(result.BlockingDependencyIDs),
+		)
+	case readiness.InitialReadinessTaskBlocked:
+		return newPolicyResult(readinessBlocked, "", Detail{})
+	case readiness.InitialReadinessReady:
+		return newPolicyResult(readinessReady, "-", Detail{})
+	default:
+		return newPolicyResult(
+			readinessAttention,
+			result.Detail(taskID),
+			Detail{Kind: DetailUnknownTaskStatus, State: formatStatus(result.Status)},
 		)
 	}
-
-	if taskItem.Status == task.StatusBlocked {
-		return newPolicyResult(readinessBlocked, "", Detail{})
-	}
-	if taskItem.Status == task.StatusOpen {
-		return newPolicyResult(readinessReady, "-", Detail{})
-	}
-	statusText := formatStatus(taskItem.Status)
-	return newPolicyResult(
-		readinessAttention,
-		fmt.Sprintf("status %s is not locally actionable", statusText),
-		Detail{Kind: DetailUnknownTaskStatus, State: statusText},
-	)
 }
 
 func classifyUnexpectedCompletionTarget(
@@ -501,18 +466,6 @@ func classifyUnexpectedCompletionTarget(
 		), true
 	}
 	return policyResult{}, false
-}
-
-func classifyParentEpicGate(taskItem task.Task, index map[string]task.Task) (policyResult, bool) {
-	parentGate := readiness.EvaluateParentEpicGateFromIndex(taskItem, index)
-	if parentGate.State == readiness.ParentEpicGateAllowed {
-		return policyResult{}, false
-	}
-	state := readinessAttention
-	if parentGate.State == readiness.ParentEpicGateBlocked {
-		state = readinessBlocked
-	}
-	return newPolicyResult(state, parentGate.Detail(), parentEpicDetail(parentGate)), true
 }
 
 func classifyExpectedReviewReady(
@@ -746,13 +699,6 @@ func localReviewPolicyResult() policyResult {
 	)
 }
 
-func missingExternalRefDetail(taskID string) string {
-	return fmt.Sprintf(
-		"missing required external reference; set it with `orpheus task edit %s --external-ref <reference>`",
-		taskID,
-	)
-}
-
 func lifecycleRunConflictDetail(run taskstate.RunAttempt) Detail {
 	detail := runDetail(run)
 	detail.Kind = DetailLifecycleRunConflict
@@ -934,60 +880,6 @@ func epicProgressTotal(progress epicChildProgress) int {
 	return max(progress.ObservedTotal, progress.DeclaredTotal)
 }
 
-func dependencyIDs(taskItem task.Task) []string {
-	seen := make(map[string]struct{}, len(taskItem.Relations.DependencyIDs))
-	ids := make([]string, 0, len(taskItem.Relations.DependencyIDs))
-	for _, id := range taskItem.Relations.DependencyIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
-func missingDependencyDetail(taskItem task.Task, deps []string, index map[string]task.Task) (string, Detail) {
-	missing := make([]string, 0)
-	for _, id := range deps {
-		if _, ok := index[id]; !ok {
-			missing = append(missing, id)
-		}
-	}
-	if len(missing) > 0 {
-		detail := Detail{Kind: DetailMissingDependencies, IDs: cloneStrings(missing), Count: len(missing)}
-		if len(missing) == 1 {
-			detail.Kind = DetailMissingDependency
-			detail.ID = missing[0]
-		}
-		return "missing dependency " + strings.Join(missing, ", "), detail
-	}
-	if taskItem.Relations.BlockedByCount > len(deps) {
-		count := taskItem.Relations.BlockedByCount - len(deps)
-		return fmt.Sprintf("dependency details missing for %d blocker(s)", count), Detail{
-			Kind:  DetailDependencyDetailsMissing,
-			Count: count,
-		}
-	}
-	return "", Detail{}
-}
-
-func openDependencyIDs(deps []string, index map[string]task.Task) []string {
-	openDeps := make([]string, 0, len(deps))
-	for _, id := range deps {
-		dependency := index[id]
-		if dependency.Status != task.StatusClosed {
-			openDeps = append(openDeps, id)
-		}
-	}
-	return openDeps
-}
-
 func groupForState(state readinessState) GroupID {
 	switch state {
 	case readinessReady:
@@ -1047,6 +939,12 @@ func (p *Projection) add(groupID GroupID, entry Entry) {
 
 func classifyRetainedWorkflow(lifecycle task.Status, local *LocalTaskState) (policyResult, bool) {
 	if local == nil || local.Workflow == nil {
+		return policyResult{}, false
+	}
+	view := local.Workflow
+	// An intent-only workflow started before Preparation has not activated the
+	// task or established a checkout; let normal open-task readiness rules apply.
+	if lifecycle == task.StatusOpen && view.PhaseNumber == 0 && view.Context == nil && !view.ResetPending && local.LatestRun == nil && view.Next.Action == workflow.TaskRunActionStartImplementation {
 		return policyResult{}, false
 	}
 	result := classifyWorkflow(local)

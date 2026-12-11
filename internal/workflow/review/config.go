@@ -146,7 +146,7 @@ func ResolvePipeline(config Config, cliPipeline string, repoPipeline string) (Pi
 	}
 
 	if name := strings.TrimSpace(cliPipeline); name != "" {
-		return normalized.namedPipeline(name, "CLI --pipeline")
+		return normalized.namedPipeline(name, "review pipeline")
 	}
 	if name := strings.TrimSpace(repoPipeline); name != "" {
 		return normalized.namedPipeline(name, "repo review_pipeline")

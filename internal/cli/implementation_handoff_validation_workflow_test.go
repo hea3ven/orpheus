@@ -47,7 +47,8 @@ func TestIntegrationWorkflowAgentDoneRejectsInvalidCompletionWithoutEffects(t *t
 				assertTaskNotPublished(t, state, item)
 				assert.Len(t, repo.commits, 1, "invalid handoff does not create a commit")
 			})
-			f.mustExecute("task", "run", "--repo-root", taskID)
+			f.mustExecute("task", "start", "--repo-root", taskID)
+			f.mustExecute("task", "run", taskID)
 		})
 	}
 }

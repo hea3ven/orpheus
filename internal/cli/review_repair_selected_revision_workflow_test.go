@@ -35,7 +35,8 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 		return nil
 	}})
 
-	_, _, err := f.runError("k\n", "task", "run", "--pipeline", "strict", taskID)
+	f.mustExecute("task", "config", "--pipeline", "strict", taskID)
+	_, _, err := f.runError("k\n", "task", "run", taskID)
 	require.ErrorIs(t, err, lostCapture)
 	interrupted, _ := f.loadFinalTask(taskID)
 	require.Len(t, interrupted.Runs, 2)

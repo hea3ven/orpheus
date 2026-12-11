@@ -10,12 +10,9 @@ import (
 
 // establish consumes reset authorization only after the exact selected context
 // has been observed. It changes only the supplied candidate.
-func establish(snapshot *work.State, context *work.WorkContext, at time.Time, selections map[string]string) (bool, error) {
+func establish(snapshot *work.State, context *work.WorkContext, at time.Time) (bool, error) {
 	if context == nil {
 		return false, errors.New("preparation requires observed baseline commit, tree and owned retention ref")
-	}
-	if len(snapshot.Workflows) == 0 {
-		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{Experiments: selections})
 	}
 	w := snapshot.ActiveWorkflow()
 	if w == nil {

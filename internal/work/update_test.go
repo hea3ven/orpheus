@@ -578,3 +578,68 @@ func releasedPublicationHistory(t *testing.T) work.State {
 }
 
 func timePointer(at time.Time) *time.Time { return &at }
+
+func TestSuccessorWorkflowConfigInvariants(t *testing.T) {
+	t.Run("active workflow before preparation allows editing all config fields", func(t *testing.T) {
+		previous := work.State{
+			RepositoryID: "repo",
+			TaskID:       "task",
+			Workflows: []work.Workflow{{
+				Config: work.WorkflowConfig{WorkDirectory: work.WorkDirectoryWorktree, Implementer: "impl-a", ReviewPipeline: "strict"},
+			}},
+		}
+		next := work.State{
+			RepositoryID: "repo",
+			TaskID:       "task",
+			Workflows: []work.Workflow{{
+				Config: work.WorkflowConfig{WorkDirectory: work.WorkDirectoryRepoRoot, Implementer: "impl-b", ReviewPipeline: "quick"},
+			}},
+		}
+		require.NoError(t, next.ValidateSuccessor(&previous))
+	})
+
+	t.Run("active workflow after preparation freezes work directory while allowing agent and pipeline edits", func(t *testing.T) {
+		previous, next := simpleState(t), simpleState(t)
+		next.Workflows[0].Config.Implementer = "custom"
+		next.Workflows[0].Config.ReviewPipeline = "quick"
+		require.NoError(t, next.ValidateSuccessor(&previous))
+
+		previous, next = simpleState(t), simpleState(t)
+		next.Workflows[0].Config.WorkDirectory = work.WorkDirectoryRepoRoot
+		require.ErrorContains(t, next.ValidateSuccessor(&previous), "work directory mode after preparation")
+	})
+
+	t.Run("closed workflow freezes all config fields", func(t *testing.T) {
+		for _, mutate := range []struct {
+			name   string
+			change func(*work.WorkflowConfig)
+		}{
+			{"work directory", func(c *work.WorkflowConfig) { c.WorkDirectory = work.WorkDirectoryRepoRoot }},
+			{"implementer", func(c *work.WorkflowConfig) { c.Implementer = "custom" }},
+			{"review pipeline", func(c *work.WorkflowConfig) { c.ReviewPipeline = "quick" }},
+		} {
+			t.Run(mutate.name, func(t *testing.T) {
+				previous, next := closedState(t), closedState(t)
+				mutate.change(&next.Workflows[0].Config)
+				require.ErrorContains(t, next.ValidateSuccessor(&previous), "inactive workflow configuration")
+			})
+		}
+	})
+
+	t.Run("historical workflow freezes all config fields", func(t *testing.T) {
+		previous, next := resetState(t), resetState(t)
+		next.Workflows[0].Config.Implementer = "changed"
+		require.ErrorContains(t, next.ValidateSuccessor(&previous), "inactive workflow configuration")
+	})
+
+	t.Run("validation rejects unknown work directory mode and surrounding whitespace", func(t *testing.T) {
+		for _, cfg := range []work.WorkflowConfig{
+			{WorkDirectory: work.WorkDirectoryMode("invalid")},
+			{Implementer: " custom "},
+			{ReviewPipeline: " strict"},
+		} {
+			state := work.State{RepositoryID: "repo", TaskID: "task", Workflows: []work.Workflow{{Config: cfg}}}
+			require.Error(t, state.Validate())
+		}
+	})
+}

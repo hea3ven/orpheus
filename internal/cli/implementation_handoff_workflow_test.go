@@ -97,11 +97,10 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 					}
 				}
 			})
-			run := []string{"task", "run", taskID}
 			if mode == "repo-root" {
-				run = append(run, "--repo-root")
+				f.mustExecute("task", "start", "--repo-root", taskID)
 			}
-			f.mustExecute(run...)
+			f.mustExecute("task", "run", taskID)
 		})
 	}
 }
@@ -175,7 +174,8 @@ func TestIntegrationWorkflowAgentDoneRepeatedMainCompletionIsNoopWithGuidance(t 
 		after := assertHandoffHasNotCaptured(t, f, taskID, checkout)
 		assert.Equal(t, before, after, "a repeated handoff changes neither content nor history")
 	})
-	f.mustExecute("task", "run", "--repo-root", taskID)
+	f.mustExecute("task", "start", "--repo-root", taskID)
+	f.mustExecute("task", "run", taskID)
 }
 
 func TestIntegrationWorkflowAgentDoneAcceptsNoChangeHandoffWithoutClaimingCapturedOutput(t *testing.T) {
@@ -192,7 +192,8 @@ func TestIntegrationWorkflowAgentDoneAcceptsNoChangeHandoffWithoutClaimingCaptur
 		assert.Empty(t, stderr)
 		assertHandoffHasNotCaptured(t, f, taskID, checkout)
 	})
-	f.mustExecute("task", "run", "--repo-root", taskID)
+	f.mustExecute("task", "start", "--repo-root", taskID)
+	f.mustExecute("task", "run", taskID)
 }
 
 func (f *taskWorkflowFixture) withAttachedAgentCommands(run func(cli.CommandOptions)) {
