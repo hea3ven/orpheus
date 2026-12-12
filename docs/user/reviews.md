@@ -190,7 +190,7 @@ progression; a successful rollback requires a fresh review next time.
 
 Selection order:
 
-1. Workflow `review_pipeline` override (`task start --pipeline <name-or-alias> <task-id>` or `task config --pipeline <name-or-alias> <task-id>`)
+1. Workflow `review_pipeline` override (`task start --pipeline <name-or-alias> <task-id>`, `task config --pipeline <name-or-alias> <task-id>`, or `task reset --pipeline <name-or-alias> <task-id>`)
 2. Repository `review-pipeline`
 3. Global `reviews.default_pipeline`
 4. Built-in manual pipeline

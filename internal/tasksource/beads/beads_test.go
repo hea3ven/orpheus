@@ -804,6 +804,43 @@ func TestTaskBackendMarkInProgressTreatsMatchingInProgressTaskAsSuccess(t *testi
 	}
 }
 
+func TestTaskBackendMarkInProgressUpdatesWorktreeMetadataForSameBranchMigration(t *testing.T) {
+	dir := testutil.CanonicalTempDir(t)
+	runner := &fakeRunner{calls: []fakeCall{
+		{
+			wantDir:  dir,
+			wantArgs: []string{"--json", "--readonly", "--sandbox", "show", "--id", "op-2", "--include-dependents"},
+			result: beads.Result{Stdout: `[{"id":"op-2","title":"task","status":"in_progress","priority":2,"issue_type":"task","metadata":{` +
+				`"orpheus.branch":"orpheus/op-2","orpheus.worktree":"/fixture/old-wt","orpheus.pr_url":"https://example.test/pr/2"}}]`},
+		},
+		{
+			wantDir: dir,
+			wantArgs: []string{
+				"--json",
+				"--sandbox",
+				"update",
+				"op-2",
+				"--set-metadata",
+				"orpheus.branch=orpheus/op-2",
+				"--set-metadata",
+				"orpheus.worktree=/fixture/repo-root",
+			},
+		},
+	}}
+
+	backend, err := beads.NewTaskBackendWithRunner(dir, runner)
+	if err != nil {
+		t.Fatalf("create backend: %v", err)
+	}
+
+	if err := backend.MarkInProgress(context.Background(), "op-2", "orpheus/op-2", "/fixture/repo-root"); err != nil {
+		t.Fatalf("mark in progress migration update: %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("runner has %d unused calls", len(runner.calls))
+	}
+}
+
 func TestTaskBackendMarkInProgressReportsMutationConflicts(t *testing.T) {
 	tests := []struct {
 		name    string

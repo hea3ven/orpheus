@@ -215,3 +215,284 @@ func TestIntegrationWorkflowTaskResetRefusesLiveOrUnverifiableExecutionAndReconc
 		})
 	}
 }
+
+func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlags(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+	f.configureAgentProfiles(agent.AgentDefaults{Implementer: "default-impl"}, map[string]agent.Profile{
+		"default-impl": {Command: "default-agent", Args: []string{"default", "{{prompt}}"}},
+		"custom-impl":  {Command: "custom-agent", Args: []string{"custom", "{{prompt}}"}},
+		"alt-impl":     {Command: "alt-agent", Args: []string{"alt", "{{prompt}}"}},
+	})
+	f.pipelines("default-pipe", map[string][]map[string]any{
+		"default-pipe": {{"kind": "manual", "name": "default-approval"}},
+		"standard":     {{"kind": "manual", "name": "standard-approval"}},
+		"strict":       {{"kind": "manual", "name": "strict-approval"}},
+		"quick":        {{"kind": "manual", "name": "quick-approval"}},
+	})
+	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "standard")
+	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.fast", "quick")
+
+	f.mustExecute("task", "start", taskID, "--repo-root", "--agent", "custom-impl", "--pipeline", "strict")
+	completion := aCompletion()
+	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v1\n") })}}
+	_, _ = f.run("p\n", "task", "run", taskID)
+
+	before, _ := f.loadFinalTask(taskID)
+	require.Len(t, before.Work.Workflows, 1)
+	workflow0 := before.Work.Workflows[0]
+	assert.Equal(t, work.WorkflowConfig{
+		WorkDirectory:  work.WorkDirectoryRepoRoot,
+		Implementer:    "custom-impl",
+		ReviewPipeline: "strict",
+	}, workflow0.Config)
+
+	// Invalid overrides are rejected up front before confirmation.
+	_, _, err := f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "missing")
+	require.ErrorContains(t, err, `agent profile "missing" is not configured`)
+	_, _, err = f.executeWithInput("y\n", "task", "reset", taskID, "--pipeline", "missing")
+	require.ErrorContains(t, err, `review pipeline "missing" does not match a configured review pipeline`)
+	unchanged, _ := f.loadFinalTask(taskID)
+	assert.Len(t, unchanged.Work.Workflows, 1)
+
+	// Plain task reset preserves mode, implementer, and review pipeline from workflow 0.
+	stdout, stderr, err := f.executeWithInput("y\n", "task", "reset", taskID)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, "Restart scheduled")
+	afterPlain, _ := f.loadFinalTask(taskID)
+	require.Len(t, afterPlain.Work.Workflows, 2)
+	assert.Equal(t, workflow0, afterPlain.Work.Workflows[0], "prior workflow history stays immutable")
+	assert.Equal(t, workflow0.Config, afterPlain.Work.Workflows[1].Config)
+
+	// Overriding only --agent preserves mode and --pipeline.
+	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "alt-impl")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, "Restart scheduled")
+	assert.Contains(t, stderr, "implementer: alt-impl")
+	afterAgentOverride, _ := f.loadFinalTask(taskID)
+	require.Len(t, afterAgentOverride.Work.Workflows, 3)
+	assert.Equal(t, work.WorkflowConfig{
+		WorkDirectory:  work.WorkDirectoryRepoRoot,
+		Implementer:    "alt-impl",
+		ReviewPipeline: "strict",
+	}, afterAgentOverride.Work.Workflows[2].Config)
+
+	// Empty strings clear --agent and --pipeline overrides back to defaults while preserving mode.
+	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "", "--pipeline", "")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, "Restart scheduled")
+	afterClear, _ := f.loadFinalTask(taskID)
+	require.Len(t, afterClear.Work.Workflows, 4)
+	assert.Equal(t, workflow0, afterClear.Work.Workflows[0], "prior workflow history remains immutable")
+	assert.Equal(t, work.WorkflowConfig{
+		WorkDirectory:  work.WorkDirectoryRepoRoot,
+		Implementer:    "",
+		ReviewPipeline: "",
+	}, afterClear.Work.Workflows[3].Config)
+
+	// Next task run executes with default implementer and repo default review pipeline.
+	completion2 := aCompletion()
+	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion2, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v2\n") })}}
+	_, _ = f.run("p\n", "task", "run", taskID)
+	final, _ := f.loadFinalTask(taskID)
+	require.Len(t, final.Runs, 2)
+	assert.Equal(t, "default-impl", final.Runs[1].Execution.Profile)
+	require.Len(t, final.Reviews, 2)
+	assert.Equal(t, "standard", final.Reviews[1].Pipeline)
+	require.Len(t, final.Reviews[1].Steps, 1)
+	assert.Equal(t, "standard-approval", final.Reviews[1].Steps[0].Name)
+}
+
+func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testing.T) {
+	t.Run("repo_root_to_worktree", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+		git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
+		f.options.Dependencies.DispatchGit = git
+		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "default-impl"}, map[string]agent.Profile{
+			"default-impl": {Command: "default-agent", Args: []string{"default", "{{prompt}}"}},
+			"custom-impl":  {Command: "custom-agent", Args: []string{"custom", "{{prompt}}"}},
+			"alt-impl":     {Command: "alt-agent", Args: []string{"alt", "{{prompt}}"}},
+		})
+		f.pipelines("default-pipe", map[string][]map[string]any{
+			"default-pipe": {{"kind": "manual", "name": "default-approval"}},
+			"quick":        {{"kind": "manual", "name": "quick-approval"}},
+		})
+		f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.fast", "quick")
+
+		f.mustExecute("task", "start", taskID, "--repo-root", "--agent", "custom-impl", "--pipeline", "fast")
+		completion := aCompletion()
+		f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v1\n") })}}
+		_, _ = f.run("p\n", "task", "run", taskID)
+
+		rootCheckout, err := repo.checkout(taskWorkflowRepoRoot)
+		require.NoError(t, err)
+		rootCheckout.write("dirty.txt", "unsaved root edit\n")
+		rootCheckout.stageWorkingFiles()
+		branch, expectedWT := f.expectedTarget(taskID)
+
+		// Schedule repo-root -> worktree with --repo-root=false and --agent override (preserving --pipeline).
+		stdout, warning, err := f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root=false", "--agent", "alt-impl")
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "Restart scheduled")
+		assert.Contains(t, warning, taskWorkflowRepoRoot+" -> "+expectedWT)
+		assert.Contains(t, warning, "repo_root -> worktree")
+		assert.Contains(t, warning, "A  dirty.txt")
+		assert.Contains(t, warning, "dedicated worktree")
+		assert.Equal(t, branch, rootCheckout.branch, "scheduling does not mutate repo root")
+		assert.Nil(t, repo.worktrees[expectedWT], "scheduling does not create worktree")
+
+		// Interrupt cross-mode reset mid-migration (after switching repo root to main, before creating worktree).
+		advanced := repo.advanceOriginMain("reset target commit")
+		partialErr := errors.New("interrupted before worktree add")
+		git.partialMigrationError = partialErr
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorIs(t, err, partialErr)
+		assert.Equal(t, "main", rootCheckout.branch, "repo root already released task branch")
+		assert.Nil(t, repo.worktrees[expectedWT])
+		partialView := readWorkflowInspection(t, f.workflowFixture, taskID)
+		assert.Equal(t, true, partialView["reset_pending"])
+
+		// Advance origin/main again; retry must reconcile against persisted ResetTarget, not the newer tip.
+		repo.advanceOriginMain("newer commit ignored on retry")
+		git.partialMigrationError = nil
+		markErr := errors.New("task-source metadata update unavailable")
+		f.backend.markError = markErr
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorIs(t, err, markErr)
+		// Authorization is consumed and worktree is established, while backend metadata still has repo root.
+		afterEstablish, staleTask := f.loadFinalTask(taskID)
+		assert.Nil(t, afterEstablish.Work.ActiveWorkflow().ResetRequestedAt)
+		assert.Equal(t, expectedWT, afterEstablish.Work.ActiveWorkflow().Context().Directory)
+		assert.Equal(t, advanced, afterEstablish.BaselineCommit)
+		assert.Equal(t, taskWorkflowRepoRoot, staleTask.OrpheusMetadata().Worktree)
+		require.NotNil(t, repo.worktrees[expectedWT])
+
+		// Retrying after MarkInProgress recovers updates backend metadata to the new worktree and launches alt-impl.
+		f.backend.markError = nil
+		completion2 := aCompletion()
+		f.agent.outcomes = []semanticAgentOutcome{{completion: &completion2, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v2\n") })}}
+		_, _ = f.run("p\n", "task", "run", taskID)
+
+		final, updatedTask := f.loadFinalTask(taskID)
+		assert.Equal(t, expectedWT, updatedTask.OrpheusMetadata().Worktree)
+		assert.Equal(t, branch, updatedTask.OrpheusMetadata().Branch)
+		assert.Equal(t, advanced, final.BaselineCommit)
+		assert.Equal(t, "main", rootCheckout.branch)
+		assert.Len(t, git.resolutions, 1, "retry never re-fetches a newer tip once ResetTarget is persisted")
+		require.Len(t, f.agent.launches, 2)
+		assert.Equal(t, expectedWT, f.agent.launches[1].dir)
+		require.Len(t, final.Runs, 2)
+		assert.Equal(t, "alt-impl", final.Runs[1].Execution.Profile)
+		require.Len(t, final.Reviews, 2)
+		assert.Equal(t, "quick", final.Reviews[1].Pipeline, "preserved pipeline alias resolves cleanly after migration")
+	})
+
+	t.Run("worktree_to_repo_root", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID := f.withOpenTask()
+		otherID := f.createOpenTask("Other repo-root task")
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+		git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
+		f.options.Dependencies.DispatchGit = git
+		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "default-impl"}, map[string]agent.Profile{
+			"default-impl": {Command: "default-agent", Args: []string{"default", "{{prompt}}"}},
+			"custom-impl":  {Command: "custom-agent", Args: []string{"custom", "{{prompt}}"}},
+		})
+		f.pipelines("default-pipe", map[string][]map[string]any{
+			"default-pipe": {{"kind": "manual", "name": "default-approval"}},
+		})
+
+		f.mustExecute("task", "start", taskID, "--agent", "custom-impl")
+		completion := aCompletion()
+		f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "wt-v1\n") })}}
+		_, _ = f.run("p\n", "task", "run", taskID)
+
+		branch, wtDir := f.expectedTarget(taskID)
+		wtCheckout, err := repo.checkout(wtDir)
+		require.NoError(t, err)
+		wtCheckout.write("wt-edit.txt", "worktree edit\n")
+		wtCheckout.stageWorkingFiles()
+		wtHeadBefore := wtCheckout.head
+
+		rootCheckout, err := repo.checkout(taskWorkflowRepoRoot)
+		require.NoError(t, err)
+
+		// Dirty repo root refuses task reset --repo-root before confirmation and without mutating old worktree.
+		rootCheckout.write("dirty-root.txt", "keep operator edit\n")
+		_, _, err = f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root")
+		require.ErrorContains(t, err, "workflow reset migration to repository root")
+		assert.Equal(t, wtHeadBefore, wtCheckout.head)
+		assert.Equal(t, "worktree edit\n", wtCheckout.files["wt-edit.txt"])
+		rootCheckout.remove("dirty-root.txt")
+
+		// Another non-closed task owning repo root refuses task reset --repo-root without mutating old worktree.
+		otherTask := f.backend.tasks[otherID]
+		otherTask.Status = task.StatusInProgress
+		otherTask.Metadata = task.Metadata{task.MetadataBranch: "orpheus/" + otherID, task.MetadataWorktree: taskWorkflowRepoRoot}
+		f.backend.tasks[otherID] = otherTask
+		_, _, err = f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root")
+		require.ErrorContains(t, err, "owning repo-root metadata")
+		assert.Equal(t, wtHeadBefore, wtCheckout.head)
+
+		// Release other task's ownership; scheduling now succeeds and discloses old worktree -> repo root.
+		otherTask.Status = task.StatusClosed
+		f.backend.tasks[otherID] = otherTask
+		stdout, warning, err := f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root")
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "Restart scheduled")
+		assert.Contains(t, warning, wtDir+" -> "+taskWorkflowRepoRoot)
+		assert.Contains(t, warning, "worktree -> repo_root")
+		assert.Contains(t, warning, "A  wt-edit.txt")
+		assert.NotNil(t, repo.worktrees[wtDir], "scheduling does not remove old worktree")
+
+		// If repo root becomes dirty or owned by another task BEFORE task run, Preparation refuses before mutating old worktree.
+		rootCheckout.write("later-dirty.txt", "dirty before run\n")
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorContains(t, err, "workflow reset migration to repository root")
+		assert.Equal(t, wtHeadBefore, wtCheckout.head)
+		assert.Equal(t, "worktree edit\n", wtCheckout.files["wt-edit.txt"])
+		assert.NotNil(t, repo.worktrees[wtDir])
+		rootCheckout.remove("later-dirty.txt")
+
+		otherTask.Status = task.StatusInProgress
+		f.backend.tasks[otherID] = otherTask
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorContains(t, err, "owning repo-root metadata")
+		assert.Equal(t, wtHeadBefore, wtCheckout.head)
+		assert.NotNil(t, repo.worktrees[wtDir])
+		otherTask.Status = task.StatusClosed
+		f.backend.tasks[otherID] = otherTask
+
+		// Interrupt mid-migration (old worktree removed before repo root checks out branch), then retry idempotently.
+		advanced := repo.advanceOriginMain("reset target for root")
+		partialErr := errors.New("interrupted after worktree remove")
+		git.partialMigrationError = partialErr
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorIs(t, err, partialErr)
+		assert.Nil(t, repo.worktrees[wtDir], "old worktree was already removed")
+		assert.Equal(t, "main", rootCheckout.branch)
+
+		// Advance origin/main again; retry must use persisted ResetTarget, check out branch in repo root, and update metadata.
+		repo.advanceOriginMain("ignored newer tip")
+		git.partialMigrationError = nil
+		f.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}
+		_, stderr, err := f.execute("task", "run", taskID)
+		require.NoError(t, err, stderr)
+
+		final, updatedTask := f.loadFinalTask(taskID)
+		assert.Equal(t, taskWorkflowRepoRoot, updatedTask.OrpheusMetadata().Worktree)
+		assert.Equal(t, branch, updatedTask.OrpheusMetadata().Branch)
+		assert.Equal(t, branch, rootCheckout.branch)
+		assert.Equal(t, advanced, rootCheckout.head)
+		assert.Equal(t, advanced, final.BaselineCommit)
+		assert.Nil(t, repo.worktrees[wtDir])
+		assert.Len(t, git.resolutions, 2, "failed dirty check + one persisted resolution; retry never re-fetches")
+		require.Len(t, f.agent.launches, 2)
+		assert.Equal(t, taskWorkflowRepoRoot, f.agent.launches[1].dir)
+		require.Len(t, final.Runs, 2)
+		assert.Equal(t, "custom-impl", final.Runs[1].Execution.Profile)
+	})
+}

@@ -3,13 +3,52 @@ package preparation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/pathutil"
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
+
+// ResetTargetDirectory computes the destination checkout directory for a reset
+// workflow from the previous established checkout and desired WorkflowConfig.
+// The task branch never changes during a reset.
+func ResetTargetDirectory(paths state.Paths, repo task.Repository, taskID string, previous work.WorkContext, cfg work.WorkflowConfig) (string, error) {
+	prevDir := pathutil.CleanPath(previous.Directory, paths.CanonicalPath)
+	repoRoot := pathutil.CleanPath(repo.Path, paths.CanonicalPath)
+	desiredRepoRoot := cfg.IsRepoRoot()
+	if cfg.WorkDirectory == "" {
+		// Pre-config format-3 workflows without an explicit mode keep their existing checkout mode.
+		desiredRepoRoot = prevDir == repoRoot
+	}
+	if desiredRepoRoot {
+		return repoRoot, nil
+	}
+	if strings.TrimSpace(previous.TaskBranch) == strings.TrimSpace(repo.DefaultBranch) {
+		return "", fmt.Errorf("task %s is on registered default branch %q and cannot migrate to a dedicated worktree during reset", taskID, repo.DefaultBranch)
+	}
+	targets, err := tasktarget.ExpectedTargetsForTaskBranch(repo, taskID, previous.TaskBranch, paths)
+	if err != nil {
+		return "", err
+	}
+	return targets.WorktreeTeam.Worktree, nil
+}
+
+// IsWorktreeToRepoRootReset reports whether migrating from sourceDir to targetDir
+// moves a dedicated worktree into the registered repository root.
+func IsWorktreeToRepoRootReset(paths state.Paths, repo task.Repository, sourceDir, targetDir string) bool {
+	repoRoot := pathutil.CleanPath(repo.Path, paths.CanonicalPath)
+	src := pathutil.CleanPath(sourceDir, paths.CanonicalPath)
+	dst := pathutil.CleanPath(targetDir, paths.CanonicalPath)
+	return repoRoot != "" && src != repoRoot && dst == repoRoot
+}
 
 func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, ContextEstablished], error) {
 	previous := current.ResetContext()
@@ -21,54 +60,123 @@ func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, Co
 		return phaseexec.Selection[Request, ContextEstablished]{}, errors.New("git adapter does not support workflow reset")
 	}
 	owner := len(current.Workflows) - 1
-	req := gitmeta.WorkflowResetRequest{RepoPath: s.Repository.Path, Directory: previous.Directory, Branch: previous.TaskBranch, DefaultBranch: s.Repository.DefaultBranch, Ref: BaselineRef(s.Repository.ID, s.Task.ID, owner)}
 	p, _ := current.ActiveWorkflow().LastPhase().(*work.PreparationPhase)
 	if p == nil || p.ResetTarget == nil {
-		return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "resolve workflow reset target", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-			if err := pendingReset(snapshot, owner); err != nil {
-				return phaseexec.Prepared{}, err
-			}
-			return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-				resolved, err := git.ResolveWorkflowReset(ctx, req)
-				if err != nil {
-					return phaseexec.Result{Err: err}
-				}
-				target := work.WorkContext{Directory: previous.Directory, TaskBranch: previous.TaskBranch, CheckpointRef: resolved.RetainedRef, Baseline: work.CodeIdentity{Commit: resolved.Commit, Tree: resolved.Tree}}
-				return phaseexec.Result{Update: func(snapshot *work.State) (bool, error) {
-					if err := pendingReset(snapshot, owner); err != nil {
-						return false, err
-					}
-					w := snapshot.ActiveWorkflow()
-					if len(w.Phases) != 0 {
-						return false, errors.New("reset target requires pending, unresolved Preparation")
-					}
-					w.Phases = append(w.Phases, &work.PreparationPhase{ResetTarget: &target})
-					return true, nil
-				}}
-			}}, nil
-		}}), nil
+		return s.resolveResetSelection(git, owner, *previous, current.ActiveWorkflow().Config)
 	}
-	target := *p.ResetTarget
-	req.Target = gitmeta.Revision{Commit: target.Baseline.Commit, Tree: target.Baseline.Tree, RetainedRef: target.CheckpointRef}
-	req.RetainCommits = resetPublicHistory(&current)
+	return s.applyResetSelection(git, owner, current, *previous, *p.ResetTarget), nil
+}
+
+func (s *Service) resolveResetSelection(git ResetGit, owner int, previous work.WorkContext, cfg work.WorkflowConfig) (phaseexec.Selection[Request, ContextEstablished], error) {
+	targetDir, err := ResetTargetDirectory(s.Paths, s.Repository, s.Task.ID, previous, cfg)
+	if err != nil {
+		return phaseexec.Selection[Request, ContextEstablished]{}, err
+	}
+	req := gitmeta.WorkflowResetRequest{
+		RepoPath:        s.Repository.Path,
+		Directory:       previous.Directory,
+		TargetDirectory: targetDir,
+		Branch:          previous.TaskBranch,
+		DefaultBranch:   s.Repository.DefaultBranch,
+		Ref:             BaselineRef(s.Repository.ID, s.Task.ID, owner),
+	}
+	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "resolve workflow reset target", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+		if err := pendingReset(snapshot, owner); err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
+			return s.runResolveReset(ctx, git, owner, previous, targetDir, req)
+		}}, nil
+	}}), nil
+}
+
+func (s *Service) runResolveReset(ctx context.Context, git ResetGit, owner int, previous work.WorkContext, targetDir string, req gitmeta.WorkflowResetRequest) phaseexec.Result {
+	if err := s.checkResetMigrationOwnership(ctx, previous.Directory, targetDir, previous.TaskBranch); err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	resolved, err := git.ResolveWorkflowReset(ctx, req)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	target := work.WorkContext{Directory: targetDir, TaskBranch: previous.TaskBranch, CheckpointRef: resolved.RetainedRef, Baseline: work.CodeIdentity{Commit: resolved.Commit, Tree: resolved.Tree}}
+	return phaseexec.Result{Update: func(snapshot *work.State) (bool, error) {
+		if err := pendingReset(snapshot, owner); err != nil {
+			return false, err
+		}
+		w := snapshot.ActiveWorkflow()
+		if len(w.Phases) != 0 {
+			return false, errors.New("reset target requires pending, unresolved Preparation")
+		}
+		w.Phases = append(w.Phases, &work.PreparationPhase{ResetTarget: &target})
+		return true, nil
+	}}
+}
+
+func (s *Service) applyResetSelection(git ResetGit, owner int, current work.State, previous, target work.WorkContext) phaseexec.Selection[Request, ContextEstablished] {
+	req := gitmeta.WorkflowResetRequest{
+		RepoPath:        s.Repository.Path,
+		Directory:       previous.Directory,
+		TargetDirectory: target.Directory,
+		Branch:          previous.TaskBranch,
+		DefaultBranch:   s.Repository.DefaultBranch,
+		Ref:             BaselineRef(s.Repository.ID, s.Task.ID, owner),
+		Target:          gitmeta.Revision{Commit: target.Baseline.Commit, Tree: target.Baseline.Tree, RetainedRef: target.CheckpointRef},
+		RetainCommits:   resetPublicHistory(&current),
+	}
 	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "apply authorized workflow reset", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
 		if err := pendingReset(snapshot, owner); err != nil {
 			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if err := git.ApplyWorkflowReset(ctx, req); err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			s.setup = &gitmeta.TaskWorktreeSetupResult{Branch: target.TaskBranch, WorktreePath: target.Directory, StartingCommit: target.Baseline.Commit, StartingTree: target.Baseline.Tree, CheckpointRef: target.CheckpointRef, Lifecycle: gitmeta.TaskWorktreeLifecycleReused}
-			return phaseexec.Result{Update: func(snapshot *work.State) (bool, error) {
-				if err := pendingReset(snapshot, owner); err != nil {
-					return false, err
-				}
-				// Consume authorization before backend activation or agent work.
-				return establish(snapshot, &target, time.Now().UTC())
-			}}
+			return s.runApplyReset(ctx, git, owner, previous, target, req)
 		}}, nil
-	}}), nil
+	}})
+}
+
+func (s *Service) runApplyReset(ctx context.Context, git ResetGit, owner int, previous, target work.WorkContext, req gitmeta.WorkflowResetRequest) phaseexec.Result {
+	if err := s.checkResetMigrationOwnership(ctx, previous.Directory, target.Directory, target.TaskBranch); err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	if err := git.ApplyWorkflowReset(ctx, req); err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	s.setup = &gitmeta.TaskWorktreeSetupResult{
+		Branch:         target.TaskBranch,
+		WorktreePath:   target.Directory,
+		StartingCommit: target.Baseline.Commit,
+		StartingTree:   target.Baseline.Tree,
+		CheckpointRef:  target.CheckpointRef,
+		Lifecycle:      s.resetSetupLifecycle(previous.Directory, target.Directory),
+	}
+	return phaseexec.Result{Update: func(snapshot *work.State) (bool, error) {
+		if err := pendingReset(snapshot, owner); err != nil {
+			return false, err
+		}
+		// Consume authorization before backend activation or agent work.
+		return establish(snapshot, &target, time.Now().UTC())
+	}}
+}
+
+func (s *Service) resetSetupLifecycle(sourceDir, targetDir string) gitmeta.TaskWorktreeLifecycle {
+	cleanTarget := pathutil.CleanPath(targetDir, s.Paths.CanonicalPath)
+	if cleanTarget != pathutil.CleanPath(sourceDir, s.Paths.CanonicalPath) &&
+		cleanTarget != pathutil.CleanPath(s.Repository.Path, s.Paths.CanonicalPath) {
+		return gitmeta.TaskWorktreeLifecycleCreated
+	}
+	return gitmeta.TaskWorktreeLifecycleReused
+}
+
+func (s *Service) checkResetMigrationOwnership(ctx context.Context, sourceDir, targetDir, branch string) error {
+	if !IsWorktreeToRepoRootReset(s.Paths, s.Repository, sourceDir, targetDir) {
+		return nil
+	}
+	if s.Backend == nil {
+		return errors.New("task dispatch backend is required")
+	}
+	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, s.Backend, s.Repository, s.Task.ID, gitmeta.TaskWorktreeSetupResult{
+		Branch:       branch,
+		WorktreePath: targetDir,
+	})
 }
 
 func pendingReset(snapshot *work.State, owner int) error {

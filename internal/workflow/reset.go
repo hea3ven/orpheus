@@ -4,61 +4,186 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/pathutil"
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
-
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/state"
-	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 )
+
+// ResetOptions specifies workflow reconfiguration overrides for a scheduled restart.
+// Nil fields preserve the previous workflow's setting; empty strings clear overrides.
+type ResetOptions struct {
+	TaskID         string
+	RepoRoot       *bool
+	Implementer    *string
+	ReviewPipeline *string
+}
 
 // ResetDisclosure describes authorization for deferred effects, not a baseline preview.
 type ResetDisclosure struct {
-	TaskID, Title, Directory, Branch, Changes string
+	TaskID          string
+	Title           string
+	Directory       string
+	TargetDirectory string
+	Branch          string
+	Changes         string
+	PreviousConfig  work.WorkflowConfig
+	NextConfig      work.WorkflowConfig
 }
 
 // Reset owns confirmation and state-only scheduling. The frontend supplies the
 // explicit operator decision; unavailable input never authorizes a restart.
-func (s Controller) Reset(ctx context.Context, taskID string, confirm func(ResetDisclosure) (bool, error)) (bool, error) {
-	base, err := s.resolveTask(ctx, taskID, "task run", true)
+func (s Controller) Reset(ctx context.Context, opts ResetOptions, confirm func(ResetDisclosure) (bool, error)) (bool, error) {
+	base, err := s.resolveTask(ctx, opts.TaskID, "task reset", true)
 	if err != nil {
 		return false, err
 	}
-	snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
-	if err != nil {
+	if err := s.validateResetOverrides(base.Source.Repository, base.TaskID(), opts); err != nil {
 		return false, err
 	}
-	var previous *work.WorkContext
-	if snapshot.Work != nil && len(snapshot.Work.Workflows) > 0 {
-		previous = snapshot.Work.Workflows[len(snapshot.Work.Workflows)-1].Context()
-		if previous == nil {
-			previous = snapshot.Work.ResetContext()
-		}
-	}
-	if previous == nil {
-		return false, errors.New("workflow reset requires an established task checkout")
-	}
-	git, ok := s.DispatchGit.(preparation.ResetGit)
-	if !ok {
-		return false, errors.New("git adapter does not support workflow reset")
-	}
-	changes, err := git.InspectWorkflowReset(ctx, gitmeta.WorkflowResetRequest{RepoPath: base.Source.Repository.Path, Directory: previous.Directory, Branch: previous.TaskBranch})
+	disclosure, err := s.inspectResetDisclosure(ctx, base, opts)
 	if err != nil {
 		return false, err
 	}
 	if confirm == nil {
 		return false, errors.New("workflow reset requires explicit confirmation")
 	}
-	approved, err := confirm(ResetDisclosure{TaskID: base.TaskID(), Title: base.Task.Title, Directory: previous.Directory, Branch: previous.TaskBranch, Changes: changes})
+	approved, err := confirm(disclosure)
 	if err != nil || !approved {
 		return false, err
 	}
-	return s.scheduleReset(ctx, base)
+	return s.scheduleReset(ctx, base, disclosure.NextConfig)
 }
 
-func (s Controller) scheduleReset(ctx context.Context, base ReviewContext) (bool, error) {
+func (s Controller) inspectResetDisclosure(ctx context.Context, base ReviewContext, opts ResetOptions) (ResetDisclosure, error) {
+	snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
+	if err != nil {
+		return ResetDisclosure{}, err
+	}
+	previous, prevConfig, ok := resetPreviousContext(snapshot.Work)
+	if !ok {
+		return ResetDisclosure{}, errors.New("workflow reset requires an established task checkout")
+	}
+	prevConfig = normalizeResetConfig(prevConfig, *previous, base.Source.Repository, s.Paths)
+	nextConfig := applyResetOptions(prevConfig, opts)
+	targetDir, err := preparation.ResetTargetDirectory(s.Paths, base.Source.Repository, base.TaskID(), *previous, nextConfig)
+	if err != nil {
+		return ResetDisclosure{}, err
+	}
+	if err := s.checkResetRepoRootOwnership(ctx, base, previous.Directory, targetDir, previous.TaskBranch); err != nil {
+		return ResetDisclosure{}, err
+	}
+	git, ok := s.DispatchGit.(preparation.ResetGit)
+	if !ok {
+		return ResetDisclosure{}, errors.New("git adapter does not support workflow reset")
+	}
+	changes, err := git.InspectWorkflowReset(ctx, gitmeta.WorkflowResetRequest{
+		RepoPath:        base.Source.Repository.Path,
+		Directory:       previous.Directory,
+		TargetDirectory: targetDir,
+		Branch:          previous.TaskBranch,
+		DefaultBranch:   base.Source.Repository.DefaultBranch,
+	})
+	if err != nil {
+		return ResetDisclosure{}, err
+	}
+	return ResetDisclosure{
+		TaskID:          base.TaskID(),
+		Title:           base.Task.Title,
+		Directory:       previous.Directory,
+		TargetDirectory: targetDir,
+		Branch:          previous.TaskBranch,
+		Changes:         changes,
+		PreviousConfig:  prevConfig,
+		NextConfig:      nextConfig,
+	}, nil
+}
+
+func resetPreviousContext(state *work.State) (*work.WorkContext, work.WorkflowConfig, bool) {
+	if state == nil || len(state.Workflows) == 0 {
+		return nil, work.WorkflowConfig{}, false
+	}
+	last := state.Workflows[len(state.Workflows)-1]
+	previous := last.Context()
+	if previous == nil {
+		previous = state.ResetContext()
+	}
+	if previous == nil {
+		return nil, work.WorkflowConfig{}, false
+	}
+	return previous, last.Config, true
+}
+
+func (s Controller) checkResetRepoRootOwnership(ctx context.Context, base ReviewContext, sourceDir, targetDir, branch string) error {
+	if !preparation.IsWorktreeToRepoRootReset(s.Paths, base.Source.Repository, sourceDir, targetDir) {
+		return nil
+	}
+	backend, err := s.BackendFactory(base.Source)
+	if err != nil {
+		return fmt.Errorf("task reset %s: create backend for repo %s: %w", base.TaskID(), base.RepoID(), err)
+	}
+	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, base.Source.Repository, base.TaskID(), gitmeta.TaskWorktreeSetupResult{
+		Branch:       branch,
+		WorktreePath: targetDir,
+	})
+}
+
+func (s Controller) validateResetOverrides(repo task.Repository, taskID string, opts ResetOptions) error {
+	if opts.Implementer != nil {
+		if trimmed := strings.TrimSpace(*opts.Implementer); trimmed != "" {
+			if err := validateWorkflowImplementer(s.Paths, trimmed); err != nil {
+				return fmt.Errorf("task reset %s: %w", taskID, err)
+			}
+		}
+	}
+	if opts.ReviewPipeline != nil {
+		if trimmed := strings.TrimSpace(*opts.ReviewPipeline); trimmed != "" {
+			if err := validateWorkflowPipeline(s.Paths, repo, trimmed); err != nil {
+				return fmt.Errorf("task reset %s: %w", taskID, err)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeResetConfig(cfg work.WorkflowConfig, previous work.WorkContext, repo task.Repository, paths state.Paths) work.WorkflowConfig {
+	if cfg.WorkDirectory == "" {
+		if pathutil.CleanPath(previous.Directory, paths.CanonicalPath) == pathutil.CleanPath(repo.Path, paths.CanonicalPath) {
+			cfg.WorkDirectory = work.WorkDirectoryRepoRoot
+		} else {
+			cfg.WorkDirectory = work.WorkDirectoryWorktree
+		}
+	}
+	return cfg
+}
+
+func applyResetOptions(prev work.WorkflowConfig, opts ResetOptions) work.WorkflowConfig {
+	next := prev
+	if opts.RepoRoot != nil {
+		if *opts.RepoRoot {
+			next.WorkDirectory = work.WorkDirectoryRepoRoot
+		} else {
+			next.WorkDirectory = work.WorkDirectoryWorktree
+		}
+	}
+	if opts.Implementer != nil {
+		next.Implementer = strings.TrimSpace(*opts.Implementer)
+	}
+	if opts.ReviewPipeline != nil {
+		next.ReviewPipeline = strings.TrimSpace(*opts.ReviewPipeline)
+	}
+	return next
+}
+
+func (s Controller) scheduleReset(ctx context.Context, base ReviewContext, config work.WorkflowConfig) (bool, error) {
 	selections, err := s.captureExperiments()
 	if err != nil {
 		return false, err
@@ -78,13 +203,13 @@ func (s Controller) scheduleReset(ctx context.Context, base ReviewContext) (bool
 		return false, err
 	}
 	store, ok := s.RunStore.(interface {
-		ScheduleReset(string, string, map[string]string) error
+		ScheduleReset(string, string, work.WorkflowConfig, map[string]string) error
 	})
 	if !ok {
 		return false, errors.New("state adapter does not support workflow reset")
 	}
 	err = state.WithGlobalMutationLockLogger(ctx, s.Paths, "schedule workflow reset", s.Logger, func() error {
-		return store.ScheduleReset(base.RepoID(), base.TaskID(), selections)
+		return store.ScheduleReset(base.RepoID(), base.TaskID(), config, selections)
 	})
 	return err == nil, err
 }

@@ -416,32 +416,57 @@ conversation. Missing run history does not authorize dirty reuse.
 ## Restart a workflow
 
 ```sh
-orpheus task reset op-123
+orpheus task reset op-123 [--repo-root[=false]] [--agent <profile>] [--pipeline <name>]
 orpheus task run op-123
 ```
 
-`task reset` requires interactive confirmation showing the task, existing directory,
-branch, and current changes. It schedules a restart without fetching, changing the
-checkout, or launching an agent. Cancellation or unavailable input schedules nothing.
-Inspect pending restarts with `task show workflow <task-id>`.
+`task reset` requires interactive confirmation showing the task, existing directory
+(and destination directory when changing work-directory mode), branch, and current
+changes. It schedules a restart without fetching, changing the checkout, or launching
+an agent. Cancellation or unavailable input schedules nothing. Inspect pending
+restarts and scheduled workflow configuration with `task show workflow <task-id>`.
+
+Configuration flags follow the same semantics as `task start` and `task config`:
+omitted flags preserve the previous workflow's `work_directory`, `implementer`, and
+`review_pipeline` settings on the replacement workflow. Pass `--repo-root` or
+`--repo-root=false` to switch work-directory mode on reset, and pass `--agent` or
+`--pipeline` (or an empty string `""` to restore repository/global defaults) to
+override only those settings. Overrides are validated before confirmation, and
+prior workflow history remains immutable. Task branch names do not change during
+a reset.
 
 The next `task run` fetches the registered repository's default branch and restarts
-from its latest remote commit, in the same task branch and directory. It discards
-staged and unstaged tracked edits and non-ignored untracked files/directories,
-**including edits made after confirmation**. No stash, backup, or WIP commit is made.
-Preparation uses native `git reset --hard` to restore the baseline, followed by
-`git clean -fd` to remove non-ignored untracked output. Git may overwrite or remove
-ignored files that obstruct baseline restoration; unrelated ignored files remain.
-The restored baseline's ignore rules govern cleanup, not discarded local edits
-to ignore files.
+from its latest remote commit, discarding staged and unstaged tracked edits and
+non-ignored untracked files/directories in the existing checkout, **including edits
+made after confirmation**. No stash, backup, or WIP commit is made. Preparation
+always performs the uniform reset/clean on the existing checkout first (`git reset
+--hard` followed by `git clean -fd`):
 
-Fetch failures leave the checkout untouched. Once Preparation records its target,
-partial failures retry that commit rather than a newer remote tip. Successful
-Preparation consumes the authorization; later runs preserve normal unfinished work.
-Earlier executions, revisions, threads, and publication decisions remain history,
-but the new workflow inherits no completion, approval, or publication consent.
-Reset never rewrites remote branches or closes PRs. Live or unverifiable Orpheus
-executions prevent reset. Workflow numbers appear in headers only after a restart.
+- **Same mode:** restores the baseline in the existing task branch and directory.
+  Git may overwrite or remove ignored files that obstruct baseline restoration;
+  unrelated ignored files remain. The restored baseline's ignore rules govern
+  cleanup, not discarded local edits to ignore files.
+- **Worktree to repository root (`--repo-root`):** pre-verifies repository-root
+  availability (no other non-closed task owns it), cleanliness, default-branch
+  checkout, and unlocked worktree state before mutating the old worktree; resets
+  and cleans the old worktree while retaining public history refs and the baseline
+  checkpoint; removes the clean worktree without force (including ignored files
+  inside it); checks out the reset task branch in the repository root; and updates
+  task-source metadata.
+- **Repository root to worktree (`--repo-root=false`):** resets and cleans the
+  repository root, switches the repository root back to the registered default
+  branch to release the task branch ref, creates the dedicated worktree on the
+  existing reset branch, and updates task-source metadata.
+
+Fetch and pre-verification failures leave the checkout untouched. Once Preparation
+records its reset target, partial failures—including interrupted cross-mode
+migrations or metadata updates—retry idempotently against that recorded commit
+rather than selecting a newer remote tip. Successful Preparation consumes the
+authorization; later runs preserve normal unfinished work. Earlier executions,
+revisions, threads, and publication decisions remain history, but the new workflow
+inherits no completion, approval, or publication consent. Reset never rewrites
+remote branches or closes PRs. Live or unverifiable Orpheus executions prevent
+reset. Workflow numbers appear in headers only after a restart.
 
 ## Task branch names
 

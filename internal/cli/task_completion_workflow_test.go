@@ -72,6 +72,7 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 		"br-open\tBeta task (beta)",
 	})
 	assertCompletionChoices(t, fixture, []string{"task", "config", ""}, []string{"ar-open\tOpen task (alpha)", "br-open\tBeta task (beta)"})
+	assertCompletionChoices(t, fixture, []string{"task", "reset", ""}, []string{"ar-open\tOpen task (alpha)", "br-open\tBeta task (beta)"})
 	assertCompletionChoices(t, fixture, []string{"task", "close", ""}, []string{"br-epic-running\tRunning epic (beta)"})
 	assertCompletionChoices(t, fixture, []string{"task", "list", "--repo", ""}, []string{
 		"alpha\tAlpha Repo (" + alpha + ")",
@@ -84,6 +85,8 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 	assertCompletionChoices(t, fixture, []string{"task", "start", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
 	assertCompletionChoices(t, fixture, []string{"task", "config", "ar-open", "--agent", ""}, []string{"builder", "fast"})
 	assertCompletionChoices(t, fixture, []string{"task", "config", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
+	assertCompletionChoices(t, fixture, []string{"task", "reset", "ar-open", "--agent", ""}, []string{"builder", "fast"})
+	assertCompletionChoices(t, fixture, []string{"task", "reset", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
 	assertCompletionChoices(t, fixture, []string{"repo", "config", "set", "alpha", "integration-flow", ""}, []string{"direct-merge", "pull-request"})
 }
 
