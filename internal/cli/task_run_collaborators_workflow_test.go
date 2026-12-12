@@ -83,11 +83,11 @@ func (b *memoryTaskBackend) MarkInProgress(_ context.Context, taskID, branch, wo
 		return taskmodel.ErrNotFound
 	}
 	metadata := item.OrpheusMetadata()
-	if strings.TrimSpace(metadata.PRURL) != "" {
-		return taskmodel.MutationConflictError{TaskID: taskID, Reason: "PR URL is already set"}
-	}
 	switch item.Status {
 	case taskmodel.StatusOpen:
+		if strings.TrimSpace(metadata.PRURL) != "" {
+			return taskmodel.MutationConflictError{TaskID: taskID, Reason: "PR URL is already set"}
+		}
 		item.Status = taskmodel.StatusInProgress
 		if item.Metadata == nil {
 			item.Metadata = make(taskmodel.Metadata)
@@ -97,7 +97,14 @@ func (b *memoryTaskBackend) MarkInProgress(_ context.Context, taskID, branch, wo
 		b.tasks[taskID] = item
 		return nil
 	case taskmodel.StatusInProgress:
-		if metadata.HasBranch && strings.TrimSpace(metadata.Branch) == branch && metadata.HasWorktree && strings.TrimSpace(metadata.Worktree) == worktree {
+		if metadata.HasBranch && strings.TrimSpace(metadata.Branch) == branch && metadata.HasWorktree && strings.TrimSpace(metadata.Worktree) != "" {
+			if strings.TrimSpace(metadata.Worktree) != worktree {
+				if item.Metadata == nil {
+					item.Metadata = make(taskmodel.Metadata)
+				}
+				item.Metadata[taskmodel.MetadataWorktree] = worktree
+				b.tasks[taskID] = item
+			}
 			return nil
 		}
 	}

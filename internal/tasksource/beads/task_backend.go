@@ -320,22 +320,24 @@ func (b TaskBackend) MarkInProgress(ctx context.Context, id string, branch strin
 		return fmt.Errorf("mark Beads task %q in progress in %q: %w", id, b.dir, err)
 	}
 	if current.Status == task.StatusInProgress {
-		return nil
+		if markInProgressMetadataMatches(current.OrpheusMetadata(), branch, worktree) {
+			return nil
+		}
+		return b.writeMarkInProgress(ctx, id, branch, worktree, false)
 	}
+	return b.writeMarkInProgress(ctx, id, branch, worktree, true)
+}
 
-	result, err := b.runWriteWithAttrs(
-		ctx,
-		"mark in-progress",
-		[]slog.Attr{slog.String("task_id", id)},
-		"update",
-		id,
-		"--status",
-		string(task.StatusInProgress),
-		"--set-metadata",
-		task.MetadataBranch+"="+branch,
-		"--set-metadata",
-		task.MetadataWorktree+"="+worktree,
+func (b TaskBackend) writeMarkInProgress(ctx context.Context, id, branch, worktree string, setStatus bool) error {
+	args := []string{"update", id}
+	if setStatus {
+		args = append(args, "--status", string(task.StatusInProgress))
+	}
+	args = append(args,
+		"--set-metadata", task.MetadataBranch+"="+branch,
+		"--set-metadata", task.MetadataWorktree+"="+worktree,
 	)
+	result, err := b.runWriteWithAttrs(ctx, "mark in-progress", []slog.Attr{slog.String("task_id", id)}, args...)
 	if err != nil {
 		if isNotFoundResult(result) {
 			return fmt.Errorf("mark Beads task %q in progress in %q: %w%s", id, b.dir, task.ErrNotFound, formattedOutput(result))
@@ -706,18 +708,19 @@ func validateStartEpicState(taskItem task.Task) error {
 
 func validateMarkInProgressState(taskItem task.Task, branch string, worktree string) error {
 	metadata := taskItem.OrpheusMetadata()
-	if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" {
-		return task.MutationConflictError{
-			TaskID: taskItem.ID,
-			Reason: fmt.Sprintf("%s is already set", task.MetadataPRURL),
-		}
-	}
 
 	switch taskItem.Status {
 	case task.StatusOpen:
+		if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" {
+			return task.MutationConflictError{
+				TaskID: taskItem.ID,
+				Reason: fmt.Sprintf("%s is already set", task.MetadataPRURL),
+			}
+		}
 		return nil
 	case task.StatusInProgress:
-		if markInProgressMetadataMatches(metadata, branch, worktree) {
+		if metadata.HasBranch && strings.TrimSpace(metadata.Branch) == branch &&
+			metadata.HasWorktree && strings.TrimSpace(metadata.Worktree) != "" {
 			return nil
 		}
 		return task.MutationConflictError{

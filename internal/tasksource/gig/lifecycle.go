@@ -19,16 +19,20 @@ func (b Backend) MarkInProgress(ctx context.Context, id, branch, worktree string
 	return b.mutate(ctx, id, func(store *sdk.Store, stored *storedTask) error {
 		item := &stored.item
 		metadata := item.OrpheusMetadata()
-		if strings.TrimSpace(metadata.PRURL) != "" {
-			return conflict(id, "PR URL is already set")
-		}
 		switch item.Status {
 		case task.StatusInProgress:
-			if !metadata.HasBranch || !metadata.HasWorktree || strings.TrimSpace(metadata.Branch) != branch || strings.TrimSpace(metadata.Worktree) != worktree {
+			if !metadata.HasBranch || !metadata.HasWorktree || strings.TrimSpace(metadata.Branch) != branch || strings.TrimSpace(metadata.Worktree) == "" {
 				return conflict(id, "in-progress task metadata does not match deterministic branch/worktree")
 			}
-			return nil
+			if strings.TrimSpace(metadata.Worktree) == worktree {
+				return nil
+			}
+			item.Metadata[task.MetadataWorktree] = worktree
+			return saveMetadata(ctx, store, *stored)
 		case task.StatusOpen:
+			if strings.TrimSpace(metadata.PRURL) != "" {
+				return conflict(id, "PR URL is already set")
+			}
 			item.Metadata[task.MetadataBranch], item.Metadata[task.MetadataWorktree] = branch, worktree
 			return start(ctx, store, stored)
 		default:

@@ -45,6 +45,7 @@ func configureTaskCompletions(task *cobra.Command, complete completionProvider) 
 	commandAt(task, "run").ValidArgsFunction = complete.activeTasks
 	commandAt(task, "cancel").ValidArgsFunction = complete.activeTasks
 	commandAt(task, "config").ValidArgsFunction = complete.activeTasks
+	commandAt(task, "reset").ValidArgsFunction = complete.activeTasks
 	commandAt(task, "edit").ValidArgsFunction = complete.activeItems
 	commandAt(task, "block").ValidArgsFunction = complete.activeItems
 	commandAt(task, "unblock").ValidArgsFunction = complete.activeItems
@@ -80,6 +81,10 @@ func configureTaskFlagCompletions(task *cobra.Command, complete completionProvid
 	taskConfig := commandAt(task, "config")
 	registerCompletion(taskConfig, "agent", complete.agentProfiles)
 	registerCompletion(taskConfig, "pipeline", complete.pipelinesForTask)
+
+	taskReset := commandAt(task, "reset")
+	registerCompletion(taskReset, "agent", complete.agentProfiles)
+	registerCompletion(taskReset, "pipeline", complete.pipelinesForTask)
 
 	taskEdit := commandAt(task, "edit")
 	registerCompletion(taskEdit, "parent", complete.activeEpicsForTask)

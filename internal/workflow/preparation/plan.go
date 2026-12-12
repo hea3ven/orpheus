@@ -105,7 +105,8 @@ func (s *Service) planCheckout(ctx context.Context, current work.State) (Intent,
 	}
 	continuing := s.continuingRepoRootRun(view, s.Task, expected, targetKind)
 	restarted := w.ResetRequestedAt != nil || (view.CurrentWorkflow > 0 && w.Context() != nil)
-	if err := ensureEligible(s.Paths, s.Task, expected, s.Repository, repoRootMode, s.FollowUp != nil || continuing || restarted); err != nil {
+	metadataSyncPending := pendingCrossModeMetadataSync(s.Paths, current, s.Task, expected)
+	if err := ensureEligible(s.Paths, s.Task, expected, s.Repository, repoRootMode, s.FollowUp != nil || continuing || restarted, metadataSyncPending); err != nil {
 		return Intent{}, err
 	}
 	if err := s.checkCheckoutOwnership(ctx, targetKind, expected); err != nil {
@@ -115,8 +116,44 @@ func (s *Service) planCheckout(ctx context.Context, current work.State) (Intent,
 		Expected:     expected,
 		TargetKind:   targetKind,
 		AllowDirty:   s.FollowUp != nil || continuing,
-		OwnedContext: metadataMatches(s.Paths, s.Task.OrpheusMetadata(), expected),
+		OwnedContext: metadataMatches(s.Paths, s.Task.OrpheusMetadata(), expected) || metadataSyncPending,
 	}, nil
+}
+
+// pendingCrossModeMetadataSync reports whether a cross-mode reset already
+// established the new checkout context in local workflow state, but task-source
+// metadata still records the pre-migration checkout because MarkInProgress
+// failed or was interrupted before completing.
+func pendingCrossModeMetadataSync(paths state.Paths, current work.State, item task.Task, expected gitmeta.TaskWorktreeSetupResult) bool {
+	w := current.ActiveWorkflow()
+	if w == nil || len(current.Workflows) < 2 {
+		return false
+	}
+	prep, ok := w.LastPhase().(*work.PreparationPhase)
+	if !ok || prep == nil || prep.ResetTarget == nil || prep.Context == nil || prep.EstablishedAt == nil {
+		return false
+	}
+	if strings.TrimSpace(prep.Context.TaskBranch) != expected.Branch ||
+		pathutil.CleanPath(prep.Context.Directory, paths.CanonicalPath) != pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath) {
+		return false
+	}
+	var prev *work.WorkContext
+	for i := len(current.Workflows) - 2; i >= 0; i-- {
+		if c := current.Workflows[i].Context(); c != nil {
+			prev = c
+			break
+		}
+	}
+	if prev == nil {
+		return false
+	}
+	if pathutil.CleanPath(prev.Directory, paths.CanonicalPath) == pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath) {
+		return false
+	}
+	return metadataMatches(paths, item.OrpheusMetadata(), gitmeta.TaskWorktreeSetupResult{
+		Branch:       prev.TaskBranch,
+		WorktreePath: prev.Directory,
+	})
 }
 
 func (s *Service) checkCheckoutOwnership(ctx context.Context, targetKind tasktarget.TargetKind, expected gitmeta.TaskWorktreeSetupResult) error {
@@ -323,6 +360,7 @@ func ensureEligible(
 	repo task.Repository,
 	repoRootMode bool,
 	preserveCurrentTarget bool,
+	allowPendingCrossModeMetadata bool,
 ) error {
 	metadata := taskItem.OrpheusMetadata()
 	if metadata.HasPRURL && strings.TrimSpace(metadata.PRURL) != "" && !preserveCurrentTarget {
@@ -336,7 +374,7 @@ func ensureEligible(
 		}
 		return nil
 	case task.StatusInProgress:
-		if metadataMatches(paths, metadata, expected) {
+		if metadataMatches(paths, metadata, expected) || allowPendingCrossModeMetadata {
 			return nil
 		}
 		if !preserveCurrentTarget && !repoRootMode && (metadataMatchesRepoRoot(paths, metadata, repo) || metadataMatchesRepoRootTaskBranch(paths, metadata, repo)) {
