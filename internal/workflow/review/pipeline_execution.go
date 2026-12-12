@@ -232,7 +232,10 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 		if s.opts.AgentLauncher == nil {
 			return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, fmt.Errorf("task run %s: agent_review step %q requires an agent launcher", s.opts.TaskID, a.step.Name)
 		}
-		prepared, err := agent.PrepareReview(s.opts.AgentConfig, agent.ReviewPreparation{Profile: a.step.Agent, SessionName: s.opts.SessionName, Attempt: s.opts.Attempt.Attempt, Step: a.step.Name})
+		prepared, err := agent.PrepareReview(s.opts.AgentConfig, agent.ReviewPreparation{
+			Paths: s.opts.Runner.Paths, RepoID: s.opts.RepoID, TaskID: s.opts.TaskID,
+			Profile: a.step.Agent, SessionName: s.opts.SessionName, Attempt: s.opts.Attempt.Attempt, Step: a.step.Name,
+		})
 		if err != nil {
 			return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, fmt.Errorf("task run %s: resolve agent_review step %q: %w", s.opts.TaskID, a.step.Name, err)
 		}

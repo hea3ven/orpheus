@@ -20,6 +20,13 @@ func TestIntegrationAdapterContractDataTreeRemovalIsScopedRetryableAndRejectsSym
 	for _, rel := range []string{"repos/alpha/tasks/owned.yaml", "repos/alphabet/tasks/keep.yaml", "repos/beta/tasks/keep.yaml"} {
 		require.NoError(t, paths.WriteDataYAML(rel, map[string]string{"content": rel}))
 	}
+	alphaSessionDir, err := paths.EnsureDataDir("repos/alpha/sessions/op-1")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(alphaSessionDir, "run.jsonl"), []byte("{}\n"), 0o644))
+	betaSessionDir, err := paths.EnsureDataDir("repos/beta/sessions/op-2")
+	require.NoError(t, err)
+	betaSessionFile := filepath.Join(betaSessionDir, "keep.jsonl")
+	require.NoError(t, os.WriteFile(betaSessionFile, []byte("{}\n"), 0o644))
 	outside := filepath.Join(root, "outside")
 	require.NoError(t, os.MkdirAll(outside, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("original"), 0o644))
@@ -31,11 +38,15 @@ func TestIntegrationAdapterContractDataTreeRemovalIsScopedRetryableAndRejectsSym
 	require.NoError(t, paths.RemoveDataTree("repos/alpha"))
 	require.NoError(t, paths.RemoveDataTree("repos/alpha"), "missing trees are already complete")
 	assert.NoDirExists(t, owned)
+	assert.NoDirExists(t, alphaSessionDir)
 	for _, rel := range []string{"repos/alphabet/tasks/keep.yaml", "repos/beta/tasks/keep.yaml"} {
 		var value map[string]string
 		require.NoError(t, paths.ReadDataYAML(rel, &value))
 		assert.Equal(t, map[string]string{"content": rel}, value)
 	}
+	betaSessionData, err := os.ReadFile(betaSessionFile)
+	require.NoError(t, err)
+	assert.Equal(t, "{}\n", string(betaSessionData))
 	require.NoError(t, os.Symlink(outside, owned))
 	assert.Error(t, paths.CheckDataTree("repos/alpha"))
 	assert.Error(t, paths.RemoveDataTree("repos/alpha/tasks"))

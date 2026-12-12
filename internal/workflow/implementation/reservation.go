@@ -19,6 +19,7 @@ type Reservation struct {
 	Command     string
 	Args        []string
 	SessionName string
+	Session     *taskstate.AgentSession
 
 	// WorkDirectory is immutable after the first run. Branch is an evolving Git
 	// fact; Worktree mirrors it in this transient service request.

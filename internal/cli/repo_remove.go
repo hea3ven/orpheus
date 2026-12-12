@@ -26,7 +26,7 @@ func newRepoRemoveCommand(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove <repo-id-name-or-prefix>",
 		Short: "Delete a repository registration and its Orpheus-owned local data",
-		Long: "Permanently delete repository-specific task state, execution/review history, usage, managed Gig or Beads storage, and owned worktrees, then unregister the repository.\n\n" +
+		Long: "Permanently delete repository-specific task state, execution/review history, usage, Pi session logs, managed Gig or Beads storage, and owned worktrees, then unregister the repository.\n\n" +
 			"Ensure no task is running in this repository and no other command is mutating it. Removal holds only the global mutation lock; it does not check running executions. " +
 			"Cross-repository dependencies and epic membership must be removed first. " +
 			"Worktrees are removed through Git without force, including unfinished tasks. Dirty, locked, missing-but-registered, or unsafe worktrees require manual repair and retry; successfully removed worktrees stay removed. " +

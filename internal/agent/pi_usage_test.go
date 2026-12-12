@@ -185,24 +185,78 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 
 	t.Run("reads explicit SessionPath directly without scanning Pi session dir", func(t *testing.T) {
 		workdir := testutil.CanonicalTempDir(t)
-		explicitPath := filepath.Join(testutil.CanonicalTempDir(t), "repos", "alpha", "sessions", "op-1", "run-1.jsonl")
-		copySessionFixture(t, filepath.Join("pi", "fresh_standard_with_compaction.jsonl"), explicitPath, workdir)
+		sessionsDir := filepath.Join(testutil.CanonicalTempDir(t), "repos", "alpha", "sessions", "op-1")
+		implPath := filepath.Join(sessionsDir, "2026-12-03T10-00-01-000Z_impl.jsonl")
+		reviewPath := filepath.Join(sessionsDir, "2026-12-03T10-00-01-000Z_review.jsonl")
+		copySessionFixture(t, filepath.Join("pi", "fresh_standard_with_compaction.jsonl"), implPath, workdir)
+		copySessionFixture(t, filepath.Join("pi", "fresh_multi_model.jsonl"), reviewPath, workdir)
+		// Populate PI_CODING_AGENT_SESSION_DIR with both conflicting sessions in the same workdir
+		// to prove direct SessionPath lookup never scans or suffers ambiguity from it.
+		globalRoot := testutil.CanonicalTempDir(t)
+		copySessionFixture(t, filepath.Join("pi", "fresh_standard_with_compaction.jsonl"), filepath.Join(globalRoot, "global-1.jsonl"), workdir)
+		copySessionFixture(t, filepath.Join("pi", "fresh_multi_model.jsonl"), filepath.Join(globalRoot, "global-2.jsonl"), workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		collector := agent.NewUsageCollector()
+		implGot := collector.Capture(agent.UsageCaptureOptions{
 			Harness:        "pi",
 			ExecutionDir:   workdir,
-			SessionPath:    explicitPath,
+			SessionPath:    implPath,
 			StartedAt:      time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
 			ObservedExitAt: time.Date(2026, 12, 3, 10, 1, 0, 0, time.UTC),
-			Env:            map[string]string{"PI_CODING_AGENT_SESSION_DIR": filepath.Join(testutil.CanonicalTempDir(t), "empty")},
+			Env:            map[string]string{"PI_CODING_AGENT_SESSION_DIR": globalRoot},
+		})
+		reviewGot := collector.Capture(agent.UsageCaptureOptions{
+			Harness:        "pi",
+			ExecutionDir:   workdir,
+			SessionPath:    reviewPath,
+			StartedAt:      time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 3, 10, 1, 0, 0, time.UTC),
+			Env:            map[string]string{"PI_CODING_AGENT_SESSION_DIR": globalRoot},
+		})
+
+		require.NotNil(t, implGot.Session)
+		assert.Equal(t, "pi-standard", implGot.Session.ID)
+		assert.Equal(t, implPath, implGot.Session.LogPath)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, implGot.UsageCapture.Status)
+		require.NotNil(t, implGot.Usage)
+		assert.Equal(t, 6950, implGot.Usage.TotalTokens)
+		require.NotNil(t, implGot.UsageCost)
+		assert.Equal(t, int64(6440), implGot.UsageCost.AmountMicroUSD)
+
+		require.NotNil(t, reviewGot.Session)
+		assert.Equal(t, "pi-multi-model", reviewGot.Session.ID)
+		assert.Equal(t, reviewPath, reviewGot.Session.LogPath)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, reviewGot.UsageCapture.Status)
+		require.NotNil(t, reviewGot.Usage)
+		assert.Equal(t, 1350, reviewGot.Usage.TotalTokens)
+		require.NotNil(t, reviewGot.UsageCost)
+		assert.Equal(t, int64(2360), reviewGot.UsageCost.AmountMicroUSD)
+	})
+
+	t.Run("recovers interrupted fresh Pi session via direct SessionPath with truncated trailing line", func(t *testing.T) {
+		workdir := testutil.CanonicalTempDir(t)
+		explicitPath := filepath.Join(testutil.CanonicalTempDir(t), "repos", "alpha", "sessions", "op-5", "interrupted.jsonl")
+		copySessionFixture(t, filepath.Join("pi", "truncated_trailing_line.jsonl"), explicitPath, workdir)
+		// Unreadable/non-directory global root proves direct lookup never scans ~/.pi/agent/sessions.
+		blockingFile := filepath.Join(testutil.CanonicalTempDir(t), "not-a-dir")
+		require.NoError(t, os.WriteFile(blockingFile, []byte("x"), 0o644))
+
+		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+			Harness:      "pi",
+			ExecutionDir: workdir,
+			SessionPath:  explicitPath,
+			StartedAt:    time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+			Env:          map[string]string{"PI_CODING_AGENT_SESSION_DIR": blockingFile},
 		})
 
 		require.NotNil(t, got.Session)
-		assert.Equal(t, "pi-standard", got.Session.ID)
+		assert.Equal(t, "pi-truncated", got.Session.ID)
 		assert.Equal(t, explicitPath, got.Session.LogPath)
-		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 		require.NotNil(t, got.Usage)
-		assert.Equal(t, 6950, got.Usage.TotalTokens)
+		assert.Equal(t, 1700, got.Usage.TotalTokens)
+		require.NotNil(t, got.UsageCost)
+		assert.Equal(t, int64(4050), got.UsageCost.AmountMicroUSD)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 	})
 }
 

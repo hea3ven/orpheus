@@ -305,7 +305,12 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 	if err != nil {
 		return phaseexec.PreparedConflictResolution{}, err
 	}
-	prepared, err := agent.PrepareConflictResolution(agentConfig, opts.Task.ID, opts.ConflictFiles)
+	prepared, err := agent.PrepareConflictResolution(agentConfig, agent.ConflictResolutionPreparation{
+		Paths:  r.paths,
+		RepoID: opts.Repository.ID,
+		TaskID: opts.Task.ID,
+		Files:  opts.ConflictFiles,
+	})
 	if err != nil {
 		return phaseexec.PreparedConflictResolution{}, err
 	}

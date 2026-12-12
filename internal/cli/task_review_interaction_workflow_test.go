@@ -5,6 +5,7 @@ package cli_test
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,11 +76,21 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 			taskID, checkout := fixture.withCapturedImplementation()
 			fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "reviewer", Reviewer: "reviewer"}, map[string]agent.Profile{"reviewer": {Harness: test.harness, Model: test.model}})
 			fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{review: true, err: test.runErr})
+			var wantLogPath string
 			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				if opts.Harness != test.harness || opts.ExecutionDir != checkout.dir {
 					return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: fmt.Sprintf("unexpected capture request: %#v", opts)}}
 				}
-				return taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: test.sessionID, LogPath: test.logPath}, Usage: &taskstate.AgentUsage{TotalTokens: test.tokens}, UsageCost: test.usageCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: test.wantReason, CandidateCount: 1}}
+				logPath := test.logPath
+				if test.harness == "pi" {
+					expectedDir, dirErr := fixture.paths.DataPath(filepath.Join("repos", "alpha", "sessions", taskID))
+					must.NoError(dirErr)
+					is.Equal(expectedDir, filepath.Dir(opts.SessionPath))
+					is.Equal(".jsonl", filepath.Ext(opts.SessionPath))
+					logPath = opts.SessionPath
+				}
+				wantLogPath = logPath
+				return taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: test.sessionID, LogPath: logPath}, Usage: &taskstate.AgentUsage{TotalTokens: test.tokens}, UsageCost: test.usageCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: test.wantReason, CandidateCount: 1}}
 			}
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 
@@ -104,7 +115,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 			is.Equal(test.model, execution.Model)
 			must.NotNil(execution.Session)
 			is.Equal(test.sessionID, execution.Session.ID)
-			is.Equal(test.logPath, execution.Session.LogPath)
+			is.Equal(wantLogPath, execution.Session.LogPath)
 			must.NotNil(execution.Usage)
 			is.Equal(test.tokens, execution.Usage.TotalTokens)
 			if test.usageCost != nil {

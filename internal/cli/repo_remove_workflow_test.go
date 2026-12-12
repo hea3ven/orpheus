@@ -123,13 +123,15 @@ func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFix
 		t.Fatal("removal must not probe processes")
 		return "", nil
 	}
-	for _, rel := range []string{"repos/alpha/tasks/a-open.yaml", "repos/alpha/" + repo.Source() + "/owned.yaml", "repos/beta/tasks/beta-work.yaml", "repos/alphabet/tasks/keep.yaml"} {
+	for _, rel := range []string{"repos/alpha/tasks/a-open.yaml", "repos/alpha/" + repo.Source() + "/owned.yaml", "repos/alpha/sessions/a-open/session.yaml", "repos/beta/tasks/beta-work.yaml", "repos/beta/sessions/beta-work/keep.yaml", "repos/alphabet/tasks/keep.yaml", "repos/alphabet/sessions/keep/keep.yaml"} {
 		if rel == "repos/alpha/tasks/a-open.yaml" {
 			require.NoError(t, f.paths.WriteDataYAML(rel, taskstate.TaskState{Work: &workmodel.State{RepositoryID: "alpha", TaskID: "a-open", Version: 1}}))
 		} else {
 			require.NoError(t, f.paths.WriteDataYAML(rel, map[string]string{"keep": rel}))
 		}
 	}
+	_, err := f.paths.EnsureDataDir("repos/alpha/sessions/a-closed")
+	require.NoError(t, err)
 	return f, g, backend
 }
 
@@ -201,11 +203,13 @@ func TestIntegrationWorkflowRepositoryRemovalDeletesOwnedDataAndAllowsFreshRegis
 			assert.Contains(t, stdout, "Removed repository")
 			assert.ElementsMatch(t, []string{"a-open", "a-closed", "a-orphan"}, g.removed)
 			assert.Equal(t, []registry.Repo{repositoryRemovalNeighbor()}, f.loadFinalRegistry().Repos)
-			for _, rel := range []string{"repos/alpha/tasks/a-open.yaml", "repos/alpha/tasks/a-closed.yaml", "repos/alpha/" + repo.Source() + "/owned.yaml"} {
+			for _, rel := range []string{"repos/alpha/tasks/a-open.yaml", "repos/alpha/tasks/a-closed.yaml", "repos/alpha/" + repo.Source() + "/owned.yaml", "repos/alpha/sessions/a-open/session.yaml"} {
 				var value any
 				assert.ErrorIs(t, f.paths.ReadDataYAML(rel, &value), os.ErrNotExist)
 			}
-			for _, rel := range []string{"repos/beta/tasks/beta-work.yaml", "repos/alphabet/tasks/keep.yaml"} {
+			_, err = f.paths.ListDataFiles("repos/alpha/sessions/a-closed")
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			for _, rel := range []string{"repos/beta/tasks/beta-work.yaml", "repos/beta/sessions/beta-work/keep.yaml", "repos/alphabet/tasks/keep.yaml", "repos/alphabet/sessions/keep/keep.yaml"} {
 				var value map[string]string
 				require.NoError(t, f.paths.ReadDataYAML(rel, &value))
 				assert.Equal(t, map[string]string{"keep": rel}, value)

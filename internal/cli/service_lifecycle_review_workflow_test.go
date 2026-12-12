@@ -5,6 +5,7 @@ package cli_test
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -116,8 +117,10 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "pi-impl"}, map[string]agent.Profile{
 		"pi-impl": {Harness: "pi", Model: "gpt-5", Interactive: true},
 	})
-	session := taskstate.AgentSession{ID: "session-1", LogPath: "/fixture/pi/session-1.jsonl"}
+	var session taskstate.AgentSession
 	var sessionStartedAt time.Time
+	expectedSessionDir, err := fixture.paths.DataPath(filepath.Join("repos", "alpha", "sessions", taskID))
+	must.NoError(err)
 	fixture.options.Environment["PI_CODING_AGENT_DIR"] = "/fixture/private-pi"
 	fixture.options.Dependencies.InspectResumeSession = func(harness string, recorded *taskstate.AgentSession, dir string, env map[string]string) (agent.ResumeSessionSnapshot, error) {
 		must.Equal("pi", harness)
@@ -129,19 +132,28 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 		}, nil
 	}
 	captures := 0
+	var resumedCapture agent.UsageCaptureOptions
 	fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		captures++
 		if captures == 1 {
 			sessionStartedAt = opts.StartedAt
 			is.Equal("pi", opts.Harness)
 			is.Equal(taskWorkflowRepoRoot, opts.ExecutionDir)
+			is.Equal(expectedSessionDir, filepath.Dir(opts.SessionPath))
+			is.Equal(".jsonl", filepath.Ext(opts.SessionPath))
+			session = taskstate.AgentSession{ID: "session-1", LogPath: opts.SessionPath}
 			return taskstate.RecordRunUsageOptions{
 				Session:      &session,
 				Usage:        &taskstate.AgentUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
 				UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session"},
 			}
 		}
-		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "not checked by scenario"}}
+		resumedCapture = opts
+		return taskstate.RecordRunUsageOptions{
+			Session:      &session,
+			Usage:        &taskstate.AgentUsage{InputTokens: 4, OutputTokens: 3, TotalTokens: 7},
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_resumed_pi_session"},
+		}
 	}
 	implementation := aCompletion()
 	repair := aRepairCompletion()
@@ -178,16 +190,13 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Contains(resumed, "Omit publication fields unless deliberately updating")
 	is.NotContains(resumed, "The first handoff also requires")
 	is.NotContains(resumed, implementation.PRDescription)
-	args := fixture.agent.launches[1].command.Args
-	sessionArg := -1
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "--session" {
-			sessionArg = i
-			break
-		}
-	}
-	must.NotEqual(-1, sessionArg, "resumed command args: %#v", args)
-	is.Equal(session.LogPath, args[sessionArg+1])
+	is.Equal(session.LogPath, piSessionArgValue(t, fixture.agent.launches[0].command.Args))
+	is.Equal(session.LogPath, piSessionArgValue(t, fixture.agent.launches[1].command.Args))
+	is.NotContains(fixture.agent.launches[1].command.Args, "--name", "resumed Pi launch preserves original session name")
+	must.NotNil(resumedCapture.Launch)
+	is.Equal(taskstate.AgentLaunchResumed, resumedCapture.Launch.Mode)
+	is.Equal(&session, resumedCapture.Launch.SourceSession)
+	is.Empty(resumedCapture.SessionPath, "resumed Pi launch slices its source session rather than allocating a fresh path")
 	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Runs, 2)
 	is.Nil(state.Runs[0].Execution.Launch, "initial implementations must not select a prior session")

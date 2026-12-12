@@ -80,6 +80,8 @@ func TestRelativePathHelpersRejectEscapes(t *testing.T) {
 			if _, err := paths.DataPath(rel); err == nil {
 				t.Fatal("data path succeeded, want error")
 			}
+			_, err := paths.EnsureDataDir(rel)
+			assert.Error(t, err)
 			assert.Error(t, paths.CheckDataTree(rel))
 			assert.Error(t, paths.RemoveDataTree(rel))
 		})
@@ -118,6 +120,15 @@ func TestYAMLHelpersRoundTripConfigAndData(t *testing.T) {
 	assert.Equal(t, filepath.Join(root, "data", "runs", "run.yaml"), dataPath)
 	_, err = os.Stat(dataPath)
 	require.NoError(t, err)
+
+	sessionDir, err := paths.EnsureDataDir(filepath.Join("repos", "alpha", "sessions", "op-1"))
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(root, "data", "repos", "alpha", "sessions", "op-1"), sessionDir)
+	info, err := os.Stat(sessionDir)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+	_, err = paths.EnsureDataDir(filepath.Join("runs", "run.yaml"))
+	assert.Error(t, err, "regular file blocking directory creation must fail")
 }
 
 func TestReadYAMLMissingFileIsActionable(t *testing.T) {
