@@ -148,6 +148,19 @@ func (p Paths) DataPath(rel string) (string, error) {
 	return p.join("data", p.dataRoot, rel)
 }
 
+// EnsureDataDir ensures that the directory at rel under the Orpheus data root
+// exists and returns its absolute path.
+func (p Paths) EnsureDataDir(rel string) (string, error) {
+	path, err := p.DataPath(rel)
+	if err != nil {
+		return "", err
+	}
+	if err := p.backend.makeDir(path, directoryMode); err != nil {
+		return "", fmt.Errorf("create data directory %q (%s): %w", rel, path, err)
+	}
+	return path, nil
+}
+
 // ReadConfigYAML reads a YAML file under the Orpheus config root into out.
 func (p Paths) ReadConfigYAML(rel string, out any) error {
 	path, err := p.ConfigPath(rel)

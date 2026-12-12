@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -28,9 +29,13 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			// A reset starts a new implementation, even when the previous agent left a usable session.
 			profile := agent.Profile{Harness: "pi", Model: "gpt-5", Interactive: true}
 			f.configureImplementer("recorder", profile)
-			session := &taskstate.AgentSession{ID: "previous-effort", LogPath: "/fixture/sessions/previous.jsonl"}
-			f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				return taskstate.RecordRunUsageOptions{Session: session, Usage: &taskstate.AgentUsage{TotalTokens: 10}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured}}
+			var session *taskstate.AgentSession
+			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				captured := &taskstate.AgentSession{ID: "previous-effort", LogPath: opts.SessionPath}
+				if session == nil {
+					session = captured
+				}
+				return taskstate.RecordRunUsageOptions{Session: captured, Usage: &taskstate.AgentUsage{TotalTokens: 10}, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured}}
 			}
 			f.options.Dependencies.InspectResumeSession = func(string, *taskstate.AgentSession, string, map[string]string) (agent.ResumeSessionSnapshot, error) {
 				t.Fatal("an ordinary implementation must not consult repair-session history")
@@ -170,7 +175,11 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Empty(t, current["findings"])
 			require.Len(t, f.agent.launches, 2)
 			assert.Equal(t, dir, f.agent.launches[1].dir)
-			assert.NotContains(t, f.agent.launches[1].command.Args, "--session")
+			resetSessionPath := piSessionArgValue(t, f.agent.launches[1].command.Args)
+			expectedSessionDir, dirErr := f.paths.DataPath(filepath.Join("repos", "alpha", "sessions", taskID))
+			require.NoError(t, dirErr)
+			assert.Equal(t, expectedSessionDir, filepath.Dir(resetSessionPath))
+			assert.NotEqual(t, session.LogPath, resetSessionPath, "a reset must allocate a fresh Pi session instead of resuming the prior workflow")
 			assert.Nil(t, established.Runs[len(established.Runs)-1].Execution.Launch)
 			require.Len(t, f.agent.contexts, 2)
 			assert.Contains(t, f.agent.contexts[1], "- **Workflow:** 2")

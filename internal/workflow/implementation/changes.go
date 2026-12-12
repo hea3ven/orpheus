@@ -36,7 +36,7 @@ func ReserveChange(opts Reservation, at time.Time) phaseexec.Change {
 		if selection.IsZero() {
 			selection = taskstate.NewAgentSelection(opts.Harness, opts.Model, opts.Thinking)
 		}
-		execution, err := taskstate.ObservedExecution(taskstate.AgentExecution{Purpose: taskstate.AgentExecutionPurposeImplementation, Status: taskstate.RunStatusRunning, Agent: opts.Agent, Profile: opts.Profile, Harness: selection.Harness, Model: selection.Model, Thinking: selection.Thinking, Interactive: opts.Interactive, Command: opts.Command, Args: append([]string(nil), opts.Args...), SessionName: opts.SessionName, StartedAt: at, SupervisorPID: opts.SupervisorPID})
+		execution, err := taskstate.ObservedExecution(taskstate.AgentExecution{Purpose: taskstate.AgentExecutionPurposeImplementation, Status: taskstate.RunStatusRunning, Agent: opts.Agent, Profile: opts.Profile, Harness: selection.Harness, Model: selection.Model, Thinking: selection.Thinking, Interactive: opts.Interactive, Command: opts.Command, Args: append([]string(nil), opts.Args...), SessionName: opts.SessionName, Session: opts.Session, StartedAt: at, SupervisorPID: opts.SupervisorPID})
 		if err != nil {
 			return false, err
 		}

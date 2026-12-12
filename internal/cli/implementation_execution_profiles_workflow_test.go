@@ -5,6 +5,7 @@ package cli_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -160,7 +161,13 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 			var captures []agent.UsageCaptureOptions
 			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				captures = append(captures, opts)
-				return captured
+				result := captured
+				if result.Session != nil {
+					session := *result.Session
+					session.LogPath = opts.SessionPath
+					result.Session = &session
+				}
+				return result
 			}
 
 			_, stderr, err := fixture.execute("task", "run", taskID)
@@ -180,12 +187,20 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 			assert.False(t, execution.Interactive)
 			assert.Equal(t, "pi", execution.Harness)
 			assert.Equal(t, "openai-codex/gpt-5.5", execution.Model)
-			assert.Equal(t, captured.Session, execution.Session)
+			require.Len(t, captures, 1)
+			capture := captures[0]
+			expectedSessionDir, dirErr := fixture.paths.DataPath(filepath.Join("repos", "alpha", "sessions", taskID))
+			require.NoError(t, dirErr)
+			assert.Equal(t, expectedSessionDir, filepath.Dir(capture.SessionPath))
+			assert.Equal(t, ".jsonl", filepath.Ext(capture.SessionPath))
+			_, listErr := fixture.paths.ListDataFiles(filepath.Join("repos", "alpha", "sessions", taskID))
+			require.NoError(t, listErr, "Pi session parent directory must exist before launch")
+			launch := fixture.onlyAgentLaunch()
+			assert.Equal(t, capture.SessionPath, piSessionArgValue(t, launch.command.Args))
+			assert.Equal(t, &taskstate.AgentSession{ID: captured.Session.ID, LogPath: capture.SessionPath}, execution.Session)
 			assert.Equal(t, captured.Usage, execution.Usage)
 			assert.Equal(t, captured.UsageCost, execution.UsageCost)
 			assert.Equal(t, captured.UsageCapture, execution.UsageCapture)
-			require.Len(t, captures, 1)
-			capture := captures[0]
 			_, worktree := fixture.expectedTarget(taskID)
 			assert.Equal(t, "pi", capture.Harness)
 			assert.Equal(t, worktree, capture.ExecutionDir)

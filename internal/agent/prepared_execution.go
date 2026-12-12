@@ -2,14 +2,19 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 )
 
@@ -20,12 +25,16 @@ type PreparedExecution struct {
 	launch      *taskstate.AgentLaunch
 	purpose     taskstate.AgentExecutionPurpose
 	sessionName string
+	sessionPath string
 	environment []string
 }
 
 // ImplementationPreparation supplies operator selection and, for a repair only,
 // the implementation history from which a compatible session may be selected.
 type ImplementationPreparation struct {
+	Paths                state.Paths
+	RepoID               string
+	TaskID               string
 	Profile              string
 	SessionName          string
 	Workdir              string
@@ -48,12 +57,25 @@ func PrepareImplementation(config Config, opts ImplementationPreparation) (Prepa
 			InspectSession: opts.InspectResumeSession,
 		})
 	}
-	return PreparedExecution{command: command, launch: launch, purpose: taskstate.AgentExecutionPurposeImplementation, sessionName: opts.SessionName}, nil
+	var sessionPath string
+	if launch == nil || launch.Mode != taskstate.AgentLaunchResumed {
+		command, sessionPath, err = prepareFreshPiSession(opts.Paths, opts.RepoID, opts.TaskID, command)
+		if err != nil {
+			return PreparedExecution{}, err
+		}
+	}
+	return PreparedExecution{
+		command: command, launch: launch, purpose: taskstate.AgentExecutionPurposeImplementation,
+		sessionName: opts.SessionName, sessionPath: sessionPath,
+	}, nil
 }
 
 // ReviewPreparation identifies a configured review-agent step, not its durable
 // attempt address, which the workflow supplies after recording the step.
 type ReviewPreparation struct {
+	Paths       state.Paths
+	RepoID      string
+	TaskID      string
 	Profile     string
 	SessionName string
 	Attempt     int
@@ -66,26 +88,45 @@ func PrepareReview(config Config, opts ReviewPreparation) (PreparedExecution, er
 	if err != nil {
 		return PreparedExecution{}, err
 	}
+	command, sessionPath, err := prepareFreshPiSession(opts.Paths, opts.RepoID, opts.TaskID, command)
+	if err != nil {
+		return PreparedExecution{}, err
+	}
 	return PreparedExecution{
-		command: command, purpose: taskstate.AgentExecutionPurposeReview, sessionName: opts.SessionName,
+		command: command, purpose: taskstate.AgentExecutionPurposeReview,
+		sessionName: opts.SessionName, sessionPath: sessionPath,
 		environment: []string{"ORPHEUS_AGENT_PURPOSE=review", "ORPHEUS_REVIEW_ATTEMPT=" + strconv.Itoa(opts.Attempt), "ORPHEUS_REVIEW_STEP=" + opts.Step},
 	}, nil
 }
 
+// ConflictResolutionPreparation identifies the repository, task, and conflicted
+// files for one fresh sync-conflict resolution launch.
+type ConflictResolutionPreparation struct {
+	Paths  state.Paths
+	RepoID string
+	TaskID string
+	Files  []string
+}
+
 // PrepareConflictResolution selects the conflict-specific profile, falling back
 // to the implementer default. Conflict resolution always starts a fresh session.
-func PrepareConflictResolution(config Config, taskID string, files []string) (PreparedExecution, error) {
+func PrepareConflictResolution(config Config, opts ConflictResolutionPreparation) (PreparedExecution, error) {
 	sessionName := "sync-conflict"
-	if id := strings.TrimSpace(taskID); id != "" {
+	if id := strings.TrimSpace(opts.TaskID); id != "" {
 		sessionName += "-" + id
 	}
 	command, err := config.ResolveSyncConflictResolverCommand(InterpolationValues{SessionName: sessionName})
 	if err != nil {
 		return PreparedExecution{}, fmt.Errorf("resolve conflict agent profile: %w", err)
 	}
+	command, sessionPath, err := prepareFreshPiSession(opts.Paths, opts.RepoID, opts.TaskID, command)
+	if err != nil {
+		return PreparedExecution{}, err
+	}
 	return PreparedExecution{
-		command: command, purpose: taskstate.AgentExecutionPurposeSyncConflictResolution, sessionName: sessionName,
-		environment: []string{"ORPHEUS_AGENT_PURPOSE=conflict_resolution", envConflictFiles + "=" + encodeConflictFiles(files)},
+		command: command, purpose: taskstate.AgentExecutionPurposeSyncConflictResolution,
+		sessionName: sessionName, sessionPath: sessionPath,
+		environment: []string{"ORPHEUS_AGENT_PURPOSE=conflict_resolution", envConflictFiles + "=" + encodeConflictFiles(opts.Files)},
 	}, nil
 }
 
@@ -99,6 +140,9 @@ func (p PreparedExecution) Execution() taskstate.AgentExecution {
 		Harness: selection.Harness, Model: selection.Model, Thinking: selection.Thinking,
 		Command: p.command.Command, Args: append([]string{}, p.command.Args...),
 		SessionName: p.sessionName, Launch: clonePreparedLaunch(p.launch),
+	}
+	if p.sessionPath != "" {
+		execution.Session = &taskstate.AgentSession{LogPath: p.sessionPath}
 	}
 	if p.purpose == taskstate.AgentExecutionPurposeImplementation {
 		execution.Interactive = p.command.Interactive
@@ -158,12 +202,71 @@ func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher,
 			OnStart: opts.RecordChildPID,
 		},
 		Usage: UsageCaptureOptions{
-			Model: p.command.Model, SessionName: p.sessionName, StartedAt: opts.Execution.StartedAt,
+			Model: p.command.Model, SessionName: p.sessionName, SessionPath: p.sessionPath, StartedAt: opts.Execution.StartedAt,
 			Env: opts.UsageEnvironment, Launch: clonePreparedLaunch(p.launch),
 			Logger: opts.Logger, RepoID: owner.RepositoryID, TaskID: owner.TaskID, Attempt: opts.Attempt,
 		},
 		CaptureUsage: opts.CaptureUsage,
 	})
+}
+
+func prepareFreshPiSession(paths state.Paths, repoID, taskID string, command CommandSnapshot) (CommandSnapshot, string, error) {
+	if !strings.EqualFold(strings.TrimSpace(command.Harness), piHarness) {
+		return command, "", nil
+	}
+	relDir, err := piSessionRelativeDir(repoID, taskID)
+	if err != nil {
+		return CommandSnapshot{}, "", err
+	}
+	dir, err := paths.EnsureDataDir(relDir)
+	if err != nil {
+		return CommandSnapshot{}, "", fmt.Errorf("prepare Pi session directory: %w", err)
+	}
+	filename, err := freshPiSessionFilename(time.Now().UTC())
+	if err != nil {
+		return CommandSnapshot{}, "", fmt.Errorf("allocate Pi session filename: %w", err)
+	}
+	sessionPath := filepath.Join(dir, filename)
+	command.Args = withFreshPiSessionArgs(command.Args, sessionPath)
+	return command, sessionPath, nil
+}
+
+func piSessionRelativeDir(repoID, taskID string) (string, error) {
+	for _, field := range []struct {
+		label string
+		value string
+	}{
+		{label: "repository", value: repoID},
+		{label: "task", value: taskID},
+	} {
+		if field.value == "" || field.value != strings.TrimSpace(field.value) ||
+			field.value == "." || field.value == ".." ||
+			strings.ContainsAny(field.value, "/\\\x00") || filepath.VolumeName(field.value) != "" {
+			return "", fmt.Errorf("allocate Pi session path: invalid %s identity %q", field.label, field.value)
+		}
+	}
+	return filepath.Join("repos", repoID, "sessions", taskID), nil
+}
+
+func freshPiSessionFilename(now time.Time) (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	prefix := strings.ReplaceAll(now.UTC().Format("2006-01-02T15-04-05.000Z"), ".", "-")
+	return prefix + "_" + hex.EncodeToString(random[:]) + ".jsonl", nil
+}
+
+func withFreshPiSessionArgs(fresh []string, sessionPath string) []string {
+	args := make([]string, 0, len(fresh)+2)
+	index := 0
+	if len(fresh) > 0 && fresh[0] == "--print" {
+		args = append(args, fresh[0])
+		index = 1
+	}
+	args = append(args, "--session", sessionPath)
+	args = append(args, fresh[index:]...)
+	return args
 }
 
 func clonePreparedLaunch(launch *taskstate.AgentLaunch) *taskstate.AgentLaunch {

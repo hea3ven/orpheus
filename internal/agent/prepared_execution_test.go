@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -41,12 +44,12 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 			}},
 		{name: "conflict resolver default", profile: "resolver", session: "sync-conflict-op-1", purpose: "conflict_resolution", sync: preparedIndex(1),
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
-				return agent.PrepareConflictResolution(c, "op-1", []string{"a.go", " café\nb.go "})
+				return agent.PrepareConflictResolution(c, agent.ConflictResolutionPreparation{TaskID: "op-1", Files: []string{"a.go", " café\nb.go "}})
 			}},
 		{name: "direct conflict resolver falls back to implementer", profile: "implementer", session: "sync-conflict-op-1", purpose: "conflict_resolution",
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
 				c.Defaults.SyncConflictResolver = ""
-				return agent.PrepareConflictResolution(c, "op-1", []string{"a.go", " café\nb.go "})
+				return agent.PrepareConflictResolution(c, agent.ConflictResolutionPreparation{TaskID: "op-1", Files: []string{"a.go", " café\nb.go "}})
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,6 +191,153 @@ func TestPreparedRepairKeepsSelectedSessionIndependent(t *testing.T) {
 	require.NoError(t, result.Err)
 	assert.True(t, captured)
 	assert.Equal(t, "original-session", prepared.Execution().Launch.SourceSession.ID)
+	assert.Nil(t, execution.Session, "resumed launch must rely on SourceSession rather than a pre-allocated fresh session")
+}
+
+func TestPreparedFreshPiExecutionsAllocatePerRepoSessionsAndPassSessionPath(t *testing.T) {
+	root := testutil.CanonicalTempDir(t)
+	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
+	require.NoError(t, err)
+	expectedDir, err := paths.DataPath(filepath.Join("repos", "alpha", "sessions", "op-1"))
+	require.NoError(t, err)
+
+	config := agent.Config{
+		Defaults: agent.AgentDefaults{
+			Implementer:          "pi-impl",
+			Reviewer:             "pi-rev",
+			SyncConflictResolver: "pi-sync",
+		},
+		Agents: map[string]agent.Profile{
+			"pi-impl": {Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high", Interactive: true},
+			"pi-rev":  {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Interactive: false},
+			"pi-sync": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Thinking: "medium", Interactive: false},
+			"pi-raw":  {Command: "pi", Args: []string{"--name", "{{session_name}}", "{{prompt}}"}, Interactive: true},
+		},
+	}
+
+	seen := map[string]struct{}{}
+	for _, tc := range []struct {
+		name           string
+		interactive    bool
+		wantModel      string
+		wantThinking   string
+		wantSessionTag string
+		prepare        func() (agent.PreparedExecution, error)
+	}{
+		{
+			name: "fresh implementation", interactive: true, wantModel: "openai-codex/gpt-5.5", wantThinking: "high", wantSessionTag: "(op-1) Feature",
+			prepare: func() (agent.PreparedExecution, error) {
+				return agent.PrepareImplementation(config, agent.ImplementationPreparation{
+					Paths: paths, RepoID: "alpha", TaskID: "op-1", SessionName: "(op-1) Feature", Workdir: "/fixture/worktree",
+				})
+			},
+		},
+		{
+			name: "fresh fallback repair allocates new session", interactive: true, wantModel: "openai-codex/gpt-5.5", wantThinking: "high", wantSessionTag: "(op-1) Repair",
+			prepare: func() (agent.PreparedExecution, error) {
+				emptyHistory := taskstate.TaskState{CurrentWorkflow: 1}
+				return agent.PrepareImplementation(config, agent.ImplementationPreparation{
+					Paths: paths, RepoID: "alpha", TaskID: "op-1", SessionName: "(op-1) Repair", Workdir: "/fixture/worktree", RepairHistory: &emptyHistory,
+				})
+			},
+		},
+		{
+			name: "agent review", interactive: false, wantModel: "openai-codex/gpt-5.5-mini", wantSessionTag: "Reviewing op-1",
+			prepare: func() (agent.PreparedExecution, error) {
+				return agent.PrepareReview(config, agent.ReviewPreparation{
+					Paths: paths, RepoID: "alpha", TaskID: "op-1", SessionName: "Reviewing op-1", Attempt: 1, Step: "correctness",
+				})
+			},
+		},
+		{
+			name: "sync conflict resolution", interactive: false, wantModel: "openai-codex/gpt-5.5-mini", wantThinking: "medium", wantSessionTag: "sync-conflict-op-1",
+			prepare: func() (agent.PreparedExecution, error) {
+				return agent.PrepareConflictResolution(config, agent.ConflictResolutionPreparation{
+					Paths: paths, RepoID: "alpha", TaskID: "op-1", Files: []string{"conflict.go"},
+				})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepared, err := tc.prepare()
+			require.NoError(t, err)
+			info, err := os.Stat(expectedDir)
+			require.NoError(t, err)
+			require.True(t, info.IsDir(), "session parent directory must exist before launch")
+
+			execution := prepared.Execution()
+			require.NotNil(t, execution.Session, "fresh Pi execution must persist its allocated session path before launch")
+			assert.Empty(t, execution.Session.ID, "native Pi session ID is populated after launch")
+			sessionPath := execution.Session.LogPath
+			assert.Equal(t, expectedDir, filepath.Dir(sessionPath))
+			assert.Equal(t, ".jsonl", filepath.Ext(sessionPath))
+			assert.NotContains(t, seen, sessionPath, "each fresh Pi execution must receive a distinct session path")
+			seen[sessionPath] = struct{}{}
+
+			var wantArgs []string
+			if !tc.interactive {
+				wantArgs = append(wantArgs, "--print")
+			}
+			wantArgs = append(wantArgs, "--session", sessionPath, "--model", tc.wantModel)
+			if tc.wantThinking != "" {
+				wantArgs = append(wantArgs, "--thinking", tc.wantThinking)
+			}
+			wantArgs = append(wantArgs, "--name", tc.wantSessionTag, agent.RenderBootstrapPrompt())
+			assert.Equal(t, wantArgs, execution.Args)
+
+			execution.Address = work.AttemptRef{RepositoryID: "alpha", TaskID: "op-1", Workflow: 0, Phase: 1}
+			execution.StartedAt = time.Now().UTC()
+			var capturedOpts agent.UsageCaptureOptions
+			launcher := executionLauncherFunc(func(_ context.Context, command agentexec.Command, opts agentexec.LaunchOptions) error {
+				assert.Equal(t, wantArgs, command.Args)
+				require.NoError(t, opts.OnStart(4321))
+				opts.OnExit(agentexec.ProcessExit{PID: 4321, Code: 0, At: time.Now().UTC()})
+				return nil
+			})
+			result := prepared.Run(context.Background(), launcher, agent.PreparedRunOptions{
+				Execution: execution, Workdir: "/fixture/worktree", Branch: "orpheus/op-1",
+				CaptureUsage: func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+					capturedOpts = opts
+					return executionCapturedUsage()
+				},
+			})
+			require.NoError(t, result.Err)
+			assert.Equal(t, sessionPath, capturedOpts.SessionPath)
+		})
+	}
+
+	t.Run("raw pi command profile keeps caller arguments untouched", func(t *testing.T) {
+		rawRoot := testutil.CanonicalTempDir(t)
+		rawPaths, err := state.NewPaths(filepath.Join(rawRoot, "config"), filepath.Join(rawRoot, "data"))
+		require.NoError(t, err)
+		prepared, err := agent.PrepareImplementation(config, agent.ImplementationPreparation{
+			Paths: rawPaths, RepoID: "alpha", TaskID: "op-raw", Profile: "pi-raw", SessionName: "(op-raw) Raw",
+		})
+		require.NoError(t, err)
+		execution := prepared.Execution()
+		assert.Nil(t, execution.Session)
+		assert.NotContains(t, execution.Args, "--session")
+		rawSessionDir, err := rawPaths.DataPath(filepath.Join("repos", "alpha", "sessions", "op-raw"))
+		require.NoError(t, err)
+		assert.NoDirExists(t, rawSessionDir)
+	})
+
+	t.Run("invalid identity or missing state paths fails clearly before launch", func(t *testing.T) {
+		_, err := agent.PrepareImplementation(config, agent.ImplementationPreparation{
+			Paths: paths, RepoID: "../escape", TaskID: "op-1", SessionName: "Bad repo",
+		})
+		require.ErrorContains(t, err, "invalid repository identity")
+
+		_, err = agent.PrepareReview(config, agent.ReviewPreparation{
+			Paths: paths, RepoID: "alpha", TaskID: "bad/task", SessionName: "Bad task", Attempt: 1, Step: "rev",
+		})
+		require.ErrorContains(t, err, "invalid task identity")
+
+		_, err = agent.PrepareConflictResolution(config, agent.ConflictResolutionPreparation{
+			RepoID: "alpha", TaskID: "op-1", Files: []string{"a.go"},
+		})
+		require.ErrorContains(t, err, "prepare Pi session directory")
+	})
 }
 
 func preparedIndex(index int) *int { return &index }

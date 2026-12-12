@@ -78,10 +78,18 @@ with `--model` and `--dangerously-bypass-approvals-and-sandbox`. These launches
 bypass Codex approvals and sandboxing; use them only in a trusted environment.
 When set, `thinking` becomes `-c model_reasoning_effort=<thinking>`.
 
-Pi profiles launch `pi --model <model> --name <session_name> <prompt>`, add
-`--thinking <thinking>` when configured, and use `--print` for non-interactive
+Pi profiles launch `pi --session <path> --model <model> --name <session_name> <prompt>`,
+adding `--thinking <thinking>` when configured and `--print` for non-interactive
 execution. Orpheus formats session names as `(<task-id>) <task title>`, or just
-`(<task-id>)` when no title exists.
+`(<task-id>)` when no title exists. Each fresh structured Pi execution
+(implementation, agent review, and sync-conflict resolution) gets a unique
+`.jsonl` file under `$XDG_DATA_HOME/orpheus/repos/<repo-id>/sessions/<task-id>/`
+(default `~/.local/share/orpheus/repos/<repo-id>/sessions/<task-id>/`), keeping
+automated Orpheus transcripts out of `~/.pi/agent/sessions` and separate from
+manual `pi --resume` history. Compatible follow-up repairs resume the
+implementer's recorded session file with `--session <source-log-path>`, and
+`orpheus repo remove` removes the repository's `sessions/` directory along with
+the rest of `repos/<repo-id>`.
 
 Antigravity profiles launch `agy` with `--model <model>`,
 `--dangerously-skip-permissions`, optional `--effort <thinking>`, and

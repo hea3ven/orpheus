@@ -78,6 +78,9 @@ func (s Dispatch) resolveCommandPhase(
 		agentName = w.Config.Implementer
 	}
 	preparation := agent.ImplementationPreparation{
+		Paths:            s.Paths,
+		RepoID:           opts.Source.Repository.ID,
+		TaskID:           opts.TaskID,
 		Profile:          agentName,
 		SessionName:      dispatchSessionName(opts.Task, opts.ReviewFollowUp),
 		Workdir:          opts.Setup.WorktreePath,

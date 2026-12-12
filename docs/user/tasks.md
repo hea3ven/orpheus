@@ -120,8 +120,8 @@ already removed stay removed, while task history, managed storage, and the
 registration remain until all worktree cleanup succeeds.
 
 After worktree cleanup, Orpheus deletes `repos/<repo-id>` under its data root
-(task state, execution/review history, usage, and managed Gig or Beads storage),
-then saves the registry without that repository. Later deletion failures may
+(task state, execution/review history, usage, Pi session logs, and managed Gig
+or Beads storage), then saves the registry without that repository. Later deletion failures may
 leave only some data; inspect the reported directory and repair permissions
 before retrying. A registry-save failure leaves the registration but no owned
 data. Local Beads can still be checked on retry. If managed storage was deleted,
@@ -559,19 +559,29 @@ best-effort: it neither changes the execution outcome nor reruns the agent.
 
 Usage capture requires a structured Pi, Codex, or Antigravity profile. Raw
 profiles remain unknown even when their command launches one of those tools.
-Orpheus correlates local session logs by working directory, execution window,
-and session name where available. Codex logs live under `$CODEX_HOME/sessions`
-or `~/.codex/sessions`; Pi lookup checks `PI_CODING_AGENT_SESSION_DIR`, then
-`PI_CODING_AGENT_DIR/sessions`, then `~/.pi/agent/sessions`; Antigravity lookup
-reads `conversation_summaries.db` and
+Orpheus correlates local session logs by recorded session path where available,
+or by working directory, execution window, and session name. Fresh structured Pi
+executions write to unique `.jsonl` files under
+`$XDG_DATA_HOME/orpheus/repos/<repo-id>/sessions/<task-id>/` (default
+`~/.local/share/orpheus/repos/<repo-id>/sessions/<task-id>/`) via
+`--session <path>`, so live capture and `orpheus doctor` read the recorded file
+directly without scanning `~/.pi/agent/sessions`, and automated Orpheus sessions
+do not appear in `pi --resume`. Historical Pi records without a recorded session
+path fall back to scanning `PI_CODING_AGENT_SESSION_DIR`, then
+`PI_CODING_AGENT_DIR/sessions`, then `~/.pi/agent/sessions`. Codex logs live
+under `$CODEX_HOME/sessions` or `~/.codex/sessions`; Antigravity lookup reads
+`conversation_summaries.db` and
 `brain/<conversation-id>/.system_generated/logs/transcript.jsonl` under
 `$ANTIGRAVITY_CLI_DIR` or `~/.gemini/antigravity-cli`.
 
-- **Fresh vs. resumed sessions:** Fresh launches scan candidate session headers
-  in the execution's working directory (excluding Codex subagent rollouts and
-  Antigravity child subagent conversations) and require a unique match starting
-  within the execution window. Resumed runs read the recorded source session
-  directly and sum only turns/messages inside the execution's time window.
+- **Fresh vs. resumed sessions:** Fresh structured Pi launches read their
+  allocated per-repo session file directly. Fresh Codex and Antigravity launches
+  (and historical Pi records without a recorded session path) scan candidate
+  session headers in the execution's working directory (excluding Codex subagent
+  rollouts and Antigravity child subagent conversations) and require a unique
+  match starting within the execution window. Resumed runs read the recorded
+  source session directly and sum only turns/messages inside the execution's
+  time window.
 - **Subagent rollup (Codex and Antigravity):** After matching a root Codex or
   Antigravity session, Orpheus traverses transitive descendant subagent logs
   (Codex `parent_thread_id` rollouts and Antigravity `conversation_parents` /

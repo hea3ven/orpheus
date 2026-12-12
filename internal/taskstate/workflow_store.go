@@ -46,11 +46,25 @@ func workUsage(usage *AgentUsage) *work.Usage {
 	return &work.Usage{InputTokens: int64(usage.InputTokens), CachedInputTokens: int64(usage.CachedInputTokens), OutputTokens: int64(usage.OutputTokens), ReasoningOutputTokens: int64(usage.ReasoningOutputTokens), TotalTokens: int64(usage.TotalTokens)}
 }
 
+func mergeObservedSession(existing *work.Session, observed *AgentSession) *work.Session {
+	if observed == nil {
+		return existing
+	}
+	session := work.Session{ID: observed.ID, LogPath: observed.LogPath}
+	if existing != nil {
+		if session.ID == "" {
+			session.ID = existing.ID
+		}
+		if session.LogPath == "" {
+			session.LogPath = existing.LogPath
+		}
+	}
+	return &session
+}
+
 // ApplyObservedUsage supplements execution facts without inferring missing usage.
 func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptions, at time.Time) {
-	if opts.Session != nil {
-		execution.Session = &work.Session{ID: opts.Session.ID, LogPath: opts.Session.LogPath}
-	}
+	execution.Session = mergeObservedSession(execution.Session, opts.Session)
 	if opts.Usage != nil {
 		execution.Usage = workUsage(opts.Usage)
 	}

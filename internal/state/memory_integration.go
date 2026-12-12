@@ -80,6 +80,13 @@ func (b *memoryBackend) listFiles(path string) ([]string, error) {
 	return names, nil
 }
 
+func (b *memoryBackend) makeDir(path string, _ os.FileMode) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.recordDirTree(path)
+	return nil
+}
+
 func (b *memoryBackend) makeParentDirs(path string, _ os.FileMode) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -89,7 +96,12 @@ func (b *memoryBackend) makeParentDirs(path string, _ os.FileMode) error {
 
 // recordParentDirs requires b.mu to be held.
 func (b *memoryBackend) recordParentDirs(path string) {
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+	b.recordDirTree(filepath.Dir(path))
+}
+
+// recordDirTree requires b.mu to be held.
+func (b *memoryBackend) recordDirTree(path string) {
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
 		b.dirs[dir] = struct{}{}
 		if parent := filepath.Dir(dir); parent == dir {
 			return

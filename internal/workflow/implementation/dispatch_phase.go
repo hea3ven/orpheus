@@ -75,6 +75,7 @@ func (s *Dispatch) reserve(opts DispatchStartOptions) phaseexec.Operation {
 			Command:        e.Command,
 			Args:           e.Args,
 			SessionName:    e.SessionName,
+			Session:        e.Session,
 			WorkDirectory:  opts.Setup.WorktreePath,
 			BaselineCommit: opts.Setup.StartingCommit,
 			Branch:         opts.Setup.Branch,

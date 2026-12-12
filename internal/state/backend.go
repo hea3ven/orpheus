@@ -15,6 +15,7 @@ type backend interface {
 	removeTree(path string) error
 	readFile(path string) ([]byte, error)
 	listFiles(path string) ([]string, error)
+	makeDir(path string, mode os.FileMode) error
 	makeParentDirs(path string, mode os.FileMode) error
 	replaceFile(path string, data []byte, mode os.FileMode) error
 	acquireLock(path string, directoryMode, fileMode os.FileMode) (func() error, error)
@@ -45,8 +46,12 @@ func (osBackend) listFiles(path string) ([]string, error) {
 	return names, nil
 }
 
-func (osBackend) makeParentDirs(path string, mode os.FileMode) error {
-	return os.MkdirAll(filepath.Dir(path), mode)
+func (osBackend) makeDir(path string, mode os.FileMode) error {
+	return os.MkdirAll(path, mode)
+}
+
+func (b osBackend) makeParentDirs(path string, mode os.FileMode) error {
+	return b.makeDir(filepath.Dir(path), mode)
 }
 
 func (osBackend) replaceFile(path string, data []byte, mode os.FileMode) error {
