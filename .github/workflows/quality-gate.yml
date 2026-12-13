@@ -15,10 +15,13 @@ jobs:
     name: Pull-request quality gate
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      COVERAGE_DIR: ${{ runner.temp }}/orpheus-coverage
-      QUALITY_TOOLS: ${{ runner.temp }}/orpheus-tools
     steps:
+      - name: Set quality paths
+        shell: bash
+        run: |
+          printf 'COVERAGE_DIR=%s/orpheus-coverage\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'QUALITY_TOOLS=%s/orpheus-tools\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check out code
         uses: actions/checkout@v5
 
@@ -31,7 +34,7 @@ jobs:
       - name: Restore pinned tools
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/orpheus-tools
+          path: ${{ env.QUALITY_TOOLS }}
           key: orpheus-tools-${{ runner.os }}-${{ runner.arch }}-bd-1.3.4-dolt-2.2.3-golangci-lint-2.15.0-go-test-coverage-v2.23.1
 
       - name: Setup dependencies and tools
