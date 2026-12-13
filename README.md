@@ -60,7 +60,7 @@ for domain vocabulary. Run `make check` after code changes; it formats, runs bot
 test lanes once through `make quality`, lints, and builds. Documentation-only edits
 and read-only analysis do not require these checks. See
 [AGENTS.md](AGENTS.md#validation) for validation scope and
-[testing](docs/developer/testing.md) for prerequisites and quality-policy updates.
+[testing](docs/developer/testing.md) for prerequisites and CI checks.
 
 Routine validation is network-free, credential-free, isolated from operator data,
 and prevents real model-agent execution.
