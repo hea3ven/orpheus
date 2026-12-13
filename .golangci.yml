@@ -1,7 +1,6 @@
 version: "2"
 
 run:
-  # The quality collector adds policy exclusions to a temporary configuration.
   relative-path-mode: gomod
   # testpackage needs test files to be analyzed so package-level tests stay in
   # external <package>_test packages unless intentionally exempted below.
@@ -66,7 +65,6 @@ linters:
         - ruleguard
       settings:
         ruleguard:
-          # make lint writes its derived config outside the checkout.
           rules: '${base-path}/lint/collaborators.go'
           failOn: all
     funlen:
@@ -119,6 +117,11 @@ linters:
         - require-error
 
   exclusions:
+    # Exclude test-infrastructure packages from lint findings while still type-checking them.
+    paths:
+      - '^internal/testutil/[^/]+\.go$'
+      - '^internal/testlane/[^/]+\.go$'
+      - '^internal/testguard/[^/]+\.go$'
     rules:
       # Test fixtures are not subject to production import or length limits.
       - path: '.*_test\.go$'

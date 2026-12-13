@@ -7,6 +7,3 @@
 
 /orpheus
 .agent/*.md
-
-# Locally retained quality reports.
-/artifacts/test-coverage/

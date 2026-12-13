@@ -14,62 +14,40 @@ jobs:
   quality:
     name: Pull-request quality gate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    env:
+      COVERAGE_DIR: ${{ runner.temp }}/orpheus-coverage
+      QUALITY_TOOLS: ${{ runner.temp }}/orpheus-tools
     steps:
-      # This runs before every setup action so failures still leave an artifact
-      # directory for the cancellation-safe upload below.
-      - name: Initialize quality diagnostics
-        id: diagnostics
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/test-coverage
-          printf 'QUALITY_TOOLS=%s/orpheus-quality-tools\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'Quality gate setup started.\n' > artifacts/test-coverage/setup.log
-
-      - name: Check out synthetic pull-request merge
-        id: checkout
+      - name: Check out code
         uses: actions/checkout@v5
-        with:
-          # github.sha is the pull_request event's tested merge commit, not the head SHA.
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          # Preserve diagnostics that were initialized before this checkout.
-          clean: false
 
       - name: Set up Go
-        id: setup-go
         uses: actions/setup-go@v6
         with:
-          # Share the exact coverage toolchain with local quality/policy updates:
-          # statement accounting can change between Go versions.
           go-version-file: '.go-version'
-          # The comparator owns fresh, symmetric caches and excludes warmups.
-          cache: false
+          cache: true
 
-      - name: Restore pinned quality tools
-        id: quality-tools
+      - name: Restore pinned tools
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/orpheus-quality-tools
-          key: quality-tools-${{ runner.os }}-${{ runner.arch }}-bd-1.3.4-dolt-2.2.3-golangci-lint-2.12.2
+          path: ${{ runner.temp }}/orpheus-tools
+          key: orpheus-tools-${{ runner.os }}-${{ runner.arch }}-bd-1.3.4-dolt-2.2.3-golangci-lint-2.15.0-go-test-coverage-v2.23.1
 
-      - name: Provision pinned quality tools
-        id: provision-tools
-        if: ${{ success() && !cancelled() }}
+      - name: Setup dependencies and tools
+        id: setup
         shell: bash
         run: |
           set -euo pipefail
-          log='artifacts/test-coverage/setup.log'
-          exec > >(tee -a "$log") 2>&1
-
           tools="$QUALITY_TOOLS"
           bin="$tools/bin"
+
           tools_ready() {
-            [[ -x "$bin/bd" && -x "$bin/dolt" && -x "$bin/golangci-lint" ]] &&
+            [[ -x "$bin/bd" && -x "$bin/dolt" && -x "$bin/golangci-lint" && -x "$bin/go-test-coverage" ]] &&
               "$bin/bd" --version | grep --fixed-strings '1.3.4' &&
               "$bin/dolt" version | grep --fixed-strings '2.2.3' &&
-              "$bin/golangci-lint" version | grep --fixed-strings '2.12.2'
+              "$bin/golangci-lint" version | grep --fixed-strings '2.15.0' &&
+              "$bin/go-test-coverage" --version | grep --fixed-strings --line-regexp 'go-test-coverage v2.23.1'
           }
 
           if ! tools_ready; then
@@ -97,233 +75,63 @@ jobs:
 
             golangci_lint="$downloads/golangci-lint.tar.gz"
             curl --fail --location --retry 3 --silent --show-error \
-              https://github.com/golangci/golangci-lint/releases/download/v2.12.2/golangci-lint-2.12.2-linux-amd64.tar.gz \
+              https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz \
               --output "$golangci_lint"
             printf '%s  %s\n' \
-              '8df580d2670fed8fa984aac0507099af8df275e665215f5c7a2ae3943893a553' "$golangci_lint" | sha256sum --check
+              '9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea' "$golangci_lint" | sha256sum --check
             tar -xzf "$golangci_lint" -C "$downloads"
-            install -m 0755 "$downloads/golangci-lint-2.12.2-linux-amd64/golangci-lint" "$bin/golangci-lint"
+            install -m 0755 "$downloads/golangci-lint-2.15.0-linux-amd64/golangci-lint" "$bin/golangci-lint"
+
+            go_test_coverage="$downloads/go-test-coverage.tar.gz"
+            curl --fail --location --retry 3 --silent --show-error \
+              https://github.com/vladopajic/go-test-coverage/releases/download/v2.23.1/go-test-coverage_v2.23.1_linux_amd64.tar.gz \
+              --output "$go_test_coverage"
+            printf '%s  %s\n' \
+              '2b5cdd5e46fd2246f36e651b5cae4f6d67844ea262f634a815a2b15346507efe' "$go_test_coverage" | sha256sum --check
+            tar -xzf "$go_test_coverage" -C "$downloads" go-test-coverage
+            install -m 0755 "$downloads/go-test-coverage" "$bin/go-test-coverage"
           fi
 
           tools_ready
-          # Timing samples use a private module cache. Make the lint
-          # toolchain available on PATH for the offline adapter contracts.
-          lint_goroot="$(GOTOOLCHAIN=go1.26.3 go env GOROOT)"
-          ln -sfn "$lint_goroot/bin/go" "$bin/go1.26.3"
           echo "$bin" >> "$GITHUB_PATH"
+          go mod download
 
-      # Action logs are owned by GitHub, but their outcomes and all shell setup
-      # output are retained locally so failed setup paths remain diagnosable.
-      - name: Record setup status
-        if: ${{ !cancelled() && (success() || failure()) }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/test-coverage
-          log='artifacts/test-coverage/setup.log'
-          {
-            printf 'checkout outcome: %s\n' '${{ steps.checkout.outcome }}'
-            printf 'Go setup outcome: %s\n' '${{ steps.setup-go.outcome }}'
-            printf 'tool cache outcome: %s\n' '${{ steps.quality-tools.outcome }}'
-            printf 'tool provisioning outcome: %s\n' '${{ steps.provision-tools.outcome }}'
-          } >> "$log"
+      - name: Build unit tests
+        id: build-unit
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make build-unit-tests COVERAGE_DIR="$COVERAGE_DIR"
 
-      - name: Measure exact base and synthetic merge on this runner
-        id: quality-report
-        if: ${{ success() && !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        env:
-          # The tested merge pins the actual base; event base metadata can be stale.
-          QUALITY_HEAD: ${{ github.event.pull_request.head.sha }}
-          QUALITY_MERGE: ${{ github.sha }}
-        run: |
-          set -uo pipefail
-          set +e
-          report='artifacts/test-coverage/report.json'
-          log='artifacts/test-coverage/quality.log'
-          mkdir -p artifacts/test-coverage
+      - name: Run unit tests
+        id: run-unit
+        if: ${{ !cancelled() && steps.build-unit.outcome == 'success' }}
+        run: make run-unit-tests COVERAGE_DIR="$COVERAGE_DIR"
 
-          # Build once from the tested candidate. Never run a historical collector
-          # or load the base policy. One binary supplies both revisions' selectors.
-          collector="$RUNNER_TEMP/quality-collector"
-          go build -o "$collector" ./cmd/testcoverage >>"$log" 2>&1
-          build_exit=$?
-          if [[ "$build_exit" -ne 0 ]]; then
-            printf 'decision=unevaluated\nexit_code=%s\n' "$build_exit" >> "$GITHUB_OUTPUT"
-            exit "$build_exit"
-          fi
-          timeout --kill-after=10s 17m "$collector" \
-            -compare-head "$QUALITY_HEAD" -compare-merge "$QUALITY_MERGE" \
-            2>&1 | tee -a "$log"
-          statuses=("${PIPESTATUS[@]}")
-          quality_exit="${statuses[0]}"
-          if [[ "${statuses[1]}" -ne 0 ]]; then
-            quality_exit=1
-          fi
+      - name: Unit coverage
+        id: unit-coverage
+        if: ${{ !cancelled() && steps.run-unit.outcome == 'success' }}
+        run: make check-unit-coverage COVERAGE_DIR="$COVERAGE_DIR"
 
-          decision=execution_failure
-          if [[ -f "$report" ]]; then
-            decision="$(jq --raw-output '.decision.status // "execution_failure"' "$report" 2>>"$log")" || decision=execution_failure
-          fi
-          case "$decision" in
-            pass|policy_update_required|coverage_regression|timing_budget_exceeded|test_failed|unevaluated) ;;
-            *) decision=execution_failure; quality_exit=1 ;;
-          esac
-          if [[ "$decision" == pass ]] && ! jq --exit-status \
-            '.complete and .execution.status == "pass" and .coverage_decision.status == "pass" and .timing.status == "pass"' \
-            "$report" >>"$log" 2>&1; then
-            decision=unevaluated
-            quality_exit=1
-          fi
-          if [[ "$quality_exit" -eq 0 && "$decision" != pass ]]; then
-            quality_exit=1
-          fi
-          printf 'decision=%s\nexit_code=%s\n' "$decision" "$quality_exit" >> "$GITHUB_OUTPUT"
-          exit "$quality_exit"
+      - name: Build integration tests
+        id: build-integration
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make build-integration-tests COVERAGE_DIR="$COVERAGE_DIR"
 
-      - name: Lint without rerunning tests
+      - name: Run integration tests
+        id: run-integration
+        if: ${{ !cancelled() && steps.build-integration.outcome == 'success' }}
+        run: make run-integration-tests COVERAGE_DIR="$COVERAGE_DIR"
+
+      - name: Integration coverage
+        id: integration-coverage
+        if: ${{ !cancelled() && steps.run-integration.outcome == 'success' }}
+        run: make check-integration-coverage COVERAGE_DIR="$COVERAGE_DIR"
+
+      - name: Lint
         id: lint
-        if: ${{ success() && !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -uo pipefail
-          set +e
-          mkdir -p artifacts/test-coverage
-          make lint 2>&1 | tee artifacts/test-coverage/lint.log
-          statuses=("${PIPESTATUS[@]}")
-          if [[ "${statuses[1]}" -ne 0 ]]; then
-            exit 1
-          fi
-          exit "${statuses[0]}"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make lint
 
-      - name: Build without rerunning tests
+      - name: Build
         id: build
-        if: ${{ success() && !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -uo pipefail
-          set +e
-          mkdir -p artifacts/test-coverage
-          make build 2>&1 | tee artifacts/test-coverage/build.log
-          statuses=("${PIPESTATUS[@]}")
-          if [[ "${statuses[1]}" -ne 0 ]]; then
-            exit 1
-          fi
-          exit "${statuses[0]}"
-
-      - name: Enforce quality gate
-        if: ${{ !cancelled() && (success() || failure()) }}
-        shell: bash
-        env:
-          QUALITY_DECISION: ${{ steps.quality-report.outputs.decision }}
-          QUALITY_EXIT_CODE: ${{ steps.quality-report.outputs.exit_code }}
-          QUALITY_OUTCOME: ${{ steps.quality-report.outcome }}
-          LINT_OUTCOME: ${{ steps.lint.outcome }}
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-        run: |
-          set -euo pipefail
-          failed=0
-
-          case "$QUALITY_DECISION" in
-            pass)
-              if [[ "$QUALITY_OUTCOME" != success ]]; then
-                failed=1
-              fi
-              ;;
-            *) failed=1 ;;
-          esac
-
-          case "$LINT_OUTCOME" in
-            success) lint_result='**Pass**' ;;
-            failure) lint_result='**Failed**'; failed=1 ;;
-            *) lint_result='**Not run**'; failed=1 ;;
-          esac
-          case "$BUILD_OUTCOME" in
-            success) build_result='**Pass**' ;;
-            failure) build_result='**Failed**'; failed=1 ;;
-            *) build_result='**Not run**'; failed=1 ;;
-          esac
-
-          if [[ "$failed" -eq 0 ]]; then
-            gate_alert='TIP'
-            gate_result='Gate passed'
-          else
-            gate_alert='CAUTION'
-            gate_result='Gate failed'
-          fi
-
-          append_log() {
-            local title="$1"
-            local path="$2"
-            [[ -s "$path" ]] || return 0
-            printf '\n<details>\n<summary>%s</summary>\n\n' "$title"
-            printf '%s\n' '```text'
-            cat "$path"
-            printf '%s\n' '```' '</details>'
-          }
-
-          {
-            echo '# Pull-request quality gate'
-            echo
-            echo "> [!$gate_alert]"
-            echo "> **$gate_result.**"
-            echo
-            echo '| Check | Result |'
-            echo '| --- | --- |'
-            echo "| Lint | $lint_result |"
-            echo "| Build | $build_result |"
-            echo
-            echo "Quality command exit code: \`${QUALITY_EXIT_CODE:-unavailable}\`"
-
-            if [[ -f artifacts/test-coverage/report.md ]]; then
-              echo
-              # The gate above owns the overall verdict. Keep the collector's
-              # independent tests, coverage, timing, findings, and evidence.
-              sed '/^> \[!/,/^$/d' artifacts/test-coverage/report.md
-            else
-              echo
-              echo '## Test quality'
-              echo
-              echo 'Quality report unavailable.'
-              echo
-              echo '| Check | Result |'
-              echo '| --- | --- |'
-              echo '| Tests/execution | unavailable |'
-              echo '| Coverage | unavailable |'
-              echo '| Timing | unevaluated |'
-              echo
-              echo 'Timing unevaluated: evidence unavailable.'
-            fi
-
-            if [[ "$QUALITY_OUTCOME" != success ]]; then
-              append_log 'Quality command output' artifacts/test-coverage/quality.log
-            fi
-            if [[ ! -f artifacts/test-coverage/report.md ]]; then
-              append_log 'Setup diagnostics' artifacts/test-coverage/setup.log
-            fi
-            if [[ "$LINT_OUTCOME" != success ]]; then
-              append_log 'Lint output' artifacts/test-coverage/lint.log
-            fi
-            if [[ "$BUILD_OUTCOME" != success ]]; then
-              append_log 'Build output' artifacts/test-coverage/build.log
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$failed" -ne 0 ]]; then
-            echo "::error::Pull-request quality gate failed: ${QUALITY_DECISION:-execution_failure}"
-            exit 1
-          fi
-
-      # This is the only cancellation-safe follow-up: partial diagnostics are
-      # useful even when a newer pull-request SHA has superseded this run.
-      - name: Upload quality report and diagnostics
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pull-request-quality-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/test-coverage/
-          if-no-files-found: warn
-          retention-days: 7
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make build

@@ -161,7 +161,6 @@ func TestLaneCommandsUseSharedConvention(t *testing.T) {
 	}{
 		{target: "test-unit", want: []string{"go", "test", "./..."}},
 		{target: "test-integration", want: []string{"go", "test", "-tags=" + testlane.IntegrationBuildTag, "-run", "'" + testlane.IntegrationTestPattern + "'", "./..."}},
-		{target: "quality", want: []string{"go", "run", "./cmd/testcoverage"}},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
 			commands := conventions.goCommands(tt.target)
@@ -176,12 +175,24 @@ func TestLaneCommandsUseSharedConvention(t *testing.T) {
 			}
 		})
 	}
+	require.Equal(t, testlane.IntegrationBuildTag, conventions.variables["INTEGRATION_BUILD_TAG"])
+	require.Equal(t, testlane.IntegrationTestPattern, conventions.variables["INTEGRATION_TEST_PATTERN"])
+	require.Equal(t, []string{"golangci-lint run ./..."}, conventions.expandedRecipes("lint"))
+	require.Equal(t, []string{
+		"build-unit-tests",
+		"run-unit-tests",
+		"check-unit-coverage",
+		"build-integration-tests",
+		"run-integration-tests",
+		"check-integration-coverage",
+	}, conventions.makeInvocations("quality"))
 	if strings.Join(conventions.dependencies["test"], " ") != "test-unit" {
 		t.Fatalf("test dependencies = %v", conventions.dependencies["test"])
 	}
-	for _, target := range []string{"fmt", "quality", "lint", "build"} {
-		require.Contains(t, conventions.dependencies["check"], target)
+	if strings.Join(conventions.dependencies["coverage"], " ") != "quality" {
+		t.Fatalf("coverage dependencies = %v", conventions.dependencies["coverage"])
 	}
+	require.Equal(t, []string{"fmt", "quality", "lint", "build"}, conventions.dependencies["check"])
 }
 
 type makefileConventions struct {
@@ -218,20 +229,54 @@ func parseMakefileConventions(contents string) makefileConventions {
 	return conventions
 }
 
-func (m makefileConventions) goCommands(target string) [][]string {
-	var commands [][]string
+func (m makefileConventions) expandedRecipes(target string) []string {
+	var expanded []string
 	for _, recipe := range m.recipes[target] {
 		for range len(m.variables) {
 			for name, value := range m.variables {
 				recipe = strings.ReplaceAll(recipe, "$("+name+")", value)
 			}
 		}
+		expanded = append(expanded, recipe)
+	}
+	return expanded
+}
+
+func (m makefileConventions) goCommands(target string) [][]string {
+	var commands [][]string
+	for _, recipe := range m.expandedRecipes(target) {
 		fields := strings.Fields(recipe)
 		if len(fields) >= 2 && fields[0] == "go" {
 			commands = append(commands, fields)
 		}
 	}
 	return commands
+}
+
+func (m makefileConventions) makeInvocations(target string) []string {
+	var invoked []string
+	for _, recipe := range m.expandedRecipes(target) {
+		fields := strings.Fields(recipe)
+		for index := 0; index < len(fields); index++ {
+			if fields[index] != "$(MAKE)" && fields[index] != "${MAKE}" {
+				continue
+			}
+			for index++; index < len(fields); index++ {
+				raw := fields[index]
+				if raw == "&&" || raw == "||" || raw == "|" || raw == ";" || raw == ")" || raw == `\` {
+					break
+				}
+				token := strings.TrimRight(raw, ";)")
+				if token != "" && !strings.HasPrefix(token, "-") && !strings.Contains(token, "=") {
+					invoked = append(invoked, token)
+				}
+				if strings.HasSuffix(raw, ";") || strings.HasSuffix(raw, ")") {
+					break
+				}
+			}
+		}
+	}
+	return invoked
 }
 
 func repositoryRoot(t *testing.T) string {
