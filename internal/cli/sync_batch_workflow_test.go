@@ -72,6 +72,42 @@ func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMet
 	assert.Empty(t, got.OrpheusMetadata().PRURL)
 }
 
+func TestIntegrationWorkflowTaskSyncSkipsCandidateResetDuringEarlierResolver(t *testing.T) {
+	f := newDeliveredSyncFixture(t)
+	later := f.createOpenTask("Another published task")
+	const url = "https://github.test/org/alpha/pull/99"
+	branch, dir := f.expectedTarget(later)
+	item := syncTask(later, url)
+	item.Metadata[taskmodel.MetadataBranch] = branch
+	item.Metadata[taskmodel.MetadataWorktree] = dir
+	f.backend.tasks[later] = item
+	seedPublishedPollingTask(t, f.workflowFixture, "alpha", later, dir, url)
+	repo := f.pr.repo
+	head := repo.originHeads["main"]
+	repo.addCheckout(dir, branch, head)
+	checkout := f.requireTaskWorktree(repo, later)
+	checkout.write("operator.txt", "keep this edit\n")
+	checkout.stageWorkingFiles()
+	checkout.write("operator.txt", "unstaged changes\n")
+	f.resolvingAgent(nil)
+	f.agent.afterStart = func() error {
+		out, _ := f.run("y\n", "task", "reset", later)
+		require.Contains(t, out, "Restart scheduled")
+		return nil
+	}
+
+	stdout, _ := f.run("", "task", "sync")
+
+	assert.Contains(t, stdout, "Synced "+f.taskID)
+	assert.NotContains(t, stdout, later)
+	final, _ := f.loadFinalTask(later)
+	assert.NotNil(t, final.Work.ActiveWorkflow().ResetRequestedAt)
+	assert.Equal(t, head, checkout.head)
+	assert.Equal(t, "unstaged changes\n", checkout.files["operator.txt"])
+	assert.Equal(t, "keep this edit\n", checkout.index["operator.txt"])
+	assert.Len(t, f.agent.launches, 2, "only the original implementation and the first task's resolver")
+}
+
 type unavailableSyncTasks struct{ *memoryTaskBackend }
 
 func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t *testing.T) {

@@ -153,7 +153,8 @@ native automatic reopening rather than implementing a persistent manual hold.
 
 ## Managed writers and partial operations
 
-The Orpheus mutation lock serializes participating managed writers. Lock coverage
+[Task ownership](workflow-state.md) serializes mutations of one task.
+The separate global mutation lock coordinates participating shared-resource writers. Lock coverage
 is incomplete; some entry points do not participate. Expanding that coverage is
 separate work, not an adapter transaction guarantee. Direct external writes are
 unsupported unless the operator accepts responsibility. Concurrent uncoordinated

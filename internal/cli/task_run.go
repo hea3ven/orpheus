@@ -11,7 +11,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
-	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -46,70 +45,18 @@ func runTaskRun(
 	opts *rootOptions,
 	taskID string,
 ) error {
-	execution, err := resolveTaskRunTaskAndBackend(command, opts, taskID)
-	if err != nil {
-		return err
-	}
-	return executeTaskRun(command, opts, execution, workflow.AdvanceOptions{
-		TaskID: execution.resolved.TaskID,
+	return withTaskMutation(command, opts, taskID, func(deps *invocationDependencies, target resolvedTaskRunContext) error {
+		taskCtx, err := loadTaskContextFromInvocation(deps)
+		if err != nil {
+			return err
+		}
+		reader := newPromptInput(command.InOrStdin(), deps.terminal)
+		controller := newTaskWorkflowController(command, opts, deps, taskCtx, reader)
+		return executeTaskRun(command, controller, reader, deps.terminal, workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
 	})
 }
 
-func resolveTaskRunTaskAndBackend(
-	command *cobra.Command,
-	opts *rootOptions,
-	taskID string,
-) (taskRunExecution, error) {
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return taskRunExecution{}, err
-	}
-	resolvedCtx, err := resolveTaskRunContextFromInvocation(deps, taskID)
-	if err != nil {
-		return taskRunExecution{}, err
-	}
-	resolved := resolvedCtx.Resolved
-	backend, err := deps.taskBackendFactory(resolved.Source)
-	if err != nil {
-		return taskRunExecution{}, fmt.Errorf("task run %s: create backend for repo %s (%s; prefix %s): %w",
-			resolved.TaskID,
-			resolved.Source.Repository.ID,
-			resolved.Source.Repository.Name,
-			resolved.Source.Repository.TaskIDPrefix,
-			err,
-		)
-	}
-	taskItem, err := queryTaskFromBackend(command.Context(), "task run", resolved, backend)
-	if err != nil {
-		return taskRunExecution{}, err
-	}
-	if taskItem.Status == taskmodel.StatusCancelled {
-		return taskRunExecution{}, fmt.Errorf("task run %s: task is %s", resolved.TaskID, taskItem.Status)
-	}
-	return taskRunExecution{
-		deps:     deps,
-		resolved: resolved,
-		repo:     resolvedCtx.RegisteredRepo,
-		backend:  backend,
-		task:     taskItem,
-	}, nil
-}
-
-type taskRunExecution struct {
-	deps     *invocationDependencies
-	resolved taskmodel.ResolvedTaskSource
-	repo     registry.Repo
-	backend  taskmodel.ReadBackend
-	task     taskmodel.Task
-}
-
-func executeTaskRun(command *cobra.Command, root *rootOptions, execution taskRunExecution, opts workflow.AdvanceOptions) error {
-	taskCtx, err := loadTaskContextFromInvocation(execution.deps)
-	if err != nil {
-		return err
-	}
-	reader := newPromptInput(command.InOrStdin(), execution.deps.terminal)
-	controller := newTaskWorkflowController(command, root, execution.deps, taskCtx, reader)
+func executeTaskRun(command *cobra.Command, controller workflow.Controller, reader *promptInput, terminal TerminalCapabilities, opts workflow.AdvanceOptions) error {
 	for {
 		result, advanceErr := controller.Advance(command.Context(), opts)
 		if result.Inspection.Condition == phaseexec.AttachedExecutionRecoverable {
@@ -131,7 +78,7 @@ func executeTaskRun(command *cobra.Command, root *rootOptions, execution taskRun
 				return err
 			}
 		}
-		view, err := presentPublicationDecision(command, controller, reader, result.View, execution.deps.terminal)
+		view, err := presentPublicationDecision(command, controller, reader, result.View, terminal)
 		if err != nil {
 			return err
 		}

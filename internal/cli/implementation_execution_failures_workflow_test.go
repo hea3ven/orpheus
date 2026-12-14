@@ -4,14 +4,19 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,8 +26,16 @@ func TestIntegrationWorkflowTaskRunReleasesMutationLockDuringAgentAndReacquiresF
 	taskID := fixture.withOpenTask()
 	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.withAgentExitingWithoutCompletion(1)
+	fixture.agent.beforeStart = func() {
+		_, _, err := fixture.execute("task", "edit", taskID, "--title", "too early")
+		var busy *state.LockAcquisitionError
+		require.ErrorAs(t, err, &busy)
+		running, _ := fixture.loadFinalTask(taskID)
+		require.Len(t, running.Runs, 1)
+		assert.Positive(t, running.Runs[0].Execution.SupervisorPID)
+		assert.Zero(t, running.Runs[0].Execution.ChildPID)
+	}
 	fixture.agent.afterStart = func() error {
-		// Acquiring here also verifies the launch/child-PID lock has been released.
 		holdMutationLock(t, fixture.paths)
 		return nil
 	}
@@ -39,6 +52,50 @@ func TestIntegrationWorkflowTaskRunReleasesMutationLockDuringAgentAndReacquiresF
 	assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted)
 }
 
+func TestIntegrationWorkflowTaskRunRecordsCanceledChildExitAfterSlowConfigChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id := f.withOpenTask()
+		f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		f.withAgentExitingWithoutCompletion(1)
+		f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			return aCapturedPiUsage()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		edited := make(chan error, 1)
+		f.agent.afterStart = func() error {
+			// Hold a competing session across exit, beyond the agent command
+			// retry window. Virtual time advances only when the supervisor waits.
+			owner, err := f.taskStore.Workflows.Acquire(t.Context(), "alpha", id, false)
+			require.NoError(t, err)
+			current, err := owner.Load("alpha", id)
+			require.NoError(t, err)
+			time.AfterFunc(2*time.Second, func() {
+				current.ActiveWorkflow().Config.Implementer = "recorder"
+				_, err := owner.Save(current, current.Version)
+				edited <- errors.Join(err, owner.Close())
+			})
+			cancel()
+			return context.Canceled
+		}
+
+		command := cli.NewRootCommandWithOptions(f.options)
+		command.SetContext(ctx)
+		_, _, err := executeRootCommand(command, "task", "run", id)
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.NoError(t, <-edited)
+		final, _ := f.loadFinalTask(id)
+		assert.Equal(t, "recorder", final.Work.ActiveWorkflow().Config.Implementer)
+		require.Len(t, final.Runs, 1)
+		execution := final.Runs[0].Execution
+		require.IsType(t, &work.ExitedProcess{}, execution.Process)
+		assert.Equal(t, 1, *execution.Process.(*work.ExitedProcess).Code)
+		assert.Equal(t, aCapturedPiUsage().Usage, execution.Usage)
+	})
+}
+
 func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChildPID(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
@@ -52,8 +109,18 @@ func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChi
 		return aCapturedPiUsage()
 	}
 
+	// No child started, so setup, headers and the failure receipt all
+	// run under one continuous ownership period.
+	reads := 0
+	require.NoError(t, state.SetMemoryDataReadError(fixture.paths, func(path string) error {
+		if path == "repos/alpha/tasks/"+taskID+".yaml" {
+			reads++
+		}
+		return nil
+	}))
 	stdout, stderr, err := fixture.execute("task", "run", taskID)
 
+	assert.Equal(t, 1, reads)
 	assert.ErrorIs(t, err, startErr)
 	assert.Zero(t, captures)
 	assert.Empty(t, stdout)

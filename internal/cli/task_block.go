@@ -31,37 +31,31 @@ func newTaskBlockCommand(opts *rootOptions, blocked bool) *cobra.Command {
 }
 
 func runTaskBlock(command *cobra.Command, opts *rootOptions, id string, blocked bool) error {
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return err
-	}
-	resolved, err := resolveTaskRunContextFromInvocation(deps, id)
-	if err != nil {
-		return err
-	}
-	return state.WithGlobalMutationLockLogger(command.Context(), deps.paths, "task blocking", deps.logger, func() error {
-		backend, err := deps.taskBackendFactory(resolved.Resolved.Source)
-		if err != nil {
-			return fmt.Errorf("cannot prepare task source for %s: %w", id, err)
-		}
-		mutator, ok := backend.(workflow.BlockBackend)
-		if !ok {
-			return fmt.Errorf("task source for repository %s does not support blocking", resolved.Resolved.Source.Repository.ID)
-		}
-		service := workflow.BlockService{Store: deps.taskStateStore, Probe: deps.processProbe}
-		changed, err := service.SetBlocked(command.Context(), mutator, resolved.Resolved.Source.Repository.ID, resolved.Resolved.TaskID, blocked)
-		if err != nil {
+	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, resolved resolvedTaskRunContext) error {
+		return state.WithGlobalMutationLockLogger(command.Context(), deps.paths, "task blocking", deps.logger, func() error {
+			backend, err := deps.taskBackendFactory(resolved.Resolved.Source)
+			if err != nil {
+				return fmt.Errorf("cannot prepare task source for %s: %w", id, err)
+			}
+			mutator, ok := backend.(workflow.BlockBackend)
+			if !ok {
+				return fmt.Errorf("task source for repository %s does not support blocking", resolved.Resolved.Source.Repository.ID)
+			}
+			service := workflow.BlockService{Store: deps.taskStateStore, Probe: deps.processProbe}
+			changed, err := service.SetBlocked(command.Context(), mutator, resolved.Resolved.Source.Repository.ID, resolved.Resolved.TaskID, blocked)
+			if err != nil {
+				return err
+			}
+			status := "blocked"
+			if !blocked {
+				status = "unblocked"
+			}
+			if !changed {
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Item %s is already %s.\n", resolved.Resolved.TaskID, status)
+			} else {
+				_, err = fmt.Fprintf(command.OutOrStdout(), "Item %s %s.\n", resolved.Resolved.TaskID, status)
+			}
 			return err
-		}
-		status := "blocked"
-		if !blocked {
-			status = "unblocked"
-		}
-		if !changed {
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Item %s is already %s.\n", resolved.Resolved.TaskID, status)
-		} else {
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Item %s %s.\n", resolved.Resolved.TaskID, status)
-		}
-		return err
+		})
 	})
 }

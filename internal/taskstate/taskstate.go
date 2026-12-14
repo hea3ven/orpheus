@@ -126,9 +126,10 @@ var (
 
 // Store is a YAML-backed per-task state store under the Orpheus data root.
 type Store struct {
-	paths  orstate.Paths
-	now    func() time.Time
-	logger *slog.Logger
+	paths     orstate.Paths
+	Workflows workstate.Store
+	now       func() time.Time
+	logger    *slog.Logger
 }
 
 // TaskState is a transient service and presentation projection of validated work state.
@@ -751,7 +752,7 @@ func NewStore(paths orstate.Paths) Store {
 
 // NewStoreWithLogger creates a per-task state store that emits diagnostics to logger.
 func NewStoreWithLogger(paths orstate.Paths, logger *slog.Logger) Store {
-	return Store{paths: paths, now: func() time.Time { return time.Now().UTC() }, logger: logger}
+	return Store{paths: paths, Workflows: workstate.NewStore(paths), now: func() time.Time { return time.Now().UTC() }, logger: logger}
 }
 
 // NewStoreWithClock creates a store with a deterministic clock for tests.
@@ -811,7 +812,7 @@ func (s Store) TaskIDs(repoID string) ([]string, error) {
 
 // Load reads a task state file. Missing files load as an empty task state.
 func (s Store) Load(repoID, taskID string) (TaskState, error) {
-	snapshot, err := workstate.NewStore(s.paths).Load(repoID, taskID)
+	snapshot, err := s.Workflows.Load(repoID, taskID)
 	if err != nil {
 		return TaskState{}, err
 	}
@@ -821,7 +822,7 @@ func (s Store) Load(repoID, taskID string) (TaskState, error) {
 // LoadForInspection loads current or terminal pre-cutover task history without
 // permitting old workflows to progress or be rewritten.
 func (s Store) LoadForInspection(repoID, taskID string, sourceTerminal bool) (TaskState, error) {
-	snapshot, historical, err := workstate.NewStore(s.paths).LoadHistory(repoID, taskID, sourceTerminal)
+	snapshot, historical, err := s.Workflows.LoadHistory(repoID, taskID, sourceTerminal)
 	if err != nil {
 		return TaskState{}, err
 	}

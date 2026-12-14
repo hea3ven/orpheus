@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/hea3ven/orpheus/internal/pathutil"
+	"golang.org/x/sys/unix"
 )
 
 type backend interface {
@@ -18,6 +19,7 @@ type backend interface {
 	makeDir(path string, mode os.FileMode) error
 	makeParentDirs(path string, mode os.FileMode) error
 	replaceFile(path string, data []byte, mode os.FileMode) error
+	acquireProcessLock(path string, wait bool) (func() error, error)
 	acquireLock(path string, directoryMode, fileMode os.FileMode) (func() error, error)
 }
 
@@ -78,6 +80,36 @@ func (osBackend) acquireLock(path string, dirMode, lockMode os.FileMode) (func()
 		}
 		return releaseErr
 	}, nil
+}
+
+// Never unlink the inode: a waiter may already have it open. Go opens the
+// descriptor close-on-exec, so an attached child cannot retain ownership.
+func (osBackend) acquireProcessLock(path string, wait bool) (func() error, error) {
+	if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, fileMode)
+	if err != nil {
+		return nil, err
+	}
+	flags := unix.LOCK_EX
+	if !wait {
+		flags |= unix.LOCK_NB
+	}
+	for {
+		err = unix.Flock(int(file.Fd()), flags)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = file.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, os.ErrExist
+		}
+		return nil, err
+	}
+	return file.Close, nil
 }
 
 // checkTree refuses symlinked ancestors so recursive deletion cannot be redirected

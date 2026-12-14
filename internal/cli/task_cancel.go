@@ -26,27 +26,21 @@ func newTaskCancelCommand(opts *rootOptions) *cobra.Command {
 }
 
 func runTaskCancel(command *cobra.Command, opts *rootOptions, id, reason string) error {
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return err
-	}
-	resolved, err := resolveTaskRunContextFromInvocation(deps, id)
-	if err != nil {
-		return err
-	}
-	source := resolved.Resolved.Source
-	backend, err := invocationTaskBackend[workflow.CancelBackend](deps, source)
-	if err != nil {
-		return err
-	}
-	service := workflow.CancelService{Paths: deps.paths, Store: deps.taskStateStore, CleanupGit: deps.cleanupGit, InspectWorktree: deps.inspectWorktree, ProcessProbe: deps.processProbe, Logger: deps.logger}
-	result, err := service.Cancel(command.Context(), source.Repository, backend, resolved.Resolved.TaskID, reason, func(directory string) (bool, error) {
-		return confirmTaskCancel(command, deps.terminal, directory)
+	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, resolved resolvedTaskRunContext) error {
+		source := resolved.Resolved.Source
+		backend, err := invocationTaskBackend[workflow.CancelBackend](deps, source)
+		if err != nil {
+			return err
+		}
+		service := workflow.CancelService{Paths: deps.paths, Store: deps.taskStateStore, CleanupGit: deps.cleanupGit, InspectWorktree: deps.inspectWorktree, ProcessProbe: deps.processProbe, Logger: deps.logger}
+		result, err := service.Cancel(command.Context(), source.Repository, backend, resolved.Resolved.TaskID, reason, func(directory string) (bool, error) {
+			return confirmTaskCancel(command, deps.terminal, directory)
+		})
+		if err != nil {
+			return fmt.Errorf("task cancel %s: %w", id, err)
+		}
+		return renderTaskCancellation(command, resolved.Resolved.TaskID, result)
 	})
-	if err != nil {
-		return fmt.Errorf("task cancel %s: %w", id, err)
-	}
-	return renderTaskCancellation(command, resolved.Resolved.TaskID, result)
 }
 
 func confirmTaskCancel(command *cobra.Command, terminal TerminalCapabilities, directory string) (bool, error) {

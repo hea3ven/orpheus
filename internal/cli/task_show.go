@@ -106,7 +106,7 @@ func loadTaskShowState(ctx context.Context, deps *invocationDependencies, operat
 		return taskstate.TaskState{}, fmt.Errorf("%s %s: load local task-state for repo %s: %w", operation, taskID, repoID, err)
 	}
 	if deps.logger.Enabled(ctx, slog.LevelInfo) {
-		path, _ := deps.workStore.Path(repoID, taskID)
+		path, _ := deps.taskStateStore.Workflows.Path(repoID, taskID)
 		// Missing workflow documents load at version zero.
 		deps.logger.InfoContext(ctx, "Local task state consulted",
 			slog.String("component", "task_state"),

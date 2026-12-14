@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,11 +64,8 @@ func (d document) MarshalYAML() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var version yaml.Node
-	if err := version.Encode(formatVersion); err != nil {
-		return nil, err
-	}
-	return mapping("format_version", &version, "state", state), nil
+	version := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(formatVersion)}
+	return mapping("format_version", version, "state", state), nil
 }
 
 func (d *document) UnmarshalYAML(node *yaml.Node) error {
@@ -169,10 +169,16 @@ func addField(node *yaml.Node, key string, value *yaml.Node) {
 	node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
 }
 
+// Build nodes directly. yaml.Node.Encode would marshal and reparse a YAML
+// document for every scalar, including every argument in retained launches.
 func encodeValue(value reflect.Value) (*yaml.Node, error) {
-	if (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) && value.IsNil() {
-		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice:
+		if value.IsNil() {
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
+		}
 	}
+	node := &yaml.Node{Kind: yaml.ScalarNode}
 	switch value.Kind() {
 	case reflect.Interface:
 		return encodeAlternative(value.Elem())
@@ -182,30 +188,47 @@ func encodeValue(value reflect.Value) (*yaml.Node, error) {
 		if value.Type() != reflect.TypeFor[time.Time]() {
 			return encodeStruct(value)
 		}
+		stamp, err := value.Interface().(time.Time).MarshalText()
+		if err != nil {
+			return nil, err
+		}
+		node.Tag, node.Value = "!!timestamp", string(stamp)
 	case reflect.Map:
-		if value.IsNil() {
-			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
+		entries := value.Interface().(map[string]string)
+		node.Kind, node.Tag = yaml.MappingNode, "!!map"
+		for _, key := range slices.Sorted(maps.Keys(entries)) {
+			node.Content = append(node.Content, stringNode(key), stringNode(entries[key]))
 		}
-	case reflect.Slice:
-		if value.IsNil() {
-			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}, nil
-		}
+	case reflect.Array, reflect.Slice:
 		return encodeSlice(value)
+	case reflect.Int, reflect.Int64:
+		node.Tag, node.Value = "!!int", strconv.FormatInt(value.Int(), 10)
+	case reflect.Uint8, reflect.Uint64:
+		node.Tag, node.Value = "!!int", strconv.FormatUint(value.Uint(), 10)
+	case reflect.Bool:
+		node.Tag, node.Value = "!!bool", strconv.FormatBool(value.Bool())
+	case reflect.String:
+		return stringNode(value.String()), nil
+	default:
+		return nil, fmt.Errorf("unsupported workflow value %s", value.Type())
 	}
+	return node, nil
+}
+
+func stringNode(value string) *yaml.Node {
 	var node yaml.Node
-	if err := node.Encode(value.Interface()); err != nil {
-		return nil, err
-	}
-	// yaml.v3 can emit invalid indentation for leading-space multiline values
-	// nested in sequences. Quote those scalars explicitly instead of rejecting
-	// legitimate agent prompts or storing bytes that cannot be independently read.
-	if value.Kind() == reflect.String && strings.ContainsAny(value.String(), "\r\n") {
+	node.SetString(value)
+	// Avoid yaml.v3 indentation bugs for nested multiline arguments.
+	if strings.ContainsAny(value, "\r\n") {
 		node.Style = yaml.DoubleQuotedStyle
 	}
-	return &node, nil
+	return &node
 }
 
 func encodeAlternative(value reflect.Value) (*yaml.Node, error) {
+	if value.Kind() == reflect.Pointer && value.IsNil() {
+		return nil, fmt.Errorf("workflow alternative %s requires a value", value.Type())
+	}
 	for kind, alternative := range alternatives {
 		if value.Type() != alternative {
 			continue

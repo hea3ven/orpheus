@@ -1,17 +1,30 @@
 package taskstate
 
 import (
+	"context"
 	"errors"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workstate"
 )
 
+// WithOwnership gives projections and workflow checkpoints the same task
+// session for the entire mutation, including any attached-agent waits.
+func (s Store) WithOwnership(ctx context.Context, repoID, taskID string, retry bool, mutate func(Store) error) (err error) {
+	session, err := s.Workflows.Acquire(ctx, repoID, taskID, retry)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, session.Close()) }()
+	owned := s
+	owned.Workflows = session
+	return mutate(owned)
+}
+
 // updateWorkflow coordinates a domain mutation, separately from the validated
-// atomic adapter. The adapter independently reloads the prior persistence version.
+// atomic adapter, using the same session as the projected views.
 func (s Store) updateWorkflow(repoID, taskID string, update func(*work.State) (bool, error)) (TaskState, error) {
-	adapter := workstate.NewStore(s.paths)
+	adapter := s.Workflows
 	snapshot, err := adapter.Load(repoID, taskID)
 	if err != nil {
 		return TaskState{}, err

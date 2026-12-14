@@ -1459,53 +1459,50 @@ func runTaskEdit(command *cobra.Command, opts *rootOptions, taskID string, editO
 	logger := taskEditLogger(opts)
 	logger.DebugContext(command.Context(), "loading registered repos for task edit")
 
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return err
-	}
-	resolvedCtx, err := resolveTaskContextWithScope(command, deps, "task edit", taskID, false)
-	if err != nil {
-		return err
-	}
-	resolved := resolvedCtx.Resolved
-	repo := resolvedCtx.RegisteredRepo
+	return withTaskMutation(command, opts, taskID, func(deps *invocationDependencies, resolvedCtx resolvedTaskRunContext) error {
+		if _, err := queryResolvedTask(command, deps, "task edit", resolvedCtx.Resolved); err != nil {
+			return err
+		}
+		resolved := resolvedCtx.Resolved
+		repo := resolvedCtx.RegisteredRepo
 
-	// Track which flags were explicitly provided
-	editOpts.titleSet = command.Flags().Changed("title")
-	editOpts.descriptionSet = command.Flags().Changed("description")
-	editOpts.designSet = command.Flags().Changed("design")
-	editOpts.acceptanceCriteriaSet = command.Flags().Changed("acceptance")
-	editOpts.externalRefSet = command.Flags().Changed("external-ref")
-	editOpts.parentIDSet = command.Flags().Changed("parent")
+		// Track which flags were explicitly provided
+		editOpts.titleSet = command.Flags().Changed("title")
+		editOpts.descriptionSet = command.Flags().Changed("description")
+		editOpts.designSet = command.Flags().Changed("design")
+		editOpts.acceptanceCriteriaSet = command.Flags().Changed("acceptance")
+		editOpts.externalRefSet = command.Flags().Changed("external-ref")
+		editOpts.parentIDSet = command.Flags().Changed("parent")
 
-	editOpts, err = loadTaskEditFileInputs(editOpts, taskID)
-	if err != nil {
-		return err
-	}
+		editOpts, err := loadTaskEditFileInputs(editOpts, taskID)
+		if err != nil {
+			return err
+		}
 
-	updateOpts := buildTaskEditUpdateOptions(resolved.TaskID, editOpts)
+		updateOpts := buildTaskEditUpdateOptions(resolved.TaskID, editOpts)
 
-	taskCtx, err := loadTaskContextFromInvocation(deps)
-	if err != nil {
-		return err
-	}
+		taskCtx, err := loadTaskContextFromInvocation(deps)
+		if err != nil {
+			return err
+		}
 
-	service := taskEditUpdateService(deps, taskCtx)
+		service := taskEditUpdateService(deps, taskCtx)
 
-	updated, err := service.Update(command.Context(), resolved.Source, updateOpts)
-	if err != nil {
-		return fmt.Errorf("task edit %s: %w", taskID, err)
-	}
+		updated, err := service.Update(command.Context(), resolved.Source, updateOpts)
+		if err != nil {
+			return fmt.Errorf("task edit %s: %w", taskID, err)
+		}
 
-	logger.DebugContext(
-		command.Context(),
-		"updated task",
-		slog.String("repo_id", resolved.Source.Repository.ID),
-		slog.String("task_id", updated.ID),
-		slog.String("title", updated.Title),
-	)
+		logger.DebugContext(
+			command.Context(),
+			"updated task",
+			slog.String("repo_id", resolved.Source.Repository.ID),
+			slog.String("task_id", updated.ID),
+			slog.String("title", updated.Title),
+		)
 
-	return renderTaskEditResult(command.OutOrStdout(), updated, repo)
+		return renderTaskEditResult(command.OutOrStdout(), updated, repo)
+	})
 }
 
 func taskEditLogger(opts *rootOptions) *slog.Logger {

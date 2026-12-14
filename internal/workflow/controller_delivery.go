@@ -107,7 +107,7 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 		},
 	}
 	intent := externalreview.Intent{
-		UpdatePolicy: gitBranchUpdatePolicy(inv.branchUpdatePolicy),
+		UpdatePolicy: inv.options.gitBranchUpdatePolicy(),
 		RecoveryOnly: base.Task.Status == task.StatusClosed,
 	}
 	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {

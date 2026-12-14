@@ -1,9 +1,7 @@
 package review_test
 
 import (
-	"context"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/state"
@@ -31,32 +29,23 @@ func TestReviewerChildPIDPreservesIndependentThreadWrite(t *testing.T) {
 	startedReview, err := store.ObserveStep("review-eval", "eval-1", attempt.Attempt, review.StepObservation{Address: attempt.Address, Kind: taskstate.ReviewStepKindAgentReview, Name: "ai-review", Execution: &execution})
 	require.NoError(t, err)
 	actor := startedReview.Steps[len(startedReview.Steps)-1].Address
-	recorder := phaseexec.Runner{Paths: paths, Store: workstate.NewStore(paths), RepositoryID: "review-eval", TaskID: "eval-1"}
+	workflows := workstate.NewStore(paths)
+	parent, err := workflows.Acquire(t.Context(), "review-eval", "eval-1", false)
+	require.NoError(t, err)
+	recorder := phaseexec.Runner{Paths: paths, Store: parent, RepositoryID: "review-eval", TaskID: "eval-1"}
+	require.NoError(t, review.RecordChildPID(recorder, actor, 4242))
+	require.NoError(t, parent.Close())
 
-	start := make(chan struct{})
-	errs := make(chan error, 2)
-	var wait sync.WaitGroup
-	wait.Add(2)
-	go func() {
-		defer wait.Done()
-		<-start
-		errs <- review.RecordChildPID(recorder, actor, 4242)
-	}()
-	go func() {
-		defer wait.Done()
-		<-start
-		errs <- state.WithGlobalMutationLockRetry(context.Background(), paths, "test independent thread opening", nil, func() error {
-			var thread string
-			_, err := recorder.CommitHeld(context.Background(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Immediate\n\nMultiline comment", &thread))
-			return err
-		})
-	}()
-	close(start)
-	wait.Wait()
-	close(errs)
-	for err := range errs {
-		require.NoError(t, err)
-	}
+	child, err := workflows.Acquire(t.Context(), "review-eval", "eval-1", true)
+	require.NoError(t, err)
+	writer := recorder
+	writer.Store = child
+	var thread string
+	_, err = writer.CommitHeld(t.Context(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Immediate\n\nMultiline comment", &thread))
+	require.NoError(t, err)
+	require.NoError(t, child.Close())
+	require.NoError(t, parent.Resume())
+	defer func() { require.NoError(t, parent.Close()) }()
 	loaded, err := store.Load("review-eval", "eval-1")
 	require.NoError(t, err)
 	latest, ok := taskstate.LatestReview(loaded)
@@ -70,10 +59,10 @@ func TestReviewerChildPIDPreservesIndependentThreadWrite(t *testing.T) {
 	// The same reporter loses write authority once recovery records the interruption.
 	interrupted, err := recorder.Commit(t.Context(), review.InterruptionChange(actor, "supervisor_and_child_pids_absent", "doctor_fix"))
 	require.NoError(t, err)
-	var thread string
 	_, err = recorder.Commit(t.Context(), review.AgentThreadChange(actor, review.ThreadReply, "T-01", "After recovery", &thread))
 	require.ErrorContains(t, err, "does not own the active last work")
-	after, err := recorder.Store.Load("review-eval", "eval-1")
+	after, err := workflows.Load("review-eval", "eval-1")
 	require.NoError(t, err)
 	assert.Equal(t, interrupted, after)
+	assert.Equal(t, "Immediate\n\nMultiline comment", interrupted.ActiveWorkflow().Threads[0].Comments[0].Body)
 }

@@ -125,7 +125,7 @@ func (r taskImplementationRunner) RunImplementation(
 	run implementation.ImplementationRun,
 ) agent.ExecutionResult {
 	span := logging.Start(ctx, r.logger, "attached agent process", taskRunProcessAttrs(run.RepoID, run.TaskID, run.Start)...)
-	runner := phaseexec.Runner{Store: r.deps.workStore, Paths: r.deps.paths, RepositoryID: run.RepoID, TaskID: run.TaskID, Logger: r.logger}
+	runner := phaseexec.Runner{Store: r.deps.taskStateStore.Workflows, Paths: r.deps.paths, RepositoryID: run.RepoID, TaskID: run.TaskID, Logger: r.logger}
 	attached := phaseexec.AttachedAgents{Launcher: r.deps.agentLauncher, RecordPID: func(owner work.AttemptRef, pid int) error {
 		return implementation.RecordChildPID(runner, owner, pid)
 	}}
@@ -182,7 +182,7 @@ func newTaskWorkflowController(
 		},
 		ScanFactory:  deps.taskBackendFactory,
 		RunStore:     deps.taskStateStore,
-		WorkStore:    deps.workStore,
+		WorkStore:    deps.taskStateStore.Workflows,
 		Progress:     newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
 		Logger:       logger,
 		ProcessProbe: deps.processProbe,

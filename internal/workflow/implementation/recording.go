@@ -12,7 +12,7 @@ import (
 )
 
 // CompletionRecorder adapts the agent's independent handoff endpoint to the
-// phase-owned change. Agent CompletionService already owns the mutation scope.
+// phase-owned change. The calling command already owns the task session.
 type CompletionRecorder struct {
 	Paths state.Paths
 	Store phaseexec.Store
@@ -37,8 +37,6 @@ func (r CompletionRecorder) CompleteImplementation(owner work.AttemptRef, opts t
 
 // RecordChildPID is the mandatory synchronous attached-launch checkpoint.
 func RecordChildPID(runner phaseexec.Runner, owner work.AttemptRef, pid int) error {
-	return phaseexec.PIDCheckpoint(runner.Paths, runner.Logger, "task run child PID persistence", owner, func() error {
-		_, err := runner.CommitHeld(context.Background(), ChildPIDChange(owner, pid))
-		return err
-	})
+	_, err := runner.CommitHeld(context.Background(), ChildPIDChange(owner, pid))
+	return err
 }

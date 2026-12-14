@@ -30,7 +30,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasksource/gig"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/spf13/cobra"
 )
 
@@ -56,7 +55,6 @@ type invocationDependencies struct {
 	initializeBeads      func(string, string, ...slog.Attr) error
 	initializeGig        func(string, string) error
 	taskStateStore       taskstate.Store
-	workStore            workstate.Store
 	environment          map[string]string
 	agentLauncher        agentexec.Launcher
 	dispatchGit          preparation.Git
@@ -109,7 +107,6 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 	deps := &invocationDependencies{
 		paths:                paths,
 		logger:               logger,
-		workStore:            workstate.NewStore(paths),
 		registryStore:        registry.NewStoreWithLogger(paths, logger),
 		environment:          environment,
 		agentLauncher:        agentexec.AttachedLauncher{Environment: environmentEntries(environment)},

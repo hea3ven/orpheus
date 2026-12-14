@@ -26,36 +26,34 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 			"Pass --agent or --pipeline to override implementer or review pipeline settings; pass an empty string (\"\") to clear an override back to repository/global defaults.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			controller, err := workflowControllerForCommand(command, opts)
-			if err != nil {
+			return withWorkflowController(command, opts, args[0], func(controller workflow.Controller) error {
+				deps, err := opts.invocation(command)
+				if err != nil {
+					return err
+				}
+				req := workflow.ResetOptions{TaskID: args[0]}
+				if command.Flags().Changed("repo-root") {
+					req.RepoRoot = &repoRoot
+				}
+				if command.Flags().Changed("agent") {
+					req.Implementer = &agentName
+				}
+				if command.Flags().Changed("pipeline") {
+					req.ReviewPipeline = &pipelineName
+				}
+				scheduled, err := controller.Reset(command.Context(), req, func(d workflow.ResetDisclosure) (bool, error) {
+					return confirmTaskReset(command, deps.terminal, d)
+				})
+				if err != nil {
+					return err
+				}
+				if !scheduled {
+					_, err = fmt.Fprintln(command.OutOrStdout(), "Restart not scheduled.")
+				} else {
+					_, err = fmt.Fprintf(command.OutOrStdout(), "Restart scheduled. Run task run %s to begin Preparation.\n", args[0])
+				}
 				return err
-			}
-			deps, err := opts.invocation(command)
-			if err != nil {
-				return err
-			}
-			req := workflow.ResetOptions{TaskID: args[0]}
-			if command.Flags().Changed("repo-root") {
-				req.RepoRoot = &repoRoot
-			}
-			if command.Flags().Changed("agent") {
-				req.Implementer = &agentName
-			}
-			if command.Flags().Changed("pipeline") {
-				req.ReviewPipeline = &pipelineName
-			}
-			scheduled, err := controller.Reset(command.Context(), req, func(d workflow.ResetDisclosure) (bool, error) {
-				return confirmTaskReset(command, deps.terminal, d)
 			})
-			if err != nil {
-				return err
-			}
-			if !scheduled {
-				_, err = fmt.Fprintln(command.OutOrStdout(), "Restart not scheduled.")
-			} else {
-				_, err = fmt.Fprintf(command.OutOrStdout(), "Restart scheduled. Run task run %s to begin Preparation.\n", args[0])
-			}
-			return err
 		},
 	}
 	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "run task work from the registered repository root instead of a dedicated worktree (use --repo-root=false for a dedicated worktree)")

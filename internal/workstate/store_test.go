@@ -14,7 +14,10 @@ import (
 )
 
 func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) {
-	store, _ := newStore(t)
+	disk, _ := newStore(t)
+	store, err := disk.Acquire(t.Context(), "repo", "task", false)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, store.Close()) }()
 	original := retainedHistory(t)
 	original.Workflows[0].Experiments = map[string]string{"agent_context": "progressive"}
 	original.Workflows[1].Experiments = map[string]string{"agent_context": "control"}
@@ -35,6 +38,8 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	require.NoError(t, err)
 	original.Version = 1
 	require.Equal(t, original, loaded)
+	original.Workflows[0].Experiments["agent_context"] = "changed after save"
+	original.Workflows[0].Publication.CommitSubject = "changed after save"
 	w := &loaded.Workflows[0]
 	assert.Equal(t, "feat: original intent", w.FeatureCompletion().CommitSubject)
 	assert.Equal(t, "fix: unchanged assessment", w.Phases[7].(*work.ImplementationPhase).Completion.CommitSubject)
@@ -50,6 +55,9 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	assert.Equal(t, "S1", w.Phases[6].(*work.ExternalReviewPhase).BranchSyncs[0].LocalCommit.Head)
 	assert.Nil(t, loaded.ActiveWorkflow().FeatureCompletion(), "an empty current workflow must not inherit earlier intent")
 
+	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens++
+	_, err = store.Save(loaded, loaded.Version)
+	require.ErrorContains(t, err, "cannot be rewritten")
 	loaded.Workflows[0].Experiments["agent_context"] = "control"
 	loaded.Workflows[0].Publication.CommitBody = "Mutated independently loaded content"
 	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens = 99999
@@ -60,6 +68,9 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	assert.Equal(t, map[string]string{"agent_context": "progressive"}, again.Workflows[0].Experiments)
 	assert.Equal(t, map[string]string{"agent_context": "control"}, again.Workflows[1].Experiments)
 	assert.Nil(t, again.Workflows[2].Experiments)
+	persisted, err := disk.Load("repo", "task")
+	require.NoError(t, err)
+	assert.Equal(t, persisted, again, "a rejected successor must not change the committed snapshot or version")
 	assert.Equal(t, "Fixture commit body", again.Workflows[0].Publication.CommitBody)
 	assert.Equal(t, int64(150), again.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens)
 	require.Len(t, again.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Cost.PricingContributors, 2)

@@ -66,7 +66,7 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 	}
 
 	for _, candidate := range candidates {
-		failure, err := syncBatchCandidate(command, controller, candidate)
+		failure, err := syncBatchCandidate(command, opts, candidate)
 		if err != nil {
 			span.FinishError(ctx, err)
 			return err
@@ -87,12 +87,17 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 
 func syncBatchCandidate(
 	command *cobra.Command,
-	controller workflow.Controller,
+	opts *rootOptions,
 	candidate workflow.SyncCandidate,
 ) (*workflow.SyncFailure, error) {
-	result, advanceErr := controller.Advance(command.Context(), workflow.AdvanceOptions{
-		TaskID:             candidate.TaskID,
-		BranchUpdatePolicy: workflow.BranchUpdateConflictsOnly,
+	var result workflow.AdvanceResult
+	advanceErr := withWorkflowController(command, opts, candidate.TaskID, func(controller workflow.Controller) error {
+		var err error
+		result, err = controller.Advance(command.Context(), workflow.AdvanceOptions{
+			TaskID:    candidate.TaskID,
+			BatchSync: true,
+		})
+		return err
 	})
 	if advanceErr != nil {
 		if result.Delivery != nil || result.Finalization != nil || result.ExternalReview != nil {
@@ -110,6 +115,9 @@ func syncBatchCandidate(
 			return nil, err
 		}
 		return &failure, nil
+	}
+	if result.SyncSkipped {
+		return nil, nil
 	}
 	return nil, renderTaskRunAdvanceResult(command, candidate.TaskID, result)
 }
