@@ -71,13 +71,13 @@ func aBlockingFinding() taskstate.ReviewFinding {
 
 func (f *taskWorkflowFixture) withFailingAgent(err error) {
 	f.t.Helper()
-	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent", Interactive: true})
+	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
 	f.agent.outcomes = []semanticAgentOutcome{{err: err}}
 }
 
 func (f *taskWorkflowFixture) withAgentExitingWithoutCompletion(launches int) {
 	f.t.Helper()
-	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent", Interactive: true})
+	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
 	f.agent.outcomes = make([]semanticAgentOutcome, launches)
 	for i := range f.agent.outcomes {
 		f.agent.outcomes[i].exitWithoutCompletion = true

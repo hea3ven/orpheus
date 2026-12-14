@@ -14,6 +14,7 @@ import (
 func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 	var (
 		repoRoot     bool
+		interactive  bool
 		agentName    string
 		pipelineName string
 	)
@@ -34,6 +35,9 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 				req := workflow.ResetOptions{TaskID: args[0]}
 				if command.Flags().Changed("repo-root") {
 					req.RepoRoot = &repoRoot
+				}
+				if command.Flags().Changed("interactive") {
+					req.Interactive = &interactive
 				}
 				if command.Flags().Changed("agent") {
 					req.Implementer = &agentName
@@ -57,6 +61,7 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "run task work from the registered repository root instead of a dedicated worktree (use --repo-root=false for a dedicated worktree)")
+	cmd.Flags().BoolVar(&interactive, "interactive", false, "run subsequent implementation and repair agents interactively (use --interactive=false to disable)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile override (empty string restores default)")
 	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias override (empty string restores default)")
 	return cmd

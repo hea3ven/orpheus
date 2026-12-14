@@ -250,7 +250,7 @@ not enforce cross-repository readiness or show incoming cross-repository links.
 `orpheus task start <epic-id>` activates an eligible epic;
 `orpheus task close <epic-id>` requires every direct child across registered
 repositories to be verified as done or cancelled. Task-only workflow flags
-(`--repo-root`, `--agent`, `--pipeline`) are rejected on epics.
+(`--repo-root`, `--agent`, `--interactive`, `--pipeline`) are rejected on epics.
 Task completion instead goes through review and publication. When working on the
 Orpheus repository itself, agents must also follow the task-management restrictions
 in [AGENTS.md](../../AGENTS.md).
@@ -335,8 +335,8 @@ See [task sources](../developer/task-sources.md) for mapping and storage limits.
 ## Start, configure, and run a task
 
 ```sh
-orpheus task start op-123 [--repo-root] [--agent <profile>] [--pipeline <name>]
-orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root]
+orpheus task start op-123 [--repo-root] [--agent <profile>] [--pipeline <name>] [--interactive[=false]]
+orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root] [--interactive[=false]]
 orpheus task run op-123
 orpheus task dir op-123
 ```
@@ -344,7 +344,8 @@ orpheus task dir op-123
 `task start <task-id>` initializes an intent-only workflow for an open task
 with optional durable workflow settings: `--repo-root` (use the registered
 repository checkout instead of a dedicated worktree), `--agent <profile>`
-(implementer profile override), and `--pipeline <name>` (review pipeline name
+(implementer profile override), `--interactive` (enable operator input for
+implementation and repair), and `--pipeline <name>` (review pipeline name
 or repository alias override). It validates task eligibility and configured
 profile/pipeline names, captures experiment selections, and persists the
 workflow without running Git commands or changing task-source status from
@@ -357,11 +358,20 @@ workflow. Pass an empty string (`""`) to `--agent` or `--pipeline` to clear an
 override back to repository/global defaults. `--repo-root` and
 `--repo-root=false` are permitted only before Preparation establishes a
 checkout; once Preparation has established the work directory, work-directory
-mode is fixed while `--agent` and `--pipeline` remain editable.
+mode is fixed while `--agent`, `--interactive`, and `--pipeline` remain editable.
+
+Implementation and repair agents run non-interactively by default. Use
+`orpheus task config op-123 --interactive` to enable interaction or
+`orpheus task config op-123 --interactive=false` to disable it. The choice
+applies to subsequent launches, including resumed repairs. It does not change
+running agents or past execution records. Agent reviews and sync conflict
+resolution always run non-interactively. Manual review, publication consent,
+and other operator confirmations still require operator input.
 
 Running `task run <task-id>` directly on an unstarted eligible task auto-starts
-a workflow with default settings (dedicated worktree, default implementer,
-repository/global review pipeline) and advances cleanly in one command.
+a workflow with default settings (dedicated worktree, non-interactive
+default implementer, repository/global review pipeline) and advances in one
+command.
 `task run` accepts no setup or override flags; it always reads the persisted
 workflow configuration.
 
@@ -416,7 +426,7 @@ conversation. Missing run history does not authorize dirty reuse.
 ## Restart a workflow
 
 ```sh
-orpheus task reset op-123 [--repo-root[=false]] [--agent <profile>] [--pipeline <name>]
+orpheus task reset op-123 [--repo-root[=false]] [--agent <profile>] [--pipeline <name>] [--interactive[=false]]
 orpheus task run op-123
 ```
 
@@ -427,9 +437,9 @@ an agent. Cancellation or unavailable input schedules nothing. Inspect pending
 restarts and scheduled workflow configuration with `task show workflow <task-id>`.
 
 Configuration flags follow the same semantics as `task start` and `task config`:
-omitted flags preserve the previous workflow's `work_directory`, `implementer`, and
-`review_pipeline` settings on the replacement workflow. Pass `--repo-root` or
-`--repo-root=false` to switch work-directory mode on reset, and pass `--agent` or
+omitted flags preserve the previous workflow's settings. Pass `--interactive`
+or `--interactive=false` to change the agent interaction mode, `--repo-root` or
+`--repo-root=false` to switch work-directory mode on reset, and `--agent` or
 `--pipeline` (or an empty string `""` to restore repository/global defaults) to
 override only those settings. Overrides are validated before confirmation, and
 prior workflow history remains immutable. Task branch names do not change during

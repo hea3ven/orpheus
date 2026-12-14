@@ -115,7 +115,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	})
 	fixture.budget(4)
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "pi-impl"}, map[string]agent.Profile{
-		"pi-impl": {Harness: "pi", Model: "gpt-5", Interactive: true},
+		"pi-impl": {Harness: "pi", Model: "gpt-5"},
 	})
 	var session taskstate.AgentSession
 	var sessionStartedAt time.Time
@@ -173,6 +173,7 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	runStdout, runStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID+"")
 	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
+	fixture.mustExecute("task", "config", taskID, "--interactive")
 	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)
 
 	is.Contains(reviewStdout, "Review passed for "+taskID+"")
@@ -180,7 +181,11 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	must.Len(fixture.agent.launches, 2)
 	must.Len(fixture.agent.contexts, 2)
 	is.Contains(fixture.agent.contexts[0], "- **Implementation attempt:** 1")
+	is.Contains(fixture.agent.contexts[0], "- **Interaction:** non-interactive")
+	is.Contains(fixture.agent.launches[0].command.Args, "--print")
 	resumed := fixture.agent.contexts[1]
+	is.Contains(resumed, "- **Interaction:** interactive")
+	is.NotContains(fixture.agent.launches[1].command.Args, "--print")
 	is.Contains(resumed, "- **Implementation attempt:** 2")
 	is.Contains(resumed, "- **Handoff for this attempt:** not recorded")
 	is.Contains(resumed, "- **Publication content:** initialized and editable")
@@ -204,7 +209,8 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	is.Equal(implementation.CommitSubject, state.Runs[0].Completion.CommitSubject)
 	must.NotNil(state.Runs[1].Completion)
 	is.Equal(repair.CommitSubject, state.Runs[1].Completion.CommitSubject)
-	is.True(state.Runs[1].Execution.Interactive, "the resumed session retains its launch mode")
+	is.False(state.Runs[0].Execution.Interactive, "configuration changes leave history intact")
+	is.True(state.Runs[1].Execution.Interactive, "the resumed session uses the current workflow setting")
 	launch := state.Runs[1].Execution.Launch
 	must.NotNil(launch)
 	is.Equal(taskstate.AgentLaunchResumed, launch.Mode)

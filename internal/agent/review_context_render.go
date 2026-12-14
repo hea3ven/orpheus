@@ -21,7 +21,7 @@ func RenderReviewContext(ctx ReviewContext) string {
 		fmt.Fprintf(&builder, " (%s)", contextCode(ctx.Repository.ID))
 	}
 	builder.WriteString("\n")
-	fmt.Fprintf(&builder, "- **Purpose:** review\n- **Workflow:** %d\n- **Review attempt:** %d\n- **Step occurrence:** %d (%s)\n", workflow, review.Attempt, step, contextCode(review.Step))
+	fmt.Fprintf(&builder, "- **Purpose:** review\n- **Workflow:** %d\n- **Review attempt:** %d\n- **Step occurrence:** %d (%s)\n- **Interaction:** non-interactive\n", workflow, review.Attempt, step, contextCode(review.Step))
 
 	builder.WriteString("\n## Read before reviewing\n\n")
 	fmt.Fprintf(&builder, "~~~sh\norpheus task show review %s %d --workflow %d --json\n~~~\n", taskID, review.Attempt, workflow)

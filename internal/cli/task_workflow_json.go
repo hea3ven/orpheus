@@ -46,6 +46,7 @@ type workflowRead struct {
 type workflowReadConfig struct {
 	WorkDirectory  string  `json:"work_directory"`
 	Implementer    *string `json:"implementer"`
+	Interactive    bool    `json:"interactive"`
 	ReviewPipeline *string `json:"review_pipeline"`
 }
 
@@ -69,8 +70,9 @@ type workflowReadCode struct {
 }
 
 type workflowReadExecution struct {
-	Profile string `json:"profile"`
-	Purpose string `json:"purpose"`
+	Profile     string `json:"profile"`
+	Purpose     string `json:"purpose"`
+	Interactive bool   `json:"interactive"`
 }
 
 type workflowReadRevision struct {
@@ -198,6 +200,7 @@ func (r *workflowRead) fillFacts(view workflow.View) {
 		r.Config = &workflowReadConfig{
 			WorkDirectory:  string(cfg.EffectiveWorkDirectory()),
 			Implementer:    optionalTaskShowString(cfg.Implementer),
+			Interactive:    cfg.Interactive,
 			ReviewPipeline: optionalTaskShowString(cfg.ReviewPipeline),
 		}
 	}
@@ -205,7 +208,7 @@ func (r *workflowRead) fillFacts(view workflow.View) {
 		r.Work = &workflowReadWork{Directory: c.Directory, Branch: c.TaskBranch, CheckpointRef: c.CheckpointRef, Baseline: readWorkflowCode(c.Baseline)}
 	}
 	if e := view.Execution; e != nil {
-		r.Execution = &workflowReadExecution{Profile: e.Profile, Purpose: string(e.Purpose)}
+		r.Execution = &workflowReadExecution{Profile: e.Profile, Purpose: string(e.Purpose), Interactive: e.Interactive}
 	}
 	if s := view.Scope; s != nil {
 		r.Scope = &workflowReadScope{Baseline: optionalTaskShowString(s.Baseline), Head: optionalTaskShowString(s.Head)}

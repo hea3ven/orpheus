@@ -58,7 +58,7 @@ func (f *taskWorkflowFixture) wireWorktreeReview(git worktreeFixtureGit) {
 
 func (f *taskWorkflowFixture) implementerEditsAndHandsOff(repo *memoryWorktreeRepo, edit func(*memoryWorktree)) {
 	f.t.Helper()
-	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent", Interactive: true})
+	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
 	completion := aCompletion()
 	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, edit)}}
 }

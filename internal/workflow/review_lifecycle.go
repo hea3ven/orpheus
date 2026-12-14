@@ -23,9 +23,8 @@ import (
 type ReviewPipelinePresentation struct {
 	Stdout io.Writer
 	Stderr io.Writer
-	Stdin  io.Reader
 
-	OpenOutput           func(rolling bool) review.StepOutput
+	OpenOutput           func() review.StepOutput
 	Report               func(review.Notice, review.Step) error
 	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 
@@ -176,7 +175,6 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 		SessionName:             ctx.Task.ReviewSessionName(),
 		Stdout:                  presentation.Stdout,
 		Stderr:                  presentation.Stderr,
-		Stdin:                   presentation.Stdin,
 		OpenOutput:              presentation.OpenOutput,
 		Report:                  presentation.Report,
 		ReportAmbiguousUsage:    presentation.ReportAmbiguousUsage,

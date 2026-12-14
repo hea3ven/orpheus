@@ -21,6 +21,7 @@ type StartTaskOptions struct {
 	TaskID       string
 	RepoRoot     bool
 	AgentName    string
+	Interactive  bool
 	PipelineName string
 }
 
@@ -36,6 +37,7 @@ type ConfigureTaskOptions struct {
 	TaskID         string
 	RepoRoot       *bool
 	Implementer    *string
+	Interactive    *bool
 	ReviewPipeline *string
 }
 
@@ -118,7 +120,7 @@ func (s Controller) validateStartConfig(repo task.Repository, taskID string, opt
 	if opts.RepoRoot {
 		workDir = work.WorkDirectoryRepoRoot
 	}
-	return work.WorkflowConfig{WorkDirectory: workDir, Implementer: agentName, ReviewPipeline: pipelineName}, nil
+	return work.WorkflowConfig{WorkDirectory: workDir, Implementer: agentName, Interactive: opts.Interactive, ReviewPipeline: pipelineName}, nil
 }
 
 func (s Controller) validateStartTaskStatus(ctx context.Context, base ReviewContext) error {
@@ -142,8 +144,8 @@ func alreadyStartedError(taskID string) error {
 // using normal CAS persistence. Empty strings clear overrides back to defaults;
 // work-directory mode can only be changed before Preparation prepares, records, or establishes a checkout.
 func (s Controller) ConfigureTask(ctx context.Context, opts ConfigureTaskOptions) (ConfigureTaskResult, error) {
-	if opts.RepoRoot == nil && opts.Implementer == nil && opts.ReviewPipeline == nil {
-		return ConfigureTaskResult{}, fmt.Errorf("task config %s: specify at least one of --agent, --pipeline, or --repo-root", strings.TrimSpace(opts.TaskID))
+	if opts.RepoRoot == nil && opts.Implementer == nil && opts.Interactive == nil && opts.ReviewPipeline == nil {
+		return ConfigureTaskResult{}, fmt.Errorf("task config %s: specify at least one of --agent, --interactive, --pipeline, or --repo-root", strings.TrimSpace(opts.TaskID))
 	}
 	base, err := s.resolveTask(ctx, opts.TaskID, "task config", false)
 	if err != nil {
@@ -184,6 +186,7 @@ type workflowConfigPatch struct {
 	recordedTargetErr   error
 	hasPreparedCheckout bool
 	implementer         *string
+	interactive         *bool
 	reviewPipeline      *string
 }
 
@@ -222,7 +225,7 @@ func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.
 
 func (s Controller) validateConfigPatch(base ReviewContext, opts ConfigureTaskOptions) (workflowConfigPatch, error) {
 	repo, taskID := base.Source.Repository, base.TaskID()
-	patch := workflowConfigPatch{repoRoot: opts.RepoRoot}
+	patch := workflowConfigPatch{repoRoot: opts.RepoRoot, interactive: opts.Interactive}
 	if opts.RepoRoot != nil {
 		_, patch.hasRecordedTarget, patch.recordedTargetErr = preparation.RecordedMetadataTarget(repo, base.Task, s.Paths)
 	}
@@ -265,6 +268,9 @@ func applyWorkflowConfigPatch(snapshot *work.State, taskID string, patch workflo
 	}
 	if patch.implementer != nil {
 		next.Implementer = *patch.implementer
+	}
+	if patch.interactive != nil {
+		next.Interactive = *patch.interactive
 	}
 	if patch.reviewPipeline != nil {
 		next.ReviewPipeline = *patch.reviewPipeline

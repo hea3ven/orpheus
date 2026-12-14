@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/registry"
-	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -270,20 +269,6 @@ func ownershipAuthoringEpic(id string, status taskmodel.Status) taskmodel.Task {
 	return ownershipAuthoringTask(id, "Epic "+id, status, taskmodel.IssueTypeEpic)
 }
 
-func writeOwnershipAgentProfileConfig(t *testing.T, fixture *workflowFixture, name string, interactive bool) {
-	t.Helper()
-	profile := map[string]any{"command": name}
-	if !interactive {
-		profile["interactive"] = false
-	}
-	require.NoError(t, state.SeedMemoryConfigYAML(fixture.paths, "config.yaml", map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": name},
-			"profiles": map[string]any{name: profile},
-		},
-	}))
-}
-
 func setupOwnershipAgentImplementation(t *testing.T, fixture *workflowFixture, interactive bool, selections map[string]string) (*ownershipAuthoringBackend, string) {
 	t.Helper()
 
@@ -305,7 +290,6 @@ func setupOwnershipAgentImplementation(t *testing.T, fixture *workflowFixture, i
 		},
 	})
 	setupOwnershipAuthoringWorkflow(t, fixture, repo, backend)
-	writeOwnershipAgentProfileConfig(t, fixture, "recorder", true)
 	if len(selections) != 0 {
 		_, err := workstate.NewStore(fixture.paths).Save(workmodel.State{
 			RepositoryID: "alpha", TaskID: "op-1", Workflows: []workmodel.Workflow{{Experiments: selections}},
@@ -384,14 +368,6 @@ func recordOwnershipMainCompletion(t *testing.T, store workfixture.Store, repoID
 	require.NoError(t, err)
 	_, err = seedFixtureExit(store, repoID, taskID, attempt.Attempt, 0)
 	require.NoError(t, err)
-}
-
-func seedOwnershipNoninteractiveAttempt(t *testing.T, fixture *workflowFixture, taskID, branch, worktree string) {
-	t.Helper()
-	snapshot, err := workstate.NewStore(fixture.paths).Load("alpha", taskID)
-	require.NoError(t, err)
-	execution := snapshot.Workflows[0].Phases[1].(*workmodel.ImplementationPhase).Execution
-	require.False(t, execution.Interactive, "later profile changes must not rewrite launch-selected interactivity")
 }
 
 func sourceNeutralFailure(message string) error {

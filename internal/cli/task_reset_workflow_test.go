@@ -27,7 +27,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
 			// A reset starts a new implementation, even when the previous agent left a usable session.
-			profile := agent.Profile{Harness: "pi", Model: "gpt-5", Interactive: true}
+			profile := agent.Profile{Harness: "pi", Model: "gpt-5"}
 			f.configureImplementer("recorder", profile)
 			var session *taskstate.AgentSession
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
@@ -243,7 +243,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "standard")
 	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.fast", "quick")
 
-	f.mustExecute("task", "start", taskID, "--repo-root", "--agent", "custom-impl", "--pipeline", "strict")
+	f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "strict")
 	completion := aCompletion()
 	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v1\n") })}}
 	_, _ = f.run("p\n", "task", "run", taskID)
@@ -254,6 +254,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	assert.Equal(t, work.WorkflowConfig{
 		WorkDirectory:  work.WorkDirectoryRepoRoot,
 		Implementer:    "custom-impl",
+		Interactive:    true,
 		ReviewPipeline: "strict",
 	}, workflow0.Config)
 
@@ -265,7 +266,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	unchanged, _ := f.loadFinalTask(taskID)
 	assert.Len(t, unchanged.Work.Workflows, 1)
 
-	// Plain task reset preserves mode, implementer, and review pipeline from workflow 0.
+	// Plain task reset preserves every setting from workflow 0.
 	stdout, stderr, err := f.executeWithInput("y\n", "task", "reset", taskID)
 	require.NoError(t, err, stderr)
 	assert.Contains(t, stdout, "Restart scheduled")
@@ -274,11 +275,12 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	assert.Equal(t, workflow0, afterPlain.Work.Workflows[0], "prior workflow history stays immutable")
 	assert.Equal(t, workflow0.Config, afterPlain.Work.Workflows[1].Config)
 
-	// Overriding only --agent preserves mode and --pipeline.
-	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "alt-impl")
+	// Explicit false overrides interactivity while preserving directory and pipeline.
+	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "alt-impl", "--interactive=false")
 	require.NoError(t, err, stderr)
 	assert.Contains(t, stdout, "Restart scheduled")
 	assert.Contains(t, stderr, "implementer: alt-impl")
+	assert.Contains(t, stderr, "interactive: false")
 	afterAgentOverride, _ := f.loadFinalTask(taskID)
 	require.Len(t, afterAgentOverride.Work.Workflows, 3)
 	assert.Equal(t, work.WorkflowConfig{
@@ -288,7 +290,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	}, afterAgentOverride.Work.Workflows[2].Config)
 
 	// Empty strings clear --agent and --pipeline overrides back to defaults while preserving mode.
-	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "", "--pipeline", "")
+	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "", "--pipeline", "", "--interactive")
 	require.NoError(t, err, stderr)
 	assert.Contains(t, stdout, "Restart scheduled")
 	afterClear, _ := f.loadFinalTask(taskID)
@@ -297,6 +299,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	assert.Equal(t, work.WorkflowConfig{
 		WorkDirectory:  work.WorkDirectoryRepoRoot,
 		Implementer:    "",
+		Interactive:    true,
 		ReviewPipeline: "",
 	}, afterClear.Work.Workflows[3].Config)
 
@@ -307,6 +310,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	final, _ := f.loadFinalTask(taskID)
 	require.Len(t, final.Runs, 2)
 	assert.Equal(t, "default-impl", final.Runs[1].Execution.Profile)
+	assert.True(t, final.Runs[1].Execution.Interactive)
 	require.Len(t, final.Reviews, 2)
 	assert.Equal(t, "standard", final.Reviews[1].Pipeline)
 	require.Len(t, final.Reviews[1].Steps, 1)

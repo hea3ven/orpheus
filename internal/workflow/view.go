@@ -66,8 +66,9 @@ type StepView struct {
 
 // ExecutionView contains execution context, not process streams.
 type ExecutionView struct {
-	Profile string
-	Purpose work.ExecutionPurpose
+	Profile     string
+	Purpose     work.ExecutionPurpose
+	Interactive bool
 }
 
 // RevisionView identifies retained output without implying approval.
@@ -271,7 +272,7 @@ func fillPhaseView(v *View, w *work.Workflow) error {
 }
 
 func fillImplementationView(v *View, w *work.Workflow, p *work.ImplementationPhase) {
-	v.Execution = &ExecutionView{Profile: p.Execution.Profile, Purpose: work.PurposeImplementation}
+	v.Execution = &ExecutionView{Profile: p.Execution.Profile, Purpose: work.PurposeImplementation, Interactive: p.Execution.Interactive}
 	v.Findings = append([]work.FindingRef(nil), p.TargetFindings...)
 	v.Step = &StepView{Name: "implement", Kind: "agent", Attempt: 1}
 	if p.FollowUp != nil {
@@ -301,7 +302,7 @@ func fillReviewView(v *View, w *work.Workflow, p *work.ReviewPhase) {
 	if len(p.Steps) > 0 {
 		v.Step = reviewStepView(w, p, len(p.Steps)-1)
 		if agent, ok := p.Steps[len(p.Steps)-1].(*work.AgentReviewStep); ok {
-			v.Execution = &ExecutionView{Profile: agent.Execution.Profile, Purpose: work.PurposeReview}
+			v.Execution = &ExecutionView{Profile: agent.Execution.Profile, Purpose: work.PurposeReview, Interactive: agent.Execution.Interactive}
 		}
 	}
 }

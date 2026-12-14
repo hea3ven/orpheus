@@ -24,6 +24,7 @@ type ResetOptions struct {
 	TaskID         string
 	RepoRoot       *bool
 	Implementer    *string
+	Interactive    *bool
 	ReviewPipeline *string
 }
 
@@ -176,6 +177,9 @@ func applyResetOptions(prev work.WorkflowConfig, opts ResetOptions) work.Workflo
 	}
 	if opts.Implementer != nil {
 		next.Implementer = strings.TrimSpace(*opts.Implementer)
+	}
+	if opts.Interactive != nil {
+		next.Interactive = *opts.Interactive
 	}
 	if opts.ReviewPipeline != nil {
 		next.ReviewPipeline = strings.TrimSpace(*opts.ReviewPipeline)

@@ -41,7 +41,7 @@ func (c *checkCommand) run(ctx context.Context, owner work.AttemptRef) phaseexec
 	if err := notifyStepStarted(c.opts, c.step); err != nil {
 		return phaseexec.Result{Update: checkResultChange(owner, nil, err, nil), Err: err}
 	}
-	c.output = openStepOutput(c.opts, true)
+	c.output = openStepOutput(c.opts)
 	opts := c.opts
 	opts.Context = ctx
 	exitCode, err := runStepCommandWithOutput(opts, c.step, c.env, c.output.Stdout, c.output.Stderr)

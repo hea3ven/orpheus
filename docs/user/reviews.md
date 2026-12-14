@@ -330,8 +330,9 @@ leave these records alone. Orpheus does not convert or rewrite them.
 ## Follow-up session resumption
 
 Repairs reuse the latest usable, successful, completed implementation session
-from the same selected structured Pi, Codex, or Antigravity profile, in attached
-and non-interactive launches. Initial implementation runs, raw-command profiles,
+from the same selected structured Pi, Codex, or Antigravity profile. A resumed
+repair uses the workflow's current interaction mode, not the original launch's
+mode. Initial implementation runs, raw-command profiles,
 reviewers, and sync-conflict agents always start fresh.
 
 Missing, ambiguous, incompatible, or unsafe session data falls back to a fresh

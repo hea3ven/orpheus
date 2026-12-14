@@ -45,7 +45,7 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 				_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(opts.Attempt.Attempt, step.Name, ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
 				return phaseexec.Result{Err: fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, errors.Join(err, recordErr))}
 			}
-			c.output = openStepOutput(opts, !prepared.Interactive())
+			c.output = openStepOutput(opts)
 			runOpts := opts
 			runOpts.Context = ctx
 			result := launchAgentReview(runOpts, step, prepared, execution, c.output)

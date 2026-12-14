@@ -36,6 +36,7 @@ type ImplementationPreparation struct {
 	RepoID               string
 	TaskID               string
 	Profile              string
+	Interactive          bool
 	SessionName          string
 	Workdir              string
 	RepairHistory        *taskstate.TaskState
@@ -46,7 +47,7 @@ type ImplementationPreparation struct {
 // PrepareImplementation selects an implementer and optionally a repair session.
 // Ordinary implementation never resumes an earlier effort.
 func PrepareImplementation(config Config, opts ImplementationPreparation) (PreparedExecution, error) {
-	command, err := config.ResolveImplementerCommandWithValues(opts.Profile, InterpolationValues{SessionName: opts.SessionName})
+	command, err := config.ResolveImplementerCommand(opts.Profile, CommandOptions{SessionName: opts.SessionName, Interactive: opts.Interactive})
 	if err != nil {
 		return PreparedExecution{}, fmt.Errorf("resolve agent profile: %w", err)
 	}
@@ -84,7 +85,7 @@ type ReviewPreparation struct {
 
 // PrepareReview selects a reviewer without resuming an implementation session.
 func PrepareReview(config Config, opts ReviewPreparation) (PreparedExecution, error) {
-	command, err := config.ResolveReviewerCommandWithValues(opts.Profile, InterpolationValues{SessionName: opts.SessionName})
+	command, err := config.ResolveReviewerCommand(opts.Profile, opts.SessionName)
 	if err != nil {
 		return PreparedExecution{}, err
 	}
@@ -115,7 +116,7 @@ func PrepareConflictResolution(config Config, opts ConflictResolutionPreparation
 	if id := strings.TrimSpace(opts.TaskID); id != "" {
 		sessionName += "-" + id
 	}
-	command, err := config.ResolveSyncConflictResolverCommand(InterpolationValues{SessionName: sessionName})
+	command, err := config.ResolveSyncConflictResolverCommand(sessionName)
 	if err != nil {
 		return PreparedExecution{}, fmt.Errorf("resolve conflict agent profile: %w", err)
 	}
@@ -135,7 +136,7 @@ func PrepareConflictResolution(config Config, opts ConflictResolutionPreparation
 func (p PreparedExecution) Execution() taskstate.AgentExecution {
 	selection := p.command.AgentSelection()
 	execution := taskstate.AgentExecution{
-		Purpose: p.purpose, Status: taskstate.RunStatusRunning,
+		Purpose: p.purpose, Status: taskstate.RunStatusRunning, Interactive: p.command.Interactive,
 		Agent: p.command.AgentName, Profile: p.command.AgentName,
 		Harness: selection.Harness, Model: selection.Model, Thinking: selection.Thinking,
 		Command: p.command.Command, Args: append([]string{}, p.command.Args...),
@@ -144,14 +145,8 @@ func (p PreparedExecution) Execution() taskstate.AgentExecution {
 	if p.sessionPath != "" {
 		execution.Session = &taskstate.AgentSession{LogPath: p.sessionPath}
 	}
-	if p.purpose == taskstate.AgentExecutionPurposeImplementation {
-		execution.Interactive = p.command.Interactive
-	}
 	return execution
 }
-
-// Interactive reports whether a selected reviewer needs attached input/output.
-func (p PreparedExecution) Interactive() bool { return p.command.Interactive }
 
 // PreparedRunOptions binds a prepared selection to its recorded owner and the
 // caller's process effects. Command, prompt and session selection stay private.
@@ -188,11 +183,10 @@ func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher,
 	environment = append(environment, p.environment...)
 	environment = append(environment, OwnerEnvironment(owner)...)
 	environment = append(environment, opts.Environment...)
-	stdin := opts.Stdin
-	if p.purpose == taskstate.AgentExecutionPurposeReview && !p.command.Interactive {
-		stdin = nil
-	}
-	if p.purpose == taskstate.AgentExecutionPurposeSyncConflictResolution {
+	var stdin io.Reader
+	if p.command.Interactive {
+		stdin = opts.Stdin
+	} else if p.purpose == taskstate.AgentExecutionPurposeSyncConflictResolution {
 		stdin = strings.NewReader("")
 	}
 	return Execute(ctx, launcher, ExecutionOptions{

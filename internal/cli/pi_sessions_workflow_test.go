@@ -39,8 +39,8 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 			Implementer: "pi-impl",
 			Reviewer:    "pi-reviewer",
 		}, map[string]agent.Profile{
-			"pi-impl":     {Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high", Interactive: true},
-			"pi-reviewer": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Interactive: false},
+			"pi-impl":     {Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"},
+			"pi-reviewer": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini"},
 		})
 		fixture.pipelines("multi-pi", map[string][]map[string]any{
 			"multi-pi": {
@@ -119,7 +119,7 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 			semanticAgentOutcome{review: true},
 		)
 
-		fixture.mustExecute("task", "start", "--repo-root", "--pipeline", "multi-pi", taskID)
+		fixture.mustExecute("task", "start", "--repo-root", "--interactive", "--pipeline", "multi-pi", taskID)
 		stdout, stderr := fixture.run("", "task", "run", taskID)
 		is.Contains(stdout, "Review passed for "+taskID)
 		is.Contains(stderr, "sent "+taskID+" back for follow-up")
@@ -128,6 +128,8 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 		must.NoError(listErr, "per-repo Pi sessions directory must exist")
 
 		must.Len(fixture.agent.launches, 5)
+		is.NotContains(fixture.agent.launches[0].command.Args, "--print")
+		is.Contains(fixture.agent.launches[1].command.Args, "--print", "review stays non-interactive")
 		must.Len(captured, 5)
 
 		// All 5 executions ran in the same working directory.
@@ -175,6 +177,7 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 		rev1Step := saved.Reviews[0].Steps[0].Execution
 		rev2Step1 := saved.Reviews[1].Steps[0].Execution
 		rev2Step2 := saved.Reviews[1].Steps[1].Execution
+		is.False(rev1Step.Interactive)
 		is.Equal("pi-rev-correctness-1", rev1Step.Session.ID)
 		is.Equal(int64(900), rev1Step.UsageCost.AmountMicroUSD)
 		is.Equal("pi-rev-correctness-2", rev2Step1.Session.ID)
@@ -190,12 +193,13 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 		f := newDeliveredSyncFixture(t)
 		f.pr.repo.advanceOriginMain("upstream change")
 		f.resolvingAgent(nil)
+		f.mustExecute("task", "config", f.taskID, "--interactive")
 		f.configureAgentProfiles(agent.AgentDefaults{
 			Implementer:          "impl-pi",
 			SyncConflictResolver: "sync-pi",
 		}, map[string]agent.Profile{
-			"impl-pi": {Harness: "pi", Model: "openai-codex/gpt-5.5", Interactive: true},
-			"sync-pi": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Thinking: "medium", Interactive: false},
+			"impl-pi": {Harness: "pi", Model: "openai-codex/gpt-5.5"},
+			"sync-pi": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Thinking: "medium"},
 		})
 		expectedSessionDir, err := f.paths.DataPath(filepath.Join("repos", "alpha", "sessions", f.taskID))
 		must.NoError(err)
@@ -225,6 +229,7 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 
 		saved, _ := f.loadFinalTask(f.taskID)
 		finished := finishedSyncConflictExecution(t, saved)
+		is.False(finished.Interactive)
 		must.NotNil(finished.Session)
 		is.Equal("pi-sync-1", finished.Session.ID)
 		is.Equal(syncSessionPath, finished.Session.LogPath)

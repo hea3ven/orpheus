@@ -46,7 +46,7 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 		"phase_number": float64(3), "phase_attempt": float64(1),
 		"step":        map[string]any{"name": "local-review", "kind": "manual", "attempt": float64(1), "number": float64(1)},
 		"branch_sync": nil,
-		"config":      map[string]any{"work_directory": "worktree", "implementer": nil, "review_pipeline": nil},
+		"config":      map[string]any{"work_directory": "worktree", "interactive": false, "implementer": nil, "review_pipeline": nil},
 		"experiments": map[string]any{},
 		"work": map[string]any{
 			"directory": checkout.dir, "branch": checkout.branch, "checkpoint_ref": before.Work.ActiveWorkflow().Context().CheckpointRef,

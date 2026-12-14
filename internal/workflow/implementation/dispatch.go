@@ -73,18 +73,17 @@ func (s Dispatch) resolveCommandPhase(
 		span.FinishError(ctx, err)
 		return agent.PreparedExecution{}, err
 	}
-	var agentName string
-	if w := current.ActiveWorkflow(); w != nil {
-		agentName = w.Config.Implementer
-	}
 	preparation := agent.ImplementationPreparation{
 		Paths:            s.Paths,
 		RepoID:           opts.Source.Repository.ID,
 		TaskID:           opts.TaskID,
-		Profile:          agentName,
 		SessionName:      dispatchSessionName(opts.Task, opts.ReviewFollowUp),
 		Workdir:          opts.Setup.WorktreePath,
 		UsageEnvironment: s.usageCaptureEnvironment(),
+	}
+	if w := current.ActiveWorkflow(); w != nil {
+		preparation.Profile = w.Config.Implementer
+		preparation.Interactive = w.Config.Interactive
 	}
 	if opts.ReviewFollowUp != nil {
 		history, err := taskstate.Project(current)

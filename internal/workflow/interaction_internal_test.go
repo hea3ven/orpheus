@@ -263,7 +263,7 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 			"reviews": map[string]any{"pipelines": map[string]any{"quality": map[string]any{"steps": steps}}},
 			"agents": map[string]any{
 				"defaults": map[string]any{"implementer": "fixture", "reviewer": "fixture"},
-				"profiles": map[string]any{"fixture": map[string]any{"harness": "pi", "model": "fixture-model", "interactive": false}},
+				"profiles": map[string]any{"fixture": map[string]any{"harness": "pi", "model": "fixture-model"}},
 			},
 		})
 		require.NoError(t, err)

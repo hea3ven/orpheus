@@ -30,9 +30,9 @@ func (o StepOutput) finish(disposition OutputDisposition) {
 	}
 }
 
-func openStepOutput(opts PipelineRunOptions, rolling bool) StepOutput {
+func openStepOutput(opts PipelineRunOptions) StepOutput {
 	if opts.OpenOutput != nil {
-		return opts.OpenOutput(rolling)
+		return opts.OpenOutput()
 	}
 	return StepOutput{Stdout: opts.Stdout, Stderr: opts.Stderr}
 }

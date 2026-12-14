@@ -15,19 +15,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowTaskRunStructuredCodexProfileBuildsAttachedCommand(t *testing.T) {
+func TestIntegrationWorkflowTaskRunSharedCodexProfileUsesEachTasksMode(t *testing.T) {
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID := fixture.withOpenTask()
 	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.withAgentExitingWithoutCompletion(1)
-	fixture.configureImplementer("codex-medium", agent.Profile{Harness: "codex", Model: "gpt-5.4", Thinking: "high", Interactive: true})
+	interactiveTask := fixture.createOpenTask("Interactive task")
+	fixture.withAgentExitingWithoutCompletion(2)
+	fixture.configureImplementer("codex-medium", agent.Profile{Harness: "codex", Model: "gpt-5.4", Thinking: "high"})
 
-	_, stderr, err := fixture.execute("task", "run", taskID)
+	fixture.mustExecute("task", "start", interactiveTask, "--interactive")
+	fixture.mustExecute("task", "run", interactiveTask)
+	fixture.mustExecute("task", "run", taskID)
 
-	require.NoError(t, err, "stderr: %s", stderr)
-	launch := fixture.onlyAgentLaunch()
+	require.Len(t, fixture.agent.launches, 2)
+	interactive := fixture.agent.launches[0]
+	assert.Equal(t, "codex-medium", interactive.command.Name)
+	assert.NotContains(t, interactive.command.Args, "exec")
+	started, _ := fixture.loadFinalTask(interactiveTask)
+	require.Len(t, started.Runs, 1)
+	assert.True(t, started.Runs[0].Execution.Interactive)
+
+	launch := fixture.agent.launches[1]
 	prompt := "Implementing " + taskID + " An open task - " + agent.RenderBootstrapPrompt()
-	args := []string{"--model", "gpt-5.4", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_reasoning_effort=high", prompt}
+	args := []string{"exec", "--model", "gpt-5.4", "--dangerously-bypass-approvals-and-sandbox", "-c", "model_reasoning_effort=high", prompt}
 	assert.Equal(t, "codex", launch.command.Command)
 	assert.Equal(t, args, launch.command.Args)
 	assert.Equal(t, prompt, launch.environment["ORPHEUS_AGENT_PROMPT"])
@@ -40,7 +50,7 @@ func TestIntegrationWorkflowTaskRunStructuredCodexProfileBuildsAttachedCommand(t
 	assert.Equal(t, "codex", execution.Harness)
 	assert.Equal(t, "codex", execution.Command)
 	assert.Equal(t, "gpt-5.4", execution.Model)
-	assert.True(t, execution.Interactive)
+	assert.False(t, execution.Interactive)
 	assert.Equal(t, args, execution.Args)
 }
 
@@ -50,8 +60,9 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 		taskID := fixture.withOpenTask()
 		repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 		fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("change.txt", "done\n") })
-		fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+		fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro"})
 		sessions := fixture.captureAntigravitySession("agy-impl-conv")
+		fixture.mustExecute("task", "start", taskID, "--interactive")
 
 		stdout, stderr, err := fixture.execute("task", "run", taskID)
 
@@ -113,7 +124,7 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 		taskID := fixture.withOpenTask()
 		repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 		fixture.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("change.txt", "done\n") })
-		fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+		fixture.configureImplementer("agy-default", agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro"})
 		sessions := fixture.captureAntigravityAmbiguousSessions("agy-impl-a", "agy-impl-b")
 
 		stdout, stderr, err := fixture.execute("task", "run", taskID)
@@ -224,7 +235,7 @@ func TestIntegrationWorkflowTaskRunAgentFlagOverridesConfiguredDefault(t *testin
 		"custom":  {Command: "selected-agent", Args: []string{"selected", "{{prompt}}"}},
 	})
 
-	fixture.mustExecute("task", "start", "--agent", "custom", taskID)
+	fixture.mustExecute("task", "start", "--agent", "custom", "--interactive=false", taskID)
 	_, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.NoError(t, err, "stderr: %s", stderr)
@@ -235,6 +246,7 @@ func TestIntegrationWorkflowTaskRunAgentFlagOverridesConfiguredDefault(t *testin
 	final, _ := fixture.loadFinalTask(taskID)
 	require.Len(t, final.Runs, 1)
 	assert.Equal(t, "custom", final.Runs[0].Execution.Profile)
+	assert.False(t, final.Runs[0].Execution.Interactive)
 }
 
 func TestIntegrationWorkflowTaskRunUnknownProfilePreventsLaunch(t *testing.T) {

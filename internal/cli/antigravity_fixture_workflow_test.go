@@ -147,7 +147,7 @@ func (f *taskWorkflowFixture) withAntigravityTaskReadyForRepair(profileName stri
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	f.options.Dependencies.FinalizationGit = publicationPreviewFor(repo)
 	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
-	f.configureImplementer(profileName, agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true})
+	f.configureImplementer(profileName, agent.Profile{Harness: "antigravity", Model: "gemini-2.5-pro"})
 	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "fixed\n") })
 	return taskID
 }
