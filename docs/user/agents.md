@@ -5,6 +5,12 @@ Configure profiles in `$XDG_CONFIG_HOME/orpheus/config.yaml`, normally
 task it should perform. Orpheus supplies a bootstrap instruction to read
 `orpheus agent context` for the current task and execution constraints.
 
+Interaction mode belongs to the [task workflow](tasks.md#start-configure-and-run-a-task),
+not the profile. Implementation and repair default to non-interactive. To use
+the same profile interactively, pass `--interactive` to `task start` or
+`task config`. Agent reviews and sync conflict resolution always run
+non-interactively, even when they use the implementer profile.
+
 ## Workflow context
 
 `orpheus agent context` prints compact Markdown for implementation, repair, and
@@ -50,21 +56,17 @@ agents:
       harness: codex
       model: gpt-5.4
       thinking: high
-      interactive: true
     codex-reviewer:
       harness: codex
       model: gpt-5.4-mini
-      interactive: false
     pi-implementer:
       harness: pi
       model: openai-codex/gpt-5.5
       thinking: high
-      interactive: true
     antigravity-implementer:
       harness: antigravity
       model: gemini-2.5-pro
       thinking: high
-      interactive: true
 ```
 
 Choose models available through your installed harness and account. `model` is
@@ -93,8 +95,8 @@ the rest of `repos/<repo-id>`.
 
 Antigravity profiles launch `agy` with `--model <model>`,
 `--dangerously-skip-permissions`, optional `--effort <thinking>`, and
-`--prompt-interactive <prompt>` when `interactive` is true or `--print <prompt>`
-when false. These launches auto-approve all tool permission requests without
+`--prompt-interactive <prompt>` for interactive execution or `--print <prompt>`
+otherwise. These launches auto-approve all tool permission requests without
 prompting; use them only in a trusted environment. Orpheus prefixes the
 effective prompt with `<session_name> - `, matching Codex, detects the native
 conversation for session attribution, and passes `--conversation <id>` on
@@ -131,6 +133,7 @@ agents:
     custom:
       command: pi
       args:
+        - --print
         - --name
         - "{{session_name}}"
         - "{{prompt}}"
@@ -138,7 +141,10 @@ agents:
 
 Raw profiles run the configured executable and arguments without inferring a
 harness, model, or telemetry support, even if the command is `pi`, `codex`, or
-`agy`.
+`agy`. Orpheus does not add or remove mode flags for raw commands. It passes
+operator stdin only for interactive launches. Choose arguments appropriate for
+the intended mode.
+
 `{{session_name}}` is available wherever `{{prompt}}` is supported. Put custom
 instructions in the prompt argument; raw profiles cannot use `prompt_append` or
 mix `command`/`args` with structured `harness`/`model` settings.

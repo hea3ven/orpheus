@@ -49,9 +49,8 @@ type PipelineRunOptions struct {
 
 	Stdout io.Writer
 	Stderr io.Writer
-	Stdin  io.Reader
 
-	OpenOutput           func(rolling bool) StepOutput
+	OpenOutput           func() StepOutput
 	StepStarted          func(Step) error
 	ValidateAnswer       func(context.Context, phaseexec.InputID) error
 	Report               func(Notice, Step) error
@@ -515,7 +514,7 @@ func launchAgentReview(
 	attached := phaseexec.AttachedAgents{Launcher: opts.AgentLauncher, RecordPID: opts.RecordChildPID}
 	result := attached.Run(opts.Context, execution.Address, phaseexec.AgentRun{
 		Prepared: prepared, Execution: execution, Workdir: opts.Workdir, Branch: opts.Branch,
-		Stdin: opts.Stdin, Stdout: output.Stdout, Stderr: output.Stderr,
+		Stdout: output.Stdout, Stderr: output.Stderr,
 		UsageEnvironment: usageCaptureEnvironment(opts), CaptureUsage: opts.Effects.CaptureUsage,
 		Logger: opts.Logger, Attempt: opts.Attempt.Attempt,
 	})

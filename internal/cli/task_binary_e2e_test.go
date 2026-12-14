@@ -58,10 +58,9 @@ exit 9
 				"reviewer":    "reviewer",
 			},
 			"profiles": map[string]any{
-				"implementer": map[string]any{"command": implementer, "interactive": false},
+				"implementer": map[string]any{"command": implementer},
 				"reviewer": map[string]any{
-					"command":     reviewer,
-					"interactive": false,
+					"command": reviewer,
 				},
 			},
 		},

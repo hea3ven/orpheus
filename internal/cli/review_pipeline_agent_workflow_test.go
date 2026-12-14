@@ -45,6 +45,7 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 
 	is.Contains(stdout, "Review passed for "+taskID)
 	must.Len(fixture.agent.contexts, 2)
+	is.Contains(fixture.agent.contexts[1], "- **Interaction:** non-interactive")
 	is.Contains(fixture.agent.contexts[1], "- **Step occurrence:** 2 (`ai-review`)")
 	is.Contains(fixture.agent.contexts[1], "## Latest completion:")
 	is.Contains(fixture.agent.contexts[1], aCompletion().TechnicalExplanation)
@@ -109,7 +110,6 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 				Harness:      "antigravity",
 				Model:        "gemini-2.5-pro",
 				Thinking:     "high",
-				Interactive:  false,
 				PromptAppend: promptAppend,
 			},
 		})
@@ -184,10 +184,9 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 		fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl", Reviewer: "agy-reviewer"}, map[string]agent.Profile{
 			"impl": {Command: "impl"},
 			"agy-reviewer": {
-				Harness:     "antigravity",
-				Model:       "gemini-2.5-pro",
-				Thinking:    "high",
-				Interactive: false,
+				Harness:  "antigravity",
+				Model:    "gemini-2.5-pro",
+				Thinking: "high",
 			},
 		})
 		sessions := fixture.captureAntigravityAmbiguousSessions("agy-review-a", "agy-review-b")

@@ -362,8 +362,8 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 		f.pr.repo.advanceOriginMain("upstream change")
 		f.resolvingAgent(nil)
 		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-agy", SyncConflictResolver: "sync-agy"}, map[string]agent.Profile{
-			"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true},
-			"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium", Interactive: false},
+			"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro"},
+			"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium"},
 		})
 		sessions := f.captureAntigravitySession("agy-sync-conv")
 		before := f.checkout.head
@@ -422,8 +422,8 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 		f.pr.repo.advanceOriginMain("upstream change")
 		f.resolvingAgent(nil)
 		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-agy", SyncConflictResolver: "sync-agy"}, map[string]agent.Profile{
-			"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro", Interactive: true},
-			"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium", Interactive: false},
+			"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro"},
+			"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium"},
 		})
 		sessions := f.captureAntigravityAmbiguousSessions("agy-sync-a", "agy-sync-b")
 

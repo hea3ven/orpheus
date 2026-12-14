@@ -14,6 +14,7 @@ import (
 func newTaskStartCommand(opts *rootOptions) *cobra.Command {
 	var (
 		repoRoot     bool
+		interactive  bool
 		agentName    string
 		pipelineName string
 	)
@@ -21,19 +22,21 @@ func newTaskStartCommand(opts *rootOptions) *cobra.Command {
 		Use:   "start <id>",
 		Short: "Start an eligible epic or configure a task workflow",
 		Long: "Start an open epic or initialize an intent-only workflow for an open task.\n\n" +
-			"For epics, task start confirms the parent epic and blocking dependencies permit activation and marks the epic in progress. Task-only flags (--repo-root, --agent, --pipeline) are rejected for epics.\n\n" +
+			"For epics, task start confirms the parent epic and blocking dependencies permit activation and marks the epic in progress. Task-only flags (--repo-root, --agent, --interactive, --pipeline) are rejected for epics.\n\n" +
 			"For tasks, task start validates eligibility and configured overrides, captures experiment selections, and persists an intent-only workflow without running Git commands or changing task-source status from open. Run `task run <task-id>` to prepare the checkout and advance work, or `task config <task-id>` to edit workflow configuration.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return runTaskStart(command, opts, args[0], taskStartFlags{
 				repoRoot:      repoRoot,
+				interactive:   interactive,
 				agentName:     agentName,
 				pipelineName:  pipelineName,
-				hasTaskOption: command.Flags().Changed("repo-root") || command.Flags().Changed("agent") || command.Flags().Changed("pipeline"),
+				hasTaskOption: command.Flags().Changed("repo-root") || command.Flags().Changed("agent") || command.Flags().Changed("interactive") || command.Flags().Changed("pipeline"),
 			})
 		},
 	}
 	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "run task work from the registered repository root instead of a dedicated worktree")
+	cmd.Flags().BoolVar(&interactive, "interactive", false, "run implementation and repair agents interactively (default: non-interactive)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile name to use instead of agents.defaults.implementer")
 	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias to use instead of repo/global defaults")
 	return cmd
@@ -41,6 +44,7 @@ func newTaskStartCommand(opts *rootOptions) *cobra.Command {
 
 type taskStartFlags struct {
 	repoRoot      bool
+	interactive   bool
 	agentName     string
 	pipelineName  string
 	hasTaskOption bool
@@ -80,7 +84,7 @@ func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags ta
 		}
 		if item.IssueType == task.IssueTypeEpic {
 			if flags.hasTaskOption {
-				return fmt.Errorf("task start %s: --repo-root, --agent, and --pipeline apply only to tasks, not epics", resolvedCtx.Resolved.TaskID)
+				return fmt.Errorf("task start %s: --repo-root, --agent, --interactive, and --pipeline apply only to tasks, not epics", resolvedCtx.Resolved.TaskID)
 			}
 			return runTaskEpicLifecycle(command, deps, resolvedCtx, true)
 		}
@@ -93,6 +97,7 @@ func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags ta
 		result, err := controller.StartTask(command.Context(), workflow.StartTaskOptions{
 			TaskID:       resolvedCtx.Resolved.TaskID,
 			RepoRoot:     flags.repoRoot,
+			Interactive:  flags.interactive,
 			AgentName:    flags.agentName,
 			PipelineName: flags.pipelineName,
 		})
@@ -189,5 +194,5 @@ func formatWorkflowConfigSummary(cfg work.WorkflowConfig) string {
 	if cfg.ReviewPipeline != "" {
 		pipeline = cfg.ReviewPipeline
 	}
-	return fmt.Sprintf("work directory: %s, implementer: %s, review pipeline: %s", cfg.EffectiveWorkDirectory(), implementer, pipeline)
+	return fmt.Sprintf("work directory: %s, implementer: %s, interactive: %t, review pipeline: %s", cfg.EffectiveWorkDirectory(), implementer, cfg.Interactive, pipeline)
 }

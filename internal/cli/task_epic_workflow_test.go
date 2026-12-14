@@ -32,7 +32,7 @@ func TestIntegrationWorkflowTaskStartActivatesEligibleEpicAndRejectsOrdinaryTask
 
 	// Epics reject task-only flags without activating.
 	otherEpic := f.createOpenTask("Rejected flags", "--type", "epic", "--parent", parent)
-	for _, flag := range [][]string{{"--repo-root"}, {"--agent", "impl"}, {"--pipeline", "standard"}} {
+	for _, flag := range [][]string{{"--repo-root"}, {"--interactive=false"}, {"--agent", "impl"}, {"--pipeline", "standard"}} {
 		_, _, err := f.execute(append([]string{"task", "start", otherEpic}, flag...)...)
 		require.ErrorContains(t, err, "apply only to tasks, not epics")
 		_, untouchedEpic := f.loadFinalTask(otherEpic)

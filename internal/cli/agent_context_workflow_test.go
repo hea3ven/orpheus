@@ -4,7 +4,6 @@ package cli_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -64,34 +63,26 @@ func TestIntegrationWorkflowAgentContextIsCompactRegardlessOfRecordedSelection(t
 	}
 }
 
-func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidanceAfterProfileChanges(t *testing.T) {
-	for _, omitted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("omitted_interactivity_%t", omitted), func(t *testing.T) {
-			fixture := newCommandWorkflow(t)
-			is := assert.New(t)
-			_, worktree := setupOwnershipAgentImplementation(t, fixture, false, nil)
-			if omitted {
-				seedOwnershipNoninteractiveAttempt(t, fixture, "op-1", "orpheus/op-1", worktree)
-			}
-			writeOwnershipAgentProfileConfig(t, fixture, "recorder", true)
+func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidance(t *testing.T) {
+	fixture := newCommandWorkflow(t)
+	is := assert.New(t)
+	setupOwnershipAgentImplementation(t, fixture, false, nil)
 
-			stdout, stderr := fixture.mustExecute("agent", "context")
+	stdout, stderr := fixture.mustExecute("agent", "context")
 
-			is.Empty(stderr)
-			for _, want := range []string{
-				"- **Interaction:** non-interactive",
-				"non-interactive implementation session",
-				"do not ask the human operator for clarification or decisions",
-				"Decide independently when a reasonable, low-risk path exists",
-				"fail clearly",
-				"missing information",
-				"summarize significant decisions in the visible terminal/session output",
-			} {
-				is.Contains(stdout, want)
-			}
-			is.NotContains(stdout, "attached interactive implementation session")
-		})
+	is.Empty(stderr)
+	for _, want := range []string{
+		"- **Interaction:** non-interactive",
+		"non-interactive implementation session",
+		"do not ask the human operator for clarification or decisions",
+		"Decide independently when a reasonable, low-risk path exists",
+		"fail clearly",
+		"missing information",
+		"summarize significant decisions in the visible terminal/session output",
+	} {
+		is.Contains(stdout, want)
 	}
+	is.NotContains(stdout, "attached interactive implementation session")
 }
 
 func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t *testing.T) {

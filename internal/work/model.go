@@ -27,11 +27,12 @@ const (
 )
 
 // WorkflowConfig records durable workflow-level operator choices.
-// WorkDirectory freezes once Preparation establishes Context; Implementer and
-// ReviewPipeline remain mutable on an active workflow.
+// WorkDirectory freezes once Preparation establishes Context; Implementer,
+// Interactive and ReviewPipeline remain mutable on an active workflow.
 type WorkflowConfig struct {
 	WorkDirectory  WorkDirectoryMode
 	Implementer    string
+	Interactive    bool
 	ReviewPipeline string
 }
 

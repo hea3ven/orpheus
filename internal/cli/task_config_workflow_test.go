@@ -59,14 +59,14 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 
 	// task config rejects unstarted tasks, epics, and missing flags.
 	_, _, err = f.execute("task", "config", taskID)
-	require.ErrorContains(t, err, "specify at least one of --agent, --pipeline, or --repo-root")
+	require.ErrorContains(t, err, "specify at least one of --agent, --interactive, --pipeline, or --repo-root")
 	_, _, err = f.execute("task", "config", taskID, "--agent", "custom-impl")
 	require.ErrorContains(t, err, "task has no active workflow")
 	_, _, err = f.execute("task", "config", epicID, "--agent", "custom-impl")
 	require.ErrorContains(t, err, "epics do not have a task workflow")
 
 	// task run rejects removed setup/override flags.
-	for _, flag := range [][]string{{"--repo-root"}, {"--agent", "custom-impl"}, {"--pipeline", "strict"}} {
+	for _, flag := range [][]string{{"--repo-root"}, {"--interactive"}, {"--agent", "custom-impl"}, {"--pipeline", "strict"}} {
 		_, _, err = f.execute(append([]string{"task", "run", taskID}, flag...)...)
 		require.ErrorContains(t, err, "unknown flag:")
 	}
@@ -75,7 +75,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	f.options.Dependencies.CaptureExperiments = func(func(string) string) (map[string]string, error) {
 		return map[string]string{"mode": "v2"}, nil
 	}
-	stdout, stderr := f.mustExecute("task", "start", taskID, "--repo-root", "--agent", "custom-impl", "--pipeline", "fast")
+	stdout, stderr := f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "fast")
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "Task "+taskID+" started")
 	assert.Len(t, repo.worktrees, 1, "task start does not create worktrees")
@@ -89,6 +89,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Equal(t, work.WorkflowConfig{
 		WorkDirectory:  work.WorkDirectoryRepoRoot,
 		Implementer:    "custom-impl",
+		Interactive:    true,
 		ReviewPipeline: "fast",
 	}, startedState.Work.Workflows[0].Config)
 	assert.Equal(t, map[string]string{"mode": "v2"}, startedState.Work.Workflows[0].Experiments)
@@ -101,12 +102,14 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	wfText, _ := f.mustExecute("task", "show", "workflow", taskID)
 	assert.Contains(t, wfText, "Work directory: repo_root")
 	assert.Contains(t, wfText, "Implementer: custom-impl")
+	assert.Contains(t, wfText, "Interactive: true")
 	assert.Contains(t, wfText, "Review pipeline: fast")
 	assert.Contains(t, wfText, "Experiment: mode=v2")
 	wfJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
 	assert.Equal(t, map[string]any{
 		"work_directory":  "repo_root",
 		"implementer":     "custom-impl",
+		"interactive":     true,
 		"review_pipeline": "fast",
 	}, wfJSON["config"])
 
@@ -125,6 +128,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Equal(t, work.WorkflowConfig{
 		WorkDirectory:  work.WorkDirectoryRepoRoot,
 		Implementer:    "custom-impl",
+		Interactive:    true,
 		ReviewPipeline: "strict",
 	}, cfgAfterPrePrep.Work.ActiveWorkflow().Config)
 
@@ -144,7 +148,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 		require.Positive(t, running.Runs[0].Execution.SupervisorPID)
 		require.Equal(t, 4242, running.Runs[0].Execution.ChildPID)
 		f.mustExecute("task", "edit", taskID, "--title", "Updated during execution")
-		f.mustExecute("task", "config", taskID, "--agent", "alt-impl")
+		f.mustExecute("task", "config", taskID, "--agent", "alt-impl", "--interactive=false")
 		_, _, err := f.execute("task", "cancel", taskID)
 		require.ErrorContains(t, err, "implementation execution is live")
 		return nil
@@ -159,6 +163,8 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Equal(t, taskWorkflowRepoRoot, afterFirstRun.Work.ActiveWorkflow().Context().Directory)
 	require.Len(t, afterFirstRun.Runs, 1)
 	assert.Equal(t, "custom-impl", afterFirstRun.Runs[0].Execution.Profile)
+	assert.True(t, afterFirstRun.Runs[0].Execution.Interactive)
+	assert.Contains(t, f.agent.contexts[0], "- **Interaction:** interactive")
 	require.Len(t, afterFirstRun.Reviews, 1)
 	assert.Equal(t, "strict", afterFirstRun.Reviews[0].Pipeline)
 
@@ -176,6 +182,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	afterRepair, _ := f.loadFinalTask(taskID)
 	require.Len(t, afterRepair.Runs, 2)
 	assert.Equal(t, "alt-impl", afterRepair.Runs[1].Execution.Profile)
+	assert.False(t, afterRepair.Runs[1].Execution.Interactive)
 	require.Len(t, afterRepair.Reviews, 2)
 	assert.Equal(t, "strict", afterRepair.Reviews[1].Pipeline, "persisted pipeline survives pause and repair")
 
@@ -186,6 +193,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Equal(t, map[string]any{
 		"work_directory":  "repo_root",
 		"implementer":     nil,
+		"interactive":     false,
 		"review_pipeline": nil,
 	}, clearedJSON["config"])
 
@@ -235,6 +243,7 @@ func TestIntegrationWorkflowLegacyFormat3StateWithoutConfigAdvancesWithDefaults(
 	assert.Equal(t, map[string]any{
 		"work_directory":  "worktree",
 		"implementer":     nil,
+		"interactive":     false,
 		"review_pipeline": nil,
 	}, wfJSON["config"])
 }

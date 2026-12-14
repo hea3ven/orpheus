@@ -26,19 +26,19 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 		prepare                                func(agent.Config) (agent.PreparedExecution, error)
 		step, sync                             *int
 	}{
-		{name: "implementation default keeps attached stdin", profile: "implementer", session: "Feature", stdin: "operator input",
+		{name: "implementation defaults to no stdin", profile: "implementer", session: "Feature",
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
 				return agent.PrepareImplementation(c, agent.ImplementationPreparation{SessionName: "Feature"})
 			}},
-		{name: "implementation override", profile: "selected", session: "Feature", stdin: "operator input",
+		{name: "interactive implementation override", profile: "selected", session: "Feature", stdin: "operator input",
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
-				return agent.PrepareImplementation(c, agent.ImplementationPreparation{Profile: "selected", SessionName: "Feature"})
+				return agent.PrepareImplementation(c, agent.ImplementationPreparation{Profile: "selected", Interactive: true, SessionName: "Feature"})
 			}},
 		{name: "noninteractive reviewer has no stdin", profile: "reviewer", session: "Review", purpose: "review", step: preparedIndex(0),
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
 				return agent.PrepareReview(c, agent.ReviewPreparation{SessionName: "Review", Attempt: 3, Step: "inspect"})
 			}},
-		{name: "interactive reviewer override", profile: "selected", session: "Review", purpose: "review", stdin: "operator input", step: preparedIndex(0),
+		{name: "reviewer override has no stdin", profile: "selected", session: "Review", purpose: "review", step: preparedIndex(0),
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
 				return agent.PrepareReview(c, agent.ReviewPreparation{Profile: "selected", SessionName: "Review", Attempt: 3, Step: "inspect"})
 			}},
@@ -58,7 +58,7 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 				Agents:   map[string]agent.Profile{},
 			}
 			for _, name := range []string{"implementer", "reviewer", "resolver", "selected"} {
-				config.Agents[name] = agent.Profile{Command: name + "-agent", Args: []string{"{{session_name}}", "{{prompt}}"}, Interactive: name == "selected"}
+				config.Agents[name] = agent.Profile{Command: name + "-agent", Args: []string{"{{session_name}}", "{{prompt}}"}}
 			}
 			var launches, captures, childPID int
 			var stdout, stderr bytes.Buffer
@@ -66,6 +66,7 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 			require.NoError(t, err)
 			execution := prepared.Execution()
 			assert.Equal(t, tc.profile, execution.Profile)
+			assert.Equal(t, tc.stdin != "", execution.Interactive)
 			assert.Equal(t, tc.session, execution.SessionName)
 			assert.Equal(t, tc.profile+"-agent", execution.Command)
 			assert.Nil(t, execution.Launch, "these purposes must not acquire an implicit resume")
@@ -160,7 +161,7 @@ func TestPreparedRepairKeepsSelectedSessionIndependent(t *testing.T) {
 	session := writeResumeTestSession(t, "pi", workdir, "original-session")
 	history := resumeTestState(1, "implementer", "pi", session)
 	config := agent.Config{Defaults: agent.AgentDefaults{Implementer: "implementer"}, Agents: map[string]agent.Profile{
-		"implementer": {Harness: "pi", Model: "gpt-5", Interactive: true},
+		"implementer": {Harness: "pi", Model: "gpt-5"},
 	}}
 	prepared, err := agent.PrepareImplementation(config, agent.ImplementationPreparation{SessionName: "Repair", Workdir: workdir, RepairHistory: &history})
 	require.NoError(t, err)
@@ -208,10 +209,10 @@ func TestPreparedFreshPiExecutionsAllocatePerRepoSessionsAndPassSessionPath(t *t
 			SyncConflictResolver: "pi-sync",
 		},
 		Agents: map[string]agent.Profile{
-			"pi-impl": {Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high", Interactive: true},
-			"pi-rev":  {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Interactive: false},
-			"pi-sync": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Thinking: "medium", Interactive: false},
-			"pi-raw":  {Command: "pi", Args: []string{"--name", "{{session_name}}", "{{prompt}}"}, Interactive: true},
+			"pi-impl": {Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"},
+			"pi-rev":  {Harness: "pi", Model: "openai-codex/gpt-5.5-mini"},
+			"pi-sync": {Harness: "pi", Model: "openai-codex/gpt-5.5-mini", Thinking: "medium"},
+			"pi-raw":  {Command: "pi", Args: []string{"--name", "{{session_name}}", "{{prompt}}"}},
 		},
 	}
 
@@ -228,7 +229,7 @@ func TestPreparedFreshPiExecutionsAllocatePerRepoSessionsAndPassSessionPath(t *t
 			name: "fresh implementation", interactive: true, wantModel: "openai-codex/gpt-5.5", wantThinking: "high", wantSessionTag: "(op-1) Feature",
 			prepare: func() (agent.PreparedExecution, error) {
 				return agent.PrepareImplementation(config, agent.ImplementationPreparation{
-					Paths: paths, RepoID: "alpha", TaskID: "op-1", SessionName: "(op-1) Feature", Workdir: "/fixture/worktree",
+					Paths: paths, RepoID: "alpha", TaskID: "op-1", Interactive: true, SessionName: "(op-1) Feature", Workdir: "/fixture/worktree",
 				})
 			},
 		},
@@ -237,7 +238,7 @@ func TestPreparedFreshPiExecutionsAllocatePerRepoSessionsAndPassSessionPath(t *t
 			prepare: func() (agent.PreparedExecution, error) {
 				emptyHistory := taskstate.TaskState{CurrentWorkflow: 1}
 				return agent.PrepareImplementation(config, agent.ImplementationPreparation{
-					Paths: paths, RepoID: "alpha", TaskID: "op-1", SessionName: "(op-1) Repair", Workdir: "/fixture/worktree", RepairHistory: &emptyHistory,
+					Paths: paths, RepoID: "alpha", TaskID: "op-1", Interactive: true, SessionName: "(op-1) Repair", Workdir: "/fixture/worktree", RepairHistory: &emptyHistory,
 				})
 			},
 		},
@@ -284,6 +285,7 @@ func TestPreparedFreshPiExecutionsAllocatePerRepoSessionsAndPassSessionPath(t *t
 			}
 			wantArgs = append(wantArgs, "--name", tc.wantSessionTag, agent.RenderBootstrapPrompt())
 			assert.Equal(t, wantArgs, execution.Args)
+			assert.Equal(t, tc.interactive, execution.Interactive)
 
 			execution.Address = work.AttemptRef{RepositoryID: "alpha", TaskID: "op-1", Workflow: 0, Phase: 1}
 			execution.StartedAt = time.Now().UTC()

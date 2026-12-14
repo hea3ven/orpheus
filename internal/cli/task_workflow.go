@@ -78,7 +78,7 @@ func renderWorkflowConfig(output io.Writer, config *work.WorkflowConfig) error {
 	if config.ReviewPipeline != "" {
 		pipeline = config.ReviewPipeline
 	}
-	_, err := fmt.Fprintf(output, "Work directory: %s\nImplementer: %s\nReview pipeline: %s\n", config.EffectiveWorkDirectory(), implementer, pipeline)
+	_, err := fmt.Fprintf(output, "Work directory: %s\nImplementer: %s\nInteractive: %t\nReview pipeline: %s\n", config.EffectiveWorkDirectory(), implementer, config.Interactive, pipeline)
 	return err
 }
 

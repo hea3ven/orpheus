@@ -23,9 +23,9 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	fixture.options.Environment["XDG_DATA_HOME"] = "/fixture/ignored-data"
 	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("filters.conf", "alpha\n") })
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "selected"}, map[string]agent.Profile{
-		"decoy": {Command: "must-not-run", Interactive: false},
+		"decoy": {Command: "must-not-run"},
 		"selected": {
-			Command: "unused-agent", Interactive: true, PromptAppend: " \n\t ",
+			Command: "unused-agent", PromptAppend: " \n\t ",
 			Args: []string{"--literal", "keep this argument", "--name", "{{session_name}}", "--prompt", "{{prompt}}"},
 		},
 	})
@@ -65,7 +65,8 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	execution := finalState.Runs[0].Execution
 	is.Equal("selected", execution.Agent)
 	is.Equal("selected", execution.Profile)
-	is.True(execution.Interactive)
+	is.False(execution.Interactive)
+	is.Contains(fixture.agent.contexts[0], "- **Interaction:** non-interactive")
 	is.Equal("unused-agent", execution.Command)
 	is.Equal(session, execution.SessionName)
 	is.Equal(wantArgs, execution.Args)

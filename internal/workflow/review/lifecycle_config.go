@@ -27,7 +27,7 @@ func ResolveReviewAgentConfig(paths state.Paths, pipeline Pipeline) (agent.Confi
 			agentConfig = config
 			loaded = true
 		}
-		if _, err := agentConfig.ResolveReviewerCommandWithValues(step.Agent, agent.InterpolationValues{}); err != nil {
+		if _, err := agentConfig.ResolveReviewerCommand(step.Agent, ""); err != nil {
 			return agent.Config{}, fmt.Errorf("resolve agent_review step %q: %w", step.Name, err)
 		}
 	}

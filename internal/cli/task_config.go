@@ -10,6 +10,7 @@ import (
 func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 	var (
 		repoRoot     bool
+		interactive  bool
 		agentName    string
 		pipelineName string
 	)
@@ -25,6 +26,9 @@ func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 			if command.Flags().Changed("repo-root") {
 				req.RepoRoot = &repoRoot
 			}
+			if command.Flags().Changed("interactive") {
+				req.Interactive = &interactive
+			}
 			if command.Flags().Changed("agent") {
 				req.Implementer = &agentName
 			}
@@ -35,6 +39,7 @@ func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "run task work from the registered repository root (only before preparation)")
+	cmd.Flags().BoolVar(&interactive, "interactive", false, "run subsequent implementation and repair agents interactively (use --interactive=false to disable)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile override (empty string restores default)")
 	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias override (empty string restores default)")
 	return cmd

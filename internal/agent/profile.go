@@ -35,7 +35,7 @@ type harnessDescriptor struct {
 	name           string
 	displayName    string
 	supportsResume bool
-	resolve        func(agentName string, profile Profile, values InterpolationValues) CommandSnapshot
+	resolve        func(agentName string, profile Profile, values CommandOptions) CommandSnapshot
 }
 
 var harnessDescriptors = []harnessDescriptor{
@@ -144,7 +144,6 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 type Profile struct {
 	Command      string   `yaml:"command"`
 	Args         []string `yaml:"args,omitempty"`
-	Interactive  bool     `yaml:"interactive,omitempty"`
 	Harness      string   `yaml:"harness,omitempty"`
 	Model        string   `yaml:"model,omitempty"`
 	Thinking     string   `yaml:"thinking,omitempty"`
@@ -182,21 +181,10 @@ func (s CommandSnapshot) ExecCommand() agentexec.Command {
 	}
 }
 
-// UnmarshalYAML decodes an agent profile while preserving backwards
-// compatibility for profiles that predate the interactive flag.
-func (p *Profile) UnmarshalYAML(value *yaml.Node) error {
-	type profile Profile
-	decoded := profile{Interactive: true}
-	if err := value.Decode(&decoded); err != nil {
-		return err
-	}
-	*p = Profile(decoded)
-	return nil
-}
-
-// InterpolationValues are values available to agent profile command templates.
-type InterpolationValues struct {
+// CommandOptions supplies launch-specific choices, independent of the profile.
+type CommandOptions struct {
 	SessionName string
+	Interactive bool
 }
 
 // LoadConfig reads and validates the global Orpheus agent configuration.
@@ -220,38 +208,13 @@ func LoadConfig(paths state.Paths) (Config, error) {
 	return normalized, nil
 }
 
-// ResolveCommand resolves selectedAgent, or agents.defaults.implementer when
-// selectedAgent is blank, and applies standard profile interpolation.
-func (c Config) ResolveCommand(selectedAgent string) (CommandSnapshot, error) {
-	return c.ResolveImplementerCommand(selectedAgent)
-}
-
-// ResolveImplementerCommand resolves selectedAgent, or agents.defaults.implementer
-// when selectedAgent is blank.
-func (c Config) ResolveImplementerCommand(selectedAgent string) (CommandSnapshot, error) {
-	return c.ResolveImplementerCommandWithValues(selectedAgent, InterpolationValues{})
-}
-
-// ResolveCommandWithValues resolves selectedAgent, or agents.defaults.implementer
-// when selectedAgent is blank, and applies profile interpolation.
-func (c Config) ResolveCommandWithValues(selectedAgent string, values InterpolationValues) (CommandSnapshot, error) {
-	return c.ResolveImplementerCommandWithValues(selectedAgent, values)
-}
-
-// ResolveImplementerCommandWithValues resolves selectedAgent, or
-// agents.defaults.implementer when selectedAgent is blank, and applies profile
-// interpolation.
-func (c Config) ResolveImplementerCommandWithValues(selectedAgent string, values InterpolationValues) (CommandSnapshot, error) {
-	normalized, err := c.normalized()
+// ResolveImplementerCommand uses the workflow's interaction mode for this launch.
+func (c Config) ResolveImplementerCommand(selectedAgent string, opts CommandOptions) (CommandSnapshot, error) {
+	name, profile, err := c.ResolveImplementerProfile(selectedAgent)
 	if err != nil {
 		return CommandSnapshot{}, err
 	}
-
-	agentName := strings.TrimSpace(selectedAgent)
-	if agentName == "" {
-		agentName = strings.TrimSpace(normalized.Defaults.Implementer)
-	}
-	return normalized.resolveAgentProfile(agentName, values)
+	return resolveAgentProfile(name, profile, opts), nil
 }
 
 // ResolveImplementerProfile resolves selectedAgent, or agents.defaults.implementer
@@ -277,29 +240,13 @@ func (c Config) ResolveImplementerProfile(selectedAgent string) (string, Profile
 	return agentName, profile, nil
 }
 
-// ResolveReviewerCommand resolves selectedAgent, or agents.defaults.reviewer
-// when selectedAgent is blank.
-func (c Config) ResolveReviewerCommand(selectedAgent string) (CommandSnapshot, error) {
-	return c.ResolveReviewerCommandWithValues(selectedAgent, InterpolationValues{})
-}
-
-// ResolveReviewerCommandWithValues resolves selectedAgent, or
-// agents.defaults.reviewer when selectedAgent is blank, and applies profile
-// interpolation.
-func (c Config) ResolveReviewerCommandWithValues(selectedAgent string, values InterpolationValues) (CommandSnapshot, error) {
-	normalized, err := c.normalized()
+// ResolveReviewerCommand always builds a non-interactive review launch.
+func (c Config) ResolveReviewerCommand(selectedAgent, sessionName string) (CommandSnapshot, error) {
+	name, profile, err := c.ResolveReviewerProfile(selectedAgent)
 	if err != nil {
 		return CommandSnapshot{}, err
 	}
-
-	agentName := strings.TrimSpace(selectedAgent)
-	if agentName == "" {
-		agentName = strings.TrimSpace(normalized.Defaults.Reviewer)
-	}
-	if agentName == "" {
-		return CommandSnapshot{}, errors.New("agents.defaults.reviewer is required for agent_review steps without an agent override")
-	}
-	return normalized.resolveAgentProfile(agentName, values)
+	return resolveAgentProfile(name, profile, CommandOptions{SessionName: sessionName}), nil
 }
 
 // ResolveReviewerProfile resolves selectedAgent, or agents.defaults.reviewer
@@ -330,50 +277,21 @@ func (c Config) ResolveReviewerProfile(selectedAgent string) (string, Profile, e
 
 // ResolveSyncConflictResolverCommand resolves the conflict-specific default
 // agent profile, falling back to agents.defaults.implementer when unset.
-func (c Config) ResolveSyncConflictResolverCommand(values InterpolationValues) (CommandSnapshot, error) {
-	normalized, err := c.normalized()
-	if err != nil {
-		return CommandSnapshot{}, err
-	}
-
-	agentName := strings.TrimSpace(normalized.Defaults.SyncConflictResolver)
-	if agentName == "" {
-		agentName = strings.TrimSpace(normalized.Defaults.Implementer)
-	}
-	return normalized.resolveAgentProfile(agentName, values)
+func (c Config) ResolveSyncConflictResolverCommand(sessionName string) (CommandSnapshot, error) {
+	return c.ResolveImplementerCommand(c.Defaults.SyncConflictResolver, CommandOptions{SessionName: sessionName})
 }
 
-func (c Config) resolveAgentProfile(agentName string, values InterpolationValues) (CommandSnapshot, error) {
-	profile, ok := c.Agents[agentName]
-	if !ok {
-		return CommandSnapshot{}, fmt.Errorf(
-			"agent profile %q is not configured; configured agents: %s",
-			agentName,
-			strings.Join(c.agentNames(), ", "),
-		)
-	}
-
+func resolveAgentProfile(agentName string, profile Profile, values CommandOptions) CommandSnapshot {
 	if desc, ok := lookupHarnessDescriptor(profile.Harness); ok {
-		return desc.resolve(agentName, profile, values), nil
+		return desc.resolve(agentName, profile, values)
 	}
 
 	args := make([]string, len(profile.Args))
 	for i, arg := range profile.Args {
 		args[i] = interpolateProfileValue(arg, values)
 	}
-
-	selection := taskstate.NewAgentSelection(profile.Harness, profile.Model, profile.Thinking)
-	return CommandSnapshot{
-		AgentName:   agentName,
-		Command:     interpolateProfileValue(profile.Command, values),
-		Args:        args,
-		Selection:   selection,
-		Harness:     selection.Harness,
-		Model:       selection.Model,
-		Thinking:    selection.Thinking,
-		Interactive: profile.Interactive,
-		Prompt:      RenderBootstrapPrompt(),
-	}, nil
+	command := interpolateProfileValue(profile.Command, values)
+	return newCommandSnapshot(agentName, command, args, profile, RenderBootstrapPrompt(), values.Interactive)
 }
 
 func (c Config) normalized() (Config, error) {
@@ -457,7 +375,6 @@ func normalizeProfile(name string, profile Profile) (Profile, error) {
 		}
 		return normalizeStructuredProfile(structuredProfileOptions{
 			name:           name,
-			profile:        profile,
 			command:        command,
 			args:           args,
 			harness:        desc.name,
@@ -469,7 +386,6 @@ func normalizeProfile(name string, profile Profile) (Profile, error) {
 	}
 	return normalizeRawProfile(rawProfileOptions{
 		name:         name,
-		profile:      profile,
 		command:      command,
 		args:         args,
 		harness:      harness,
@@ -481,7 +397,6 @@ func normalizeProfile(name string, profile Profile) (Profile, error) {
 
 type structuredProfileOptions struct {
 	name           string
-	profile        Profile
 	command        string
 	args           []string
 	harness        string
@@ -493,7 +408,6 @@ type structuredProfileOptions struct {
 
 type rawProfileOptions struct {
 	name         string
-	profile      Profile
 	command      string
 	args         []string
 	harness      string
@@ -516,7 +430,6 @@ func normalizeStructuredProfile(opts structuredProfileOptions) (Profile, error) 
 		return Profile{}, fmt.Errorf("agents.profiles.%s.model is required for harness: %s", opts.name, opts.harness)
 	}
 	return Profile{
-		Interactive:  opts.profile.Interactive,
 		Harness:      opts.harness,
 		Model:        opts.model,
 		Thinking:     opts.thinking,
@@ -555,17 +468,16 @@ func normalizeRawProfile(opts rawProfileOptions) (Profile, error) {
 		)
 	}
 	return Profile{
-		Command:     opts.command,
-		Args:        opts.args,
-		Interactive: opts.profile.Interactive,
-		Harness:     opts.harness,
-		Model:       opts.model,
+		Command: opts.command,
+		Args:    opts.args,
+		Harness: opts.harness,
+		Model:   opts.model,
 	}, nil
 }
 
-func resolveCodexProfile(agentName string, profile Profile, values InterpolationValues) CommandSnapshot {
+func resolveCodexProfile(agentName string, profile Profile, values CommandOptions) CommandSnapshot {
 	args := []string{}
-	if !profile.Interactive {
+	if !values.Interactive {
 		args = append(args, "exec")
 	}
 	args = append(args,
@@ -578,12 +490,12 @@ func resolveCodexProfile(agentName string, profile Profile, values Interpolation
 	}
 	prompt := prefixedSessionPrompt(values, profile.PromptAppend)
 	args = append(args, prompt)
-	return newCommandSnapshot(agentName, codexCommand, args, profile, prompt)
+	return newCommandSnapshot(agentName, codexCommand, args, profile, prompt, values.Interactive)
 }
 
-func resolveAntigravityProfile(agentName string, profile Profile, values InterpolationValues) CommandSnapshot {
+func resolveAntigravityProfile(agentName string, profile Profile, values CommandOptions) CommandSnapshot {
 	modeFlag := "--print"
-	if profile.Interactive {
+	if values.Interactive {
 		modeFlag = "--prompt-interactive"
 	}
 	args := []string{
@@ -597,12 +509,12 @@ func resolveAntigravityProfile(agentName string, profile Profile, values Interpo
 	prompt := prefixedSessionPrompt(values, profile.PromptAppend)
 	// Mode flags take the prompt as their argument, so place them right before prompt.
 	args = append(args, modeFlag, prompt)
-	return newCommandSnapshot(agentName, antigravityCommand, args, profile, prompt)
+	return newCommandSnapshot(agentName, antigravityCommand, args, profile, prompt, values.Interactive)
 }
 
-func resolvePiProfile(agentName string, profile Profile, values InterpolationValues) CommandSnapshot {
+func resolvePiProfile(agentName string, profile Profile, values CommandOptions) CommandSnapshot {
 	args := []string{}
-	if !profile.Interactive {
+	if !values.Interactive {
 		args = append(args, "--print")
 	}
 	args = append(args, "--model", profile.Model)
@@ -614,10 +526,10 @@ func resolvePiProfile(agentName string, profile Profile, values InterpolationVal
 	}
 	prompt := RenderEffectivePrompt(profile.PromptAppend)
 	args = append(args, prompt)
-	return newCommandSnapshot(agentName, piCommand, args, profile, prompt)
+	return newCommandSnapshot(agentName, piCommand, args, profile, prompt, values.Interactive)
 }
 
-func newCommandSnapshot(agentName string, command string, args []string, profile Profile, prompt string) CommandSnapshot {
+func newCommandSnapshot(agentName string, command string, args []string, profile Profile, prompt string, interactive bool) CommandSnapshot {
 	selection := taskstate.NewAgentSelection(profile.Harness, profile.Model, profile.Thinking)
 	return CommandSnapshot{
 		AgentName:   agentName,
@@ -627,12 +539,12 @@ func newCommandSnapshot(agentName string, command string, args []string, profile
 		Harness:     selection.Harness,
 		Model:       selection.Model,
 		Thinking:    selection.Thinking,
-		Interactive: profile.Interactive,
+		Interactive: interactive,
 		Prompt:      prompt,
 	}
 }
 
-func prefixedSessionPrompt(values InterpolationValues, promptAppend string) string {
+func prefixedSessionPrompt(values CommandOptions, promptAppend string) string {
 	return values.SessionName + " - " + RenderEffectivePrompt(promptAppend)
 }
 
@@ -651,7 +563,7 @@ func validateInterpolationToken(field string, value string) error {
 	return nil
 }
 
-func interpolateProfileValue(value string, values InterpolationValues) string {
+func interpolateProfileValue(value string, values CommandOptions) string {
 	replacer := strings.NewReplacer(
 		promptToken, RenderBootstrapPrompt(),
 		sessionNameToken, values.SessionName,

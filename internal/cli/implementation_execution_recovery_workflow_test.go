@@ -43,7 +43,7 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 				}
 				return err
 			}
-			fixture.mustExecute("task", "start", "--repo-root", taskID)
+			fixture.mustExecute("task", "start", "--repo-root", "--interactive", taskID)
 			_, stderr, err := fixture.execute("task", "run", taskID)
 			if test.failure != nil {
 				require.ErrorIs(t, err, test.failure)
@@ -60,6 +60,7 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 				assert.Nil(t, before.Runs[0].Completion)
 			}
 
+			fixture.mustExecute("task", "config", taskID, "--interactive=false")
 			completion := aCompletion()
 			fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("result.txt", "completed\n") })
 
@@ -71,7 +72,7 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 			require.Len(t, final.Runs, 2)
 			assert.Equal(t, before.Runs[0], final.Runs[0])
 			assert.True(t, final.Runs[0].Execution.Interactive)
-			assert.True(t, final.Runs[1].Execution.Interactive)
+			assert.False(t, final.Runs[1].Execution.Interactive)
 			assert.Equal(t, 2, final.Runs[1].Attempt)
 			assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[1].Status)
 			assertCompletionRecorded(t, completion, final.Runs[1].Completion)
@@ -104,7 +105,7 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	inspection := readWorkflowInspection(t, fixture.workflowFixture, taskID)
 	assert.Equal(t, map[string]any{}, inspection["experiments"], "an unassigned workflow has no recorded selections")
 	next := workflowJSONObject(t, inspection["next"])
-	assert.Equal(t, map[string]any{"profile": before.Runs[0].Execution.Profile, "purpose": "implementation"}, inspection["execution"])
+	assert.Equal(t, map[string]any{"profile": before.Runs[0].Execution.Profile, "purpose": "implementation", "interactive": true}, inspection["execution"])
 	assert.Equal(t, "implementation_active", next["action"])
 	assert.Equal(t, float64(1), next["attempt"])
 	assert.Equal(t, map[string]any{"condition": "recoverable", "reason": "supervisor_and_child_pids_absent"}, next["recovery"])

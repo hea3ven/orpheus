@@ -40,47 +40,11 @@ func TestLoadConfigResolvesImplementerDefaultAndInterpolatesBootstrapPrompt(t *t
 	config, err := agent.LoadConfig(paths)
 	must.NoError(err)
 
-	snapshot, err := config.ResolveCommand("")
+	snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{})
 	must.NoError(err)
 	is.Equal("pi", snapshot.AgentName)
 	is.Equal("pi", snapshot.Command)
 	is.Equal([]string{"--model", "test-model", agent.RenderBootstrapPrompt(), "literal"}, snapshot.Args)
-	is.True(snapshot.Interactive)
-
-	_, profile, err := config.ResolveImplementerProfile("")
-	must.NoError(err)
-	is.True(profile.Interactive)
-}
-
-func TestLoadConfigPreservesExplicitNonInteractiveProfile(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
-
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{
-				"implementer": "autonomous",
-			},
-			"profiles": map[string]any{
-				"autonomous": map[string]any{
-					"command":     "agent",
-					"interactive": false,
-				},
-			},
-		},
-	}))
-
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-
-	name, profile, err := config.ResolveImplementerProfile("")
-	must.NoError(err)
-	is.Equal("autonomous", name)
-	is.False(profile.Interactive)
-
-	snapshot, err := config.ResolveCommand("")
-	must.NoError(err)
 	is.False(snapshot.Interactive)
 }
 
@@ -91,18 +55,16 @@ func TestLoadConfigBuildsStructuredCodexCommands(t *testing.T) {
 
 	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
 		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "codex-interactive", "reviewer": "codex-exec"},
+			"defaults": map[string]any{"implementer": "codex-implementer", "reviewer": "codex-reviewer"},
 			"profiles": map[string]any{
-				"codex-interactive": map[string]any{
-					"harness":     "codex",
-					"model":       "gpt-5.4",
-					"thinking":    "high",
-					"interactive": true,
+				"codex-implementer": map[string]any{
+					"harness":  "codex",
+					"model":    "gpt-5.4",
+					"thinking": "high",
 				},
-				"codex-exec": map[string]any{
-					"harness":     "codex",
-					"model":       "gpt-5.4-mini",
-					"interactive": false,
+				"codex-reviewer": map[string]any{
+					"harness": "codex",
+					"model":   "gpt-5.4-mini",
 				},
 			},
 		},
@@ -110,12 +72,13 @@ func TestLoadConfigBuildsStructuredCodexCommands(t *testing.T) {
 
 	config, err := agent.LoadConfig(paths)
 	must.NoError(err)
-	impl, err := config.ResolveCommandWithValues("", agent.InterpolationValues{
+	impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
+		Interactive: true,
 		SessionName: "(op-1) Implement task",
 	})
 	must.NoError(err)
 
-	is.Equal("codex-interactive", impl.AgentName)
+	is.Equal("codex-implementer", impl.AgentName)
 	is.Equal("codex", impl.Command)
 	is.Equal("codex", impl.Harness)
 	is.Equal("gpt-5.4", impl.Model)
@@ -129,12 +92,10 @@ func TestLoadConfigBuildsStructuredCodexCommands(t *testing.T) {
 		"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
 	}, impl.Args)
 
-	reviewer, err := config.ResolveReviewerCommandWithValues("", agent.InterpolationValues{
-		SessionName: "Reviewing op-1 Implement task",
-	})
+	reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
 	must.NoError(err)
 
-	is.Equal("codex-exec", reviewer.AgentName)
+	is.Equal("codex-reviewer", reviewer.AgentName)
 	is.Equal("codex", reviewer.Command)
 	is.Equal("codex", reviewer.Harness)
 	is.Equal("gpt-5.4-mini", reviewer.Model)
@@ -155,18 +116,16 @@ func TestLoadConfigBuildsStructuredPiCommands(t *testing.T) {
 
 	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
 		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "pi-interactive", "reviewer": "pi-print"},
+			"defaults": map[string]any{"implementer": "pi-implementer", "reviewer": "pi-reviewer"},
 			"profiles": map[string]any{
-				"pi-interactive": map[string]any{
-					"harness":     "pi",
-					"model":       "openai-codex/gpt-5.5",
-					"thinking":    "high",
-					"interactive": true,
+				"pi-implementer": map[string]any{
+					"harness":  "pi",
+					"model":    "openai-codex/gpt-5.5",
+					"thinking": "high",
 				},
-				"pi-print": map[string]any{
-					"harness":     "pi",
-					"model":       "openai-codex/gpt-5.4-mini",
-					"interactive": false,
+				"pi-reviewer": map[string]any{
+					"harness": "pi",
+					"model":   "openai-codex/gpt-5.4-mini",
 				},
 			},
 		},
@@ -174,12 +133,13 @@ func TestLoadConfigBuildsStructuredPiCommands(t *testing.T) {
 
 	config, err := agent.LoadConfig(paths)
 	must.NoError(err)
-	impl, err := config.ResolveCommandWithValues("", agent.InterpolationValues{
+	impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
+		Interactive: true,
 		SessionName: "(op-1) Implement task",
 	})
 	must.NoError(err)
 
-	is.Equal("pi-interactive", impl.AgentName)
+	is.Equal("pi-implementer", impl.AgentName)
 	is.Equal("pi", impl.Command)
 	is.Equal("pi", impl.Harness)
 	is.Equal("openai-codex/gpt-5.5", impl.Model)
@@ -194,12 +154,10 @@ func TestLoadConfigBuildsStructuredPiCommands(t *testing.T) {
 		agent.RenderBootstrapPrompt(),
 	}, impl.Args)
 
-	reviewer, err := config.ResolveReviewerCommandWithValues("", agent.InterpolationValues{
-		SessionName: "Reviewing op-1 Implement task",
-	})
+	reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
 	must.NoError(err)
 
-	is.Equal("pi-print", reviewer.AgentName)
+	is.Equal("pi-reviewer", reviewer.AgentName)
 	is.Equal("pi", reviewer.Command)
 	is.Equal("pi", reviewer.Harness)
 	is.Equal("openai-codex/gpt-5.4-mini", reviewer.Model)
@@ -221,18 +179,16 @@ func TestLoadConfigBuildsStructuredAntigravityCommands(t *testing.T) {
 
 	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
 		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "agy-interactive", "reviewer": "agy-print"},
+			"defaults": map[string]any{"implementer": "agy-implementer", "reviewer": "agy-reviewer"},
 			"profiles": map[string]any{
-				"agy-interactive": map[string]any{
-					"harness":     "antigravity",
-					"model":       "gemini-2.5-pro",
-					"thinking":    "high",
-					"interactive": true,
+				"agy-implementer": map[string]any{
+					"harness":  "antigravity",
+					"model":    "gemini-2.5-pro",
+					"thinking": "high",
 				},
-				"agy-print": map[string]any{
-					"harness":     "antigravity",
-					"model":       "gemini-2.5-flash",
-					"interactive": false,
+				"agy-reviewer": map[string]any{
+					"harness": "antigravity",
+					"model":   "gemini-2.5-flash",
 				},
 			},
 		},
@@ -240,12 +196,13 @@ func TestLoadConfigBuildsStructuredAntigravityCommands(t *testing.T) {
 
 	config, err := agent.LoadConfig(paths)
 	must.NoError(err)
-	impl, err := config.ResolveCommandWithValues("", agent.InterpolationValues{
+	impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
+		Interactive: true,
 		SessionName: "(op-1) Implement task",
 	})
 	must.NoError(err)
 
-	is.Equal("agy-interactive", impl.AgentName)
+	is.Equal("agy-implementer", impl.AgentName)
 	is.Equal("agy", impl.Command)
 	is.Equal("antigravity", impl.Harness)
 	is.Equal("gemini-2.5-pro", impl.Model)
@@ -261,12 +218,10 @@ func TestLoadConfigBuildsStructuredAntigravityCommands(t *testing.T) {
 		"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
 	}, impl.Args)
 
-	reviewer, err := config.ResolveReviewerCommandWithValues("", agent.InterpolationValues{
-		SessionName: "Reviewing op-1 Implement task",
-	})
+	reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
 	must.NoError(err)
 
-	is.Equal("agy-print", reviewer.AgentName)
+	is.Equal("agy-reviewer", reviewer.AgentName)
 	is.Equal("agy", reviewer.Command)
 	is.Equal("antigravity", reviewer.Harness)
 	is.Equal("gemini-2.5-flash", reviewer.Model)
@@ -298,14 +253,14 @@ func TestLoadedStructuredCommandsAppendInstructionsAfterBootstrap(t *testing.T) 
 				"agents": map[string]any{
 					"defaults": map[string]any{"implementer": "configured"},
 					"profiles": map[string]any{"configured": map[string]any{
-						"harness": tc.harness, "model": tc.model, "interactive": tc.interactive, "prompt_append": tc.append,
+						"harness": tc.harness, "model": tc.model, "prompt_append": tc.append,
 					}},
 				},
 			}))
 			config, err := agent.LoadConfig(paths)
 			require.NoError(t, err)
 
-			snapshot, err := config.ResolveCommandWithValues("", agent.InterpolationValues{SessionName: "Architecture task"})
+			snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{SessionName: "Architecture task", Interactive: tc.interactive})
 
 			require.NoError(t, err)
 			require.NotEmpty(t, snapshot.Args)
@@ -371,7 +326,7 @@ func TestLoadConfigLeavesRawCodexCommandGeneric(t *testing.T) {
 
 	config, err := agent.LoadConfig(paths)
 	must.NoError(err)
-	snapshot, err := config.ResolveCommand("")
+	snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{})
 	must.NoError(err)
 
 	is.Equal("codex", snapshot.Command)
@@ -397,7 +352,7 @@ func TestResolveCommandInterpolatesBootstrapPromptAndSessionName(t *testing.T) {
 		},
 	}
 
-	snapshot, err := config.ResolveCommandWithValues("", agent.InterpolationValues{
+	snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{
 		SessionName: "(op-1) Implement task",
 	})
 
@@ -439,7 +394,7 @@ func TestLoadConfigResolvesNestedImplementerDefault(t *testing.T) {
 	for _, tc := range []struct{ override, wantName, wantCommand string }{
 		{"", "impl", "codex"}, {"other", "other", "other"}, {" other ", "other", "other"},
 	} {
-		snapshot, err := config.ResolveImplementerCommand(tc.override)
+		snapshot, err := config.ResolveImplementerCommand(tc.override, agent.CommandOptions{})
 		must.NoError(err)
 		is.Equal(tc.wantName, snapshot.AgentName)
 		is.Equal(tc.wantCommand, snapshot.Command)
@@ -460,16 +415,14 @@ func TestResolveReviewerCommandUsesReviewerDefaultOrOverride(t *testing.T) {
 		},
 	}
 
-	snapshot, err := config.ResolveReviewerCommandWithValues("", agent.InterpolationValues{
-		SessionName: "Reviewing op-1 Review task",
-	})
+	snapshot, err := config.ResolveReviewerCommand("", "Reviewing op-1 Review task")
 
 	require.NoError(t, err)
 	is.Equal("reviewer", snapshot.AgentName)
 	is.Equal("review-agent", snapshot.Command)
 	is.Equal([]string{"Reviewing op-1 Review task", agent.RenderBootstrapPrompt()}, snapshot.Args)
 
-	override, err := config.ResolveReviewerCommand("custom")
+	override, err := config.ResolveReviewerCommand("custom", "")
 	require.NoError(t, err)
 	is.Equal("custom", override.AgentName)
 	is.Equal("custom-review", override.Command)
@@ -483,7 +436,7 @@ func TestResolveReviewerCommandRequiresReviewerDefaultWithoutOverride(t *testing
 		},
 	}
 
-	_, err := config.ResolveReviewerCommand("")
+	_, err := config.ResolveReviewerCommand("", "")
 
 	if assert.Error(t, err) {
 		assert.Contains(t, err.Error(), "agents.defaults.reviewer is required")
@@ -504,7 +457,7 @@ func TestResolveSyncConflictResolverCommandPrecedence(t *testing.T) {
 				},
 			}
 
-			snapshot, err := config.ResolveSyncConflictResolverCommand(agent.InterpolationValues{SessionName: "sync-conflict-op-1"})
+			snapshot, err := config.ResolveSyncConflictResolverCommand("sync-conflict-op-1")
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantName, snapshot.AgentName)

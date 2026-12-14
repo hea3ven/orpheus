@@ -11,10 +11,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalDiagnostics) func(bool) review.StepOutput {
-	return func(rolling bool) review.StepOutput {
+func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalDiagnostics) func() review.StepOutput {
+	return func() review.StepOutput {
 		output := review.StepOutput{Stdout: mode.stdout, Stderr: mode.stderr}
-		if !rolling || !mode.interactive {
+		if !mode.interactive {
 			return output
 		}
 		tail := newRollingTail(mode.stderr, mode.width, mode.widthFunc)

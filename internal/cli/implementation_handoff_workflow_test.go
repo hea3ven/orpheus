@@ -99,6 +99,8 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 			})
 			if mode == "repo-root" {
 				f.mustExecute("task", "start", "--repo-root", taskID)
+			} else {
+				f.mustExecute("task", "start", "--interactive", taskID)
 			}
 			f.mustExecute("task", "run", taskID)
 		})

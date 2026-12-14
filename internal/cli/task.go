@@ -813,7 +813,6 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 	presentation := workflow.ReviewPipelinePresentation{
 		Stdout:     outputMode.stdout,
 		Stderr:     outputMode.stderr,
-		Stdin:      command.InOrStdin(),
 		OpenOutput: reviewOutputFactory(outputMode, execOpts.diagnostics),
 		Report:     reviewNoticeRenderer(command, start.taskID()),
 		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {

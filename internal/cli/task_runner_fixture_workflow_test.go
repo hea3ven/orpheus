@@ -118,16 +118,9 @@ func (f *taskWorkflowFixture) configureImplementer(name string, profile agent.Pr
 
 func (f *taskWorkflowFixture) configureAgentProfiles(defaults agent.AgentDefaults, profiles map[string]agent.Profile) {
 	f.t.Helper()
-	configured := make(map[string]any, len(profiles))
-	for name, profile := range profiles {
-		configured[name] = map[string]any{
-			"command": profile.Command, "args": profile.Args, "interactive": profile.Interactive,
-			"harness": profile.Harness, "model": profile.Model, "thinking": profile.Thinking, "prompt_append": profile.PromptAppend,
-		}
-	}
 	f.config["agents"] = map[string]any{
 		"defaults": defaults,
-		"profiles": configured,
+		"profiles": profiles,
 	}
 	f.saveConfig()
 }

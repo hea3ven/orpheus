@@ -18,14 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowReviewPipelineAttachedReviewerPassesOutputThroughCLI(t *testing.T) {
+func TestIntegrationWorkflowReviewPipelineReviewerPassesRedirectedOutputThroughCLI(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
 	taskID, _ := fixture.withCapturedImplementation()
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl", Reviewer: "reviewer"}, map[string]agent.Profile{
 		"impl":     {Command: "impl"},
-		"reviewer": {Command: "review-agent", Interactive: true},
+		"reviewer": {Command: "review-agent"},
 	})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 	fixture.agent.outcomes = []semanticAgentOutcome{{review: true, stdout: "attached stdout\n", stderr: "attached stderr\n"}}
