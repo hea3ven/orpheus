@@ -166,5 +166,5 @@ func (s Controller) notifyImplementation(base ReviewContext) error {
 			return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
 		}
 	}
-	return s.notify(base.RepoID(), base.Task, false, nil)
+	return s.emitProgress(view, false, nil)
 }

@@ -4,16 +4,13 @@ import (
 	"context"
 	"errors"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
-	"sync"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,40 +32,33 @@ func TestChildPIDPersistenceAndImmediateCompletionPreserveBothFacts(t *testing.T
 		Agent: "recorder", Branch: "main", Worktree: fixture.repoPath, SupervisorPID: 123,
 	})
 	must.NoError(err)
-	completion := agent.CompletionService{
-		Paths:    fixture.paths,
-		Resolver: fixture.resolver(taskItem, mainEnv("op-main", fixture.repoPath), fixture.repoPath),
-		RunStore: fixture.store,
-		Git:      fakeGitState{branch: "main"},
-	}
-	runner := phaseexec.Runner{Store: workstate.NewStore(fixture.paths), Paths: fixture.paths, RepositoryID: "alpha", TaskID: "op-main"}
-
-	start := make(chan struct{})
-	errs := make(chan error, 2)
-	var wait sync.WaitGroup
-	wait.Add(2)
+	store := taskstate.NewStore(fixture.paths)
+	parent, err := store.Workflows.Acquire(t.Context(), "alpha", "op-main", false)
+	must.NoError(err)
+	resolver := fixture.resolver(taskItem, mainEnv("op-main", fixture.repoPath), fixture.repoPath)
+	child := make(chan error, 1)
 	go func() {
-		defer wait.Done()
-		<-start
-		errs <- implementation.RecordChildPID(runner, run.Address, 456)
-	}()
-	go func() {
-		defer wait.Done()
-		<-start
-		_, completeErr := completion.Complete(context.Background(), agent.CompleteOptions{
-			CommitSubject:        "Implemented main completion",
-			CommitBody:           "Recorded local review completion data.",
-			PRDescription:        "Detailed PR body.",
-			TechnicalExplanation: "Technical explanation.",
+		child <- store.WithOwnership(t.Context(), "alpha", "op-main", true, func(owned taskstate.Store) error {
+			resolver.RunStore = owned
+			completion := agent.CompletionService{
+				Resolver: resolver,
+				RunStore: implementation.CompletionRecorder{Paths: fixture.paths, Store: owned.Workflows},
+				Git:      fakeGitState{branch: "main"},
+			}
+			_, err := completion.Complete(t.Context(), agent.CompleteOptions{
+				CommitSubject:        "Implemented main completion",
+				CommitBody:           "Recorded local review completion data.",
+				PRDescription:        "Detailed PR body.",
+				TechnicalExplanation: "Technical explanation.",
+			})
+			return err
 		})
-		errs <- completeErr
 	}()
-	close(start)
-	wait.Wait()
-	close(errs)
-	for concurrentErr := range errs {
-		must.NoError(concurrentErr)
-	}
+	runner := phaseexec.Runner{Store: parent, Paths: fixture.paths, RepositoryID: "alpha", TaskID: "op-main"}
+	pidErr := implementation.RecordChildPID(runner, run.Address, 456)
+	must.NoError(parent.Close())
+	must.NoError(pidErr)
+	must.NoError(<-child)
 
 	latest, ok, err := fixture.store.LatestRun("alpha", "op-main")
 	must.NoError(err)
@@ -77,27 +67,13 @@ func TestChildPIDPersistenceAndImmediateCompletionPreserveBothFacts(t *testing.T
 	must.NotNil(latest.Completion)
 }
 
-func TestCompletionServiceCancelsWhileMutationLockIsHeld(t *testing.T) {
-	fixture := newActiveContextFixture(t, "op-main")
-	completion := agent.CompletionService{Paths: fixture.paths, RunStore: fixture.store, Resolver: agent.ActiveContextResolver{RunStore: fixture.store}}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	err := state.WithGlobalMutationLock(fixture.paths, "hold completion lock", func() error {
-		_, err := completion.Complete(ctx, agent.CompleteOptions{})
-		return err
-	})
-
-	require.ErrorIs(t, err, context.Canceled)
-}
-
 func TestCompletionServiceGitInspectionFailureDoesNotWriteCompletion(t *testing.T) {
 	cause := errors.New("Git inspection unavailable")
 	fixture := newActiveContextFixture(t, "op-main")
 	_, err := fixture.store.SeedImplementation("alpha", "op-main", implementation.Reservation{Context: &workmodel.WorkContext{Directory: fixture.repoPath, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Branch: "main", Worktree: fixture.repoPath})
 	require.NoError(t, err)
 	service := agent.CompletionService{
-		Paths: fixture.paths, Resolver: fixture.resolver(mainTask("op-main", fixture.repoPath), mainEnv("op-main", fixture.repoPath), fixture.repoPath),
+		Resolver: fixture.resolver(mainTask("op-main", fixture.repoPath), mainEnv("op-main", fixture.repoPath), fixture.repoPath),
 		RunStore: fixture.store, Git: fakeGitState{err: cause},
 	}
 

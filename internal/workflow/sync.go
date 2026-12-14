@@ -86,20 +86,24 @@ func (s Controller) syncCandidatesForTasks(
 			})
 			continue
 		}
-		if snapshot.Historical || snapshot.Work == nil || len(snapshot.Work.Workflows) == 0 {
-			continue
-		}
-		pending := finalization.Pending(*snapshot.Work, source.Repository.Path)
-		if !pending {
-			if _, external := snapshot.Work.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase); external {
-				pending = taskItem.Status != task.StatusClosed || externalreview.HasActiveSync(*snapshot.Work)
-			}
-		}
-		if pending {
+		if !snapshot.Historical && syncPending(taskItem, snapshot.Work, source.Repository.Path) {
 			candidates = append(candidates, SyncCandidate{Repository: source.Repository, TaskID: taskItem.ID})
 		}
 	}
 	return candidates, failures
+}
+
+// Discovery is advisory. Advance applies the same scope to the owned snapshot
+// before it can enter preparation or any other workflow phase.
+func syncPending(item task.Task, current *work.State, repoPath string) bool {
+	if current == nil {
+		return false
+	}
+	if finalization.Pending(*current, repoPath) {
+		return true
+	}
+	_, external := current.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase)
+	return external && (item.Status != task.StatusClosed || externalreview.HasActiveSync(*current))
 }
 
 func isSyncRunnableTask(taskItem task.Task) bool {

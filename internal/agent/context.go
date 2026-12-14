@@ -530,12 +530,18 @@ func encodeConflictFiles(files []string) string {
 	return strings.Join(quoted, "\n")
 }
 
-func (r ActiveContextResolver) resolveEnvironment() (agentEnvironment, error) {
+// TaskIdentity reads only the dispatched identity, before task ownership.
+func (r ActiveContextResolver) TaskIdentity() (string, string, error) {
 	repoID, err := r.requiredEnv(envRepoID)
 	if err != nil {
-		return agentEnvironment{}, err
+		return "", "", err
 	}
 	taskID, err := r.requiredEnv(envTaskID)
+	return repoID, taskID, err
+}
+
+func (r ActiveContextResolver) resolveEnvironment() (agentEnvironment, error) {
+	repoID, taskID, err := r.TaskIdentity()
 	if err != nil {
 		return agentEnvironment{}, err
 	}

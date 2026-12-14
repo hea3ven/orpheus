@@ -24,14 +24,14 @@ type memoryBackend struct {
 	writeError  func(string, []byte) error
 	removeError func(string) error
 	files       map[string][]byte
-	locks       map[string]struct{}
+	locks       map[string]chan struct{}
 	dirs        map[string]struct{}
 }
 
 func newMemoryBackend() *memoryBackend {
 	return &memoryBackend{
 		files: make(map[string][]byte),
-		locks: make(map[string]struct{}),
+		locks: make(map[string]chan struct{}),
 		dirs:  make(map[string]struct{}),
 	}
 }
@@ -123,18 +123,28 @@ func (b *memoryBackend) replaceFile(path string, data []byte, _ os.FileMode) err
 }
 
 func (b *memoryBackend) acquireLock(path string, _, _ os.FileMode) (func() error, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	return b.acquireProcessLock(path, false)
+}
 
-	if _, exists := b.locks[path]; exists {
-		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrExist}
+func (b *memoryBackend) acquireProcessLock(path string, wait bool) (func() error, error) {
+	b.mu.Lock()
+	for b.locks[path] != nil {
+		released := b.locks[path]
+		b.mu.Unlock()
+		if !wait {
+			return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrExist}
+		}
+		<-released
+		b.mu.Lock()
 	}
 	b.recordParentDirs(path)
-	b.locks[path] = struct{}{}
+	b.locks[path] = make(chan struct{})
+	b.mu.Unlock()
 
 	return func() error {
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		close(b.locks[path])
 		delete(b.locks, path)
 		return nil
 	}, nil

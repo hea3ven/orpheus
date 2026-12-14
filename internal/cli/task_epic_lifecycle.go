@@ -53,73 +53,61 @@ func newTaskCloseCommand(opts *rootOptions) *cobra.Command {
 		Long:  "Close an in-progress epic only after confirming every direct child is closed or cancelled. Use `task run` for ordinary task workflow transitions.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			return runTaskEpicLifecycle(command, opts, args[0], false)
+			return withTaskMutation(command, opts, args[0], func(deps *invocationDependencies, target resolvedTaskRunContext) error {
+				return runTaskEpicLifecycle(command, deps, target, false)
+			})
 		},
 	}
 	return cmd
 }
 
 func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags taskStartFlags) error {
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return err
-	}
-	resolvedCtx, err := resolveTaskRunContextFromInvocation(deps, id)
-	if err != nil {
-		return err
-	}
-	backend, err := deps.taskBackendFactory(resolvedCtx.Resolved.Source)
-	if err != nil {
-		return epicLifecycleCommandFailure{
-			message: fmt.Sprintf("task start %s: cannot prepare task operations for repository %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.Source.Repository.ID),
-			cause:   err,
+	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, resolvedCtx resolvedTaskRunContext) error {
+		backend, err := deps.taskBackendFactory(resolvedCtx.Resolved.Source)
+		if err != nil {
+			return epicLifecycleCommandFailure{
+				message: fmt.Sprintf("task start %s: cannot prepare task operations for repository %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.Source.Repository.ID),
+				cause:   err,
+			}
 		}
-	}
-	item, err := backend.Get(command.Context(), resolvedCtx.Resolved.TaskID)
-	if err != nil {
-		message := fmt.Sprintf("task start %s: cannot inspect item %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.TaskID)
-		if errors.Is(err, task.ErrNotFound) {
-			message = fmt.Sprintf("task start %s: item %s was not found", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.TaskID)
+		item, err := backend.Get(command.Context(), resolvedCtx.Resolved.TaskID)
+		if err != nil {
+			message := fmt.Sprintf("task start %s: cannot inspect item %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.TaskID)
+			if errors.Is(err, task.ErrNotFound) {
+				message = fmt.Sprintf("task start %s: item %s was not found", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.TaskID)
+			}
+			return epicLifecycleCommandFailure{message: message, cause: err}
 		}
-		return epicLifecycleCommandFailure{message: message, cause: err}
-	}
-	if item.IssueType == task.IssueTypeEpic {
-		if flags.hasTaskOption {
-			return fmt.Errorf("task start %s: --repo-root, --agent, and --pipeline apply only to tasks, not epics", resolvedCtx.Resolved.TaskID)
+		if item.IssueType == task.IssueTypeEpic {
+			if flags.hasTaskOption {
+				return fmt.Errorf("task start %s: --repo-root, --agent, and --pipeline apply only to tasks, not epics", resolvedCtx.Resolved.TaskID)
+			}
+			return runTaskEpicLifecycle(command, deps, resolvedCtx, true)
 		}
-		return runTaskEpicLifecycle(command, opts, resolvedCtx.Resolved.TaskID, true)
-	}
 
-	taskCtx, err := loadTaskContextFromInvocation(deps)
-	if err != nil {
+		taskCtx, err := loadTaskContextFromInvocation(deps)
+		if err != nil {
+			return err
+		}
+		controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal))
+		result, err := controller.StartTask(command.Context(), workflow.StartTaskOptions{
+			TaskID:       resolvedCtx.Resolved.TaskID,
+			RepoRoot:     flags.repoRoot,
+			AgentName:    flags.agentName,
+			PipelineName: flags.pipelineName,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(command.OutOrStdout(), "Task %s started (%s). Run `orpheus task run %s` to advance.\n", result.TaskID, formatWorkflowConfigSummary(result.Config), result.TaskID)
 		return err
-	}
-	controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal))
-	result, err := controller.StartTask(command.Context(), workflow.StartTaskOptions{
-		TaskID:       resolvedCtx.Resolved.TaskID,
-		RepoRoot:     flags.repoRoot,
-		AgentName:    flags.agentName,
-		PipelineName: flags.pipelineName,
 	})
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Task %s started (%s). Run `orpheus task run %s` to advance.\n", result.TaskID, formatWorkflowConfigSummary(result.Config), result.TaskID)
-	return err
 }
 
-func runTaskEpicLifecycle(command *cobra.Command, opts *rootOptions, taskID string, start bool) error {
+func runTaskEpicLifecycle(command *cobra.Command, deps *invocationDependencies, resolvedCtx resolvedTaskRunContext, start bool) error {
 	operation := "task close"
 	if start {
 		operation = "task start"
-	}
-	deps, err := opts.invocation(command)
-	if err != nil {
-		return err
-	}
-	resolvedCtx, err := resolveTaskRunContextFromInvocation(deps, taskID)
-	if err != nil {
-		return err
 	}
 	backend, err := deps.taskBackendFactory(resolvedCtx.Resolved.Source)
 	if err != nil {

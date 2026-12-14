@@ -23,6 +23,15 @@ func SeedMemoryConfigYAML(paths Paths, rel string, value any) error {
 
 // SetMemoryConfigReadError injects an error when reading from the config root.
 func SetMemoryConfigReadError(paths Paths, fail func(string) error) error {
+	return setMemoryReadError(paths, paths.configRoot, fail)
+}
+
+// SetMemoryDataReadError injects an error when reading from the data root.
+func SetMemoryDataReadError(paths Paths, fail func(string) error) error {
+	return setMemoryReadError(paths, paths.dataRoot, fail)
+}
+
+func setMemoryReadError(paths Paths, root string, fail func(string) error) error {
 	backend, ok := paths.backend.(*memoryBackend)
 	if !ok {
 		return errors.New("read fault requires memory-backed paths")
@@ -30,7 +39,7 @@ func SetMemoryConfigReadError(paths Paths, fail func(string) error) error {
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	backend.readError = func(path string) error {
-		rel, err := filepath.Rel(paths.configRoot, path)
+		rel, err := filepath.Rel(root, path)
 		if err != nil || !filepath.IsLocal(rel) || fail == nil {
 			return nil
 		}

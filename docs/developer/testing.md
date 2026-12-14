@@ -36,9 +36,10 @@ the request must exclude that ID. Coverage can point to a case worth inspecting,
 but neither overlap nor test counts determine which tests to keep.
 
 Test the [supported operating model](../../AGENTS.md#operator-responsibility-and-supported-workflows):
-interruptions, retries, and concurrency Orpheus initiates, such as a reviewer
-reporting a finding while its parent records the child PID. Two controllers
-mutating the same task at once are not a supported workflow.
+interruptions, retries, and [task ownership](workflow-state.md). Test that
+competing mutations cannot overlap and an attached agent can record its
+observations after the supervisor persists the child PID. Do not assume
+two controllers can jointly advance a task.
 
 ## Behavioral assertions
 

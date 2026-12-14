@@ -22,6 +22,8 @@ type Operation struct {
 	Prepare func(*work.State) (Prepared, error)
 }
 
+// LockScope controls the shared mutation lock, not task ownership. Only a
+// successful attached PID checkpoint yields the task to independent writers.
 type LockScope uint8
 
 const (

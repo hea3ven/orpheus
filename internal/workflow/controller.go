@@ -75,21 +75,12 @@ type Controller struct {
 	PRProvider           pullrequest.Provider
 }
 
-// BranchUpdatePolicy controls when ExternalReview updates an open PR branch.
-type BranchUpdatePolicy string
-
-const (
-	// BranchUpdateAlways merges and pushes the integration destination into an open PR branch.
-	BranchUpdateAlways BranchUpdatePolicy = "always"
-
-	// BranchUpdateConflictsOnly updates an open PR branch only to resolve conflicts.
-	BranchUpdateConflictsOnly BranchUpdatePolicy = "conflicts_only"
-)
-
 // AdvanceOptions controls workflow progression without ephemeral setup overrides.
 type AdvanceOptions struct {
-	TaskID             string
-	BranchUpdatePolicy BranchUpdatePolicy
+	TaskID string
+	// BatchSync limits progression to external review and pending finalization,
+	// updating open PR branches only to resolve conflicts.
+	BatchSync bool
 }
 
 // ImplementationResult reports completion at an exact implementation owner.
@@ -109,6 +100,7 @@ type ExternalReviewResult struct {
 
 // AdvanceResult supplies semantic outcomes for frontend rendering.
 type AdvanceResult struct {
+	SyncSkipped    bool
 	Route          TaskRunRoute
 	Review         *ReviewLifecycleOutcome
 	Delivery       *PublicationResult
@@ -121,10 +113,9 @@ type AdvanceResult struct {
 
 // advanceInvocation retains invocation-scoped context, not a workflow cursor.
 type advanceInvocation struct {
-	options            AdvanceOptions
-	base               ReviewContext
-	branchUpdatePolicy BranchUpdatePolicy
-	result             AdvanceResult
+	options AdvanceOptions
+	base    ReviewContext
+	result  AdvanceResult
 }
 
 type phaseSelection = phaseexec.Selection[delivery.Request, phaseOutcome]
@@ -154,13 +145,12 @@ func endPhase(outcome phaseOutcome) phaseSelection {
 // input, cannot continue safely, or reaches a delivery/closure boundary.
 func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceResult, error) {
 	ctx = gitmeta.ContextWithLogger(ctx, s.Logger)
-	policy, err := resolveBranchUpdatePolicy(opts.BranchUpdatePolicy)
-	if err != nil {
-		return AdvanceResult{}, err
-	}
 	base, err := s.resolveTask(ctx, opts.TaskID, "task run", false)
 	if err != nil {
 		return AdvanceResult{}, err
+	}
+	if opts.BatchSync && !isSyncRunnableTask(base.Task) {
+		return AdvanceResult{SyncSkipped: true}, nil
 	}
 	if base.Task.Status == task.StatusCancelled {
 		return AdvanceResult{}, fmt.Errorf("task run %s: task is %s", base.TaskID(), base.Task.Status)
@@ -169,6 +159,9 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 	current, err := runner.Load(ctx)
 	if err != nil {
 		return AdvanceResult{}, err
+	}
+	if opts.BatchSync && !syncPending(base.Task, &current, base.Source.Repository.Path) {
+		return AdvanceResult{SyncSkipped: true}, nil
 	}
 	if base.Task.Status == task.StatusClosed && !closedTaskCanAdvance(current, base.Source.Repository.Path) {
 		return AdvanceResult{}, fmt.Errorf("task run %s: task is %s", base.TaskID(), base.Task.Status)
@@ -187,9 +180,8 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 		}
 	}
 	inv := advanceInvocation{
-		options:            opts,
-		base:               base,
-		branchUpdatePolicy: policy,
+		options: opts,
+		base:    base,
 	}
 	err = s.advance(ctx, runner, current, &inv)
 	return s.inspectAdvanceResult(ctx, opts.TaskID, inv.result, err)
@@ -394,20 +386,8 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	}
 }
 
-func resolveBranchUpdatePolicy(policy BranchUpdatePolicy) (BranchUpdatePolicy, error) {
-	if policy == "" {
-		return BranchUpdateAlways, nil
-	}
-	switch policy {
-	case BranchUpdateAlways, BranchUpdateConflictsOnly:
-		return policy, nil
-	default:
-		return "", fmt.Errorf("unsupported sync branch update policy %q", policy)
-	}
-}
-
-func gitBranchUpdatePolicy(policy BranchUpdatePolicy) gitmeta.TaskBranchUpdatePolicy {
-	if policy == BranchUpdateConflictsOnly {
+func (opts AdvanceOptions) gitBranchUpdatePolicy() gitmeta.TaskBranchUpdatePolicy {
+	if opts.BatchSync {
 		return gitmeta.TaskBranchUpdateConflictsOnly
 	}
 	return gitmeta.TaskBranchUpdateAlways

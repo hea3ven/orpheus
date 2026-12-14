@@ -18,7 +18,7 @@ const (
 	globalMutationLockFile = "mutation.lock"
 )
 
-// LockAcquisitionError reports a failed fail-fast lock acquisition.
+// LockAcquisitionError reports a failed lock acquisition.
 type LockAcquisitionError struct {
 	Operation string
 	Path      string
@@ -107,26 +107,44 @@ func WithGlobalMutationLockLogger(
 	return mutate()
 }
 
-// WithGlobalMutationLockRetry waits briefly for the global lock when an
-// attached child and its supervisor need to record independent facts.
-// Once the callback starts, its result is returned without replaying it.
-func WithGlobalMutationLockRetry(ctx context.Context, paths Paths, operation string, logger *slog.Logger, mutate func() error, attrs ...slog.Attr) error {
-	if mutate == nil {
-		return WithGlobalMutationLockLogger(ctx, paths, operation, logger, nil, attrs...)
+// AcquireProcessLock takes exclusive ownership until release or process exit.
+// Retry only acquisition, never a mutation that might have already run.
+func (p Paths) AcquireProcessLock(ctx context.Context, rel string, retry bool) (func() error, error) {
+	path, err := p.DataPath(rel)
+	if err != nil {
+		return nil, err
 	}
-	started := false
-	var err error
-	for retry := 0; retry < 100; retry++ {
-		err = WithGlobalMutationLockLogger(ctx, paths, operation, logger, func() error {
-			started = true
-			return mutate()
-		}, attrs...)
-		if started || !errors.Is(err, os.ErrExist) {
-			return err
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		time.Sleep(10 * time.Millisecond)
+		release, err := p.backend.acquireProcessLock(path, false)
+		if err == nil {
+			return release, nil
+		}
+		if !retry || attempt >= 100 || !errors.Is(err, os.ErrExist) {
+			return nil, &LockAcquisitionError{Operation: "task mutation", Path: path, Err: err}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	return err
+}
+
+// WaitForProcessLock waits through contention without a deadline or
+// cancellation. Use it to reclaim ownership for already observed results.
+func (p Paths) WaitForProcessLock(rel string) (func() error, error) {
+	path, err := p.DataPath(rel)
+	if err != nil {
+		return nil, err
+	}
+	release, err := p.backend.acquireProcessLock(path, true)
+	if err != nil {
+		return nil, &LockAcquisitionError{Operation: "resume task mutation", Path: path, Err: err}
+	}
+	return release, nil
 }
 
 func lockAttrs(operation string, path string, attrs ...slog.Attr) []slog.Attr {

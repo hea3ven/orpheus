@@ -2,12 +2,15 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
@@ -258,39 +261,30 @@ func TestWithGlobalMutationLockFailsFastOnContention(t *testing.T) {
 	}
 }
 
-func TestWithGlobalMutationLockRetryDoesNotReplayFailedCallback(t *testing.T) {
+func TestProcessLockIsExclusivePerPathAndContentionIsCancellable(t *testing.T) {
 	paths := newTestPaths(t)
-	failure := fmt.Errorf("save workflow state: %w", os.ErrExist)
-	attempts := 0
+	release, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", false)
+	require.NoError(t, err)
 
-	err := WithGlobalMutationLockRetry(t.Context(), paths, "record reviewer PID", nil, func() error {
-		attempts++
-		if attempts == 1 {
-			return failure
-		}
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		// Virtual time advances only once the contender blocks on the held lock.
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		_, err := paths.AcquireProcessLock(ctx, "tasks/one.lock", true)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, time.Millisecond, time.Since(start), "the deadline must interrupt the retry wait")
 	})
 
-	require.ErrorIs(t, err, failure)
-	assert.Equal(t, 1, attempts, "contention inside the callback must not cause another save")
-}
-
-func TestDataLockProtectsOneDocumentIndependentlyAndReleasesAfterFailure(t *testing.T) {
-	paths := newTestPaths(t)
-	failure := errors.New("save refused")
-	called := false
-	err := WithGlobalMutationLock(paths, "progress workflow", func() error {
-		return paths.WithDataLock("tasks/one.lock", func() error {
-			err := paths.WithDataLock("tasks/one.lock", func() error { called = true; return nil })
-			require.ErrorIs(t, err, os.ErrExist)
-			require.NoError(t, paths.WithDataLock("tasks/two.lock", func() error { return nil }))
-			return failure
-		})
-	})
-	require.ErrorIs(t, err, failure)
-	assert.False(t, called, "the contending writer must not run")
-	require.NoError(t, paths.WithDataLock("tasks/one.lock", func() error { called = true; return nil }))
-	assert.True(t, called, "failed operations must release their document lock")
+	_, err = paths.AcquireProcessLock(t.Context(), "tasks/one.lock", false)
+	require.ErrorIs(t, err, os.ErrExist)
+	other, err := paths.AcquireProcessLock(t.Context(), "tasks/two.lock", false)
+	require.NoError(t, err)
+	require.NoError(t, other())
+	require.NoError(t, release())
+	next, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", false)
+	require.NoError(t, err)
+	require.NoError(t, next())
 }
 
 func TestListDataFilesReturnsSortedDirectFiles(t *testing.T) {

@@ -1,6 +1,7 @@
 package workstate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -18,13 +19,62 @@ var ErrConflict = errors.New("workflow persistence version conflict")
 // ErrPreThreadActive requires source-terminal evidence before historical inspection.
 var ErrPreThreadActive = errors.New("pre-thread workflow is not closed; preserve this record and complete work with the previous Orpheus version")
 
-// Store loads validated work history and saves validated successors. Its lock is
-// independent of the application's global progression lock, so callers may hold
-// that lock while saving without allowing an unlocked writer to bypass CAS.
-type Store struct{ paths state.Paths }
+// Store reads workflow history. Acquire binds a copy to an exclusive task
+// session shared by the controller, projections and checkpoint writers.
+type Store struct {
+	paths   state.Paths
+	session *session
+}
+
+type session struct {
+	repositoryID, taskID string
+	release              func() error
+	committed            *document
+}
 
 // NewStore constructs a workflow store without loading or converting any data.
 func NewStore(paths state.Paths) Store { return Store{paths: paths} }
+
+// Acquire locks the task even if it has no workflow. A session is for one
+// synchronous owner; all copies must stop using it before Close.
+func (s Store) Acquire(ctx context.Context, repositoryID, taskID string, retry bool) (Store, error) {
+	if _, err := relativePath(repositoryID, taskID); err != nil {
+		return Store{}, err
+	}
+	owner := &session{repositoryID: repositoryID, taskID: taskID}
+	release, err := s.paths.AcquireProcessLock(ctx, owner.lockPath(), retry)
+	if err != nil {
+		return Store{}, err
+	}
+	owner.release = release
+	return Store{paths: s.paths, session: owner}, nil
+}
+
+func (owner *session) lockPath() string {
+	return filepath.Join("locks", "tasks", owner.repositoryID, owner.taskID+".lock")
+}
+
+// Close drops all cached state before yielding the task lock.
+func (s Store) Close() error {
+	owner := s.session
+	if owner.release == nil {
+		return nil
+	}
+	release := owner.release
+	owner.release, owner.committed = nil, nil
+	return release()
+}
+
+// Resume reclaims ownership after an attached child, even on cancellation.
+// The first access must read the independently committed state.
+func (s Store) Resume() error {
+	release, err := s.paths.WaitForProcessLock(s.session.lockPath())
+	if err != nil {
+		return err
+	}
+	s.session.release = release
+	return nil
+}
 
 // Path returns the workflow document's location. Old task documents at this
 // location are rejected, never converted.
@@ -36,7 +86,7 @@ func (s Store) Path(repositoryID, taskID string) (string, error) {
 	return s.paths.DataPath(rel)
 }
 
-// Load returns an independently decoded, validated snapshot. A missing document
+// Load returns an independent, validated snapshot. A missing document
 // is an empty state at version zero; an empty or old-format file is not absence.
 func (s Store) Load(repositoryID, taskID string) (work.State, error) {
 	loaded, err := s.load(repositoryID, taskID, false)
@@ -58,6 +108,37 @@ func (s Store) LoadHistory(repositoryID, taskID string, sourceTerminal bool) (wo
 }
 
 func (s Store) load(repositoryID, taskID string, inspectHistory bool) (document, error) {
+	if s.session == nil {
+		return s.read(repositoryID, taskID, inspectHistory)
+	}
+	d, err := s.snapshot(repositoryID, taskID, inspectHistory)
+	if err != nil {
+		return document{}, err
+	}
+	return document{State: clone(d.State), preThread: d.preThread}, nil
+}
+
+// snapshot never hands the committed tree to an editor or projection.
+func (s Store) snapshot(repositoryID, taskID string, inspectHistory bool) (*document, error) {
+	owner := s.session
+	if owner.release == nil || repositoryID != owner.repositoryID || taskID != owner.taskID {
+		return nil, fmt.Errorf("workflow session does not own %s/%s", repositoryID, taskID)
+	}
+	if owner.committed == nil {
+		d, err := s.read(repositoryID, taskID, inspectHistory)
+		if err != nil {
+			return nil, err
+		}
+		d.State = clone(d.State)
+		owner.committed = &d
+	}
+	if owner.committed.preThread && !inspectHistory {
+		return nil, ErrPreThreadActive
+	}
+	return owner.committed, nil
+}
+
+func (s Store) read(repositoryID, taskID string, inspectHistory bool) (document, error) {
 	rel, err := relativePath(repositoryID, taskID)
 	if err != nil {
 		return document{}, err
@@ -78,53 +159,44 @@ func (s Store) load(repositoryID, taskID string, inspectHistory bool) (document,
 	return loaded, nil
 }
 
-// Save compares expected against an independent reload while holding an exclusive
-// document lock. Rejected snapshots/successors never replace the stored bytes.
-// Success returns the incremented version; it does not mutate proposed.
-func (s Store) Save(proposed work.State, expected work.StateVersion) (work.StateVersion, error) {
-	rel, err := relativePath(proposed.RepositoryID, proposed.TaskID)
-	if err != nil {
-		return 0, err
-	}
+// Save validates against the last committed version. A standalone proposal
+// gets a single-write session; ongoing work uses the already owned session.
+func (s Store) Save(proposed work.State, expected work.StateVersion) (version work.StateVersion, err error) {
 	if proposed.Version != expected {
 		return 0, fmt.Errorf("%w: proposed version %d, expected %d", ErrConflict, proposed.Version, expected)
 	}
 	if expected == math.MaxUint64 {
 		return 0, fmt.Errorf("workflow persistence version exhausted")
 	}
-	// Freeze the wire representation before comparing with a decoded prior
-	// snapshot. In particular, transient time.Time monotonic/location metadata
-	// must not make an unchanged recorded observation look rewritten.
-	proposed, err = validatedSnapshot(proposed)
-	if err != nil {
-		return 0, fmt.Errorf("invalid proposed workflow: %w", err)
-	}
-	err = s.paths.WithDataLock(rel+".lock", func() error {
-		previous, err := s.Load(proposed.RepositoryID, proposed.TaskID)
+	owner := s
+	if s.session == nil {
+		owner, err = s.Acquire(context.Background(), proposed.RepositoryID, proposed.TaskID, false)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if previous.Version != expected {
-			return fmt.Errorf("%w: stored version %d, expected %d", ErrConflict, previous.Version, expected)
-		}
-		if err := proposed.ValidateSuccessor(&previous); err != nil {
-			return fmt.Errorf("invalid workflow successor: %w", err)
-		}
-		proposed.Version = expected + 1
-		return s.paths.WriteDataYAML(rel, document{State: proposed})
-	})
+		defer func() { err = errors.Join(err, owner.Close()) }()
+	}
+	previous, err := owner.snapshot(proposed.RepositoryID, proposed.TaskID, false)
 	if err != nil {
 		return 0, err
 	}
-	return expected + 1, nil
-}
-
-func validatedSnapshot(value work.State) (work.State, error) {
-	encoded, err := Encode(value)
-	if err != nil {
-		return work.State{}, err
+	if previous.State.Version != expected {
+		return 0, fmt.Errorf("%w: stored version %d, expected %d", ErrConflict, previous.State.Version, expected)
 	}
-	return Decode(encoded)
+	next := clone(proposed)
+	if err := next.ValidateSuccessor(&previous.State); err != nil {
+		return 0, fmt.Errorf("invalid workflow successor: %w", err)
+	}
+	next.Version++
+	rel, err := relativePath(next.RepositoryID, next.TaskID)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.paths.WriteDataYAML(rel, document{State: next}); err != nil {
+		return 0, err
+	}
+	previous.State = next
+	return next.Version, nil
 }
 
 func relativePath(repositoryID, taskID string) (string, error) {

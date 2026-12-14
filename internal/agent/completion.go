@@ -5,21 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
-	"time"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-)
-
-const (
-	completionLockOperation  = "agent completion"
-	completionLockRetryDelay = 10 * time.Millisecond
-	completionLockRetryCount = 100
 )
 
 // CompleteOptions describes the agent-authored completion payload.
@@ -76,70 +67,14 @@ func (LocalGitState) Commit(ctx context.Context, dir string, message string) (st
 
 // CompletionService validates and records agent completion for supported targets.
 type CompletionService struct {
-	Paths    state.Paths
 	Resolver ActiveContextResolver
 	RunStore CompletionRunStore
 	Git      GitStateReader
 	Logger   *slog.Logger
 }
 
-// Complete records completion for the active agent run.
+// Complete validates and records completion under the caller's task ownership.
 func (s CompletionService) Complete(ctx context.Context, opts CompleteOptions) (CompleteResult, error) {
-	lockAttrs := s.completionLockAttrs()
-	var result CompleteResult
-	var err error
-	for retry := 0; retry < completionLockRetryCount; retry++ {
-		err = state.WithGlobalMutationLockLogger(ctx, s.Paths, completionLockOperation, s.Logger, func() error {
-			completed, completeErr := s.completeLocked(ctx, opts)
-			if completeErr != nil {
-				return completeErr
-			}
-			result = completed
-			return nil
-		}, lockAttrs...)
-		if err == nil || !errors.Is(err, os.ErrExist) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return CompleteResult{}, ctx.Err()
-		case <-time.After(completionLockRetryDelay):
-		}
-	}
-	if err != nil {
-		return CompleteResult{}, err
-	}
-	return result, nil
-}
-
-func (s CompletionService) completionLockAttrs() []slog.Attr {
-	repoID := strings.TrimSpace(s.Resolver.envValue(envRepoID))
-	taskID := strings.TrimSpace(s.Resolver.envValue(envTaskID))
-	attrs := make([]slog.Attr, 0, 3)
-	if repoID != "" {
-		attrs = append(attrs, slog.String("repo_id", repoID))
-	}
-	if taskID != "" {
-		attrs = append(attrs, slog.String("task_id", taskID))
-	}
-	if repoID == "" || taskID == "" {
-		return attrs
-	}
-
-	state, err := s.Resolver.RunStore.Load(repoID, taskID)
-	if err != nil {
-		return attrs
-	}
-	if run, ok := taskstate.LatestRun(state); ok {
-		attrs = append(attrs, slog.Int("attempt", run.Attempt))
-	}
-	return attrs
-}
-
-func (s CompletionService) completeLocked(
-	ctx context.Context,
-	opts CompleteOptions,
-) (CompleteResult, error) {
 	summary := strings.TrimSpace(opts.CommitSubject)
 	if summary == "" {
 		return CompleteResult{}, errors.New("completion commit subject is required")

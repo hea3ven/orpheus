@@ -9,7 +9,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/spf13/cobra"
 )
 
@@ -204,8 +203,13 @@ func runAgentDone(
 		return err
 	}
 
-	service := newAgentCompletionService(deps, taskCtx)
-	completed, err := service.Complete(command.Context(), completion)
+	var completed agent.CompleteResult
+	err = deps.withAgentMutation(command.Context(), func(owned *invocationDependencies) error {
+		service := newAgentCompletionService(owned, taskCtx)
+		var err error
+		completed, err = service.Complete(command.Context(), completion)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("agent done: %w", err)
 	}
@@ -254,9 +258,8 @@ func (o agentDoneOptions) resolve(command *cobra.Command, readFile func(string) 
 func newAgentCompletionService(deps *invocationDependencies, taskCtx taskContext) agent.CompletionService {
 	store := deps.taskStateStore
 	return agent.CompletionService{
-		Paths:    deps.paths,
 		Resolver: activeAgentContextResolver(deps, taskCtx, store),
-		RunStore: implementation.CompletionRecorder{Paths: deps.paths, Store: workstate.NewStore(deps.paths)},
+		RunStore: implementation.CompletionRecorder{Paths: deps.paths, Store: store.Workflows},
 		Git:      deps.agentGit,
 		Logger:   deps.logger,
 	}

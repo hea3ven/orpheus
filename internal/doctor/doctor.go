@@ -162,18 +162,23 @@ func Run(opts Options) (Result, error) {
 			}
 		}
 		for _, taskID := range taskIDs {
-			taskState, err := loadDoctorTask(store, repo.ID, taskID, backend)
+			diagnose := func(store taskstate.Store) error {
+				taskState, err := loadDoctorTask(store, repo.ID, taskID, backend)
+				if err != nil || taskState.Historical {
+					return err
+				}
+				if err := diagnoseClosedTaskWorktree(&result, opts, store, source, sourceOK, backend, backendErr, taskState); err != nil {
+					return fmt.Errorf("worktree cleanup: %w", err)
+				}
+				return diagnoseTask(&result, opts.Paths, store, usage, repo, taskState, opts.Fix, opts.Probe, opts.Effects.SyncGit)
+			}
+			if opts.Fix {
+				err = store.WithOwnership(context.Background(), repo.ID, taskID, false, diagnose)
+			} else {
+				err = diagnose(store)
+			}
 			if err != nil {
 				return Result{}, fmt.Errorf("doctor repo %s task %s: %w", repo.ID, taskID, err)
-			}
-			if taskState.Historical {
-				continue
-			}
-			if err := diagnoseClosedTaskWorktree(&result, opts, store, source, sourceOK, backend, backendErr, taskState); err != nil {
-				return Result{}, fmt.Errorf("doctor repo %s task %s worktree cleanup: %w", repo.ID, taskID, err)
-			}
-			if err := diagnoseTask(&result, opts.Paths, store, usage, repo, taskState, opts.Fix, opts.Probe, opts.Effects.SyncGit); err != nil {
-				return Result{}, err
 			}
 		}
 	}
@@ -333,7 +338,7 @@ func diagnoseTask(
 	probe phaseexec.ProcessProbe,
 	git externalreview.RecoveryGit,
 ) error {
-	runner := phaseexec.Runner{Store: workstate.NewStore(paths), Paths: paths, RepositoryID: repo.ID, TaskID: taskState.TaskID}
+	runner := phaseexec.Runner{Store: store.Workflows, Paths: paths, RepositoryID: repo.ID, TaskID: taskState.TaskID}
 	if err := diagnoseImplementationRunRecovery(result, runner, taskState, fix, probe); err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/agentexec"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -134,10 +135,27 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 		"custom-impl":  {Command: "custom-agent", Args: []string{"custom", "{{prompt}}"}},
 		"alt-impl":     {Command: "alt-agent", Args: []string{"alt", "{{prompt}}"}},
 	})
+	// The reservation and child identity are durable before the agent can
+	// acquire ownership. Its supervisor must adopt intervening commits.
+	f.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) { return agentexec.ProcessLive, nil }
+	f.agent.afterStart = func() error {
+		running, _ := f.loadFinalTask(taskID)
+		require.Len(t, running.Runs, 1)
+		require.Positive(t, running.Runs[0].Execution.SupervisorPID)
+		require.Equal(t, 4242, running.Runs[0].Execution.ChildPID)
+		f.mustExecute("task", "edit", taskID, "--title", "Updated during execution")
+		f.mustExecute("task", "config", taskID, "--agent", "alt-impl")
+		_, _, err := f.execute("task", "cancel", taskID)
+		require.ErrorContains(t, err, "implementation execution is live")
+		return nil
+	}
 	_, stderr = f.run("p\n", "task", "run", taskID)
+	f.agent.afterStart = nil
 	assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")
 	afterFirstRun, activeTask := f.loadFinalTask(taskID)
 	assert.Equal(t, taskmodel.StatusInProgress, activeTask.Status)
+	assert.Equal(t, "Updated during execution", activeTask.Title)
+	assert.Equal(t, "alt-impl", afterFirstRun.Work.ActiveWorkflow().Config.Implementer)
 	assert.Equal(t, taskWorkflowRepoRoot, afterFirstRun.Work.ActiveWorkflow().Context().Directory)
 	require.Len(t, afterFirstRun.Runs, 1)
 	assert.Equal(t, "custom-impl", afterFirstRun.Runs[0].Execution.Profile)
@@ -150,8 +168,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 		require.ErrorContains(t, err, "--repo-root cannot be changed once preparation has established a checkout")
 	}
 
-	// Updating --agent after preparation applies to the next repair while persisted --pipeline survives pause and repair.
-	f.mustExecute("task", "config", taskID, "--agent", "alt-impl")
+	// The update made during execution applies to repair, not to the existing reservation.
 	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "v2\n") })
 	_, stderr = f.run("k\np\n", "task", "run", taskID)
 	assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")

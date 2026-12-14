@@ -41,14 +41,12 @@ func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 }
 
 func runTaskConfig(command *cobra.Command, opts *rootOptions, req workflow.ConfigureTaskOptions) error {
-	controller, err := workflowControllerForCommand(command, opts)
-	if err != nil {
+	return withWorkflowController(command, opts, req.TaskID, func(controller workflow.Controller) error {
+		result, err := controller.ConfigureTask(command.Context(), req)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(command.OutOrStdout(), "Updated workflow config for %s (%s).\n", result.TaskID, formatWorkflowConfigSummary(result.Config))
 		return err
-	}
-	result, err := controller.ConfigureTask(command.Context(), req)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Updated workflow config for %s (%s).\n", result.TaskID, formatWorkflowConfigSummary(result.Config))
-	return err
+	})
 }

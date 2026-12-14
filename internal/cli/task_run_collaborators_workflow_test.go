@@ -111,6 +111,12 @@ func (b *memoryTaskBackend) MarkInProgress(_ context.Context, taskID, branch, wo
 	return taskmodel.MutationConflictError{TaskID: taskID, Reason: "task status or existing target prevents dispatch"}
 }
 
+func (b *memoryTaskBackend) Update(ctx context.Context, opts taskmodel.UpdateOptions) (taskmodel.Task, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return (&ownershipAuthoringBackend{tasks: b.tasks}).Update(ctx, opts)
+}
+
 func (b *memoryTaskBackend) Cancel(_ context.Context, id, reason string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -196,12 +202,13 @@ type semanticAgentLaunch struct {
 }
 
 type semanticAgentLauncher struct {
-	options    *cli.CommandOptions
-	outcomes   []semanticAgentOutcome
-	launches   []semanticAgentLaunch
-	contexts   []string
-	nextPID    int
-	afterStart func() error
+	options     *cli.CommandOptions
+	outcomes    []semanticAgentOutcome
+	launches    []semanticAgentLaunch
+	contexts    []string
+	nextPID     int
+	beforeStart func()
+	afterStart  func() error
 }
 
 func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command, opts agentexec.LaunchOptions) (runErr error) {
@@ -218,6 +225,9 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 		return errors.New("scripted agent outcome does not match launch purpose")
 	}
 	l.launches = append(l.launches, semanticAgentLaunch{command: command, dir: opts.Dir, environment: environment})
+	if l.beforeStart != nil {
+		l.beforeStart()
+	}
 	if outcome.startFailure != nil {
 		return outcome.startFailure
 	}
