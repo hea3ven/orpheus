@@ -42,7 +42,7 @@ func appendReviewContract(builder *strings.Builder) {
 	builder.WriteString("\n## Review contract\n\n")
 	builder.WriteString("- Strictly read-only: do not edit files, stage changes, commit, run write-mode formatters, or otherwise mutate the candidate worktree.\n")
 	builder.WriteString("- Preserve your configured reviewer focus and supplemental instructions. Cover the complete change set within that focus, even if you find a defect early.\n")
-	builder.WriteString("- Use `orpheus agent thread --help` to open or reply to a thread. Only your configured step may resolve or reopen threads it started. Keep `--body-file` outside the checkout.\n")
+	builder.WriteString("- Use `orpheus agent thread --help` to open or reply to a thread. When revisiting previous findings, consider resolving threads that have been addressed. Only your configured step may resolve or reopen threads it started. Keep `--body-file` outside the checkout.\n")
 	builder.WriteString("- Finish with `orpheus agent review verdict approve` or `orpheus agent review verdict send-back`. The first verdict is final and required even when there are no threads. Do not run `orpheus agent done` or publish.\n")
 }
 
