@@ -19,6 +19,7 @@ import (
 
 func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
+	f.options.Environment["ORPHEUS_EXPERIMENT_REVIEW_SCOPE"] = "incremental"
 	id, checkout := f.withCapturedImplementation()
 	commit := checkout.head
 	check := f.withReviewCommands()
@@ -101,10 +102,10 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 
 	repair := aRepairCompletion()
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair, runCommands: reply("The selection was already cleared.")})
-	f.reviewers(semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+	f.reviewers(semanticAgentOutcome{captureContext: true, runCommands: func(opts cli.CommandOptions) error {
 		_, err := agentSubcommand(opts, "agent", "thread", "reopen", "T-01")
 		return err
-	}}, semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+	}}, semanticAgentOutcome{captureContext: true, runCommands: func(opts cli.CommandOptions) error {
 		_, err := agentSubcommand(opts, "agent", "thread", "resolve", "T-01")
 		require.ErrorContains(t, err, "originating review step")
 		return nil
@@ -125,6 +126,12 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 	require.Len(t, final.Runs, 3)
 	assert.Equal(t, commit, final.Runs[2].Completion.Commit, "reply-only follow-up must retain the exact reviewed commit")
 	assert.Empty(t, final.Runs[2].ReviewFollowUp.FindingIndexes)
+	require.Len(t, f.agent.contexts, 6)
+	correctness, usability := f.agent.contexts[4], f.agent.contexts[5]
+	assert.Contains(t, correctness, "unchanged since your last completed review (`"+commit+"`)")
+	assert.Contains(t, correctness, "outstanding findings and follow-up responses")
+	assert.Contains(t, correctness, "git diff "+checkout.initial+" "+commit)
+	assert.Contains(t, usability, "Cover the complete change set", "this reviewer was not reached on the first attempt")
 	assertUnconsentedPublication(t, final)
 	assert.Equal(t, "", item.OrpheusMetadata().PRURL)
 	thread := readThreadFixture(t, f, id)

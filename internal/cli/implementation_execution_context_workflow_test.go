@@ -58,7 +58,7 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	is.Contains(fixture.agent.contexts[0], "Work in the checkout and branch where Orpheus launched you.")
 	is.NotContains(fixture.agent.contexts[0], worktree)
 	finalState, finalTask := fixture.loadFinalTask(taskID)
-	is.Empty(finalState.Work.ActiveWorkflow().Experiments)
+	is.Equal(map[string]string{"review_scope": "full"}, finalState.Work.ActiveWorkflow().Experiments)
 	assertPersistedTaskTarget(t, finalState, finalTask, branch, worktree)
 
 	require.Len(t, finalState.Runs, 1)

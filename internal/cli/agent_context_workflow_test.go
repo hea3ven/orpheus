@@ -133,6 +133,61 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 	assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
 }
 
+func TestIntegrationWorkflowAgentContextUsesLastReviewedRevisionPerReviewer(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	f.options.Environment["ORPHEUS_EXPERIMENT_REVIEW_SCOPE"] = "incremental"
+	id, checkout, a := f.withOperatorReviewCommit()
+	f.options.Environment["ORPHEUS_EXPERIMENT_REVIEW_SCOPE"] = "full" // Resume uses the captured selection.
+	f.configureReviewPipeline("standard", []reviewphase.Step{
+		{Kind: reviewphase.KindAgentReview, Name: "correctness"},
+		{Kind: reviewphase.KindAgentReview, Name: "usability"},
+	})
+	approve := semanticAgentOutcome{captureContext: true}
+	sendBack := semanticAgentOutcome{captureContext: true, verdict: "send-back"}
+	repair := aRepairCompletion()
+	f.reviewers(approve, sendBack)
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair, mutateCandidate: func() { checkout.write("filters.conf", "B\n") }})
+	f.reviewers(sendBack)
+	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair, mutateCandidate: func() { checkout.write("filters.conf", "C\n") }})
+	f.reviewers(approve, approve)
+
+	f.run("", "task", "run", id)
+
+	c := checkout.head
+	b := checkout.commits[c].parent
+	require.Equal(t, a, checkout.commits[b].parent)
+	var reviews []string
+	for _, output := range f.agent.contexts {
+		if strings.Contains(output, "**Purpose:** review") {
+			reviews = append(reviews, output)
+		}
+	}
+	require.Len(t, reviews, 5)
+	for _, output := range reviews[:2] {
+		assertReviewAgentContract(t, output, id)
+	}
+	for i, want := range []struct{ step, previous, current string }{
+		{"correctness", a, b},
+		{"correctness", b, c},
+		{"usability", a, c},
+	} {
+		output := reviews[i+2]
+		assert.Contains(t, output, "(`"+want.step+"`)")
+		assert.Contains(t, output, "git diff "+want.previous+" "+want.current)
+		assert.Contains(t, output, "git diff "+checkout.initial+" "+want.current)
+		assert.Contains(t, output, "report findings outside the incremental diff")
+		assert.NotContains(t, output, "Cover the complete change set")
+		assert.NotContains(t, output, "Any repair delta is additional context")
+	}
+
+	args := reviewScopeRead(t, reviews[4], []string{"task", "show", "review", id, "3", "--workflow", "1", "--json"})
+	shown, _ := f.mustExecute(args...)
+	scope := reviewScopeJSON(t, shown)
+	assert.Equal(t, checkout.initial, workflowJSONObject(t, scope["baseline"])["commit"])
+	assert.Equal(t, c, workflowJSONObject(t, scope["revision"])["commit"])
+	assert.Equal(t, b, workflowJSONObject(t, scope["delta_from"])["commit"], "reviewer guidance must not replace the retained repair delta")
+}
+
 func assertReviewAgentContract(t *testing.T, output, id string) {
 	t.Helper()
 	for _, want := range []string{

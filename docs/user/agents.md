@@ -34,7 +34,9 @@ Code and architecture reviewers get the same read-only contract without replacin
 their configured focus. Before reviewing, run the exact `task show review`
 command in the context. It identifies the workflow and attempt and returns the
 captured requirements and full-task comparison; any repair delta supplements
-that comparison. Original and latest-fix completion explanations stay inline.
+that comparison. The [incremental review experiment](reviews.md#incremental-ai-review-experiment)
+can focus a repeat review on changes since that reviewer last completed a review.
+Original and latest-fix completion explanations stay inline.
 Read review threads on demand with `orpheus task show thread`. Consult
 `orpheus agent thread --help` before posting and finish with
 `orpheus agent review verdict approve` or `orpheus agent review verdict send-back`. See [Reviews](reviews.md) for
