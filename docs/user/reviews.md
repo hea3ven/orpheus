@@ -176,8 +176,8 @@ pipeline. Empty pipelines are not allowed.
 New reviews retain the task title, description, design (if present), and
 acceptance criteria with the reviewed revision. Inspect that snapshot with
 `orpheus task show review <task-id> <attempt> --workflow <number> --json`.
-Compare the recorded full-task baseline to the reviewed output, even on a
-repair. Current task facts may provide supporting context, but they do not
+By default, compare the recorded full-task baseline to the reviewed output,
+even on a repair. Current task facts may provide supporting context, but they do not
 change an older scope or invalidate approval. The operator decides when to
 repeat review.
 
@@ -209,6 +209,32 @@ attempt. Clear a repository setting or alias by setting its value to `''`, or
 clear a workflow override with `orpheus task config --pipeline '' <task-id>`.
 A paused attempt continues on its stored pipeline; updating workflow config
 applies only to future fresh reviews.
+
+### Incremental AI review experiment
+
+To focus repeat AI reviews on changes since each reviewer's last completed
+review, opt in when creating a workflow:
+
+```sh
+ORPHEUS_EXPERIMENT_REVIEW_SCOPE=incremental orpheus task start op-123
+orpheus task run op-123
+```
+
+The default is `full`. Orpheus captures the choice at `task start`, an
+auto-starting `task run`, or `task reset`. Resuming uses the recorded choice,
+not the current environment. Check it with `orpheus task show workflow op-123`.
+
+Each pipeline and step name identifies a reviewer, regardless of profile or
+model. Its first review in a workflow covers the full task. After a verified
+Approve or Send back, `agent context` suggests comparing that reviewed commit
+to the current one. Skipped, interrupted, or failed steps do not count. For
+example, a reviewer who reviewed A but never reached B compares A to C. If the
+commit is unchanged, revisit outstanding findings and follow-up responses.
+
+The original baseline remains available for full review, and findings outside
+the suggested diff are welcome. Only AI guidance changes: the review scope,
+checks, manual steps, and publication rules stay the same. No reviewer is
+skipped or approval carried forward by the experiment.
 
 ### Review the task diff with Hunk
 

@@ -128,6 +128,43 @@ func TestProjectDatesVerifiedReviewSeparatelyFromReviewerExit(t *testing.T) {
 	assert.Equal(t, &exitAt, review.Steps[0].Execution.FinishedAt)
 }
 
+func TestLatestCompletedAgentReviewIgnoresUnverifiedVerdictsAndOtherPipelines(t *testing.T) {
+	snapshot := testutil.ReviewableWork("repo", "task", "/fixture/task", "task-branch")
+	w := &snapshot.Workflows[0]
+	for _, pipeline := range []string{"standard", "alternate"} {
+		w.ReviewContracts = append(w.ReviewContracts, work.ReviewContract{PipelineKey: pipeline, Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "correctness"}}})
+	}
+	addReview := func(contract, minute int) *work.AgentReviewStep {
+		step := &work.AgentReviewStep{
+			RequiresVerdict:    true,
+			Verdict:            &work.ReviewVerdict{Decision: work.VerdictApprove, At: projectionAt(minute + 1)},
+			Execution:          work.AgentExecution{StartedAt: projectionAt(minute), Process: &work.ExitedProcess{At: projectionAt(minute + 2), Code: new(0)}},
+			CheckoutVerifiedAt: new(projectionAt(minute + 3)),
+		}
+		w.Phases = append(w.Phases, &work.ReviewPhase{Contract: contract, StartedAt: projectionAt(minute), Scope: projectionScope(1), Steps: []work.ReviewStep{step}})
+		return step
+	}
+	addReview(0, 10)
+	failed := addReview(0, 20)
+	failed.ExecutionFailure = &work.ReviewExecutionFailure{At: projectionAt(23), Reason: "supervision failed"}
+	interrupted := addReview(0, 30)
+	interrupted.Execution.Process = &work.InterruptedProcess{At: projectionAt(32), Reason: "lost supervisor"}
+	interrupted.CheckoutVerifiedAt = nil
+	addReview(1, 40)
+	view, err := taskstate.Project(snapshot)
+	require.NoError(t, err)
+
+	ref, ok := taskstate.LatestCompletedAgentReview(view, "standard", "correctness")
+	require.True(t, ok)
+	assert.Equal(t, 2, ref.Phase, "only the first verdict completed for this pipeline")
+
+	snapshot.Workflows = append(snapshot.Workflows, work.Workflow{})
+	view, err = taskstate.Project(snapshot)
+	require.NoError(t, err)
+	_, ok = taskstate.LatestCompletedAgentReview(view, "standard", "correctness")
+	assert.False(t, ok, "a reset must not inherit the previous workflow's review")
+}
+
 func TestProjectFinalizationFollowsItsOwnPredecessorAcrossWorkflows(t *testing.T) {
 	snapshot, err := testutil.DeliveredPRWork("repo", "task", "/fixture/old", "old-branch", "https://example.test/pull/1")
 	require.NoError(t, err)

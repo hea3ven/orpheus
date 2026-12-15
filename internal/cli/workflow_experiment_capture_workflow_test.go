@@ -6,7 +6,6 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/experiments"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,13 +16,8 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
 	f.options.Dependencies.DispatchGit = git
-	const env = "ORPHEUS_TEST_EXPERIMENT_EXAMPLE"
-	f.options.Dependencies.CaptureExperiments = func(lookup func(string) string) (map[string]string, error) {
-		return experiments.Resolve(lookup, experiments.Definition{
-			Name: "example", Env: env, Variants: []string{"control", "alternative"}, Default: "control",
-		})
-	}
-	const invalidSelection = `invalid ORPHEUS_TEST_EXPERIMENT_EXAMPLE="invalid"`
+	const env = "ORPHEUS_EXPERIMENT_REVIEW_SCOPE"
+	const invalidSelection = `invalid ORPHEUS_EXPERIMENT_REVIEW_SCOPE="invalid"`
 	f.options.Environment[env] = "invalid"
 	before, item := f.loadFinalTask(taskID)
 	refs := maps.Clone(repo.refs)
@@ -35,9 +29,9 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	assertPreparationRefused(t, f, repo, taskID, before, item)
 	assert.Equal(t, refs, repo.refs)
 
-	f.options.Environment[env] = "alternative"
+	f.options.Environment[env] = "incremental"
 	f.mustExecute("task", "run", taskID)
-	assert.Equal(t, map[string]any{"example": "alternative"}, readWorkflowInspection(t, f.workflowFixture, taskID)["experiments"])
+	assert.Equal(t, map[string]any{"review_scope": "incremental"}, readWorkflowInspection(t, f.workflowFixture, taskID)["experiments"])
 	checkout := f.requireTaskWorktree(repo, taskID)
 
 	f.options.Environment[env] = "invalid"
@@ -45,7 +39,7 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	assert.Len(t, f.agent.launches, 2, "retry still launches with the captured selection")
 	original, originalTask := f.loadFinalTask(taskID)
 	require.Len(t, original.Work.Workflows, 1)
-	assert.Equal(t, map[string]string{"example": "alternative"}, original.Work.Workflows[0].Experiments)
+	assert.Equal(t, map[string]string{"review_scope": "incremental"}, original.Work.Workflows[0].Experiments)
 
 	checkout.write("draft.txt", "operator edits")
 	head, files := checkout.head, maps.Clone(checkout.files)
@@ -71,5 +65,5 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	assert.NotNil(t, reset.Work.Workflows[1].ResetRequestedAt)
 	view := readWorkflowInspection(t, f.workflowFixture, taskID)
 	assert.Equal(t, true, view["reset_pending"])
-	assert.Equal(t, map[string]any{"example": "control"}, view["experiments"])
+	assert.Equal(t, map[string]any{"review_scope": "full"}, view["experiments"])
 }

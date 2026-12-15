@@ -1234,6 +1234,28 @@ func LatestReview(state TaskState) (ReviewAttempt, bool) {
 	return ReviewAttempt{}, false
 }
 
+// LatestCompletedAgentReview locates the last review scope evaluated by this
+// configured reviewer in the current workflow. A recorded verdict alone is not
+// enough: the step must have completed, regardless of how later steps fared.
+func LatestCompletedAgentReview(state TaskState, pipeline, name string) (work.AttemptRef, bool) {
+	for i := len(state.Reviews) - 1; i >= 0; i-- {
+		review := &state.Reviews[i]
+		if review.Address.Workflow != state.CurrentWorkflow || review.Pipeline != pipeline {
+			continue
+		}
+		for _, step := range review.Steps {
+			if step.Kind != ReviewStepKindAgentReview || step.Name != name || step.Verdict == nil {
+				continue
+			}
+			switch step.Outcome {
+			case work.StepPassed, work.StepChangesRequired, work.StepOverridden:
+				return review.Address, true
+			}
+		}
+	}
+	return work.AttemptRef{}, false
+}
+
 // ActiveRun returns the latest attempt only when it is running.
 func ActiveRun(state TaskState) (RunAttempt, bool) {
 	latest, ok := LatestRun(state)
