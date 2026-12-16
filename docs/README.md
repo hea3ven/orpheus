@@ -22,6 +22,7 @@ Build instructions and shell completion remain in the [project README](../README
 | --- | --- |
 | [Architecture](developer/architecture.md) | Package responsibilities, state ownership, and design decisions. Maintained through architecture reviews; check code before relying on implementation details. |
 | [Domain glossary](../GLOSSARY.md) | Shared project terminology. |
+| [Development sandbox](developer/sandbox.md) | Try the current CLI with disposable tasks, a sample repository, and a local remote. |
 | [Testing](developer/testing.md) | Test ownership, fixtures, isolation, coverage, and CI. |
 | [Workflow state](developer/workflow-state.md) | Task ownership, attached execution, and durable checkpoints. |
 | [Task sources](developer/task-sources.md) | Adapter selection, managed gig storage, lifecycle semantics, and build requirements. |

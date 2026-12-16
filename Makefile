@@ -1,7 +1,7 @@
 .PHONY: build test test-unit test-integration \
 	build-unit-tests run-unit-tests check-unit-coverage \
 	build-integration-tests run-integration-tests check-integration-coverage \
-	quality coverage fmt lint check
+	quality coverage fmt lint check sandbox sandbox-reset sandbox-clean
 
 GO_TEST_COVERAGE_VERSION := v2.23.1
 UNIT_COVERAGE_MIN := 41
@@ -12,6 +12,9 @@ INTEGRATION_TEST_ARGS := -tags=$(INTEGRATION_BUILD_TAG) -run '$(INTEGRATION_TEST
 
 build:
 	go build ./cmd/orpheus
+
+sandbox sandbox-reset sandbox-clean:
+	@./scripts/sandbox.sh $@
 
 # Unit tests are package-owned and hermetic: no installed Git, Beads, gh,
 # Codex, or Pi executable is needed.
