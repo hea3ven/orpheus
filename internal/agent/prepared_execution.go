@@ -68,6 +68,7 @@ func PrepareImplementation(config Config, opts ImplementationPreparation) (Prepa
 	return PreparedExecution{
 		command: command, launch: launch, purpose: taskstate.AgentExecutionPurposeImplementation,
 		sessionName: opts.SessionName, sessionPath: sessionPath,
+		environment: []string{"ORPHEUS_AGENT_PURPOSE=implementation"},
 	}, nil
 }
 

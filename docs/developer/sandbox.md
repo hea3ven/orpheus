@@ -34,9 +34,47 @@ make sandbox
 git -C .sandbox/sample log -1 origin/main
 ```
 
-Rebuilding refreshes the binary and wrapper without reseeding. The edited
-priority, repository setting and any local Git changes should still be there.
-See [Tasks](../user/tasks.md) for more commands, including repository registration.
+Rebuilding refreshes the binary, wrapper and simulated agent without reseeding.
+The edited priority, repository setting and any local Git changes should still
+be there. See [Tasks](../user/tasks.md) for more commands.
+
+## Run a task through publication
+
+A fresh sandbox seeds a [raw command profile](../user/agents.md#raw-commands)
+and an agent review pipeline in `.sandbox/config/orpheus/config.yaml`. The
+sample repository uses `direct-merge` to its local `origin/main`. Rebuilding
+preserves configuration; to try the defaults in an older sandbox, see
+[Reset and cleanup](#reset-and-cleanup) first.
+
+Pick a ready ID from `.sandbox/orpheus task list`. To inspect the decision
+before publishing, start without terminal input:
+
+```sh
+id=demo-abc123  # replace with your task ID
+.sandbox/orpheus task run "$id" </dev/null
+.sandbox/orpheus task show workflow "$id"
+git -C .sandbox/sample worktree list
+```
+
+The implementer ignores the task text, appends the ID to `CHANGELOG.md` in
+its worktree and calls `orpheus agent done`. The reviewer always calls
+`orpheus agent review verdict approve`. The first run **exits nonzero** with
+`operator interaction required`. Look for `Pending decision: publication_consent`;
+the reviewed commit is retained but the remote hasn't changed.
+
+Resume from a terminal. Wait for the publication prompt, check the destination
+and enter `p` to publish (`q` pauses instead):
+
+```sh
+.sandbox/orpheus task run "$id"
+.sandbox/orpheus task show "$id"
+git --git-dir=.sandbox/origin.git log -2 --oneline main
+git --git-dir=.sandbox/origin.git show main:CHANGELOG.md
+git -C .sandbox/sample worktree list
+```
+
+Expect a closed task, a new commit on the bare remote and no remaining
+worktree for that task. Run another ready task to append a second entry.
 
 ## Reset and cleanup
 
