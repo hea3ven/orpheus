@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"reflect"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // continuation retains selection facts, not consent or delivery operations.
@@ -78,14 +78,14 @@ func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow,
 		return err
 	}
 	prepared := w.Context()
-	req := gitmeta.PublicationInputRequest{Directory: prepared.Directory, Branch: prepared.TaskBranch, Destination: w.FixedDestination().Branch, Ref: phaseexec.PublicationInputNamespace(owner), Reviewed: gitmeta.Revision{Commit: reviewed.Commit, Tree: reviewed.Tree, RetainedRef: reviewed.RetainedRef}}
+	req := PublicationInputRequest{Directory: prepared.Directory, Branch: prepared.TaskBranch, Destination: w.FixedDestination().Branch, Ref: phaseexec.PublicationInputNamespace(owner), Reviewed: revisions.Record{Commit: reviewed.Commit, Tree: reviewed.Tree, RetainedRef: reviewed.RetainedRef}}
 	_, direct := plan.Target.(*work.DirectMergeTarget)
 	if consent != nil && direct {
 		req.DeliveryRef = phaseexec.RevisionNamespace(owner) + "/delivery"
 		req.AcceptedDestination = plan.Destination.Commit
-		req.Accepted = &gitmeta.Revision{Commit: plan.Input.Code.Commit, Tree: plan.Input.Code.Tree, RetainedRef: plan.Input.Code.RetainedRef}
+		req.Accepted = &revisions.Record{Commit: plan.Input.Code.Commit, Tree: plan.Input.Code.Tree, RetainedRef: plan.Input.Code.RetainedRef}
 	}
-	observed, err := s.Git.ObservePublicationInput(ctx, req)
+	observed, err := ObservePublicationInput(ctx, s.Git, req)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow,
 	if consent != nil && unchanged && observed.Recovering {
 		return nil
 	}
-	plan.Destination, err = s.Git.ObserveDestination(ctx, prepared.Directory, w.FixedDestination().Branch)
+	plan.Destination, err = revisions.ObserveDestination(ctx, s.Git, prepared.Directory, w.FixedDestination().Branch)
 	return err
 }
 
@@ -156,7 +156,7 @@ func (s *Service) verifyPublicationOwnership(ctx context.Context, source task.Re
 		_, direct = p.Target.(*work.DirectMergeTarget)
 	}
 	if direct || prepared.Directory == source.Repository.Path {
-		return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, source.Repository, item.ID, gitmeta.TaskWorktreeSetupResult{Branch: prepared.TaskBranch, WorktreePath: source.Repository.Path})
+		return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, source.Repository, item.ID, tasktarget.Target{Branch: prepared.TaskBranch, Worktree: source.Repository.Path})
 	}
 	return nil
 }
@@ -177,11 +177,11 @@ func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.Stat
 		return err
 	}
 	if p.PreparedFrom != nil {
-		current, err := s.Git.InspectPublicationCheckout(ctx, w.Context().Directory, w.Context().TaskBranch)
+		current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 		if err != nil {
 			return err
 		}
-		destination, err := s.Git.ObserveDestination(ctx, w.Context().Directory, w.FixedDestination().Branch)
+		destination, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, w.FixedDestination().Branch)
 		if err != nil {
 			return err
 		}
@@ -214,7 +214,7 @@ func (s *Service) recordedPublicationUnchanged(ctx context.Context, w *work.Work
 	if p.Operation.Public == nil {
 		return true, nil
 	}
-	current, err := s.Git.InspectPublicationCheckout(ctx, w.Context().Directory, w.Context().TaskBranch)
+	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 	if err != nil {
 		return false, err
 	}

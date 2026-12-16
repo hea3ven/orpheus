@@ -6,16 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/hea3ven/orpheus/internal/workfixture"
 	"path/filepath"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +36,7 @@ func observeSyncConflictGit(t *testing.T, f *syncWorkflowFixture) *observedSyncC
 	t.Helper()
 	return &observedSyncConflictGit{memorySyncGit: f.syncGit, t: t, store: f.taskStore, taskID: f.taskID}
 }
+
 func (g *observedSyncConflictGit) recordedSync() *work.BranchSync {
 	g.t.Helper()
 	view, err := g.store.Load("alpha", g.taskID)
@@ -46,17 +46,19 @@ func (g *observedSyncConflictGit) recordedSync() *work.BranchSync {
 	require.NotNil(g.t, ref.BranchSync)
 	return &view.Work.Workflows[ref.Workflow].Phases[ref.Phase].(*work.ExternalReviewPhase).BranchSyncs[*ref.BranchSync]
 }
-func (g *observedSyncConflictGit) BeginTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchSyncResult, error) {
+
+func (g *observedSyncConflictGit) Merge(ctx context.Context, dir, branch, ref string) error {
 	observed := g.recordedSync()
 	require.Equal(g.t, g.checkout.head, observed.Checkpoint.LocalHead)
-	require.Equal(g.t, g.repo.originHeads[opts.Branch], observed.Checkpoint.RemoteHead)
-	require.Equal(g.t, g.repo.originHeads[opts.DefaultBranch], observed.Checkpoint.MergeSource)
+	require.Equal(g.t, g.originHeads[g.checkout.branch], observed.Checkpoint.RemoteHead)
+	require.Equal(g.t, g.originHeads[branch], observed.Checkpoint.MergeSource)
 	require.Nil(g.t, observed.ConflictResolution)
 	require.Nil(g.t, observed.LocalCommit)
 	g.begins++
-	return g.memorySyncGit.BeginTaskBranchConflictResolution(ctx, opts)
+	return g.memorySyncGit.Merge(ctx, dir, branch, ref)
 }
-func (g *observedSyncConflictGit) CommitTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions, files []string) (gitmeta.TaskBranchSyncResult, error) {
+
+func (g *observedSyncConflictGit) CommitResolution(ctx context.Context, dir string, files []string) ([]string, error) {
 	observed := g.recordedSync()
 	require.NotNil(g.t, observed.ConflictResolution)
 	native, ok := observed.ConflictResolution.Execution.Process.(*work.ExitedProcess)
@@ -65,22 +67,24 @@ func (g *observedSyncConflictGit) CommitTaskBranchConflictResolution(ctx context
 	require.Nil(g.t, observed.LocalCommit)
 	require.Nil(g.t, observed.Push)
 	g.commits++
-	return g.memorySyncGit.CommitTaskBranchConflictResolution(ctx, opts, files)
+	return g.memorySyncGit.CommitResolution(ctx, dir, files)
 }
-func (g *observedSyncConflictGit) PushCommittedTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchSyncResult, error) {
+
+func (g *observedSyncConflictGit) PushTaskBranch(ctx context.Context, dir, branch string) error {
 	observed := g.recordedSync()
 	require.NotNil(g.t, observed.LocalCommit)
 	require.Equal(g.t, g.checkout.head, observed.LocalCommit.Head)
 	require.Nil(g.t, observed.Push, "a local commit is not an observed remote push")
 	g.pushes++
-	return g.memorySyncGit.PushCommittedTaskBranchConflictResolution(ctx, opts)
+	return g.memorySyncGit.PushTaskBranch(ctx, dir, branch)
 }
-func (g *observedSyncConflictGit) RollbackTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions, checkpoint gitmeta.TaskBranchConflictCheckpoint) error {
+
+func (g *observedSyncConflictGit) ResetHard(ctx context.Context, dir, commit string) error {
 	observed := g.recordedSync()
-	require.Equal(g.t, checkpoint, gitmeta.TaskBranchConflictCheckpoint(observed.Checkpoint))
+	require.Equal(g.t, commit, observed.Checkpoint.LocalHead)
 	require.Nil(g.t, observed.Push)
 	g.rollbacks++
-	return g.memorySyncGit.RollbackTaskBranchConflictResolution(ctx, opts, checkpoint)
+	return g.memorySyncGit.ResetHard(ctx, dir, commit)
 }
 
 func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservationPersistenceFails(t *testing.T) {

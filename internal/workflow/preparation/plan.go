@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/publication"
@@ -124,7 +123,7 @@ func (s *Service) planCheckout(ctx context.Context, current work.State) (Intent,
 // established the new checkout context in local workflow state, but task-source
 // metadata still records the pre-migration checkout because MarkInProgress
 // failed or was interrupted before completing.
-func pendingCrossModeMetadataSync(paths state.Paths, current work.State, item task.Task, expected gitmeta.TaskWorktreeSetupResult) bool {
+func pendingCrossModeMetadataSync(paths state.Paths, current work.State, item task.Task, expected tasktarget.Target) bool {
 	w := current.ActiveWorkflow()
 	if w == nil || len(current.Workflows) < 2 {
 		return false
@@ -134,7 +133,7 @@ func pendingCrossModeMetadataSync(paths state.Paths, current work.State, item ta
 		return false
 	}
 	if strings.TrimSpace(prep.Context.TaskBranch) != expected.Branch ||
-		pathutil.CleanPath(prep.Context.Directory, paths.CanonicalPath) != pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath) {
+		pathutil.CleanPath(prep.Context.Directory, paths.CanonicalPath) != pathutil.CleanPath(expected.Worktree, paths.CanonicalPath) {
 		return false
 	}
 	var prev *work.WorkContext
@@ -147,16 +146,16 @@ func pendingCrossModeMetadataSync(paths state.Paths, current work.State, item ta
 	if prev == nil {
 		return false
 	}
-	if pathutil.CleanPath(prev.Directory, paths.CanonicalPath) == pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath) {
+	if pathutil.CleanPath(prev.Directory, paths.CanonicalPath) == pathutil.CleanPath(expected.Worktree, paths.CanonicalPath) {
 		return false
 	}
-	return metadataMatches(paths, item.OrpheusMetadata(), gitmeta.TaskWorktreeSetupResult{
-		Branch:       prev.TaskBranch,
-		WorktreePath: prev.Directory,
+	return metadataMatches(paths, item.OrpheusMetadata(), tasktarget.Target{
+		Branch:   prev.TaskBranch,
+		Worktree: prev.Directory,
 	})
 }
 
-func (s *Service) checkCheckoutOwnership(ctx context.Context, targetKind tasktarget.TargetKind, expected gitmeta.TaskWorktreeSetupResult) error {
+func (s *Service) checkCheckoutOwnership(ctx context.Context, targetKind tasktarget.TargetKind, expected tasktarget.Target) error {
 	if targetKind == tasktarget.TargetWorktreeTeam || targetKind == tasktarget.TargetRepoRootTeam {
 		if err := tasktarget.CheckBranchOwnership(ctx, s.Backend, s.Task.ID, expected.Branch); err != nil {
 			return err
@@ -195,7 +194,7 @@ func (s *Service) validateInitialParent(ctx context.Context, item task.Task) err
 
 // Continuing an unfinished implementation reuses the files, not the agent session.
 // Backend metadata alone cannot authorize dirty reuse without local run history.
-func (s *Service) continuingRepoRootRun(history taskstate.TaskState, taskItem task.Task, expected gitmeta.TaskWorktreeSetupResult, targetKind tasktarget.TargetKind) bool {
+func (s *Service) continuingRepoRootRun(history taskstate.TaskState, taskItem task.Task, expected tasktarget.Target, targetKind tasktarget.TargetKind) bool {
 	if targetKind != tasktarget.TargetMainSolo && targetKind != tasktarget.TargetRepoRootTeam {
 		return false
 	}
@@ -212,8 +211,8 @@ func (s *Service) continuingRepoRootRun(history taskstate.TaskState, taskItem ta
 	directory, hasDirectory := taskstate.WorkDirectoryFor(s.Paths, history)
 	clean := s.Paths.CanonicalPath
 	return hasFacts && hasDirectory && strings.TrimSpace(facts.Branch) == expected.Branch &&
-		pathutil.CleanPath(facts.Worktree, clean) == pathutil.CleanPath(expected.WorktreePath, clean) &&
-		pathutil.CleanPath(directory.Path, clean) == pathutil.CleanPath(expected.WorktreePath, clean) &&
+		pathutil.CleanPath(facts.Worktree, clean) == pathutil.CleanPath(expected.Worktree, clean) &&
+		pathutil.CleanPath(directory.Path, clean) == pathutil.CleanPath(expected.Worktree, clean) &&
 		metadataMatches(s.Paths, taskItem.OrpheusMetadata(), expected)
 }
 
@@ -313,7 +312,7 @@ func expectedSetup(
 	lockedTarget tasktarget.Target,
 	hasLockedTarget bool,
 	repoRootMode bool,
-) (gitmeta.TaskWorktreeSetupResult, tasktarget.TargetKind, error) {
+) (tasktarget.Target, tasktarget.TargetKind, error) {
 	targetKind := tasktarget.TargetWorktreeTeam
 	branch := ""
 	switch {
@@ -327,18 +326,18 @@ func expectedSetup(
 	if branch == "" {
 		targets, err := tasktarget.ExpectedTargetsForTaskItem(repo, taskItem, paths)
 		if err != nil {
-			return gitmeta.TaskWorktreeSetupResult{}, tasktarget.TargetUnknown, err
+			return tasktarget.Target{}, tasktarget.TargetUnknown, err
 		}
 		return selectTargetSetup(targets, targetKind, taskItem.ID)
 	}
 	targets, err := tasktarget.ExpectedTargetsForTaskBranch(repo, taskItem.ID, branch, paths)
 	if err != nil {
-		return gitmeta.TaskWorktreeSetupResult{}, tasktarget.TargetUnknown, err
+		return tasktarget.Target{}, tasktarget.TargetUnknown, err
 	}
 	return selectTargetSetup(targets, targetKind, taskItem.ID)
 }
 
-func selectTargetSetup(targets tasktarget.ExpectedTargets, targetKind tasktarget.TargetKind, taskID string) (gitmeta.TaskWorktreeSetupResult, tasktarget.TargetKind, error) {
+func selectTargetSetup(targets tasktarget.ExpectedTargets, targetKind tasktarget.TargetKind, taskID string) (tasktarget.Target, tasktarget.TargetKind, error) {
 	var target tasktarget.Target
 	switch targetKind {
 	case tasktarget.TargetMainSolo:
@@ -348,15 +347,15 @@ func selectTargetSetup(targets tasktarget.ExpectedTargets, targetKind tasktarget
 	case tasktarget.TargetWorktreeTeam:
 		target = targets.WorktreeTeam
 	default:
-		return gitmeta.TaskWorktreeSetupResult{}, tasktarget.TargetUnknown, fmt.Errorf("task %s has unsupported target %q", taskID, targetKind)
+		return tasktarget.Target{}, tasktarget.TargetUnknown, fmt.Errorf("task %s has unsupported target %q", taskID, targetKind)
 	}
-	return gitmeta.TaskWorktreeSetupResult{Branch: target.Branch, WorktreePath: target.Worktree}, targetKind, nil
+	return target, targetKind, nil
 }
 
 func ensureEligible(
 	paths state.Paths,
 	taskItem task.Task,
-	expected gitmeta.TaskWorktreeSetupResult,
+	expected tasktarget.Target,
 	repo task.Repository,
 	repoRootMode bool,
 	preserveCurrentTarget bool,
@@ -412,9 +411,9 @@ func repoRootMetadataError(taskID string, metadata task.OrpheusMetadata) error {
 	)
 }
 
-func metadataMatches(paths state.Paths, metadata task.OrpheusMetadata, expected gitmeta.TaskWorktreeSetupResult) bool {
+func metadataMatches(paths state.Paths, metadata task.OrpheusMetadata, expected tasktarget.Target) bool {
 	return metadata.HasBranch && strings.TrimSpace(metadata.Branch) == expected.Branch &&
-		metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath)
+		metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == pathutil.CleanPath(expected.Worktree, paths.CanonicalPath)
 }
 
 func metadataMatchesRepoRoot(paths state.Paths, metadata task.OrpheusMetadata, repo task.Repository) bool {
@@ -452,7 +451,7 @@ func (s *Service) activeDispatchRunError(active taskstate.RunAttempt) error {
 	)
 }
 
-func metadataMismatchDetail(metadata task.OrpheusMetadata, expected gitmeta.TaskWorktreeSetupResult) string {
+func metadataMismatchDetail(metadata task.OrpheusMetadata, expected tasktarget.Target) string {
 	problems := make([]string, 0, 2)
 	if !metadata.HasBranch {
 		problems = append(problems, task.MetadataBranch+" is missing")
@@ -461,8 +460,8 @@ func metadataMismatchDetail(metadata task.OrpheusMetadata, expected gitmeta.Task
 	}
 	if !metadata.HasWorktree {
 		problems = append(problems, task.MetadataWorktree+" is missing")
-	} else if strings.TrimSpace(metadata.Worktree) != expected.WorktreePath {
-		problems = append(problems, fmt.Sprintf("%s is %q, expected %q", task.MetadataWorktree, metadata.Worktree, expected.WorktreePath))
+	} else if strings.TrimSpace(metadata.Worktree) != expected.Worktree {
+		problems = append(problems, fmt.Sprintf("%s is %q, expected %q", task.MetadataWorktree, metadata.Worktree, expected.Worktree))
 	}
 	if len(problems) == 0 {
 		return "metadata does not match"

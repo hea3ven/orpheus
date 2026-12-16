@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -70,7 +69,7 @@ func ExpectedTargetsForTask(repo task.Repository, taskID string, paths state.Pat
 // ExpectedTargetsForLegacyMainSolo returns the sole target supported by an
 // older main/solo task state that predates work-directory selection.
 func ExpectedTargetsForLegacyMainSolo(repo task.Repository) (ExpectedTargets, error) {
-	repoTarget, err := gitmeta.ExpectedRepoRoot(gitmeta.RepoRootOptions{
+	repoTarget, err := newRepoRootPlan(RepoRootOptions{
 		RepoID:        repo.ID,
 		RepoName:      repo.Name,
 		RepoPath:      repo.Path,
@@ -81,8 +80,8 @@ func ExpectedTargetsForLegacyMainSolo(repo task.Repository) (ExpectedTargets, er
 	}
 	return ExpectedTargets{MainSolo: Target{
 		Kind:     TargetMainSolo,
-		Branch:   repoTarget.Branch,
-		Worktree: pathutil.CleanPath(repoTarget.WorktreePath, pathutil.CanonicalAbs),
+		Branch:   repoTarget.DefaultBranch,
+		Worktree: pathutil.CleanPath(repoTarget.RepoPath, pathutil.CanonicalAbs),
 	}}, nil
 }
 
@@ -126,7 +125,7 @@ func ExpectedTargetsForTaskBranch(repo task.Repository, taskID string, branch st
 		}
 	}
 
-	repoTarget, err := gitmeta.ExpectedRepoRoot(gitmeta.RepoRootOptions{
+	repoTarget, err := newRepoRootPlan(RepoRootOptions{
 		Paths:         paths,
 		RepoID:        repo.ID,
 		RepoName:      repo.Name,
@@ -136,7 +135,7 @@ func ExpectedTargetsForTaskBranch(repo task.Repository, taskID string, branch st
 	if err != nil {
 		return ExpectedTargets{}, fmt.Errorf("resolve registered repo-root target: %w", err)
 	}
-	worktreeTarget, err := gitmeta.ExpectedTaskWorktree(gitmeta.TaskWorktreeOptions{
+	worktreeTarget, err := ExpectedTaskWorktree(TaskWorktreeOptions{
 		RepoID:        repo.ID,
 		RepoName:      repo.Name,
 		RepoPath:      repo.Path,
@@ -148,25 +147,12 @@ func ExpectedTargetsForTaskBranch(repo task.Repository, taskID string, branch st
 	if err != nil {
 		return ExpectedTargets{}, fmt.Errorf("resolve deterministic task worktree target: %w", err)
 	}
-	repoRootTaskTarget, err := gitmeta.ExpectedRepoRootTaskBranch(gitmeta.TaskWorktreeOptions{
-		RepoID:        repo.ID,
-		RepoName:      repo.Name,
-		RepoPath:      repo.Path,
-		DefaultBranch: repo.DefaultBranch,
-		TaskID:        taskID,
-		Branch:        branch,
-		Paths:         paths,
-	})
-	if err != nil {
-		return ExpectedTargets{}, fmt.Errorf("resolve repo-root task branch target: %w", err)
-	}
-
 	return ExpectedTargets{
 		paths: paths,
 		MainSolo: Target{
 			Kind:     TargetMainSolo,
-			Branch:   repoTarget.Branch,
-			Worktree: pathutil.CleanPath(repoTarget.WorktreePath, paths.CanonicalPath),
+			Branch:   repoTarget.DefaultBranch,
+			Worktree: pathutil.CleanPath(repoTarget.RepoPath, paths.CanonicalPath),
 		},
 		WorktreeTeam: Target{
 			Kind:     TargetWorktreeTeam,
@@ -175,8 +161,8 @@ func ExpectedTargetsForTaskBranch(repo task.Repository, taskID string, branch st
 		},
 		RepoRootTeam: Target{
 			Kind:     TargetRepoRootTeam,
-			Branch:   repoRootTaskTarget.Branch,
-			Worktree: pathutil.CleanPath(repoRootTaskTarget.WorktreePath, paths.CanonicalPath),
+			Branch:   worktreeTarget.Branch,
+			Worktree: pathutil.CleanPath(repoTarget.RepoPath, paths.CanonicalPath),
 		},
 	}, nil
 }

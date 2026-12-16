@@ -2,12 +2,13 @@ package externalreview
 
 import (
 	"errors"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/pullrequest"
-	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"strings"
 	"time"
+
+	"github.com/hea3ven/orpheus/internal/pullrequest"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
 func prOutcomeChange(owner work.AttemptRef, status pullrequest.PullRequestStatus) phaseexec.Change {
@@ -46,7 +47,7 @@ func branchChange(ref work.AttemptRef, update func(*work.BranchSync) error) phas
 }
 
 // CheckpointChange retains the exact native checkpoint before any merge effect.
-func CheckpointChange(opts gitmeta.TaskBranchSyncOptions, checkpoint gitmeta.TaskBranchConflictCheckpoint) phaseexec.Change {
+func CheckpointChange(opts branchsync.TaskBranchSyncOptions, checkpoint branchsync.TaskBranchConflictCheckpoint) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
 		w, external, publication, err := externalAt(current)
 		if err != nil {

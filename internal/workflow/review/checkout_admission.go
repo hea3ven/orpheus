@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // The checkout and resolved pipeline are invocation-local observations, not a
@@ -49,7 +49,7 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 }
 
 func checkoutAdmissionFailure(intent AdmissionIntent, err error) phaseexec.Result {
-	if intent.Mode != AdmissionResume || !errors.Is(err, gitmeta.ErrCheckoutIdentityMismatch) {
+	if intent.Mode != AdmissionResume || !errors.Is(err, revisions.ErrCheckoutIdentityMismatch) {
 		return phaseexec.Result{Err: err}
 	}
 	cause := fmt.Errorf("admit committed review revision: %w", err)
@@ -105,14 +105,14 @@ func (s *Admission) admitCheckout(ctx context.Context, current work.State, inten
 		if err != nil {
 			return err
 		}
-		return s.Git.VerifyRevision(ctx, observed.target.Worktree, candidate.Identity, candidate.Revision)
+		return revisions.VerifyRevision(ctx, s.Git, observed.target.Worktree, candidate.Identity, candidate.Revision)
 	}
 	w := current.ActiveWorkflow()
 	output, err := w.Output(implementationOutputForAdmission(w, intent.Owner))
 	if err != nil {
 		return err
 	}
-	comparison := gitmeta.Revision{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
+	comparison := revisions.Record{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
 	afterFailedCheck := endedWithFailedCheck(w)
 	if afterFailedCheck {
 		prior, err := committedInput(&current, intent.Owner)
@@ -124,7 +124,7 @@ func (s *Admission) admitCheckout(ctx context.Context, current work.State, inten
 	owner := intent.Owner
 	owner.Phase++
 	target := observed.target
-	selection, err := s.Git.SelectReviewRevision(ctx, gitmeta.ReviewRevisionRequest{
+	selection, err := SelectReviewRevision(ctx, s.Git, ReviewRevisionRequest{
 		Directory: target.Worktree, Branch: target.Branch, Ref: phaseexec.RevisionNamespace(owner), Comparison: comparison,
 	})
 	if err != nil {

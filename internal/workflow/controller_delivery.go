@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -260,8 +259,8 @@ func (s Controller) respondDelivery(ctx context.Context, id InteractionID, respo
 }
 
 // InspectPublicationRecovery keeps the current read-only frontend entry point.
-func (s Controller) InspectPublicationRecovery(ctx context.Context, id InteractionID) (gitmeta.PublicationRecovery, error) {
-	var result gitmeta.PublicationRecovery
+func (s Controller) InspectPublicationRecovery(ctx context.Context, id InteractionID) (delivery.PublicationRecovery, error) {
+	var result delivery.PublicationRecovery
 	err := state.WithGlobalMutationLockLogger(ctx, s.Paths, "inspect publication recovery", s.Logger, func() error {
 		base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
 		if err != nil {

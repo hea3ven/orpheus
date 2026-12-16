@@ -14,7 +14,7 @@ import (
 func TestIntegrationAdapterContractRevisionCommandsDescribeNativeCommitHistory(t *testing.T) {
 	ctx := t.Context()
 	dir := newGitRepo(t)
-	commands := git.NativeRevisionCommands{}
+	commands := git.Commands{}
 	base := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	commitFile(t, dir, "feature.txt", "implemented\n", "Original implementation")
 	original := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))

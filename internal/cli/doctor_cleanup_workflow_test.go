@@ -5,12 +5,15 @@ package cli_test
 import (
 	"context"
 	"errors"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
+	"io/fs"
+	"path/filepath"
 	"testing"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,11 +25,11 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha Repo", "op")
 	paths := fixture.paths
 	store := taskstate.NewStore(paths)
-	git := &doctorWorktrees{states: map[string]gitmeta.ClosedTaskWorktreeInspection{}, failures: map[string]string{}}
+	git := &doctorWorktrees{states: map[string]tasktarget.ClosedTaskWorktreeInspection{}, failures: map[string]string{}}
 	opts.Dependencies.CleanupGit = git
 	opts.Dependencies.DoctorEffects.WorktreeExists = func(path string) bool {
 		switch git.states[path].Outcome {
-		case gitmeta.ClosedTaskWorktreeAbsent, gitmeta.ClosedTaskWorktreeFailed:
+		case tasktarget.ClosedTaskWorktreeAbsent, tasktarget.ClosedTaskWorktreeFailed:
 			return false
 		default:
 			return true
@@ -43,7 +46,7 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 		saveReaderHistory(t, fixture, snapshot)
 
 		tasks = append(tasks, taskmodel.Task{ID: id, Title: id, Status: taskmodel.StatusClosed, IssueType: taskmodel.IssueTypeTask, Metadata: taskmodel.Metadata{taskmodel.MetadataBranch: "orpheus/" + id, taskmodel.MetadataWorktree: path}})
-		git.states[path] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: path}
+		git.states[path] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: path}
 	}
 	const historicalID = "op-doctor-before-cutover"
 	historicalPath, err := paths.DataPath("repos/alpha/worktrees/" + historicalID)
@@ -54,10 +57,10 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	workflow.LastPhase().(*workmodel.ExternalReviewPhase).Outcome = &workmodel.PROutcome{State: workmodel.PRMerged, ObservedAt: closedAt}
 	workflow.Phases = append(workflow.Phases, &workmodel.FinalizationPhase{ClosureIntentAt: &closedAt, Closure: &workmodel.TaskClosure{At: closedAt, Reason: taskstate.CloseReasonPRMerged}})
 	seedPreThreadHistory(t, fixture, history)
-	git.states[historicalPath] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: historicalPath}
+	git.states[historicalPath] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: historicalPath}
 	worktree := tasks[0].Metadata[taskmodel.MetadataWorktree]
 	locked := tasks[1].Metadata[taskmodel.MetadataWorktree]
-	git.states[locked] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeUnsafe, Worktree: locked, Reason: "locked by operator"}
+	git.states[locked] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeUnsafe, Worktree: locked, Reason: "locked by operator"}
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: tasks}})
 	lockedBefore, err := store.Load("alpha", tasks[1].ID)
 	require.NoError(t, err)
@@ -91,26 +94,26 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 
 	delete(git.failures, worktree)
 	// The directory was removed manually, but Git still registers it.
-	git.states[worktree] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "Git still registers the absent worktree"}
+	git.states[worktree] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "Git still registers the absent deterministic worktree"}
 	output, _ = fixture.mustExecute("doctor")
 	assert.Contains(t, output, "failed")
-	assert.Contains(t, output, "Git still registers the absent worktree")
+	assert.Contains(t, output, "Git still registers the absent deterministic worktree")
 	assert.Contains(t, output, worktree)
 	assert.Empty(t, git.removed)
 	assert.Equal(t, []string{worktree}, git.attempted)
 
-	git.states[worktree] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree}
+	git.states[worktree] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree}
 	output, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
 	assert.Contains(t, output, "removed")
 	assert.Equal(t, []string{worktree, worktree}, git.attempted)
 	assert.Equal(t, []string{worktree}, git.removed)
-	assert.Equal(t, gitmeta.ClosedTaskWorktreeUnsafe, git.states[locked].Outcome)
+	assert.Equal(t, tasktarget.ClosedTaskWorktreeUnsafe, git.states[locked].Outcome)
 	lockedAfter, err = store.Load("alpha", tasks[1].ID)
 	require.NoError(t, err)
 	assert.Equal(t, lockedBefore, lockedAfter)
 
-	git.states[locked] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: locked}
+	git.states[locked] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: locked}
 	output, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
 	assert.Contains(t, output, "removed")
@@ -144,29 +147,47 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 }
 
 type doctorWorktrees struct {
-	states    map[string]gitmeta.ClosedTaskWorktreeInspection
+	cleanupIdentity
+	states    map[string]tasktarget.ClosedTaskWorktreeInspection
 	removed   []string
 	attempted []string
 	failures  map[string]string
 }
 
-func (g *doctorWorktrees) InspectClosedTaskWorktree(_ context.Context, opts gitmeta.ClosedTaskWorktreeOptions) gitmeta.ClosedTaskWorktreeInspection {
-	path, err := opts.Paths.DataPath("repos/" + opts.RepoID + "/worktrees/" + opts.TaskID)
-	if err != nil {
-		return gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeFailed, Reason: err.Error()}
-	}
-	return g.states[path]
+type cleanupIdentity struct{}
+
+func (cleanupIdentity) WorktreeRoot(_ context.Context, dir string) (string, error) { return dir, nil }
+func (cleanupIdentity) CommonDir(context.Context, string) (string, error) {
+	return "/fixture/common", nil
 }
-func (g *doctorWorktrees) RemoveClosedTaskWorktree(ctx context.Context, opts gitmeta.ClosedTaskWorktreeOptions) gitmeta.ClosedTaskWorktreeRemoval {
-	inspection := g.InspectClosedTaskWorktree(ctx, opts)
-	if inspection.Outcome != gitmeta.ClosedTaskWorktreeEligible {
-		return gitmeta.ClosedTaskWorktreeRemoval{Outcome: inspection.Outcome, Worktree: inspection.Worktree, Reason: "unexpected removal"}
+
+func (cleanupIdentity) CurrentBranch(_ context.Context, dir string) (string, error) {
+	return "orpheus/" + filepath.Base(dir), nil
+}
+
+func (g *doctorWorktrees) PathMode(path string) (fs.FileMode, error) {
+	if outcome := g.states[path].Outcome; outcome != tasktarget.ClosedTaskWorktreeEligible && outcome != tasktarget.ClosedTaskWorktreeUnsafe {
+		return 0, fs.ErrNotExist
 	}
-	g.attempted = append(g.attempted, inspection.Worktree)
-	if reason := g.failures[inspection.Worktree]; reason != "" {
-		return gitmeta.ClosedTaskWorktreeRemoval{Outcome: gitmeta.ClosedTaskWorktreeFailed, Worktree: inspection.Worktree, Reason: reason}
+	return fs.ModeDir, nil
+}
+
+func (g *doctorWorktrees) Worktrees(context.Context, string) ([]gitmeta.Worktree, error) {
+	var result []gitmeta.Worktree
+	for path, st := range g.states {
+		if st.Outcome != tasktarget.ClosedTaskWorktreeAbsent {
+			result = append(result, gitmeta.Worktree{Path: path, Locked: st.Outcome == tasktarget.ClosedTaskWorktreeUnsafe, LockReason: st.Reason})
+		}
 	}
-	g.removed = append(g.removed, inspection.Worktree)
-	g.states[inspection.Worktree] = gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeAbsent, Worktree: inspection.Worktree}
-	return gitmeta.ClosedTaskWorktreeRemoval{Outcome: gitmeta.ClosedTaskWorktreeRemoved, Worktree: inspection.Worktree}
+	return result, nil
+}
+
+func (g *doctorWorktrees) RemoveWorktree(_ context.Context, _, path string) error {
+	g.attempted = append(g.attempted, path)
+	if reason := g.failures[path]; reason != "" {
+		return errors.New(reason)
+	}
+	g.removed = append(g.removed, path)
+	g.states[path] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeAbsent, Worktree: path}
+	return nil
 }

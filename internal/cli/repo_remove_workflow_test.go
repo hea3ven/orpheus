@@ -5,9 +5,7 @@ package cli_test
 import (
 	"context"
 	"errors"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,13 +17,18 @@ import (
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
+	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type repositoryRemovalGit struct {
+	cleanupIdentity
 	fixture       *workflowFixture
-	worktrees     map[string]gitmeta.ClosedTaskWorktreeOutcome
+	worktrees     map[string]tasktarget.ClosedTaskWorktreeOutcome
 	unsafe        map[string]string
 	fail          map[string]string
 	removed       []string
@@ -43,47 +46,45 @@ func (g *repositoryRemovalGit) assertLockHeld() {
 	require.ErrorAs(g.fixture.t, err, &lockError)
 }
 
-func (g *repositoryRemovalGit) DiscoverRepositoryWorktrees(_ context.Context, opts gitmeta.TaskWorktreeOptions) ([]gitmeta.TaskWorktreeOptions, error) {
+func (g *repositoryRemovalGit) ReadDir(string) ([]fs.DirEntry, error) { return nil, nil }
+func (g *repositoryRemovalGit) PathMode(path string) (fs.FileMode, error) {
+	id := filepath.Base(path)
+	if reason := g.unsafe[id]; reason != "" {
+		return 0, errors.New(reason)
+	}
+	if g.worktrees[id] != tasktarget.ClosedTaskWorktreeEligible {
+		return 0, fs.ErrNotExist
+	}
+	return fs.ModeDir, nil
+}
+
+func (g *repositoryRemovalGit) Worktrees(context.Context, string) ([]gitmeta.Worktree, error) {
 	g.assertLockHeld()
 	g.discoveries++
 	if g.discoverError != nil {
 		return nil, g.discoverError
 	}
-	var result []gitmeta.TaskWorktreeOptions
-	for _, id := range []string{"a-closed", "a-open", "a-orphan"} {
-		if _, ok := g.worktrees[id]; ok {
-			candidate := opts
-			candidate.TaskID = id
-			result = append(result, candidate)
+	var result []gitmeta.Worktree
+	for id, st := range g.worktrees {
+		if st == tasktarget.ClosedTaskWorktreeAbsent {
+			continue
 		}
+		path, err := g.fixture.paths.DataPath("repos/alpha/worktrees/" + id)
+		require.NoError(g.fixture.t, err)
+		result = append(result, gitmeta.Worktree{Path: path, Branch: "orpheus/" + id})
 	}
 	return result, nil
 }
 
-func (g *repositoryRemovalGit) InspectClosedTaskWorktree(_ context.Context, opts gitmeta.ClosedTaskWorktreeOptions) gitmeta.ClosedTaskWorktreeInspection {
+func (g *repositoryRemovalGit) RemoveWorktree(_ context.Context, _, path string) error {
 	g.assertLockHeld()
-	path, err := opts.Paths.DataPath(filepath.Join("repos", opts.RepoID, "worktrees", opts.TaskID))
-	require.NoError(g.fixture.t, err)
-	if reason := g.unsafe[opts.TaskID]; reason != "" {
-		return gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeUnsafe, Worktree: path, Reason: reason}
+	id := filepath.Base(path)
+	if reason := g.fail[id]; reason != "" {
+		return errors.New(reason)
 	}
-	return gitmeta.ClosedTaskWorktreeInspection{Outcome: g.worktrees[opts.TaskID], Worktree: path}
-}
-
-func (g *repositoryRemovalGit) RemoveClosedTaskWorktree(ctx context.Context, opts gitmeta.ClosedTaskWorktreeOptions) gitmeta.ClosedTaskWorktreeRemoval {
-	inspection := g.InspectClosedTaskWorktree(ctx, opts)
-	result := gitmeta.ClosedTaskWorktreeRemoval(inspection)
-	if inspection.Outcome == gitmeta.ClosedTaskWorktreeAbsent {
-		return result
-	}
-	if reason := g.fail[opts.TaskID]; reason != "" {
-		result.Outcome, result.Reason = gitmeta.ClosedTaskWorktreeFailed, reason
-		return result
-	}
-	g.removed = append(g.removed, opts.TaskID)
-	g.worktrees[opts.TaskID] = gitmeta.ClosedTaskWorktreeAbsent
-	result.Outcome = gitmeta.ClosedTaskWorktreeRemoved
-	return result
+	g.removed = append(g.removed, id)
+	g.worktrees[id] = tasktarget.ClosedTaskWorktreeAbsent
+	return nil
 }
 
 func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFixture, *repositoryRemovalGit, *ownershipAuthoringBackend) {
@@ -105,8 +106,8 @@ func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFix
 		f.mustExecute("repo", "add", "--task-source", "beads", beta.Path)
 	}
 	backend := newOwnershipAuthoringBackend(anOpenTask("a-open"), aClosedTask("a-closed"))
-	g := &repositoryRemovalGit{fixture: f, worktrees: map[string]gitmeta.ClosedTaskWorktreeOutcome{
-		"a-open": gitmeta.ClosedTaskWorktreeEligible, "a-closed": gitmeta.ClosedTaskWorktreeEligible, "a-orphan": gitmeta.ClosedTaskWorktreeEligible,
+	g := &repositoryRemovalGit{fixture: f, worktrees: map[string]tasktarget.ClosedTaskWorktreeOutcome{
+		"a-open": tasktarget.ClosedTaskWorktreeEligible, "a-closed": tasktarget.ClosedTaskWorktreeEligible, "a-orphan": tasktarget.ClosedTaskWorktreeEligible,
 	}, unsafe: make(map[string]string), fail: make(map[string]string)}
 	f.options.Dependencies.TaskBackendFactory = func(source task.RepositorySource) (task.ReadBackend, error) {
 		g.assertLockHeld()

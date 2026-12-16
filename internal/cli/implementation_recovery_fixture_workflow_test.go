@@ -6,10 +6,11 @@ import (
 	"context"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,17 +21,17 @@ func (f *taskWorkflowFixture) seedUnresolvedImplementation(taskID string, repo *
 	f.t.Helper()
 	ctx := context.Background()
 	branch, dir := f.expectedTarget(taskID)
-	git := worktreeFixtureGit{repo: repo}
-	opts := gitmeta.TaskWorktreeOptions{RepoID: "alpha", RepoPath: repo.root, DefaultBranch: "main", TaskID: taskID, Branch: branch, Paths: f.paths}
+	git := repo
+	opts := tasktarget.TaskWorktreeOptions{RepoID: "alpha", RepoPath: repo.root, DefaultBranch: "main", TaskID: taskID, Branch: branch, Paths: f.paths}
 	if repoRoot {
 		dir = repo.root
-		_, err := git.SetupRepoRootTaskBranch(ctx, opts)
+		_, err := preparation.SetupRepoRootTaskBranch(ctx, preparation.SetupOptions{TaskWorktreeOptions: opts}, git)
 		require.NoError(f.t, err, "prepare the registered checkout")
 	} else {
-		_, err := git.SetupTaskWorktree(ctx, opts)
+		_, err := preparation.SetupTaskWorktree(ctx, preparation.SetupOptions{TaskWorktreeOptions: opts}, git)
 		require.NoError(f.t, err, "prepare the dedicated worktree")
 	}
-	baseline, err := git.PrepareBaseline(ctx, dir, branch, "refs/orpheus/fixture-baseline", nil)
+	baseline, err := preparation.PrepareBaseline(ctx, git, dir, branch, "refs/orpheus/fixture-baseline", nil)
 	require.NoError(f.t, err)
 	require.NoError(f.t, f.backend.MarkInProgress(ctx, taskID, branch, dir))
 	f.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})

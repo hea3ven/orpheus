@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -42,7 +42,7 @@ type Options struct {
 	Fix            bool
 	Env            map[string]string
 	Probe          phaseexec.ProcessProbe
-	CleanupGit     finalization.ClosedTaskWorktreeGit
+	CleanupGit     tasktarget.CleanupGit
 }
 
 // Result summarizes one doctor diagnostics run.
@@ -289,7 +289,7 @@ func recordedDedicatedWorktreeIsAbsent(
 	paths state.Paths,
 	repo task.Repository,
 	taskState taskstate.TaskState,
-	gitState finalization.ClosedTaskWorktreeGit,
+	gitState tasktarget.CleanupGit,
 	exists func(string) bool,
 ) bool {
 	facts, ok := taskstate.GitFactsFor(paths, taskState)
@@ -310,11 +310,11 @@ func recordedDedicatedWorktreeIsAbsent(
 	if exists(target.Worktree) {
 		return false
 	}
-	inspection := gitState.InspectClosedTaskWorktree(ctx, gitmeta.ClosedTaskWorktreeOptions{
+	inspection := tasktarget.InspectClosedTaskWorktree(ctx, gitState, tasktarget.TaskWorktreeOptions{
 		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch,
 		TaskID: taskState.TaskID, Branch: target.Branch, Paths: paths,
 	})
-	return inspection.Outcome == gitmeta.ClosedTaskWorktreeAbsent
+	return inspection.Outcome == tasktarget.ClosedTaskWorktreeAbsent
 }
 
 func recordedWorktree(paths state.Paths, taskState taskstate.TaskState) string {
@@ -336,7 +336,7 @@ func diagnoseTask(
 	taskState taskstate.TaskState,
 	fix bool,
 	probe phaseexec.ProcessProbe,
-	git externalreview.RecoveryGit,
+	git branchsync.RecoveryGit,
 ) error {
 	runner := phaseexec.Runner{Store: store.Workflows, Paths: paths, RepositoryID: repo.ID, TaskID: taskState.TaskID}
 	if err := diagnoseImplementationRunRecovery(result, runner, taskState, fix, probe); err != nil {
@@ -447,8 +447,8 @@ type syncConflictRecoveryDiagnosis struct {
 	outcome    string
 	reason     string
 	remoteHead string
-	syncOpts   gitmeta.TaskBranchSyncOptions
-	checkpoint gitmeta.TaskBranchConflictCheckpoint
+	syncOpts   branchsync.TaskBranchSyncOptions
+	checkpoint branchsync.TaskBranchConflictCheckpoint
 }
 
 func diagnoseSyncConflictRecovery(
@@ -458,7 +458,7 @@ func diagnoseSyncConflictRecovery(
 	taskState taskstate.TaskState,
 	fix bool,
 	probe phaseexec.ProcessProbe,
-	git externalreview.RecoveryGit,
+	git branchsync.RecoveryGit,
 ) error {
 	operation := taskState.ActiveSyncConflict
 	if operation == nil {
@@ -479,7 +479,7 @@ func classifySyncConflictRecovery(
 	taskState taskstate.TaskState,
 	operation taskstate.SyncConflictOperation,
 	probe phaseexec.ProcessProbe,
-	git externalreview.RecoveryGit,
+	git branchsync.RecoveryGit,
 ) syncConflictRecoveryDiagnosis {
 	if !syncConflictOwnershipMatches(taskState, operation) {
 		return syncConflictRecoveryDiagnosis{outcome: "ownership_mismatch", reason: "current persisted task ownership does not match the recovery operation"}
@@ -507,19 +507,19 @@ func classifyRecoverableSyncConflict(
 	repo registry.Repo,
 	operation taskstate.SyncConflictOperation,
 	inspection phaseexec.AttachedExecutionInspection,
-	git externalreview.RecoveryGit,
+	git branchsync.RecoveryGit,
 ) syncConflictRecoveryDiagnosis {
-	syncOpts := gitmeta.TaskBranchSyncOptions{
+	syncOpts := branchsync.TaskBranchSyncOptions{
 		RepoPath: repo.Path, DefaultBranch: operation.DefaultBranch, Branch: operation.Branch, Worktree: operation.Worktree,
 	}
-	remoteHead, err := git.InspectRemoteTaskBranchHead(context.Background(), syncOpts)
+	remoteHead, err := branchsync.InspectRemoteTaskBranchHead(context.Background(), git, syncOpts)
 	if err != nil {
 		return syncConflictRecoveryDiagnosis{outcome: "unverifiable", reason: "remote inspection failed: " + err.Error()}
 	}
 	diagnosis := syncConflictRecoveryDiagnosis{
 		remoteHead: remoteHead,
 		syncOpts:   syncOpts,
-		checkpoint: gitmeta.TaskBranchConflictCheckpoint{
+		checkpoint: branchsync.TaskBranchConflictCheckpoint{
 			LocalHead:   operation.Checkpoint.LocalHead,
 			RemoteHead:  operation.Checkpoint.RemoteHead,
 			MergeSource: operation.Checkpoint.MergeSource,
@@ -535,7 +535,7 @@ func classifyRecoverableSyncConflict(
 		diagnosis.reason = "remote task branch changed from the recorded checkpoint"
 		return diagnosis
 	}
-	if err := git.InspectTaskBranchConflictRollbackEligibility(context.Background(), syncOpts, diagnosis.checkpoint, operation.LocalHead); err != nil {
+	if err := branchsync.InspectTaskBranchConflictRollbackEligibility(context.Background(), git, syncOpts, diagnosis.checkpoint, operation.LocalHead); err != nil {
 		diagnosis.outcome, diagnosis.reason = "locally_incompatible", err.Error()
 		return diagnosis
 	}
@@ -547,7 +547,7 @@ func repairSyncConflictRecovery(
 	runner phaseexec.Runner,
 	operation taskstate.SyncConflictOperation,
 	diagnosis syncConflictRecoveryDiagnosis,
-	git externalreview.RecoveryGit,
+	git branchsync.RecoveryGit,
 ) syncConflictRecoveryDiagnosis {
 	switch diagnosis.outcome {
 	case "pushed":
@@ -576,13 +576,13 @@ func rollbackSyncConflictRecovery(
 	runner phaseexec.Runner,
 	operation taskstate.SyncConflictOperation,
 	diagnosis syncConflictRecoveryDiagnosis,
-	git externalreview.RecoveryGit,
+	git branchsync.RecoveryGit,
 ) syncConflictRecoveryDiagnosis {
-	if err := git.InspectTaskBranchConflictRollbackEligibility(context.Background(), diagnosis.syncOpts, diagnosis.checkpoint, operation.LocalHead); err != nil {
+	if err := branchsync.InspectTaskBranchConflictRollbackEligibility(context.Background(), git, diagnosis.syncOpts, diagnosis.checkpoint, operation.LocalHead); err != nil {
 		diagnosis.outcome, diagnosis.reason = "locally_incompatible", err.Error()
 		return diagnosis
 	}
-	if err := git.RollbackTaskBranchConflictResolution(context.Background(), diagnosis.syncOpts, diagnosis.checkpoint); err != nil {
+	if err := branchsync.RollbackTaskBranchConflictResolution(context.Background(), git, diagnosis.syncOpts, diagnosis.checkpoint); err != nil {
 		diagnosis.outcome, diagnosis.reason = "rollback_failed", err.Error()
 		return diagnosis
 	}

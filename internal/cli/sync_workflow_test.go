@@ -12,12 +12,12 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/cli"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,6 +53,7 @@ func TestIntegrationWorkflowTaskSyncPollsExistingPRURLWithoutPushOrMutation(t *t
 		})
 	}
 }
+
 func assertSyncUnchanged(t *testing.T, f *syncWorkflowFixture, initial taskstate.TaskState, before taskmodel.Task) {
 	t.Helper()
 	state, item := f.loadFinalTask(before.ID)
@@ -180,9 +181,9 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.Len(t, f.agent.launches, 2)
 			assert.Equal(t, 1, f.syncGit.commits)
 			require.NotEmpty(t, f.syncGit.calls)
-			expectedPolicy := gitmeta.TaskBranchUpdateAlways
+			expectedPolicy := branchsync.TaskBranchUpdateAlways
 			if batch {
-				expectedPolicy = gitmeta.TaskBranchUpdateConflictsOnly
+				expectedPolicy = branchsync.TaskBranchUpdateConflictsOnly
 			}
 			assert.Equal(t, expectedPolicy, f.syncGit.calls[0].UpdatePolicy)
 		})

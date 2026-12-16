@@ -30,7 +30,7 @@ func TestIntegrationAdapterContractRevisionCommitIndexRecordsHookOutputAndRecove
 			require.NoError(t, testguard.WriteExecutable(filepath.Join(hooks, "post-commit"), []byte("#!/bin/sh\nprintf 'post-commit output\n' > leftover.txt\n")))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("feature\n"), 0o644))
 			parent := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-			commands := gitmeta.NativeRevisionCommands{}
+			commands := gitmeta.Commands{}
 			ctx := t.Context()
 			require.NoError(t, commands.StageAll(ctx, dir))
 			staged, err := commands.IndexTree(ctx, dir)
@@ -54,7 +54,14 @@ func TestIntegrationAdapterContractRevisionCommitIndexRecordsHookOutputAndRecove
 			assert.Equal(t, []string{parent}, parents)
 			entry, err := commands.LatestReflogEntry(ctx, dir, "refs/heads/"+branch)
 			require.NoError(t, err)
-			assert.Equal(t, gitmeta.ReflogEntry{Commit: head, Message: action + ": " + subject}, entry)
+			assert.Equal(t, gitmeta.ReflogEntry{Commit: head, Action: action}, entry)
+
+			// A bare branch-move message is not a commit action, even when
+			// its text is exactly the expected action.
+			runGit(t, dir, "update-ref", "--create-reflog", "-m", action, "refs/heads/manual", head)
+			entry, err = commands.LatestReflogEntry(ctx, dir, "refs/heads/manual")
+			require.NoError(t, err)
+			assert.Equal(t, gitmeta.ReflogEntry{Commit: head}, entry)
 		})
 	}
 }
@@ -78,7 +85,7 @@ func TestIntegrationAdapterContractRevisionCommitIndexHonorsHookAndSigningFailur
 			runGit(t, dir, "add", "feature.txt")
 			before := runGit(t, dir, "rev-parse", "HEAD")
 
-			err := (gitmeta.NativeRevisionCommands{}).CommitIndex(t.Context(), dir, "feat: ordinary policy", "test capture")
+			err := (gitmeta.Commands{}).CommitIndex(t.Context(), dir, "feat: ordinary policy", "test capture")
 
 			require.Error(t, err)
 			assert.Equal(t, before, runGit(t, dir, "rev-parse", "HEAD"))
@@ -97,7 +104,7 @@ func TestIntegrationAdapterContractRevisionRefsRetainObjectsAndRejectIndirectMat
 	commitFile(t, dir, "feature.txt", "retained output\n", "implementation")
 	tip := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	const ref = "refs/orpheus/revisions/task/0/1/output"
-	commands := gitmeta.NativeRevisionCommands{}
+	commands := gitmeta.Commands{}
 	ctx := t.Context()
 
 	require.NoError(t, commands.CreateRef(ctx, dir, ref, tip))
@@ -121,7 +128,7 @@ func TestIntegrationAdapterContractRevisionRefsRetainObjectsAndRejectIndirectMat
 
 func TestIntegrationAdapterContractRevisionCommandsDetectUnfinishedGitOperations(t *testing.T) {
 	dir := newGitRepo(t)
-	commands := gitmeta.NativeRevisionCommands{}
+	commands := gitmeta.Commands{}
 	head := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	for _, operation := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"} {
 		t.Run(operation, func(t *testing.T) {

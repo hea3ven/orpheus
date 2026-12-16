@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -30,7 +30,7 @@ type CancelService struct {
 	Store interface {
 		Load(repoID, taskID string) (taskstate.TaskState, error)
 	}
-	CleanupGit      finalization.ClosedTaskWorktreeGit
+	CleanupGit      tasktarget.CleanupGit
 	InspectWorktree func(string) error
 	ProcessProbe    phaseexec.ProcessProbe
 	Logger          *slog.Logger
@@ -128,7 +128,7 @@ func (s CancelService) cancellationWorktree(repo task.Repository, item task.Task
 	// Preparation can be interrupted after creating the native checkout but
 	// before recording its identity. Disclose it, but never remove it without
 	// the same ownership evidence used for finalization.
-	expected, err := gitmeta.ExpectedTaskWorktree(gitmeta.TaskWorktreeOptions{
+	expected, err := tasktarget.ExpectedTaskWorktree(tasktarget.TaskWorktreeOptions{
 		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, TaskID: item.ID, Paths: s.Paths,
 	})
 	if err != nil {

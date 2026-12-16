@@ -9,7 +9,6 @@ import (
 	"maps"
 	"testing"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
@@ -287,8 +286,8 @@ type unavailableEligibilityPublication struct {
 	err error
 }
 
-func (g unavailableEligibilityPublication) ObservePublicationInput(context.Context, gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {
-	return gitmeta.PublicationInputObservation{}, g.err
+func (g unavailableEligibilityPublication) DirectRef(context.Context, string, string) (string, error) {
+	return "", g.err
 }
 
 func TestIntegrationWorkflowTaskRunMissingExternalReferenceBlocksSetup(t *testing.T) {

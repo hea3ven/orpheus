@@ -2,93 +2,27 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
-// RevisionCommands is the native Git boundary used to capture and verify retained
-// revisions. Commands report Git facts; RevisionOperations decides what to retain
-// and when to recover rather than commit again.
-type RevisionCommands interface {
-	CheckRefFormat(ctx context.Context, dir, ref string) error
-	WorktreeRoot(ctx context.Context, dir string) (string, error)
-	CheckoutIdentity(ctx context.Context, dir string) (CheckoutIdentity, error)
-	HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error)
-	DirectRef(ctx context.Context, dir, ref string) (string, error)
-	CreateRef(ctx context.Context, dir, ref, commit string) error
-	CommitTree(ctx context.Context, dir, commit string) (string, error)
-	CheckNoOperation(ctx context.Context, dir string) error
-	StageAll(ctx context.Context, dir string) error
-	IndexTree(ctx context.Context, dir string) (string, error)
-	CommitIndex(ctx context.Context, dir, message, reflogAction string) error
-	CommitParents(ctx context.Context, dir, commit string) ([]string, error)
-	LatestReflogEntry(ctx context.Context, dir, ref string) (ReflogEntry, error)
-	MergeBase(ctx context.Context, dir, left, right string) (string, error)
-	CommitSummaries(ctx context.Context, dir, from, to string) ([]string, error)
-}
-
-// ReflogEntry is the observed commit and message of a ref's latest reflog entry.
+// ReflogEntry identifies a ref's latest commit and the action Git recorded
+// before the subject. Action is empty for messages without that separator.
 type ReflogEntry struct {
-	Commit  string
-	Message string
+	Commit string
+	Action string
 }
 
-// RevisionOperations composes native Git operations for retention and checkout
-// verification. It does not choose the revision a workflow is allowed to capture.
-type RevisionOperations struct{ git RevisionCommands }
-
-// NewRevisionOperations composes the supplied native Git operations.
-func NewRevisionOperations(commands RevisionCommands) RevisionOperations {
-	return RevisionOperations{git: commands}
-}
-
-var localRevisions = NewRevisionOperations(nativeRevisionCommands{})
-
-type nativeRevisionCommands struct{}
-
-func (nativeRevisionCommands) CheckRefFormat(ctx context.Context, dir, ref string) error {
-	if output, err := runGitContext(ctx, dir, "check-ref-format", ref); err != nil {
-		return fmt.Errorf("invalid revision ref %q: %w: %s", ref, err, strings.TrimSpace(output))
-	}
-	return nil
-}
-
-func (nativeRevisionCommands) WorktreeRoot(ctx context.Context, dir string) (string, error) {
-	return worktreeRoot(ctx, dir)
-}
-
-func (nativeRevisionCommands) CheckoutIdentity(ctx context.Context, dir string) (CheckoutIdentity, error) {
-	return (CandidateOperations{}).CheckoutIdentity(ctx, dir)
-}
-
-func (nativeRevisionCommands) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
-	return HasWorkingTreeChanges(ctx, dir)
-}
-
-func (nativeRevisionCommands) DirectRef(ctx context.Context, dir, ref string) (string, error) {
-	return optionalRevisionRef(ctx, dir, ref)
-}
-
-func (nativeRevisionCommands) CreateRef(ctx context.Context, dir, ref, commit string) error {
+func (Commands) CreateRef(ctx context.Context, dir, ref, commit string) error {
 	if output, err := runGitContext(ctx, dir, "update-ref", "--create-reflog", ref, commit, ""); err != nil {
 		return fmt.Errorf("retain revision %q: %w: %s", ref, err, strings.TrimSpace(output))
 	}
 	return nil
 }
 
-func (nativeRevisionCommands) CommitTree(ctx context.Context, dir, commit string) (string, error) {
-	return revisionTree(ctx, dir, commit)
-}
-
-func (nativeRevisionCommands) CheckNoOperation(ctx context.Context, dir string) error {
-	return requireNoGitOperation(ctx, dir)
-}
-
-func (nativeRevisionCommands) StageAll(ctx context.Context, dir string) error {
-	return StageAll(ctx, dir)
-}
-
-func (nativeRevisionCommands) IndexTree(ctx context.Context, dir string) (string, error) {
+func (Commands) IndexTree(ctx context.Context, dir string) (string, error) {
 	output, err := runGitContext(ctx, dir, "write-tree")
 	if err != nil {
 		return "", fmt.Errorf("inspect staged revision: %w", err)
@@ -96,7 +30,7 @@ func (nativeRevisionCommands) IndexTree(ctx context.Context, dir string) (string
 	return strings.TrimSpace(output), nil
 }
 
-func (nativeRevisionCommands) CommitIndex(ctx context.Context, dir, message, reflogAction string) error {
+func (Commands) CommitIndex(ctx context.Context, dir, message, reflogAction string) error {
 	output, err := runCommand(ctx, loggerFromContext(ctx), "capture_revision", Command{
 		Directory: dir, Args: []string{"commit", "--file=-"}, Input: message,
 		Environment: map[string]string{"GIT_REFLOG_ACTION": reflogAction},
@@ -107,7 +41,7 @@ func (nativeRevisionCommands) CommitIndex(ctx context.Context, dir, message, ref
 	return nil
 }
 
-func (nativeRevisionCommands) CommitParents(ctx context.Context, dir, commit string) ([]string, error) {
+func (Commands) CommitParents(ctx context.Context, dir, commit string) ([]string, error) {
 	output, err := runGitContext(ctx, dir, "rev-list", "--parents", "-n", "1", commit, "--")
 	if err != nil {
 		return nil, err
@@ -119,16 +53,20 @@ func (nativeRevisionCommands) CommitParents(ctx context.Context, dir, commit str
 	return fields[1:], nil
 }
 
-func (nativeRevisionCommands) LatestReflogEntry(ctx context.Context, dir, ref string) (ReflogEntry, error) {
+func (Commands) LatestReflogEntry(ctx context.Context, dir, ref string) (ReflogEntry, error) {
 	output, err := runGitContext(ctx, dir, "reflog", "show", "-1", "--format=%H%n%gs", ref)
 	if err != nil {
 		return ReflogEntry{}, fmt.Errorf("reconcile revision reflog: %w", err)
 	}
 	commit, message, _ := strings.Cut(output, "\n")
-	return ReflogEntry{Commit: commit, Message: strings.TrimSuffix(message, "\n")}, nil
+	entry := ReflogEntry{Commit: commit}
+	if action, _, ok := strings.Cut(message, ": "); ok {
+		entry.Action = action
+	}
+	return entry, nil
 }
 
-func (nativeRevisionCommands) MergeBase(ctx context.Context, dir, left, right string) (string, error) {
+func (Commands) MergeBase(ctx context.Context, dir, left, right string) (string, error) {
 	output, err := runGitContext(ctx, dir, "merge-base", left, right)
 	if gitExitCode(err) == 1 {
 		return "", nil
@@ -136,7 +74,7 @@ func (nativeRevisionCommands) MergeBase(ctx context.Context, dir, left, right st
 	return strings.TrimSpace(output), err
 }
 
-func (nativeRevisionCommands) CommitSummaries(ctx context.Context, dir, from, to string) ([]string, error) {
+func (Commands) CommitSummaries(ctx context.Context, dir, from, to string) ([]string, error) {
 	output, err := runGitContext(ctx, dir, "log", "--no-notes", "--no-show-signature", "--no-color",
 		"--format=%h %s", from+".."+to, "--")
 	if err != nil {
@@ -146,4 +84,70 @@ func (nativeRevisionCommands) CommitSummaries(ctx context.Context, dir, from, to
 		return nil, nil
 	}
 	return strings.Split(output, "\n"), nil
+}
+
+func (Commands) DirectRef(ctx context.Context, dir, ref string) (string, error) {
+	output, err := runGitContext(ctx, dir, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--", ref)
+	if err != nil {
+		return "", fmt.Errorf("inspect owned revision ref %q: %w: %s", ref, err, strings.TrimSpace(output))
+	}
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\x00")
+		if len(parts) != 3 {
+			return "", fmt.Errorf("malformed owned revision ref %q", ref)
+		}
+		// for-each-ref also matches descendants. Only this exact owned ref
+		// establishes retention; a symbolic link to a moving branch does not.
+		if parts[0] != ref {
+			continue
+		}
+		if parts[2] != "" {
+			return "", fmt.Errorf("owned revision ref %q must directly retain its commit, not follow a symbolic ref", ref)
+		}
+		return parts[1], nil
+	}
+	return "", nil
+}
+
+func (Commands) CommitTree(ctx context.Context, dir, commit string) (string, error) {
+	output, err := runGitContext(ctx, dir, "rev-parse", "--verify", commit+"^{tree}")
+	if err != nil {
+		return "", fmt.Errorf("inspect revision tree: %w", err)
+	}
+	return strings.TrimSpace(output), nil
+}
+
+func ValidObjectID(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// requireNoGitOperation protects commit/history rewriting from incorporating an
+// unfinished operation into Orpheus output. Observation and retained recovery do
+// not need this check. Native Git handles index locking itself.
+func (Commands) CheckNoOperation(ctx context.Context, dir string) error {
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
+		output, err := runGitContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", name)
+		if err != nil {
+			return fmt.Errorf("inspect unfinished Git operation: %w", err)
+		}
+		_, err = os.Lstat(strings.TrimSpace(output))
+		if err == nil {
+			return fmt.Errorf("revision requires settled Git state; %s exists", name)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect unfinished Git operation %s: %w", name, err)
+		}
+	}
+	return nil
 }

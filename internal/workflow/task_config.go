@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
@@ -207,7 +206,7 @@ func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.
 		return nil
 	}
 	repo := base.Source.Repository
-	probe := gitmeta.PreparedCheckoutProbe{
+	probe := preparation.PreparedCheckoutProbe{
 		RepoPath:    repo.Path,
 		BaselineRef: preparation.BaselineRef(repo.ID, base.TaskID(), len(current.Workflows)-1),
 	}
@@ -215,7 +214,7 @@ func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.
 		probe.Branch = targets.WorktreeTeam.Branch
 		probe.WorktreePath = targets.WorktreeTeam.Worktree
 	}
-	prepared, err := s.DispatchGit.HasPreparedTaskCheckout(ctx, probe)
+	prepared, err := preparation.HasPreparedTaskCheckout(ctx, s.DispatchGit, probe)
 	if err != nil {
 		return fmt.Errorf("task config %s: inspect prepared checkout: %w", base.TaskID(), err)
 	}

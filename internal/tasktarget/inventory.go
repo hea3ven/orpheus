@@ -1,19 +1,28 @@
-package git
+package tasktarget
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 )
+
+type InventoryGit interface {
+	WorktreeLister
+	WorktreeRoot(context.Context, string) (string, error)
+	ReadDir(string) ([]fs.DirEntry, error)
+}
 
 // DiscoverRepositoryWorktrees inventories the owned worktree directory and Git
 // registrations, independently of task-source and task-state records. TaskID and
 // Branch in opts are ignored. Each result can use the non-forced cleanup boundary.
-func (LocalClosedTaskWorktreeGit) DiscoverRepositoryWorktrees(ctx context.Context, opts TaskWorktreeOptions) ([]TaskWorktreeOptions, error) {
+func DiscoverRepositoryWorktrees(ctx context.Context, git InventoryGit, opts TaskWorktreeOptions) ([]TaskWorktreeOptions, error) {
 	repoID, err := cleanPathComponent("repo id", opts.RepoID)
 	if err != nil {
 		return nil, err
@@ -30,22 +39,22 @@ func (LocalClosedTaskWorktreeGit) DiscoverRepositoryWorktrees(ctx context.Contex
 		return nil, err
 	}
 	root := filepath.Join(repoDir, "worktrees")
-	repoRoot, err := worktreeRoot(ctx, opts.RepoPath)
+	repoRoot, err := git.WorktreeRoot(ctx, opts.RepoPath)
 	if err != nil {
 		return nil, fmt.Errorf("inspect registered checkout: %w", err)
 	}
 	if repoRoot != filepath.Clean(opts.RepoPath) {
 		return nil, fmt.Errorf("registered checkout %q is not its Git root %q", opts.RepoPath, repoRoot)
 	}
-	output, err := runGitContext(ctx, repoRoot, "worktree", "list", "--porcelain", "-z")
+	trees, err := git.Worktrees(ctx, repoRoot)
 	if err != nil {
-		return nil, fmt.Errorf("discover repository worktrees: %w%s", err, gitOutputSuffix(output))
+		return nil, fmt.Errorf("discover repository worktrees: %w", err)
 	}
-	branches, err := repositoryWorktreeBranches(output, repoDir, root)
+	branches, err := repositoryWorktreeBranches(trees, repoDir, root)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(root)
+	entries, err := git.ReadDir(root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("list owned worktree directory %q: %w", root, err)
 	}
@@ -68,7 +77,7 @@ func repositoryWorktreeCleanupOptions(opts TaskWorktreeOptions, root string, bra
 		candidate := opts
 		candidate.TaskID, candidate.Branch = id, branches[id]
 		path := filepath.Join(root, id)
-		plan, err := newTaskWorktreePlan(candidate)
+		plan, err := ExpectedTaskWorktree(candidate)
 		if err != nil {
 			return nil, fmt.Errorf("worktree %q cannot be addressed safely; repair its name or repository configuration before retrying removal: %w", path, err)
 		}
@@ -81,19 +90,11 @@ func repositoryWorktreeCleanupOptions(opts TaskWorktreeOptions, root string, bra
 	return result, nil
 }
 
-func repositoryWorktreeBranches(output, repoDir, root string) (map[string]string, error) {
+func repositoryWorktreeBranches(trees []gitmeta.Worktree, repoDir, root string) (map[string]string, error) {
 	branches := make(map[string]string)
 	var failures []error
-	for _, record := range strings.Split(output, "\x00\x00") {
-		var path, branch string
-		for _, field := range strings.Split(record, "\x00") {
-			if value, ok := strings.CutPrefix(field, "worktree "); ok {
-				path = filepath.Clean(value)
-			}
-			if value, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
-				branch = value
-			}
-		}
+	for _, tree := range trees {
+		path, branch := tree.Path, tree.Branch
 		if path == "" || (path != repoDir && !strings.HasPrefix(path, repoDir+string(filepath.Separator))) {
 			continue
 		}

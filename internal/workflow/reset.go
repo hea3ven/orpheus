@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -86,7 +85,7 @@ func (s Controller) inspectResetDisclosure(ctx context.Context, base ReviewConte
 	if !ok {
 		return ResetDisclosure{}, errors.New("git adapter does not support workflow reset")
 	}
-	changes, err := git.InspectWorkflowReset(ctx, gitmeta.WorkflowResetRequest{
+	changes, err := preparation.InspectWorkflowReset(ctx, git, preparation.WorkflowResetRequest{
 		RepoPath:        base.Source.Repository.Path,
 		Directory:       previous.Directory,
 		TargetDirectory: targetDir,
@@ -131,9 +130,9 @@ func (s Controller) checkResetRepoRootOwnership(ctx context.Context, base Review
 	if err != nil {
 		return fmt.Errorf("task reset %s: create backend for repo %s: %w", base.TaskID(), base.RepoID(), err)
 	}
-	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, base.Source.Repository, base.TaskID(), gitmeta.TaskWorktreeSetupResult{
-		Branch:       branch,
-		WorktreePath: targetDir,
+	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, base.Source.Repository, base.TaskID(), tasktarget.Target{
+		Branch:   branch,
+		Worktree: targetDir,
 	})
 }
 

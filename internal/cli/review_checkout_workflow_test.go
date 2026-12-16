@@ -13,10 +13,10 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -226,9 +226,9 @@ func seedSelectedReviewAfterFirstCheck(t *testing.T, f *taskWorkflowFixture, tas
 	require.True(t, ok)
 	input, err := workflow.Output(ref)
 	require.NoError(t, err)
-	selected, err := gitmeta.NewRevisionOperations(checkout).SelectReviewRevision(context.Background(), gitmeta.ReviewRevisionRequest{
+	selected, err := review.SelectReviewRevision(context.Background(), checkout, review.ReviewRevisionRequest{
 		Directory: checkout.dir, Branch: checkout.branch, Ref: "refs/orpheus/fixture-review",
-		Comparison: gitmeta.Revision{Commit: input.Commit, Tree: input.Tree, RetainedRef: input.RetainedRef},
+		Comparison: revisions.Record{Commit: input.Commit, Tree: input.Tree, RetainedRef: input.RetainedRef},
 	})
 	require.NoError(t, err)
 	revision := selected.Revision

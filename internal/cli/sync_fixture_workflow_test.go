@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -15,6 +15,7 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,7 +36,7 @@ func newDeliveredSyncFixture(t *testing.T, options ...string) *syncWorkflowFixtu
 
 func (base *taskWorkflowFixture) withSyncGit(id string, checkout *memoryWorktree, pr *memoryHostedPR) *syncWorkflowFixture {
 	base.t.Helper()
-	git := &memorySyncGit{checkout: checkout, repo: pr.repo}
+	git := &memorySyncGit{checkout: checkout, memoryWorktreeRepo: pr.repo}
 	base.options.Dependencies.SyncGit = git
 	base.withWorktreeCleanup(pr.repo)
 	return &syncWorkflowFixture{taskWorkflowFixture: base, taskID: id, checkout: checkout, pr: pr, syncGit: git}
@@ -76,126 +77,124 @@ func (f *syncWorkflowFixture) resolvingAgent(cause error) {
 // This fake models branch heads and conflict effects. It does not parse commands
 // or reproduce Git's merge algorithm; those belong to internal/git contracts.
 type memorySyncGit struct {
-	checkout              *memoryWorktree
-	repo                  *memoryWorktreeRepo
+	checkout *memoryWorktree
+	*memoryWorktreeRepo
 	pushError             error
 	behind                bool
 	conflicts             []string
 	mergeActive, resolved bool
-	calls                 []gitmeta.TaskBranchSyncOptions
+	mergeSource           string
+	calls                 []branchsync.TaskBranchSyncOptions
 	commits, rollbacks    int
 	remoteError           error
 	syncError             error
 }
 
-var _ externalreview.RecoveryGit = (*memorySyncGit)(nil)
-var _ externalreview.CompletionGit = (*memorySyncGit)(nil)
+func (g *memorySyncGit) Contains(_ context.Context, dir, tip, ancestor string) (bool, error) {
+	branch := strings.TrimPrefix(ancestor, "refs/remotes/origin/")
+	if dir != g.checkout.dir || tip != "HEAD" || g.originHeads[branch] == "" {
+		return false, fmt.Errorf("unknown sync target: %s %s %s", dir, tip, ancestor)
+	}
+	g.calls = append(g.calls, branchsync.TaskBranchSyncOptions{RepoPath: g.root, Worktree: dir, Branch: g.checkout.branch, DefaultBranch: branch, UpdatePolicy: branchsync.TaskBranchUpdateAlways})
 
-func (g *memorySyncGit) result(opts gitmeta.TaskBranchSyncOptions, status gitmeta.TaskBranchSyncStatus) gitmeta.TaskBranchSyncResult {
-	return gitmeta.TaskBranchSyncResult{Status: status, Branch: opts.Branch, DefaultBranch: opts.DefaultBranch, Head: g.checkout.head, ConflictFiles: slices.Clone(g.conflicts)}
+	if g.mergeActive {
+		return false, errors.New("merge already active")
+	}
+	return !g.behind, nil
 }
-func (g *memorySyncGit) validate(opts gitmeta.TaskBranchSyncOptions) error {
-	if opts.RepoPath != g.repo.root || g.repo.originHeads[opts.DefaultBranch] == "" || opts.Worktree != g.checkout.dir || opts.Branch != g.checkout.branch || g.repo.originHeads[opts.Branch] == "" {
-		return fmt.Errorf("unknown sync target: %+v", opts)
+
+func (g *memorySyncGit) CheckMerge(context.Context, string, string) error {
+	g.calls[len(g.calls)-1].UpdatePolicy = branchsync.TaskBranchUpdateConflictsOnly
+	if g.syncError != nil {
+		return g.syncError
+	}
+	if len(g.conflicts) > 0 {
+		return gitmeta.ErrMergeConflict
 	}
 	return nil
 }
-func (g *memorySyncGit) BeginTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchSyncResult, error) {
-	if err := g.validate(opts); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
-	}
-	g.calls = append(g.calls, opts)
-	if g.syncError != nil {
-		return gitmeta.TaskBranchSyncResult{}, g.syncError
-	}
-	if g.mergeActive {
-		return gitmeta.TaskBranchSyncResult{}, errors.New("merge already active")
-	}
-	if g.behind && len(g.conflicts) > 0 {
+
+func (g *memorySyncGit) Merge(_ context.Context, _, branch, _ string) error {
+	if len(g.conflicts) > 0 {
 		g.mergeActive = true
-		return g.result(opts, gitmeta.TaskBranchSyncConflicted), nil
+		g.mergeSource = g.originHeads[branch]
+		return gitmeta.ErrMergeConflict
 	}
-	if opts.UpdatePolicy == gitmeta.TaskBranchUpdateConflictsOnly && g.behind {
-		return g.result(opts, gitmeta.TaskBranchSyncConflictFree), nil
-	}
-	if g.behind {
-		if err := g.commit(opts.DefaultBranch); err != nil {
-			return gitmeta.TaskBranchSyncResult{}, err
-		}
-		g.behind = false
-		return g.result(opts, gitmeta.TaskBranchSyncUpdated), nil
-	}
-	return g.result(opts, gitmeta.TaskBranchSyncAlreadyCurrent), nil
+	g.behind = false
+	return g.commit(branch)
 }
 
-func (g *memorySyncGit) CommitTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions, files []string) (gitmeta.TaskBranchSyncResult, error) {
-	if err := g.validate(opts); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
+func (g *memorySyncGit) UnmergedFiles(context.Context, string) ([]string, error) {
+	return slices.Clone(g.conflicts), nil
+}
+
+func (g *memorySyncGit) CommitResolution(_ context.Context, dir string, files []string) ([]string, error) {
+	if dir != g.checkout.dir || !g.mergeActive || !slices.Equal(files, g.conflicts) {
+		return nil, errors.New("unexpected merge or conflict paths")
 	}
-	if !g.mergeActive || !g.resolved || !slices.Equal(files, g.conflicts) {
-		return gitmeta.TaskBranchSyncResult{}, errors.New("unresolved conflict files")
-	}
-	if err := g.commit(opts.DefaultBranch); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
+	if !g.resolved {
+		return slices.Clone(g.conflicts), nil
 	}
 	g.mergeActive, g.behind = false, false
-	return g.result(opts, gitmeta.TaskBranchSyncUpdated), nil
+	return nil, g.commit(g.calls[len(g.calls)-1].DefaultBranch)
 }
-func (g *memorySyncGit) PushCommittedTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchSyncResult, error) {
-	if err := g.validate(opts); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
+
+func (g *memorySyncGit) PushTaskBranch(_ context.Context, dir, branch string) error {
+	if dir != g.checkout.dir || branch != g.checkout.branch || g.mergeActive || g.behind {
+		return errors.New("conflict merge is not committed")
 	}
-	if g.mergeActive || g.behind {
-		return gitmeta.TaskBranchSyncResult{}, errors.New("conflict merge is not committed")
-	}
-	if err := g.push(); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
-	}
-	return g.result(opts, gitmeta.TaskBranchSyncUpdated), nil
+	return g.push()
 }
-func (g *memorySyncGit) InspectTaskBranchConflictCheckpoint(_ context.Context, opts gitmeta.TaskBranchSyncOptions) (gitmeta.TaskBranchConflictCheckpoint, error) {
-	if err := g.validate(opts); err != nil {
-		return gitmeta.TaskBranchConflictCheckpoint{}, err
+
+func (g *memorySyncGit) ResolveRef(ctx context.Context, dir, ref string) (string, error) {
+	if ref == "MERGE_HEAD" {
+		if !g.mergeActive {
+			return "", errors.New("no merge")
+		}
+		return g.mergeSource, nil
 	}
-	return gitmeta.TaskBranchConflictCheckpoint{LocalHead: g.checkout.head, RemoteHead: g.repo.originHeads[opts.Branch], MergeSource: g.repo.originHeads[opts.DefaultBranch]}, nil
+	return g.RefCommit(ctx, dir, ref)
 }
-func (g *memorySyncGit) InspectRemoteTaskBranchHead(_ context.Context, opts gitmeta.TaskBranchSyncOptions) (string, error) {
-	if err := g.validate(opts); err != nil {
-		return "", err
+
+func (g *memorySyncGit) FastForwardFromOrigin(ctx context.Context, dir, branch string) error {
+	remote := g.refs["refs/remotes/origin/"+branch]
+	if remote == g.checkout.head {
+		return nil
 	}
+	base, err := g.memoryWorktreeRepo.MergeBase(ctx, dir, g.checkout.head, remote)
+	if err != nil {
+		return err
+	}
+	switch base {
+	case remote:
+		return nil
+	case g.checkout.head:
+		return g.checkout.resetTo(branch, remote)
+	default:
+		return errors.New("divergent task branch")
+	}
+}
+
+func (g *memorySyncGit) RemoteHead(ctx context.Context, dir, branch string) (string, error) {
 	if g.remoteError != nil {
 		return "", g.remoteError
 	}
-	return g.repo.originHeads[opts.Branch], nil
+	return g.ObserveRemoteBranch(ctx, dir, branch)
 }
-func (g *memorySyncGit) InspectTaskBranchConflictRollbackEligibility(_ context.Context, opts gitmeta.TaskBranchSyncOptions, checkpoint gitmeta.TaskBranchConflictCheckpoint, localHead string) error {
-	if err := g.validate(opts); err != nil {
-		return err
+
+func (g *memorySyncGit) MergeActive(context.Context, string) bool { return g.mergeActive }
+func (g *memorySyncGit) AbortMerge(context.Context, string) error {
+	if !g.mergeActive {
+		return errors.New("no active merge")
 	}
-	if g.repo.originHeads[opts.Branch] != checkpoint.RemoteHead || (g.checkout.head != checkpoint.LocalHead && g.checkout.head != localHead) {
-		return errors.New("branch moved since checkpoint")
-	}
+	g.mergeActive = false
 	return nil
 }
-func (g *memorySyncGit) RollbackTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions, checkpoint gitmeta.TaskBranchConflictCheckpoint) error {
-	if err := g.validate(opts); err != nil {
-		return err
-	}
+
+func (g *memorySyncGit) ResetHard(ctx context.Context, dir, commit string) error {
 	g.rollbacks++
-	if err := g.checkout.resetTo(opts.Branch, checkpoint.LocalHead); err != nil {
-		return err
-	}
-	g.mergeActive, g.resolved, g.behind = false, false, true
-	return nil
-}
-func (g *memorySyncGit) VerifyTaskBranchConflictRollback(_ context.Context, opts gitmeta.TaskBranchSyncOptions, checkpoint gitmeta.TaskBranchConflictCheckpoint) error {
-	if err := g.validate(opts); err != nil {
-		return err
-	}
-	if g.mergeActive || g.checkout.head != checkpoint.LocalHead || g.repo.originHeads[opts.Branch] != checkpoint.RemoteHead {
-		return errors.New("rollback not complete")
-	}
-	return nil
+	g.resolved, g.behind = false, true
+	return g.memoryWorktreeRepo.ResetHard(ctx, dir, commit)
 }
 
 func (g *memorySyncGit) commit(destination string) error {
@@ -212,7 +211,7 @@ func (g *memorySyncGit) push() error {
 	if g.pushError != nil {
 		return g.pushError
 	}
-	g.repo.originHeads[g.checkout.branch] = g.checkout.head
+	g.originHeads[g.checkout.branch] = g.checkout.head
 	return nil
 }
 

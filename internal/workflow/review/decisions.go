@@ -11,6 +11,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 const FindingsInputKind = "finding_dispositions"
@@ -238,7 +239,7 @@ func (s Assessments) decisionOperation(id phaseexec.InputID, name string, pause 
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			if err := s.Git.VerifyRevision(ctx, frozen.Workflows[id.Owner.Workflow].Context().Directory, candidate.Identity, candidate.Revision); err != nil {
+			if err := revisions.VerifyRevision(ctx, s.Git, frozen.Workflows[id.Owner.Workflow].Context().Directory, candidate.Identity, candidate.Revision); err != nil {
 				return phaseexec.Result{Err: err}
 			}
 			if err := ctx.Err(); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
@@ -69,8 +70,8 @@ type Controller struct {
 	Frontend             ReviewLifecycleFrontend
 	PublicationGit       delivery.Git
 	DirectGit            delivery.DirectGit
-	ExternalReviewGit    externalreview.Git
-	CleanupGit           finalization.ClosedTaskWorktreeGit
+	ExternalReviewGit    branchsync.Git
+	CleanupGit           tasktarget.CleanupGit
 	ConflictResolver     phaseexec.ConflictResolver
 	PRProvider           pullrequest.Provider
 }
@@ -386,11 +387,11 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	}
 }
 
-func (opts AdvanceOptions) gitBranchUpdatePolicy() gitmeta.TaskBranchUpdatePolicy {
+func (opts AdvanceOptions) gitBranchUpdatePolicy() branchsync.TaskBranchUpdatePolicy {
 	if opts.BatchSync {
-		return gitmeta.TaskBranchUpdateConflictsOnly
+		return branchsync.TaskBranchUpdateConflictsOnly
 	}
-	return gitmeta.TaskBranchUpdateAlways
+	return branchsync.TaskBranchUpdateAlways
 }
 
 func checkRunSource(item task.Task, current work.State) error {

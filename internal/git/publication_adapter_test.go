@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	orpheusgit "github.com/hea3ven/orpheus/internal/git"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
@@ -29,22 +29,24 @@ func TestIntegrationAdapterContractPublicationCommitAndPushPreserveMessageAndRem
 			require.NoError(t, os.WriteFile(filepath.Join(repo, "reviewed.txt"), []byte("reviewed\n"), 0o644))
 			ctx := context.Background()
 
-			require.NoError(t, orpheusgit.StageAll(ctx, repo))
-			commit, err := orpheusgit.Commit(ctx, repo, message)
+			commands := gitmeta.Commands{}
+			require.NoError(t, commands.StageAll(ctx, repo))
+			require.NoError(t, commands.CommitPublicationIndex(ctx, repo, message))
+			commit, err := commands.HeadCommit(ctx, repo)
 			require.NoError(t, err)
 			if branch == "main" {
-				err = orpheusgit.PushDefaultBranch(ctx, repo, branch)
+				err = commands.PushExactCommit(ctx, repo, branch, commit)
 			} else {
-				err = orpheusgit.PushTaskBranch(ctx, repo, branch)
+				err = commands.PushTaskBranch(ctx, repo, branch)
 			}
 			require.NoError(t, err)
 
 			assert.Equal(t, message, strings.TrimSpace(runGit(t, repo, "log", "-1", "--format=%B")))
 			assert.Equal(t, commit, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/"+branch)))
 			assert.Empty(t, strings.TrimSpace(runGit(t, repo, "status", "--porcelain=v1")))
-			require.NoError(t, orpheusgit.VerifyCommit(ctx, repo, commit, parent, message))
-			require.Error(t, orpheusgit.VerifyCommit(ctx, repo, commit, parent, "Different publication message"))
-			require.Error(t, orpheusgit.VerifyCommit(ctx, repo, commit, commit, message))
+			parents, err := commands.CommitParents(ctx, repo, commit)
+			require.NoError(t, err)
+			assert.Equal(t, []string{parent}, parents)
 			if branch != "main" {
 				assert.Equal(t, "origin/"+branch, strings.TrimSpace(runGit(t, repo, "rev-parse", "--abbrev-ref", "@{upstream}")))
 				assert.Equal(t, parent, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/main")))
@@ -64,16 +66,17 @@ func TestIntegrationAdapterContractPublicationPushReportsUnavailableOriginWithou
 			commit := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 			runGit(t, repo, "remote", "set-url", "origin", filepath.Join(repo, "missing-origin.git"))
 
+			commands := gitmeta.Commands{}
 			var err error
 			if branch == "main" {
-				err = orpheusgit.PushDefaultBranch(context.Background(), repo, branch)
+				err = commands.PushExactCommit(context.Background(), repo, branch, commit)
 			} else {
-				err = orpheusgit.PushTaskBranch(context.Background(), repo, branch)
+				err = commands.PushTaskBranch(context.Background(), repo, branch)
 			}
 
 			require.ErrorContains(t, err, "origin")
 			if branch == "main" {
-				assert.ErrorContains(t, err, "push default branch")
+				assert.ErrorContains(t, err, "push authorized commit")
 			} else {
 				assert.ErrorContains(t, err, "push task branch")
 			}
@@ -89,31 +92,18 @@ func TestIntegrationAdapterContractAuthorizedPushPinsSourceDespiteLocalRefChange
 	runGit(t, repo, "checkout", "-b", branch)
 	baseline := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	commitFile(t, repo, "selected.txt", "authorized input\n", "selected publication input")
-	selected := orpheusgit.Revision{Commit: strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD")), Tree: strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD^{tree}")), RetainedRef: "refs/orpheus/selected-input"}
-	runGit(t, repo, "update-ref", selected.RetainedRef, selected.Commit)
+	selected := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	commitFile(t, repo, "later.txt", "not authorized yet\n", "later operator input")
 	later := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
-	runGit(t, repo, "reset", "--hard", selected.Commit)
-	req := orpheusgit.PublicCommitRequest{Directory: repo, Branch: branch, Parent: baseline, Ref: "refs/orpheus/publication/pin", Message: "feat: pinned public output\n\nBody", Input: selected}
-	require.NoError(t, orpheusgit.RetainPublicationInput(context.Background(), req))
-	public, err := orpheusgit.PackagePublicCommit(context.Background(), req)
-	require.NoError(t, err)
+	runGit(t, repo, "reset", "--hard", selected)
 	hooks := testutil.CanonicalTempDir(t)
 	runGit(t, repo, "config", "core.hooksPath", hooks)
 	require.NoError(t, testguard.WriteExecutable(filepath.Join(hooks, "pre-push"), []byte("#!/bin/sh\ngit update-ref refs/heads/"+branch+" "+later+"\n")))
 
-	require.NoError(t, orpheusgit.PushPublicCommit(context.Background(), req, public))
-	assert.Equal(t, public.Commit, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/"+branch)), "the hook must not substitute newer code for the authorized source")
+	commands := gitmeta.Commands{}
+	require.NoError(t, commands.PushNewPublicBranch(t.Context(), repo, branch, selected))
+	assert.Equal(t, selected, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/"+branch)), "the hook must not substitute newer code for the authorized source")
 	assert.Equal(t, later, strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD")), "normal hooks ran without being bypassed")
-	runGit(t, repo, "reset", "--hard", baseline)
-	older := orpheusgit.Revision{Commit: baseline, Tree: strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD^{tree}")), RetainedRef: "refs/orpheus/older-input"}
-	runGit(t, repo, "update-ref", older.RetainedRef, older.Commit)
-	req.Input = older
-	req.Ref = "refs/orpheus/publication/older"
-	require.NoError(t, orpheusgit.RetainPublicationInput(context.Background(), req))
-	stale, err := orpheusgit.PackagePublicCommit(context.Background(), req)
-	require.NoError(t, err)
-	err = orpheusgit.PushPublicCommit(context.Background(), req, stale)
-	require.ErrorContains(t, err, "unexpected public head")
-	assert.Equal(t, public.Commit, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/"+branch)), "proceed never authorizes force-pushing over unexpected remote history")
+	require.Error(t, commands.PushNewPublicBranch(t.Context(), repo, branch, baseline))
+	assert.Equal(t, selected, strings.TrimSpace(runGit(t, origin, "rev-parse", "refs/heads/"+branch)), "the creation lease must not overwrite remote history")
 }

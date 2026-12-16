@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 
+	"github.com/hea3ven/orpheus/internal/cli"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 )
@@ -31,7 +32,7 @@ func virtualCheckoutAt(root string) virtualGitCheckout {
 	}
 }
 
-func (c virtualGitCheckout) WorktreeRoot(_ context.Context, path string) (string, error) {
+func (c virtualGitCheckout) RepositoryRoot(_ context.Context, path string) (string, error) {
 	if !c.contains(path) {
 		return "", fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
 	}
@@ -59,13 +60,13 @@ func (c virtualGitCheckout) OriginHEADBranch(context.Context, string) (string, e
 }
 
 func (f *workflowFixture) withVirtualCheckouts(checkouts ...virtualGitCheckout) {
-	f.options.Dependencies.InspectGit = func(ctx context.Context, path string) (gitmeta.Inspection, error) {
+	f.options.Dependencies.InspectGit = func(ctx context.Context, path string) (cli.Inspection, error) {
 		for _, checkout := range checkouts {
 			if checkout.contains(path) {
-				return gitmeta.InspectWithCommands(ctx, path, checkout)
+				return cli.InspectWithCommands(ctx, path, checkout)
 			}
 		}
-		return gitmeta.Inspection{}, fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
+		return cli.Inspection{}, fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
 	}
 	f.options.Dependencies.InitializeGig = func(string, string) error { return nil }
 }

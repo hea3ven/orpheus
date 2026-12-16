@@ -61,7 +61,7 @@ func newCommandWorkflow(t *testing.T) *workflowFixture {
 		FlushInput:       func(io.Reader) (bool, error) { return false, nil },
 	}
 	fixture.options.Dependencies.PRProvider = &memoryHostedPR{}
-	fixture.options.Dependencies.CleanupGit = memoryWorktreeCleanup{}
+	fixture.options.Dependencies.CleanupGit = &memoryWorktreeRepo{}
 	fixture.options.Dependencies.InspectWorktree = func(string) error { return fs.ErrNotExist }
 	fixture.options.Dependencies.DoctorEffects.WorktreeExists = func(string) bool { return false }
 	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {

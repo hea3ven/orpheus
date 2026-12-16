@@ -15,7 +15,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -45,14 +44,14 @@ func newMemoryWorktree(dir, branch, initial string, commits map[string]memoryCom
 	}
 }
 
-func (f *taskWorkflowFixture) wireWorktreeReview(git worktreeFixtureGit) {
+func (f *taskWorkflowFixture) wireWorktreeReview(git *memoryWorktreeRepo) {
 	d := &f.options.Dependencies
-	d.ReviewStatus = git.repo.shortStatus
+	d.ReviewStatus = git.ShortStatus
 	d.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (review.CandidateCheck, error) {
-		return review.CaptureCommittedCandidateWithGit(ctx, dir, candidate.Identity, candidate.Revision, git)
+		return review.CaptureCommittedCandidate(ctx, git, dir, candidate)
 	}
 	d.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
-		return review.RestoreCommittedCandidateWithGit(ctx, dir, candidate, git)
+		return review.RestoreCommittedCandidate(ctx, git, dir, candidate)
 	}
 }
 
@@ -150,8 +149,7 @@ func (w *memoryWorktree) CommitIndex(_ context.Context, _, message, action strin
 func (w *memoryWorktree) commitIndex(message, action string) error {
 	commit := memoryObjectID(w.head + memoryTreeID(w.index) + message)
 	w.commits[commit] = memoryCommit{files: maps.Clone(w.index), parent: w.head, message: message}
-	subject, _, _ := strings.Cut(message, "\n")
-	w.head, w.reflog = commit, gitmeta.ReflogEntry{Commit: commit, Message: action + ": " + subject}
+	w.head, w.reflog = commit, gitmeta.ReflogEntry{Commit: commit, Action: action}
 	w.refs["refs/heads/"+w.branch] = commit
 	return w.afterCommit(w)
 }
@@ -167,7 +165,19 @@ func (w *memoryWorktree) LatestReflogEntry(context.Context, string, string) (git
 func (w *memoryWorktree) shortStatus(ctx context.Context, dir string) (string, error) {
 	dirty, err := w.HasWorkingTreeChanges(ctx, dir)
 	if dirty {
-		return "worktree has changes\n", err
+		var changes []string
+		for name := range w.files {
+			if _, tracked := w.index[name]; !tracked {
+				changes = append(changes, "?? "+name)
+			} else if _, exists := w.commits[w.head].files[name]; !exists {
+				changes = append(changes, "A  "+name)
+			}
+		}
+		if len(changes) == 0 {
+			return "worktree has changes\n", err
+		}
+		slices.Sort(changes)
+		return strings.Join(changes, "\n") + "\n", err
 	}
 	return "", err
 }
@@ -186,102 +196,104 @@ func memoryTreeID(files map[string]string) string {
 
 func memoryObjectID(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value))) }
 
-// worktreeFixtureGit resolves the checkout by directory and runs the real revision operations.
-type worktreeFixtureGit struct{ repo *memoryWorktreeRepo }
-
-func (g worktreeFixtureGit) revisionsAt(dir string) (gitmeta.RevisionOperations, error) {
-	checkout, err := g.repo.checkout(dir)
-	if err != nil {
-		return gitmeta.RevisionOperations{}, err
-	}
-	return gitmeta.NewRevisionOperations(checkout), nil
-}
-
-func (g worktreeFixtureGit) HasPreparedTaskCheckout(ctx context.Context, probe gitmeta.PreparedCheckoutProbe) (bool, error) {
-	return gitmeta.HasPreparedTaskCheckoutWithCommands(ctx, probe, g.repo)
-}
-
-func (g worktreeFixtureGit) SetupTaskWorktree(ctx context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	return gitmeta.SetupTaskWorktreeWithCommands(ctx, opts, g.repo)
-}
-
-func (g worktreeFixtureGit) SetupRepoRootTaskBranch(ctx context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	return gitmeta.SetupRepoRootTaskBranchWithCommands(ctx, opts, g.repo)
-}
-
-func (g worktreeFixtureGit) PrepareBaseline(ctx context.Context, dir, branch, ref string, recorded *gitmeta.Revision) (gitmeta.Revision, error) {
-	git, err := g.revisionsAt(dir)
-	if err != nil {
-		return gitmeta.Revision{}, err
-	}
-	return git.PrepareBaseline(ctx, dir, branch, ref, recorded)
-}
-
-func (g worktreeFixtureGit) CaptureRevision(ctx context.Context, opts gitmeta.RevisionCapture) (gitmeta.Revision, error) {
-	git, err := g.revisionsAt(opts.Directory)
-	if err != nil {
-		return gitmeta.Revision{}, err
-	}
-	return git.CaptureRevision(ctx, opts)
-}
-
-func (g worktreeFixtureGit) VerifyRetainedRevision(ctx context.Context, dir string, revision gitmeta.Revision) error {
-	git, err := g.revisionsAt(dir)
+func (r *memoryWorktreeRepo) CreateRef(ctx context.Context, dir, ref, commit string) error {
+	w, err := r.checkout(dir)
 	if err != nil {
 		return err
 	}
-	return git.VerifyRetainedRevision(ctx, dir, revision)
+	return w.CreateRef(ctx, dir, ref, commit)
 }
 
-func (g worktreeFixtureGit) VerifyRevision(ctx context.Context, dir string, identity gitmeta.CheckoutIdentity, revision gitmeta.Revision) error {
-	git, err := g.revisionsAt(dir)
-	if err != nil {
-		return err
-	}
-	return git.VerifyRevision(ctx, dir, identity, revision)
-}
-
-func (g worktreeFixtureGit) CheckCheckout(ctx context.Context, dir string, identity gitmeta.CheckoutIdentity) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	git, err := g.revisionsAt(dir)
-	if err != nil {
-		return err
-	}
-	return git.CheckCheckout(ctx, dir, identity)
-}
-
-func (g worktreeFixtureGit) SelectReviewRevision(ctx context.Context, req gitmeta.ReviewRevisionRequest) (gitmeta.ReviewRevisionSelection, error) {
-	git, err := g.revisionsAt(req.Directory)
-	if err != nil {
-		return gitmeta.ReviewRevisionSelection{}, err
-	}
-	return git.SelectReviewRevision(ctx, req)
-}
-
-func (g worktreeFixtureGit) CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error) {
-	checkout, err := g.repo.checkout(dir)
-	if err != nil {
-		return gitmeta.CheckoutIdentity{}, err
-	}
-	return checkout.CheckoutIdentity(ctx, dir)
-}
-
-func (g worktreeFixtureGit) CurrentBranch(_ context.Context, dir string) (string, error) {
-	checkout, err := g.repo.checkout(dir)
+func (r *memoryWorktreeRepo) IndexTree(ctx context.Context, dir string) (string, error) {
+	w, err := r.checkout(dir)
 	if err != nil {
 		return "", err
 	}
-	return checkout.branch, nil
+	return w.IndexTree(ctx, dir)
 }
 
-func (g worktreeFixtureGit) ObserveDestination(ctx context.Context, dir, branch string) (work.Destination, error) {
-	return g.repo.observeDestination(ctx, dir, branch)
+func (r *memoryWorktreeRepo) CommitIndex(ctx context.Context, dir, message, reflogAction string) error {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return err
+	}
+	return w.CommitIndex(ctx, dir, message, reflogAction)
 }
 
-func (g worktreeFixtureGit) DiffStat(_ context.Context, dir, from, to string) (string, error) {
-	checkout, err := g.repo.checkout(dir)
+func (r *memoryWorktreeRepo) CommitParents(ctx context.Context, dir, commit string) ([]string, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return nil, err
+	}
+	return w.CommitParents(ctx, dir, commit)
+}
+
+func (r *memoryWorktreeRepo) LatestReflogEntry(ctx context.Context, dir, ref string) (gitmeta.ReflogEntry, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return gitmeta.ReflogEntry{}, err
+	}
+	return w.LatestReflogEntry(ctx, dir, ref)
+}
+
+func (r *memoryWorktreeRepo) MergeBase(ctx context.Context, dir, left, right string) (string, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return "", err
+	}
+	return w.MergeBase(ctx, dir, left, right)
+}
+
+func (r *memoryWorktreeRepo) CommitSummaries(ctx context.Context, dir, from, to string) ([]string, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return nil, err
+	}
+	return w.CommitSummaries(ctx, dir, from, to)
+}
+
+func (r *memoryWorktreeRepo) DirectRef(ctx context.Context, dir, ref string) (string, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return "", err
+	}
+	return w.DirectRef(ctx, dir, ref)
+}
+
+func (r *memoryWorktreeRepo) CheckNoOperation(ctx context.Context, dir string) error {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return err
+	}
+	return w.CheckNoOperation(ctx, dir)
+}
+
+func (r *memoryWorktreeRepo) CommitTree(ctx context.Context, dir, commit string) (string, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return "", err
+	}
+	return w.CommitTree(ctx, dir, commit)
+}
+
+func (r *memoryWorktreeRepo) StageAll(ctx context.Context, dir string) error {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return err
+	}
+	return w.StageAll(ctx, dir)
+}
+
+func (r *memoryWorktreeRepo) CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error) {
+	w, err := r.checkout(dir)
+	if err != nil {
+		return gitmeta.CheckoutIdentity{}, err
+	}
+	return w.CheckoutIdentity(ctx, dir)
+}
+
+func (g *memoryWorktreeRepo) DiffStat(_ context.Context, dir, from, to string) (string, error) {
+	checkout, err := g.checkout(dir)
 	if err != nil {
 		return "", err
 	}

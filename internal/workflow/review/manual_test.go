@@ -1,14 +1,12 @@
 package review_test
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -43,7 +41,7 @@ func TestManualSubmissionCommitsCommentsStatusAndDecisionTogether(t *testing.T) 
 			case "invalid comment":
 				answer.Threads.Openings[0][0] = " "
 			}
-			service := review.Assessments{Paths: paths, Repository: task.Repository{ID: "repo"}, Git: manualRevisionVerifier{}}
+			service := review.Assessments{Paths: paths, Repository: task.Repository{ID: "repo"}, Git: &testutil.RetainedCheckout{Branch: "task-branch"}}
 			op, err := service.Respond(current, id, answer)
 			require.NoError(t, err)
 			before, err := savedStore.Load("repo", "task")
@@ -93,12 +91,6 @@ func (s *manualSaveStore) Save(current work.State, version work.StateVersion) (w
 	return s.Store.Save(current, version)
 }
 
-type manualRevisionVerifier struct{}
-
-func (manualRevisionVerifier) VerifyRevision(context.Context, string, gitmeta.CheckoutIdentity, gitmeta.Revision) error {
-	return nil
-}
-
 func manualSubmissionFixture(t *testing.T) (state.Paths, work.State, work.AttemptRef) {
 	t.Helper()
 	root := testutil.CanonicalTempDir(t)
@@ -108,6 +100,7 @@ func manualSubmissionFixture(t *testing.T) (state.Paths, work.State, work.Attemp
 	require.NoError(t, os.MkdirAll(config, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(config, "config.yaml"), []byte("reviews:\n  pipelines:\n    quality:\n      steps:\n        - {kind: manual, name: prior}\n        - {kind: manual, name: assessment}\n"), 0o600))
 	current := testutil.ReviewableWork("repo", "task", "/fixture/work", "task-branch")
+	testutil.UseNativeOutput(&current)
 	w := current.ActiveWorkflow()
 	w.ReviewContracts = []work.ReviewContract{{PipelineKey: "quality", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "prior"}, {Kind: work.ReviewManual, ConfigKey: "assessment"}}}}
 	at := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)

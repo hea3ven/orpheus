@@ -10,6 +10,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
@@ -105,10 +106,10 @@ func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operati
 		opts := directSyncOptions(s.Source.Repository, committedPublication{prepared: w.Context(), destination: &p.Destination})
 		files := append([]string(nil), p.DirectSync.ConflictFiles...)
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if _, err := s.DirectGit.CommitTaskBranchConflictResolution(ctx, opts, files); err != nil {
+			if _, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.DirectGit, opts, files); err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			current, err := s.Git.InspectPublicationCheckout(ctx, opts.Worktree, opts.Branch)
+			current, err := InspectPublicationCheckout(ctx, s.Git, opts.Worktree, opts.Branch)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}

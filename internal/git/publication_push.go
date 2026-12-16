@@ -5,11 +5,11 @@ import (
 	"fmt"
 )
 
-func pushExactCommit(ctx context.Context, dir, branch, commit string) error {
+func (Commands) PushExactCommit(ctx context.Context, dir, branch, commit string) error {
 	if err := validateBranchRef(ctx, dir, "publication branch", branch); err != nil {
 		return err
 	}
-	if !validObjectID(commit) {
+	if !ValidObjectID(commit) {
 		return fmt.Errorf("publication push requires an exact commit")
 	}
 	output, err := runGitContext(ctx, dir, "push", "--no-follow-tags", "origin", commit+":refs/heads/"+branch)

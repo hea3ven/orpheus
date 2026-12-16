@@ -3,19 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
-	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -29,6 +22,12 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
 	"github.com/hea3ven/orpheus/internal/tasksource/gig"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -40,8 +39,8 @@ type invocationDependencies struct {
 	terminal             TerminalCapabilities
 	doctorEffects        doctor.Effects
 	prProvider           pullrequest.Provider
-	syncGit              externalreview.Git
-	cleanupGit           finalization.ClosedTaskWorktreeGit
+	syncGit              branchsync.Git
+	cleanupGit           tasktarget.CleanupGit
 	reviewEffects        review.Effects
 	reviewStatus         func(context.Context, string) (string, error)
 	finalizationGit      delivery.Git
@@ -50,7 +49,7 @@ type invocationDependencies struct {
 	logger               *slog.Logger
 	registryStore        registry.Store
 	taskBackendFactory   taskmodel.BackendFactory
-	inspectGit           func(context.Context, string) (gitmeta.Inspection, error)
+	inspectGit           func(context.Context, string) (Inspection, error)
 	inspectLocalBeads    func(string, ...slog.Attr) (beads.LocalInspection, error)
 	initializeBeads      func(string, string, ...slog.Attr) error
 	initializeGig        func(string, string) error
@@ -110,13 +109,13 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		registryStore:        registry.NewStoreWithLogger(paths, logger),
 		environment:          environment,
 		agentLauncher:        agentexec.AttachedLauncher{Environment: environmentEntries(environment)},
-		repositoryRemovalGit: gitmeta.LocalClosedTaskWorktreeGit{},
-		syncGit:              externalreview.LocalGit{},
-		cleanupGit:           gitmeta.LocalClosedTaskWorktreeGit{},
-		outputGit:            implementation.LocalOutputGit{},
-		dispatchGit:          preparation.LocalGit{},
-		agentGit:             agent.LocalGitState{},
-		reviewCandidateGit:   review.LocalReviewCandidateGit{},
+		repositoryRemovalGit: localCheckout{},
+		syncGit:              localCheckout{},
+		cleanupGit:           localCheckout{},
+		outputGit:            gitmeta.Commands{},
+		dispatchGit:          localCheckout{},
+		agentGit:             gitmeta.Commands{},
+		reviewCandidateGit:   gitmeta.Commands{},
 		processProbe:         agentexec.ProbePID,
 		readAgentInputFile:   agentInputReader(overrides),
 		captureUsage:         agent.CaptureUsage,
@@ -136,8 +135,8 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 			return nil, fmt.Errorf("unsupported task source %q", source.Kind)
 		}
 	}
-	deps.inspectGit = func(ctx context.Context, path string) (gitmeta.Inspection, error) {
-		return gitmeta.InspectWithLogger(ctx, path, logger)
+	deps.inspectGit = func(ctx context.Context, path string) (Inspection, error) {
+		return InspectWithCommands(gitmeta.ContextWithLogger(ctx, logger), path, gitmeta.Commands{})
 	}
 	deps.inspectLocalBeads = func(path string, attrs ...slog.Attr) (beads.LocalInspection, error) {
 		runner := beads.NewInspectLocalRunner(logger, attrs...)
@@ -246,4 +245,10 @@ func (o *rootOptions) invocation(command *cobra.Command) (*invocationDependencie
 	}
 	o.invocationDeps = deps
 	return deps, nil
+}
+
+// localCheckout combines Git with the ordinary path effects used by checkout operations.
+type localCheckout struct {
+	gitmeta.Commands
+	tasktarget.Disk
 }

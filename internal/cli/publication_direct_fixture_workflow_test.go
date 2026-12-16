@@ -13,136 +13,105 @@ import (
 func (f *taskWorkflowFixture) withCapturedDirectInput(options ...string) (string, *memoryWorktree, *memoryDirectGit) {
 	f.setConfig("publication", map[string]any{"integration_flow": publication.IntegrationFlowDirectMerge})
 	id, checkout, pr := f.withCapturedPRInput(options...)
-	git := &memoryDirectGit{repo: pr.repo}
+	git := &memoryDirectGit{memoryWorktreeRepo: pr.repo}
 	f.options.Dependencies.DirectPublicationGit = git
 	f.withWorktreeCleanup(pr.repo)
 	return id, checkout, git
 }
 
 type memoryDirectGit struct {
-	repo          *memoryWorktreeRepo
-	pushError     error
-	lostPushError error
-	beforeSync    func(gitmeta.TaskBranchSyncOptions, string)
-	beforePush    func(gitmeta.DirectIntegrationRequest, gitmeta.Revision)
-	syncEdit      func(*memoryWorktree)
-	conflictFile  string
+	*memoryWorktreeRepo
+	pushError, lostPushError error
+	beforeSync               func(dir, branch string)
+	beforePush               func(dir, branch, commit string)
+	syncEdit                 func(*memoryWorktree)
+	conflictFile             string
 }
 
-func (g *memoryDirectGit) DescribePublicChanges(ctx context.Context, dir, from, to string) (string, error) {
-	return (worktreeFixtureGit{repo: g.repo}).DiffStat(ctx, dir, from, to)
-}
-
-func (g *memoryDirectGit) ResumeDirectTaskCheckout(_ context.Context, dir, branch string) error {
-	checkout, err := g.repo.checkout(dir)
-	if err != nil {
-		return err
-	}
-	return checkout.resetTo(branch, g.repo.refs["refs/heads/"+branch])
-}
-
-func (g *memoryDirectGit) BeginLocalTaskBranchSync(ctx context.Context, opts gitmeta.TaskBranchSyncOptions, destination string) (gitmeta.TaskBranchSyncResult, error) {
+func (g *memoryDirectGit) FetchBranch(ctx context.Context, dir, branch string) error {
 	if g.beforeSync != nil {
-		g.beforeSync(opts, destination)
+		g.beforeSync(dir, branch)
 	}
-	checkout, err := g.repo.checkout(opts.Worktree)
-	if err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
-	}
-	if opts.RepoPath != g.repo.root || checkout.branch != opts.Branch || destination != g.repo.originHeads[opts.DefaultBranch] {
-		return gitmeta.TaskBranchSyncResult{}, errors.New("unexpected fixture sync target")
-	}
-	base, err := checkout.MergeBase(ctx, checkout.dir, checkout.head, destination)
-	if err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
-	}
-	if base != destination {
-		return gitmeta.TaskBranchSyncResult{}, errors.New("fixture has no synchronized result for diverging public history")
-	}
-	if g.syncEdit != nil {
-		g.syncEdit(checkout)
-		return commitDirectSync(checkout)
-	}
-	if g.conflictFile != "" {
-		return gitmeta.TaskBranchSyncResult{Status: gitmeta.TaskBranchSyncConflicted, Head: checkout.head, ConflictFiles: []string{g.conflictFile}}, nil
-	}
-	return gitmeta.TaskBranchSyncResult{Status: gitmeta.TaskBranchSyncAlreadyCurrent, Head: checkout.head}, nil
+	return g.memoryWorktreeRepo.FetchBranch(ctx, dir, branch)
 }
 
-func (g *memoryDirectGit) CommitTaskBranchConflictResolution(_ context.Context, opts gitmeta.TaskBranchSyncOptions, files []string) (gitmeta.TaskBranchSyncResult, error) {
-	checkout, err := g.repo.checkout(opts.Worktree)
-	if err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
+func (g *memoryDirectGit) Contains(ctx context.Context, dir, tip, ancestor string) (bool, error) {
+	if tip == "HEAD" {
+		if g.syncEdit != nil || g.conflictFile != "" {
+			return false, nil
+		}
+		tip = g.worktrees[dir].head
+		ancestor = g.refs[ancestor]
 	}
-	if len(files) != 1 || files[0] != g.conflictFile || checkout.files[g.conflictFile] == "" {
-		return gitmeta.TaskBranchSyncResult{}, errors.New("fixture conflict was not resolved")
+	return g.memoryWorktreeRepo.Contains(ctx, dir, tip, ancestor)
+}
+
+func (g *memoryDirectGit) CheckMerge(context.Context, string, string) error {
+	panic("unexpected conflicts-only probe")
+}
+
+func (g *memoryDirectGit) Merge(_ context.Context, dir, _, _ string) error {
+	if g.conflictFile != "" {
+		return gitmeta.ErrMergeConflict
+	}
+	if g.syncEdit == nil {
+		return errors.New("fixture has no synchronized result for diverging public history")
+	}
+	w := g.worktrees[dir]
+	g.syncEdit(w)
+	g.syncEdit = nil
+	return commitDirectSync(w)
+}
+
+func (g *memoryDirectGit) UnmergedFiles(context.Context, string) ([]string, error) {
+	return []string{g.conflictFile}, nil
+}
+
+func (g *memoryDirectGit) CommitResolution(_ context.Context, dir string, files []string) ([]string, error) {
+	w := g.worktrees[dir]
+	if len(files) != 1 || files[0] != g.conflictFile || w.files[g.conflictFile] == "" {
+		return nil, errors.New("fixture conflict was not resolved")
 	}
 	g.conflictFile = ""
-	return commitDirectSync(checkout)
+	return nil, commitDirectSync(w)
 }
 
-func commitDirectSync(checkout *memoryWorktree) (gitmeta.TaskBranchSyncResult, error) {
-	checkout.stageWorkingFiles()
-	err := checkout.commitIndex("Merge default branch", "sync")
-	return gitmeta.TaskBranchSyncResult{Status: gitmeta.TaskBranchSyncUpdated, Head: checkout.head}, err
+func commitDirectSync(w *memoryWorktree) error {
+	w.stageWorkingFiles()
+	return w.commitIndex("Merge default branch", "sync")
 }
 
-func (g *memoryDirectGit) PrepareDirectIntegration(ctx context.Context, req gitmeta.DirectIntegrationRequest) (gitmeta.Revision, error) {
-	checkpoints, err := g.InspectDirectIntegrationCheckpoints(ctx, req)
-	if err != nil {
-		return gitmeta.Revision{}, err
-	}
-	if checkpoints.Source != req.Source || g.repo.originHeads[req.Destination] != req.DestinationCommit {
-		return gitmeta.Revision{}, errors.New("fixture integration source or destination changed")
-	}
-	root := g.repo.worktrees[g.repo.root]
-	base, err := root.MergeBase(ctx, root.dir, req.Source.Commit, req.DestinationCommit)
-	if err != nil || base != req.DestinationCommit {
-		return gitmeta.Revision{}, errors.New("fixture integration is not a fast-forward")
-	}
-	if err := root.resetTo(req.Destination, req.Source.Commit); err != nil {
-		return gitmeta.Revision{}, err
-	}
-	return req.Source, nil
+func (g *memoryDirectGit) FetchDestination(ctx context.Context, dir, branch string) (string, error) {
+	return g.ObserveRemoteBranch(ctx, dir, branch)
 }
 
-func (g *memoryDirectGit) PushDirectIntegration(ctx context.Context, req gitmeta.DirectIntegrationRequest, result gitmeta.Revision) (gitmeta.Revision, error) {
+func (g *memoryDirectGit) CheckoutTrackingBranch(ctx context.Context, dir, branch string) error {
+	return g.CheckoutBranch(ctx, dir, branch)
+}
+
+func (g *memoryDirectGit) FastForward(ctx context.Context, dir, commit string) error {
+	w := g.worktrees[dir]
+	ok, err := g.Contains(ctx, dir, commit, w.head)
+	if err != nil || !ok {
+		return errors.New("fixture integration is not a fast-forward")
+	}
+	return w.resetTo(w.branch, commit)
+}
+
+func (g *memoryDirectGit) PushExactCommit(_ context.Context, dir, branch, commit string) error {
 	if g.beforePush != nil {
-		g.beforePush(req, result)
-	}
-	checkpoints, err := g.InspectDirectIntegrationCheckpoints(ctx, req)
-	if err != nil {
-		return gitmeta.Revision{}, err
-	}
-	remote := g.repo.originHeads[req.Destination]
-	if checkpoints.Destination != result || checkpoints.Source != req.Source || (remote != req.DestinationCommit && remote != result.Commit) {
-		return gitmeta.Revision{}, errors.New("fixture integration checkpoint moved")
+		g.beforePush(dir, branch, commit)
 	}
 	if g.pushError != nil {
-		return gitmeta.Revision{}, g.pushError
+		return g.pushError
 	}
-	g.repo.originHeads[req.Destination] = result.Commit
-	return result, g.lostPushError
+	g.originHeads[branch] = commit
+	return g.lostPushError
 }
 
-func (g *memoryDirectGit) InspectDirectIntegrationCheckpoints(ctx context.Context, req gitmeta.DirectIntegrationRequest) (gitmeta.DirectIntegrationCheckpoints, error) {
-	root := g.repo.worktrees[g.repo.root]
-	checkout, err := g.repo.checkout(req.Directory)
-	if err != nil {
-		return gitmeta.DirectIntegrationCheckpoints{}, err
+func (g *memoryDirectGit) ObserveRemoteBranch(ctx context.Context, dir, branch string) (string, error) {
+	if g.lostPushError != nil && g.originHeads[branch] == g.refs["refs/heads/"+branch] {
+		return "", g.lostPushError
 	}
-	for _, w := range []*memoryWorktree{root, checkout} {
-		dirty, err := w.HasWorkingTreeChanges(ctx, w.dir)
-		if err != nil || dirty {
-			return gitmeta.DirectIntegrationCheckpoints{}, errors.New("fixture integration checkout is dirty")
-		}
-	}
-	source := g.repo.refs["refs/heads/"+req.Branch]
-	destination := g.repo.refs["refs/heads/"+req.Destination]
-	sourceTree, err := root.CommitTree(ctx, root.dir, source)
-	if err != nil {
-		return gitmeta.DirectIntegrationCheckpoints{}, err
-	}
-	destinationTree, err := root.CommitTree(ctx, root.dir, destination)
-	return gitmeta.DirectIntegrationCheckpoints{Source: gitmeta.Revision{Commit: source, Tree: sourceTree}, Destination: gitmeta.Revision{Commit: destination, Tree: destinationTree}}, err
+	return g.memoryWorktreeRepo.ObserveRemoteBranch(ctx, dir, branch)
 }

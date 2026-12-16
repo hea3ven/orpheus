@@ -12,6 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
@@ -28,7 +29,7 @@ type Service struct {
 	Repository task.Repository
 	Task       task.Task
 	Backend    Backend
-	Git        ClosedTaskWorktreeGit
+	Git        tasktarget.CleanupGit
 	Progress   func(work.State) error
 	Logger     *slog.Logger
 

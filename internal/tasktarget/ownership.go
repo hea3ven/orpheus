@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -42,7 +41,7 @@ func CheckRepoRootAvailable(
 	backend task.Lister,
 	repo task.Repository,
 	currentTaskID string,
-	expected gitmeta.TaskWorktreeSetupResult,
+	expected Target,
 ) error {
 	tasks, err := backend.List(ctx)
 	if err != nil {
@@ -55,7 +54,7 @@ func CheckRepoRootAvailable(
 		}
 		metadata := taskItem.OrpheusMetadata()
 		if !metadataMatches(paths, metadata, expected) &&
-			pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) != pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath) {
+			pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) != pathutil.CleanPath(expected.Worktree, paths.CanonicalPath) {
 			continue
 		}
 		return fmt.Errorf(
@@ -72,6 +71,6 @@ func CheckRepoRootAvailable(
 	return nil
 }
 
-func metadataMatches(paths state.Paths, metadata task.OrpheusMetadata, expected gitmeta.TaskWorktreeSetupResult) bool {
-	return metadata.HasBranch && strings.TrimSpace(metadata.Branch) == expected.Branch && metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == pathutil.CleanPath(expected.WorktreePath, paths.CanonicalPath)
+func metadataMatches(paths state.Paths, metadata task.OrpheusMetadata, expected Target) bool {
+	return metadata.HasBranch && strings.TrimSpace(metadata.Branch) == expected.Branch && metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == pathutil.CleanPath(expected.Worktree, paths.CanonicalPath)
 }

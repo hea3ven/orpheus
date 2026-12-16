@@ -3,14 +3,15 @@
 package git_test
 
 import (
-	orpheusgit "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/testutil"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIntegrationAdapterContractRevisionCommandsObserveNativeCheckoutWithoutMutation(t *testing.T) {
@@ -23,7 +24,7 @@ func TestIntegrationAdapterContractRevisionCommandsObserveNativeCheckoutWithoutM
 	runGit(t, repo, "add", "--all")
 	runGit(t, repo, "commit", "-m", "reviewed")
 	tip := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
-	commands := orpheusgit.NativeRevisionCommands{}
+	commands := gitmeta.Commands{}
 	runGit(t, repo, "config", "core.filemode", "false")
 	for _, mutation := range []string{"wrong HEAD", "wrong branch", "detached HEAD", "index", "tracked bytes", "executable mode", "untracked", "ignored output", "assume unchanged", "skip worktree", "symlink target", "symlink replacement", "operation marker"} {
 		t.Run(mutation, func(t *testing.T) {
@@ -63,7 +64,7 @@ func TestIntegrationAdapterContractRevisionCommandsObserveNativeCheckoutWithoutM
 			before := captureRepoRootCheckout(t, repo)
 			identity, err := commands.CheckoutIdentity(t.Context(), repo)
 			require.NoError(t, err)
-			want := orpheusgit.CheckoutIdentity{Commit: tip, Ref: "refs/heads/main"}
+			want := gitmeta.CheckoutIdentity{Commit: tip, Ref: "refs/heads/main"}
 			switch mutation {
 			case "wrong HEAD":
 				want.Commit = input
@@ -112,7 +113,7 @@ func TestIntegrationAdapterContractRevisionCommandsRespectCRLFConfiguration(t *t
 			// Admission must trust status rather than hash renormalized file bytes.
 			runGit(t, repo, "config", "core.autocrlf", "true")
 			before := captureRepoRootCheckout(t, dir)
-			dirty, err := (orpheusgit.NativeRevisionCommands{}).HasWorkingTreeChanges(t.Context(), dir)
+			dirty, err := (gitmeta.Commands{}).HasWorkingTreeChanges(t.Context(), dir)
 			require.NoError(t, err)
 			assert.False(t, dirty)
 			assert.Equal(t, before, captureRepoRootCheckout(t, dir))

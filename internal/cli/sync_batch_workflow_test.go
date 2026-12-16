@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"testing"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -116,6 +116,7 @@ func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t 
 			f := newDeliveredSyncFixture(t)
 			cause := errors.New("repair unavailable")
 			if failure == "Git update" {
+				f.syncGit.behind = true
 				f.syncGit.syncError = cause
 			} else {
 				f.resolvingAgent(cause)
@@ -140,7 +141,7 @@ func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t 
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			assert.Nil(t, state.ActiveSyncConflict)
 			require.Len(t, f.syncGit.calls, 1)
-			assert.Equal(t, gitmeta.TaskBranchUpdateConflictsOnly, f.syncGit.calls[0].UpdatePolicy)
+			assert.Equal(t, branchsync.TaskBranchUpdateConflictsOnly, f.syncGit.calls[0].UpdatePolicy)
 			native := state.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).BranchSyncs
 			require.Len(t, native, 1)
 			require.NotNil(t, native[0].Rollback, "a failed native begin or resolver can settle only by independently verified restoration")

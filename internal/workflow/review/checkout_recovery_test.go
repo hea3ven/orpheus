@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -22,7 +23,7 @@ func TestCheckoutRecoveryReceiptFailureStopsWithoutLosingThePendingTarget(t *tes
 	phase := review.CheckoutRecovery{Restore: func(_ context.Context, dir string, candidate review.CommittedCandidate) error {
 		restores++
 		assert.Equal(t, "/fixture/work", dir)
-		assert.Equal(t, "fixture-output", candidate.Revision.Commit)
+		assert.Equal(t, testutil.OutputCommit, candidate.Revision.Commit)
 		return nil
 	}}
 	selected, err := phase.Next(current, owner)

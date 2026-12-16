@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // Admission owns checkout admission, prior-finding input, reservation and
@@ -73,7 +73,7 @@ type AdmittedReview struct {
 type RevisionSelectionNotice struct {
 	ComparedTo       string
 	AfterFailedCheck bool
-	Selection        gitmeta.ReviewRevisionSelection
+	Selection        ReviewRevisionSelection
 }
 
 func (AdmittedReview) admissionOutcome() {}
@@ -244,7 +244,7 @@ func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 		}
 		options.Scope.Selected = s.checkout.selected
 		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
-			destination, err := s.Git.ObserveDestination(ctx, s.configured.Target.Worktree, destinationBranch)
+			destination, err := revisions.ObserveDestination(ctx, s.Git, s.configured.Target.Worktree, destinationBranch)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}

@@ -10,21 +10,21 @@ import (
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// OutputGit owns ordinary commits, retention and interrupted capture recovery.
 type OutputGit interface {
-	CaptureRevision(context.Context, gitmeta.RevisionCapture) (gitmeta.Revision, error)
-	VerifyRetainedRevision(context.Context, string, gitmeta.Revision) error
-}
-
-type LocalOutputGit struct{}
-
-func (LocalOutputGit) CaptureRevision(ctx context.Context, opts gitmeta.RevisionCapture) (gitmeta.Revision, error) {
-	return gitmeta.CaptureRevision(ctx, opts)
-}
-func (LocalOutputGit) VerifyRetainedRevision(ctx context.Context, dir string, revision gitmeta.Revision) error {
-	return gitmeta.VerifyRetainedRevision(ctx, dir, revision)
+	revisions.Refs
+	revisions.Objects
+	CheckNoOperation(ctx context.Context, dir string) error
+	CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error)
+	CheckRefFormat(ctx context.Context, dir, ref string) error
+	CommitIndex(ctx context.Context, dir, message, reflogAction string) error
+	CommitParents(ctx context.Context, dir, commit string) ([]string, error)
+	IndexTree(ctx context.Context, dir string) (string, error)
+	LatestReflogEntry(ctx context.Context, dir, ref string) (gitmeta.ReflogEntry, error)
+	StageAll(ctx context.Context, dir string) error
+	WorktreeRoot(ctx context.Context, dir string) (string, error)
 }
 
 type Service struct {
@@ -72,9 +72,9 @@ func (s Service) captureOperation(ref work.AttemptRef) phaseexec.Operation {
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		request := gitmeta.RevisionCapture{Directory: prepared.Directory, Input: gitmeta.CheckoutIdentity{Commit: input.Commit, Ref: "refs/heads/" + prepared.TaskBranch}, Ref: phaseexec.RevisionNamespace(ref), Message: p.Completion.CommitSubject + "\n\n" + p.Completion.CommitBody}
+		request := RevisionCapture{Directory: prepared.Directory, Input: gitmeta.CheckoutIdentity{Commit: input.Commit, Ref: "refs/heads/" + prepared.TaskBranch}, Ref: phaseexec.RevisionNamespace(ref), Message: p.Completion.CommitSubject + "\n\n" + p.Completion.CommitBody}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			revision, err := s.Git.CaptureRevision(ctx, request)
+			revision, err := CaptureRevision(ctx, s.Git, request)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -88,9 +88,9 @@ func (s Service) captureOperation(ref work.AttemptRef) phaseexec.Operation {
 				if err != nil {
 					return phaseexec.Result{Err: err}
 				}
-				retained = gitmeta.Revision{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
+				retained = revisions.Record{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
 			}
-			if err := s.Git.VerifyRetainedRevision(ctx, request.Directory, retained); err != nil {
+			if err := revisions.VerifyRetainedRevision(ctx, s.Git, request.Directory, retained); err != nil {
 				return phaseexec.Result{Err: err}
 			}
 			return phaseexec.Result{Update: capturedOutput(ref, revision)}
@@ -98,7 +98,7 @@ func (s Service) captureOperation(ref work.AttemptRef) phaseexec.Operation {
 	}}
 }
 
-func capturedOutput(ref work.AttemptRef, revision gitmeta.Revision) phaseexec.Change {
+func capturedOutput(ref work.AttemptRef, revision revisions.Record) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
 		if err := current.CheckOutputCapture(ref); err != nil {
 			return false, err
@@ -146,7 +146,7 @@ func (s Service) Capture(ctx context.Context, ref work.AttemptRef) (work.CodeOut
 			continue
 		}
 		outcome, _ := selected.Outcome()
-		err = s.Git.VerifyRetainedRevision(ctx, current.Workflows[ref.Workflow].Context().Directory, gitmeta.Revision{Commit: outcome.Output.Commit, Tree: outcome.Output.Tree, RetainedRef: outcome.Output.RetainedRef})
+		err = revisions.VerifyRetainedRevision(ctx, s.Git, current.Workflows[ref.Workflow].Context().Directory, revisions.Record{Commit: outcome.Output.Commit, Tree: outcome.Output.Tree, RetainedRef: outcome.Output.RetainedRef})
 		return outcome.Output, err
 	}
 }
