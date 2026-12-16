@@ -52,6 +52,10 @@ Both lanes are network-free, credential-free, isolated from operator data, and p
 
 `make check` already runs `make quality`; do not run both separately as routine validation.
 
+## Optional sandbox exploration
+
+For exploratory CLI validation, see the [development sandbox](docs/developer/sandbox.md). Run `make sandbox`, choose a disposable task with `.sandbox/orpheus task list`, then use `.sandbox/orpheus task run <id> </dev/null` to stop at operator decisions. Always use the wrapper for sandbox commands, never the installed `orpheus`. Simulated agents read `.sandbox/scenario.yaml` on each launch; `scripts/scenarios/repair.yaml` demonstrates a send-back and repair. Preserve existing sandbox edits and data; do not reset or clean someone else's sandbox. Exploration is optional and does not replace `make check`.
+
 ## Task Tracking and Follow-Up
 
 This project does **not** use agent-driven task management for the MVP workflow.

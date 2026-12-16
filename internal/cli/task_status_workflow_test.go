@@ -38,11 +38,11 @@ func TestIntegrationWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T) {
 		"ar-succeeded", "Succeeded attached agent", "agent exited without completion",
 		"Reviewing", "ar-review", "Review task", "https://example.test/pr/3",
 		"ar-missing", "Needs inspection", "missing dependency ar-bug",
-		"Blocked", "ar-blocked", "blocked by ar-dep",
+		"Blocked", "ar-blocked", "blocked by ar-dep", "ar-held", "parent epic ar-blocked is blocked",
 	} {
 		is.Contains(stdout, want)
 	}
-	for _, hidden := range []string{"Done / closed", "ar-closed"} {
+	for _, hidden := range []string{"Done / closed", "ar-closed", "ar-waiting"} {
 		is.NotContains(stdout, hidden)
 	}
 	assertStatusGroupOrder(t, stdout, []string{"Needs attention", "Reviewing", "Working", "Idle", "Ready", "Blocked"})
@@ -59,16 +59,18 @@ func TestIntegrationWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T) {
 	for _, entry := range jsonEntries {
 		jsonEntriesByID[entry.ID] = entry
 	}
-	for _, taskID := range []string{"ar-ready", "ar-dep", "ar-idle", "ar-running", "ar-failed", "ar-succeeded", "ar-review", "ar-missing", "ar-blocked"} {
+	for _, taskID := range []string{"ar-ready", "ar-dep", "ar-idle", "ar-running", "ar-failed", "ar-succeeded", "ar-review", "ar-missing", "ar-blocked", "ar-held"} {
 		_, ok := jsonEntriesByID[taskID]
 		is.True(ok, "JSON output must contain visible task %s", taskID)
 	}
-	for _, hiddenID := range []string{"ar-closed"} {
+	for _, hiddenID := range []string{"ar-closed", "ar-waiting"} {
 		_, ok := jsonEntriesByID[hiddenID]
 		is.False(ok, "JSON output must hide default status task %s", hiddenID)
 	}
 	is.Equal("blocked", jsonEntriesByID["ar-blocked"].Status)
 	is.Equal("blocked_dependency", jsonEntriesByID["ar-blocked"].Detail.Kind)
+	is.Equal("blocked", jsonEntriesByID["ar-held"].Status)
+	is.Equal(taskViewJSONDetail{Kind: "parent_not_ready", ID: "ar-blocked"}, jsonEntriesByID["ar-held"].Detail)
 	is.Equal("ready", jsonEntriesByID["ar-ready"].Status)
 	is.Equal("task", jsonEntriesByID["ar-ready"].IssueType)
 	is.Empty(jsonEntriesByID["ar-ready"].EpicProgress)
@@ -85,6 +87,8 @@ func TestIntegrationWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T) {
 	_, hasClosed := fullJSONEntriesByID["ar-closed"]
 	is.True(hasBlocked)
 	is.True(hasClosed)
+	is.Equal("blocked", fullJSONEntriesByID["ar-waiting"].Status)
+	is.Equal("parent_not_ready", fullJSONEntriesByID["ar-waiting"].Detail.Kind)
 	is.GreaterOrEqual(reads.count("list"), 4)
 	is.Contains(reads.directories(), repoDir)
 }
@@ -119,7 +123,9 @@ func workflowStatusTasks(_ string) []taskmodel.Task {
 		taskWFTask("ar-running", "Running attached agent", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(2)),
 		taskWFTask("ar-failed", "Failed attached agent", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(2)),
 		taskWFTask("ar-succeeded", "Succeeded attached agent", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(3)),
-		taskWFTask("ar-blocked", "Blocked task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFBlocks("ar-dep")),
+		taskWFTask("ar-blocked", "Blocked epic", taskmodel.StatusBlocked, taskmodel.IssueTypeEpic, taskWFPriority(2), taskWFBlocks("ar-dep")),
+		taskWFTask("ar-held", "Explicitly blocked child", taskmodel.StatusBlocked, taskmodel.IssueTypeTask, taskWFPriority(3), taskWFParent("ar-blocked")),
+		taskWFTask("ar-waiting", "Waiting child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("ar-blocked")),
 		taskWFTask("ar-review", "Review task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(3), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/3"})),
 		taskWFTask("ar-missing", "Needs inspection", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFBlocks("ar-bug")),
 		taskWFTask("ar-closed", "Closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFPriority(1)),
@@ -129,7 +135,7 @@ func workflowStatusTasks(_ string) []taskmodel.Task {
 func assertFullStatusGroupOutput(t *testing.T, fullStdout string) {
 	t.Helper()
 	is := assert.New(t)
-	for _, want := range []string{"Blocked", "ar-blocked", "Blocked task", "blocked by ar-dep", "Done / closed", "ar-closed", "Closed task"} {
+	for _, want := range []string{"Blocked", "ar-blocked", "Blocked epic", "blocked by ar-dep", "─ ar-waiting", "Done / closed", "ar-closed", "Closed task"} {
 		is.Contains(fullStdout, want)
 	}
 	is.Contains(fullStdout, "STATUS")
@@ -266,7 +272,7 @@ func TestIntegrationWorkflowStatusRendersEpicChildrenAsIntegratedTreeRows(t *tes
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "ar"))
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["alpha"]: {tasks: []taskmodel.Task{
-		taskWFTask("ar-epic", "Active epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic, taskWFPriority(1), taskWFChildCount(5)),
+		taskWFTask("ar-epic", "Active epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic, taskWFPriority(1)),
 		taskWFTask("ar-ready", "Ready child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2), taskWFParent("ar-epic")),
 		taskWFTask("ar-nested", "Nested epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic, taskWFPriority(2), taskWFParent("ar-epic")),
 		taskWFTask("ar-nested-child", "Nested child", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(3), taskWFParent("ar-nested")),
@@ -282,22 +288,19 @@ func TestIntegrationWorkflowStatusRendersEpicChildrenAsIntegratedTreeRows(t *tes
 	is.Empty(stderr)
 	is.Contains(stdout, "STATUS")
 	is.Contains(stdout, "Working")
-	is.Contains(stdout, "ar-epic")
-	is.Contains(stdout, "1/5 done, 1 cancelled")
+	is.Contains(tableRowForTask(stdout, "ar-epic"), "1/5 done, 1 cancelled")
 	is.Contains(stdout, "└─ ar-ready")
-	is.Contains(stdout, "ar-blocked")
+	is.NotContains(stdout, "ar-blocked")
 	is.Contains(stdout, "ar-native")
-	is.NotContains(stdout, "─ ar-blocked")
 	is.NotContains(stdout, "─ ar-native")
 	is.NotContains(stdout, "ar-done")
 	is.NotContains(stdout, "ar-retired")
-	is.Contains(tableRowForTask(stdout, "ar-blocked"), "blocked by ar-ready")
 	is.Equal([]string{"ar-native", "Blocked", "0", "Native", "blocked", "child", "Alpha", "Repo"}, strings.Fields(tableRowForTask(stdout, "ar-native")))
-	assertStatusGroupOrder(t, stdout, []string{"ar-epic", "├─ ar-nested", "│ └─ ar-nested-child", "└─ ar-ready", "ar-standalone", "ar-native", "ar-blocked"})
+	assertStatusGroupOrder(t, stdout, []string{"ar-epic", "├─ ar-nested", "│ └─ ar-nested-child", "└─ ar-ready", "ar-standalone", "ar-native"})
 
 	fullStdout, fullStderr := fixture.mustExecute("status", "--full")
 	is.Empty(fullStderr)
-	is.Contains(fullStdout, "├─ ar-blocked")
+	is.Contains(tableRowForTask(fullStdout, "ar-blocked"), "blocked by ar-ready")
 	is.Contains(fullStdout, "└─ ar-retired")
 	assertStatusGroupOrder(t, fullStdout, []string{"ar-epic", "├─ ar-nested", "│ ├─ ar-nested-child", "│ └─ ar-native", "├─ ar-ready", "├─ ar-blocked", "├─ ar-done", "└─ ar-retired", "ar-standalone"})
 	assertTaskListRendersActiveEpicTree(t, fixture)
@@ -327,7 +330,7 @@ func TestIntegrationWorkflowStatusRendersEpicChildrenAsIntegratedTreeRows(t *tes
 		args []string
 		want []string
 	}{
-		{args: []string{"status", "--json"}, want: []string{"ar-epic", "ar-nested", "ar-nested-child", "ar-ready", "ar-standalone", "ar-native", "ar-blocked"}},
+		{args: []string{"status", "--json"}, want: []string{"ar-epic", "ar-nested", "ar-nested-child", "ar-ready", "ar-standalone", "ar-native"}},
 		{args: []string{"status", "--full", "--json"}, want: []string{"ar-epic", "ar-nested", "ar-nested-child", "ar-native", "ar-ready", "ar-blocked", "ar-done", "ar-retired", "ar-standalone"}},
 		{args: []string{"task", "list", "--sort", "status", "--json"}, want: []string{"ar-epic", "ar-nested", "ar-nested-child", "ar-native", "ar-ready", "ar-blocked", "ar-standalone"}},
 	} {
@@ -420,6 +423,7 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 			taskWFTask("b-review", "Review", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFCreated("2026-01-04T00:00:00Z"), taskWFUpdated("2026-01-01T00:00:00Z"), taskWFMetadata(map[string]string{taskmodel.MetadataPRURL: "https://example.test/pr/1"})),
 			taskWFTask("b-ready", "Ready", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-01-03T00:00:00Z"), taskWFUpdated("2026-01-05T00:00:00Z")),
 			taskWFTask("b-undated", "No timestamps", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4)),
+			taskWFTask("b-waiting", "Waiting for prerequisite", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(4), taskWFBlocks("b-ready")),
 		}},
 		repos["alpha"]: {tasks: []taskmodel.Task{
 			taskWFTask("a-tie-z", "Tied timestamp Z", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1), taskWFCreated("2026-01-03T00:00:00Z"), taskWFUpdated("2026-01-05T00:00:00Z")),
@@ -435,7 +439,7 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 	createdOrder := []string{"a-blocked", "b-review", "a-tie", "a-tie-z", "b-ready", "a-ready-p0", "a-ready-p2", "a-ready-p0-old", "b-undated"}
 	updatedOrder := []string{"a-tie", "a-tie-z", "b-ready", "a-blocked", "a-ready-p2", "a-ready-p0", "b-review", "a-ready-p0-old", "b-undated"}
 	wantStatuses := map[string]string{
-		"a-blocked": "blocked", "b-review": "reviewing", "b-ready": "ready",
+		"a-blocked": "blocked", "b-waiting": "blocked", "b-review": "reviewing", "b-ready": "ready",
 		"a-tie": "ready", "a-tie-z": "ready", "b-undated": "ready",
 		"a-ready-p0": "ready", "a-ready-p0-old": "ready", "a-ready-p2": "ready",
 	}
@@ -447,11 +451,11 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 		{name: "status default", args: []string{"status"}, want: statusOrder},
 		{name: "status created", args: []string{"status", "--sort", "created"}, want: createdOrder},
 		{name: "status updated", args: []string{"status", "--sort", "updated"}, want: updatedOrder},
-		{name: "task list default", args: []string{"task", "list"}, want: createdOrder},
-		{name: "task list status", args: []string{"task", "list", "--sort", "status"}, want: statusOrder},
+		{name: "task list default", args: []string{"task", "list"}, want: append(createdOrder, "b-waiting")},
+		{name: "task list status", args: []string{"task", "list", "--sort", "status"}, want: append(statusOrder, "b-waiting")},
 		{name: "status normalized", args: []string{"status", "--sort", " UPDATED "}, want: updatedOrder},
-		{name: "task list normalized", args: []string{"task", "list", "--sort", " UPDATED "}, want: updatedOrder},
-		{name: "task list updated", args: []string{"task", "list", "--sort", "updated"}, want: updatedOrder},
+		{name: "task list normalized", args: []string{"task", "list", "--sort", " UPDATED "}, want: append(updatedOrder, "b-waiting")},
+		{name: "task list updated", args: []string{"task", "list", "--sort", "updated"}, want: append(updatedOrder, "b-waiting")},
 	} {
 		stdout, stderr := fixture.mustExecute(test.args...)
 		if stderr != "" {

@@ -62,11 +62,9 @@ func TestIntegrationWorkflowTaskCancelUpdatesQueuesWithoutSatisfyingDependency(t
 	assert.Empty(t, stderr, "no dedicated worktree means no confirmation prompt")
 
 	queue, _ := fixture.mustExecute("status", "--json")
-	var rows []taskViewJSONTaskEntry
-	require.NoError(t, json.Unmarshal([]byte(queue), &rows))
-	require.Len(t, rows, 1)
-	assert.Equal(t, dependent.ID, rows[0].ID)
+	assert.JSONEq(t, "[]", queue, "neither the cancelled task nor its waiting dependent belongs in the queue")
 	listed, _ := fixture.mustExecute("task", "list", "--json")
+	var rows []taskViewJSONTaskEntry
 	require.NoError(t, json.Unmarshal([]byte(listed), &rows))
 	require.Len(t, rows, 1)
 	assert.Equal(t, dependent.ID, rows[0].ID)

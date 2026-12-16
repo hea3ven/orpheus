@@ -26,6 +26,7 @@ seed() {
 
   mkdir -p "$root/config/orpheus"
   install -m 600 scripts/sandbox-config.yaml "$root/config/orpheus/config.yaml"
+  install -m 600 scripts/scenarios/default.yaml "$root/scenario.yaml"
   "$cli" repo add "$repo" --task-source gig --prefix demo
   "$cli" repo config set sample integration-flow direct-merge
   "$cli" task create --repo sample --title "Link the observations" \
@@ -62,7 +63,7 @@ fi
 
 go build -buildvcs=false -o "$root/bin/orpheus" ./cmd/orpheus
 install -m 755 scripts/sandbox-orpheus.sh "$cli"
-install -m 755 scripts/sandbox-agent.sh "$root/bin/sandbox-agent"
+go build -buildvcs=false -o "$root/bin/sandbox-agent" ./scripts/sandbox-agent
 
 if [[ ! -f "$root/.ready" ]]; then
   seed </dev/null
