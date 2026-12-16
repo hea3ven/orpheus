@@ -1,0 +1,17 @@
+implementation:
+  default:
+    - edit-file: CHANGELOG.md
+    - add-file: draft.txt
+    - done
+  2:
+    - delete-file: draft.txt
+    - edit-file: notes.md
+    - done
+
+review:
+  default:
+    - approve
+  1:
+    default:
+      - open-thread: "Remove draft.txt and record the observation in notes.md instead."
+      - send-back
