@@ -1,0 +1,8 @@
+implementation:
+  default:
+    - edit-file: CHANGELOG.md
+    - done
+
+review:
+  default:
+    - approve

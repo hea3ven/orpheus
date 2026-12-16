@@ -56,8 +56,8 @@ id=demo-abc123  # replace with your task ID
 git -C .sandbox/sample worktree list
 ```
 
-The implementer ignores the task text, appends the ID to `CHANGELOG.md` in
-its worktree and calls `orpheus agent done`. The reviewer always calls
+With the default scenario, the implementer ignores the task text, appends the
+ID to `CHANGELOG.md` in its worktree and calls `orpheus agent done`. The reviewer calls
 `orpheus agent review verdict approve`. The first run **exits nonzero** with
 `operator interaction required`. Look for `Pending decision: publication_consent`;
 the reviewed commit is retained but the remote hasn't changed.
@@ -75,6 +75,91 @@ git -C .sandbox/sample worktree list
 
 Expect a closed task, a new commit on the bare remote and no remaining
 worktree for that task. Run another ready task to append a second entry.
+
+## Simulate agent behavior
+
+Edit `.sandbox/scenario.yaml` or replace it with a bundled example. Every
+simulated agent reads this shared file at launch, including the next repair
+or review step. No rebuild or reset is needed. `make sandbox` preserves edits.
+The scenario responds to launches; it cannot start a step, configure a
+pipeline, retry a task or authorize publication.
+
+### Try a repair
+
+Pick a fresh ready task. With the seeded branch template and pipeline:
+
+```sh
+id=demo-abc123  # replace with a ready ID
+cp -f scripts/scenarios/repair.yaml .sandbox/scenario.yaml
+.sandbox/orpheus task run "$id" </dev/null
+.sandbox/orpheus task show review "$id"
+.sandbox/orpheus task show thread "$id" T-01
+git -C .sandbox/sample log --stat "origin/main..orpheus/$id"
+git -C .sandbox/sample diff origin/main "orpheus/$id"
+```
+
+[Repair](../../scripts/scenarios/repair.yaml) adds a draft and edits the
+changelog. Review opens a thread and sends the task back. The next
+implementation deletes the draft and edits `notes.md`. Review 2 approves
+(the thread stays open), then the run stops for consent. The cumulative diff
+shows only the changelog and notes. Restore the [default](../../scripts/scenarios/default.yaml)
+with `cp -f scripts/scenarios/default.yaml .sandbox/scenario.yaml`.
+
+### Selection
+
+```yaml
+implementation:
+  default: [done]
+  1:
+    - edit-file: notes.md
+    - sleep: 500ms
+    - exit: 7
+review:
+  default: [approve]
+  1:
+    default: [approve]
+    steps:
+      simulated-review:
+        - open-thread: "Please revise the notes."
+        - send-back
+```
+
+- Attempts are one-based within the current task's workflow. A new task or
+  workflow reset starts numbering over. Implementations (including repairs)
+  use `phase_attempt` from `task show workflow <id> --json`; reviews use
+  `ORPHEUS_REVIEW_ATTEMPT` and the exact `ORPHEUS_REVIEW_STEP` name.
+- The numbered attempt takes precedence over `default`. Within **either**
+  review entry, try `steps.<name>` before its `default`. A plain list is
+  shorthand for an attempt-wide default. If neither matches, fall back to
+  the next entry. Only one list runs; lists never merge.
+- Sections and defaults may be omitted. An unmatched invocation, unknown
+  action or invalid file fails the agent. Output shows the task, invocation,
+  selected entry and actions in order. All lists must be nonempty.
+
+For example, the `exit: 7` above fails the first implementation before any
+review. Inspect `task show <id> --json` for `run_failed` and the retained
+work directory. Change it to `exit: 0` on a fresh task to try a successful
+process exit without a handoff, or to `done` to reach the review overrides.
+
+### Actions
+
+| YAML item | Effect |
+| --- | --- |
+| `add-file: draft.txt` | Create a new file with a simulated entry containing the task ID. |
+| `edit-file: notes.md` | Append the same kind of entry to an existing regular file. |
+| `delete-file: draft.txt` | Remove an existing regular file. |
+| `done` | Submit a simulated handoff through `agent done`. |
+| `approve`, `send-back` | Submit the corresponding `agent review verdict`. |
+| `open-thread: "Comment"` | Post nonblank text with `agent thread open`. |
+| `sleep: 2s` | Wait for a nonnegative Go duration. |
+| `exit: 7` | Stop immediately with status 0–255. |
+
+Use slash-separated relative paths in the assigned checkout with existing
+parent directories. Absolute paths, `.` or `..` components, `.git` in any
+letter case, and symlink escapes are rejected. Actions run in order until `exit` or an error;
+reaching the end exits zero. No handoff or verdict is implicit. Actions are
+not restricted by role: for example, try editing a file in review to see
+Orpheus enforce its read-only check.
 
 ## Reset and cleanup
 
