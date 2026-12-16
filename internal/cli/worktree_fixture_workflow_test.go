@@ -139,11 +139,13 @@ func (w *memoryWorktree) IndexTree(context.Context, string) (string, error) {
 	return memoryTreeID(w.index), nil
 }
 
-func (w *memoryWorktree) CommitIndex(_ context.Context, _, message, action string) error {
+func (w *memoryWorktree) CommitIndex(ctx context.Context, dir string, _ gitmeta.CheckoutIdentity, message, action string) (string, error) {
 	if maps.Equal(w.index, w.commits[w.head].files) {
-		return errors.New("nothing staged to commit")
+		return "", errors.New("nothing staged to commit")
 	}
-	return w.commitIndex(message, action)
+	commitErr := w.commitIndex(message, action)
+	head, err := w.CheckoutIdentity(ctx, dir)
+	return head.Commit, errors.Join(commitErr, err)
 }
 
 func (w *memoryWorktree) commitIndex(message, action string) error {
@@ -212,12 +214,12 @@ func (r *memoryWorktreeRepo) IndexTree(ctx context.Context, dir string) (string,
 	return w.IndexTree(ctx, dir)
 }
 
-func (r *memoryWorktreeRepo) CommitIndex(ctx context.Context, dir, message, reflogAction string) error {
+func (r *memoryWorktreeRepo) CommitIndex(ctx context.Context, dir string, input gitmeta.CheckoutIdentity, message, reflogAction string) (string, error) {
 	w, err := r.checkout(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return w.CommitIndex(ctx, dir, message, reflogAction)
+	return w.CommitIndex(ctx, dir, input, message, reflogAction)
 }
 
 func (r *memoryWorktreeRepo) CommitParents(ctx context.Context, dir, commit string) ([]string, error) {

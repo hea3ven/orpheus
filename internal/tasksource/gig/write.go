@@ -9,7 +9,12 @@ import (
 
 	sdk "github.com/NeerajG03/gig"
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/tasksource"
 )
+
+func (b Backend) mutations() tasksource.Mutations {
+	return tasksource.Mutations{Logger: b.logger, Component: "gig", RepoID: b.repoID}
+}
 
 func (b Backend) Create(ctx context.Context, opts task.CreateOptions) (task.Task, error) {
 	opts, err := task.NormalizeCreateOptions(opts)
@@ -44,6 +49,8 @@ func (b Backend) Create(ctx context.Context, opts task.CreateOptions) (task.Task
 			return err
 		}
 		created = task.Task{ID: native.ID}
+		item := task.Task{ID: native.ID, IssueType: opts.IssueType, Status: task.Status(native.Status)}
+		b.mutations().Created(ctx, item, opts.ParentID, opts.CrossRepositoryBlockingIDs)
 		for _, id := range task.LocalBlockingIDs(opts.BlockingIDs, opts.CrossRepositoryBlockingIDs) {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -51,6 +58,7 @@ func (b Backend) Create(ctx context.Context, opts task.CreateOptions) (task.Task
 			if err := store.AddDependency(native.ID, id, sdk.Blocks); err != nil {
 				return err
 			}
+			b.mutations().Dependency(ctx, item, id, true)
 		}
 		return nil
 	})
@@ -95,6 +103,7 @@ func (b Backend) Update(ctx context.Context, opts task.UpdateOptions) (task.Task
 				return err
 			}
 		}
+		before, requested := stored.item, opts
 		opts, err = prepareCrossRepositoryUpdate(stored, opts)
 		if err != nil {
 			return err
@@ -129,6 +138,9 @@ func (b Backend) Update(ctx context.Context, opts task.UpdateOptions) (task.Task
 		if _, err := store.Update(opts.ID, params, "orpheus"); err != nil {
 			return err
 		}
+		b.mutations().Content(ctx, before, requested)
+		b.mutations().Parent(ctx, before, requested.ParentID)
+		b.mutations().CrossRepositoryDependencies(ctx, before, requested)
 		if err := updateDependencies(ctx, store, opts); err != nil {
 			return fmt.Errorf("gig task %s: %w", opts.ID, task.PartialUpdateError{Cause: err})
 		}
@@ -179,6 +191,25 @@ func (b Backend) mutate(ctx context.Context, id string, change func(*sdk.Store, 
 		if err != nil {
 			return err
 		}
+		// Gig emits synchronous post-commit events, including automatic parent
+		// activation and unblocking, even if a later step of the call fails.
+		item := stored.item
+		mutations := b.mutations()
+		statusChanged := func(event sdk.Event) {
+			before := task.Task{ID: event.TaskID, Status: task.Status(event.OldValue)}
+			if before.ID == item.ID {
+				before.IssueType = item.IssueType
+			}
+			mutations.Status(ctx, before, task.Status(event.NewValue))
+		}
+		store.On(sdk.EventStatusChanged, statusChanged)
+		store.On(sdk.EventClosed, statusChanged)
+		store.On(sdk.EventDependencyAdded, func(event sdk.Event) {
+			mutations.Dependency(ctx, item, event.NewValue, true)
+		})
+		store.On(sdk.EventDependencyRemoved, func(event sdk.Event) {
+			mutations.Dependency(ctx, item, event.OldValue, false)
+		})
 		return change(store, &stored)
 	})
 }

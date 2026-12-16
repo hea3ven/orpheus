@@ -31,7 +31,8 @@ func TestIntegrationAdapterContractCleanMergePreflightDoesNotChangeCheckoutAndMe
 	assert.Equal(t, beforeCheckout, captureRepoRootCheckout(t, worktreePath))
 	assert.NoFileExists(t, filepath.Join(worktreePath, "default.txt"))
 
-	require.NoError(t, commands.Merge(ctx, worktreePath, "main", ref))
+	merged, err := commands.Merge(ctx, worktreePath, "main", gitmeta.CheckoutIdentity{Ref: "refs/heads/orpheus/op-sync", Commit: strings.TrimSpace(before)})
+	require.NoError(t, err)
 	assertFileContent(t, filepath.Join(worktreePath, "default.txt"), "default\n")
 	runGit(t, worktreePath, "merge-base", "--is-ancestor", "refs/remotes/origin/main", "HEAD")
 
@@ -40,6 +41,7 @@ func TestIntegrationAdapterContractCleanMergePreflightDoesNotChangeCheckoutAndMe
 	localTaskHead := strings.TrimSpace(runGit(t, worktreePath, "rev-parse", "HEAD"))
 	assert.Equal(t, strings.TrimSpace(before), originTaskHead)
 	assert.NotEqual(t, originTaskHead, localTaskHead)
+	assert.Equal(t, localTaskHead, merged)
 	assert.Equal(t, strings.TrimSpace(before)+" "+strings.TrimSpace(runGit(t, worktreePath, "rev-parse", ref)), strings.TrimSpace(runGit(t, worktreePath, "show", "-s", "--format=%P", "HEAD")))
 }
 
@@ -91,7 +93,7 @@ func TestIntegrationAdapterContractTaskBranchConflictResolutionCommitsMergeWithC
 		t.Fatalf("write resolved conflict: %v", err)
 	}
 	runGit(t, worktreePath, "add", "conflict.txt")
-	remaining, err := (gitmeta.Commands{}).CommitResolution(t.Context(), worktreePath, files)
+	_, remaining, err := (gitmeta.Commands{}).CommitResolution(t.Context(), worktreePath, branch, files)
 	require.NoError(t, err)
 	assert.Empty(t, remaining)
 	assert.Equal(t, "resolved\n", runGit(t, worktreePath, "show", "HEAD:conflict.txt"))
@@ -115,7 +117,10 @@ func mergeConflictingMain(t *testing.T, dir string) []string {
 	before := captureRepoRootCheckout(t, dir)
 	require.ErrorIs(t, commands.CheckMerge(ctx, dir, ref), gitmeta.ErrMergeConflict)
 	require.Equal(t, before, captureRepoRootCheckout(t, dir))
-	require.ErrorIs(t, commands.Merge(ctx, dir, "main", ref), gitmeta.ErrMergeConflict)
+	identity, err := commands.CheckoutIdentity(ctx, dir)
+	require.NoError(t, err)
+	_, err = commands.Merge(ctx, dir, "main", identity)
+	require.ErrorIs(t, err, gitmeta.ErrMergeConflict)
 	files, err := commands.UnmergedFiles(ctx, dir)
 	require.NoError(t, err)
 	return files

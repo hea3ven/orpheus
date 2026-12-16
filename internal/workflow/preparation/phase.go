@@ -138,15 +138,6 @@ func (s *Service) activationOperation() phaseexec.Operation {
 					return phaseexec.Result{Err: fmt.Errorf("mark task in progress: %w", err)}
 				}
 			}
-			if observed.Status == task.StatusOpen && s.Logger != nil {
-				s.Logger.InfoContext(ctx, "task activated",
-					slog.String("component", "workflow"),
-					slog.String("operation", "activate_task"),
-					slog.String("repo_id", s.Repository.ID),
-					slog.String("task_id", s.Task.ID),
-					slog.String("branch", setup.Branch),
-				)
-			}
 			s.activated = true
 			return phaseexec.Result{}
 		}}, nil

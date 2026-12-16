@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -54,11 +55,14 @@ func (Commands) Worktrees(ctx context.Context, repoRoot string) ([]Worktree, err
 
 func (Commands) RemoveWorktree(ctx context.Context, dir, path string) error {
 	output, err := runGitContext(ctx, dir, "worktree", "remove", path)
+	if err == nil {
+		logMutation(ctx, dir, "remove_worktree", "worktree removed", slog.String("worktree", path))
+	}
 	return worktreeCommandError(output, err)
 }
 
 func (Commands) CheckoutTaskBranchNoOverwriteIgnore(ctx context.Context, repoRoot, branch string) error {
-	output, err := runGitContext(ctx, repoRoot, "checkout", "--no-overwrite-ignore", branch)
+	output, err := checkoutBranch(ctx, repoRoot, branch, "", "--no-overwrite-ignore")
 	if err != nil {
 		return fmt.Errorf("checkout task branch %q without overwriting ignored files: %w%s", branch, err, gitOutputSuffix(output))
 	}
@@ -71,14 +75,14 @@ func (c Commands) CheckoutDefaultBranchNoOverwriteIgnore(ctx context.Context, re
 		return err
 	}
 	if branchExists {
-		output, err := runGitContext(ctx, repoRoot, "checkout", "--no-overwrite-ignore", "--no-guess", defaultBranch)
+		output, err := checkoutBranch(ctx, repoRoot, defaultBranch, "", "--no-overwrite-ignore", "--no-guess")
 		if err != nil {
 			return fmt.Errorf("checkout default branch %q without overwriting ignored files: %w%s", defaultBranch, err, gitOutputSuffix(output))
 		}
 		return nil
 	}
 	remoteBranch := "origin/" + defaultBranch
-	output, err := runGitContext(ctx, repoRoot, "checkout", "--no-overwrite-ignore", "--track", "-b", defaultBranch, remoteBranch)
+	output, err := checkoutBranch(ctx, repoRoot, defaultBranch, remoteBranch, "--no-overwrite-ignore")
 	if err != nil {
 		return fmt.Errorf("checkout default branch %q from %s without overwriting ignored files: %w%s", defaultBranch, remoteBranch, err, gitOutputSuffix(output))
 	}
@@ -160,10 +164,19 @@ func hasTrackedAncestor(file string, targetFiles map[string]bool) bool {
 	return false
 }
 
-// removeOwnedWorktreeRegistration removes only the Git administrative metadata
+// RemovePartialWorktree removes the authorized remnants of an interrupted checkout.
+func (Commands) RemovePartialWorktree(ctx context.Context, repoRoot, worktreePath string) error {
+	if err := os.RemoveAll(worktreePath); err != nil {
+		return err
+	}
+	logMutation(ctx, repoRoot, "remove_directory", "partial worktree directory removed", slog.String("worktree", worktreePath))
+	return nil
+}
+
+// RemoveOwnedWorktreeRegistration removes only the Git administrative metadata
 // directory under <commonDir>/worktrees whose gitdir file points to worktreePath/.git.
 // It never prunes unrelated worktree registrations.
-func (Commands) RemoveOwnedWorktreeRegistration(commonDir, worktreePath string) error {
+func (Commands) RemoveOwnedWorktreeRegistration(ctx context.Context, commonDir, worktreePath string) error {
 	worktreesDir := filepath.Join(commonDir, "worktrees")
 	entries, err := os.ReadDir(worktreesDir)
 	if err != nil {
@@ -186,6 +199,7 @@ func (Commands) RemoveOwnedWorktreeRegistration(commonDir, worktreePath string) 
 		if err := os.RemoveAll(adminDir); err != nil {
 			return fmt.Errorf("remove stale Git worktree registration %q: %w", adminDir, err)
 		}
+		logMutation(ctx, commonDir, "remove_registration", "stale worktree registration removed", slog.String("worktree", worktreePath))
 		removed++
 	}
 	if removed == 0 {

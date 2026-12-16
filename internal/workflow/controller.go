@@ -9,6 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -145,11 +146,11 @@ func endPhase(outcome phaseOutcome) phaseSelection {
 // Advance drives one committed operation at a time until a phase requests
 // input, cannot continue safely, or reaches a delivery/closure boundary.
 func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceResult, error) {
-	ctx = gitmeta.ContextWithLogger(ctx, s.Logger)
 	base, err := s.resolveTask(ctx, opts.TaskID, "task run", false)
 	if err != nil {
 		return AdvanceResult{}, err
 	}
+	ctx = gitmeta.ContextWithLogger(ctx, logging.ForTask(s.Logger, base.RepoID(), base.TaskID()))
 	if opts.BatchSync && !isSyncRunnableTask(base.Task) {
 		return AdvanceResult{SyncSkipped: true}, nil
 	}

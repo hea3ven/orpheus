@@ -33,14 +33,18 @@ func TestIntegrationAdapterContractPublicationCommandsPackageTheIndexAndTrackThe
 			commitFile(t, dir, "feature.txt", "reviewed\n", "repair effort")
 			reviewedTree := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}"))
 			worktrees := strings.Count(runGit(t, dir, "worktree", "list", "--porcelain"), "worktree ")
-			require.NoError(t, commands.ResetSoft(ctx, dir, baseline))
+			before, err := commands.CheckoutIdentity(ctx, dir)
+			require.NoError(t, err)
+			require.NoError(t, commands.ResetSoft(ctx, dir, before, baseline))
 			assert.Equal(t, baseline, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD")))
 			assert.Equal(t, reviewedTree, strings.TrimSpace(runGit(t, dir, "write-tree")))
 			const message = "feat: original intent\n\nExact feature narrative with $ and backticks."
 
-			require.NoError(t, commands.CommitPublicationIndex(ctx, dir, message))
+			published, err := commands.CommitPublicationIndex(ctx, dir, branch, message)
+			require.NoError(t, err)
 
 			public := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+			assert.Equal(t, gitmeta.CheckoutIdentity{Ref: "refs/heads/task", Commit: public}, published)
 			assert.Equal(t, baseline, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%P", public)))
 			assert.Equal(t, message, strings.TrimSpace(runGit(t, dir, "show", "-s", "--format=%B", public)))
 			assert.Equal(t, reviewedTree, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}")))
@@ -101,7 +105,7 @@ func TestIntegrationAdapterContractPublicationCommitHonorsHooksAndSigning(t *tes
 			ctx := t.Context()
 			input := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 			tree := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD^{tree}"))
-			require.NoError(t, commands.ResetSoft(ctx, repo, baseline))
+			require.NoError(t, commands.ResetSoft(ctx, repo, gitmeta.CheckoutIdentity{Ref: "refs/heads/task", Commit: input}, baseline))
 			hooks := testutil.CanonicalTempDir(t)
 			runGit(t, repo, "config", "core.hooksPath", hooks)
 			name, script := "pre-commit", "#!/bin/sh\nexit 17\n"
@@ -117,7 +121,7 @@ func TestIntegrationAdapterContractPublicationCommitHonorsHooksAndSigning(t *tes
 				script = "#!/bin/sh\nkill -TERM \"$PPID\"\n"
 			}
 			require.NoError(t, testguard.WriteExecutable(filepath.Join(hooks, name), []byte(script)))
-			err := commands.CommitPublicationIndex(ctx, repo, "feat: publish\n\nFeature body")
+			_, err := commands.CommitPublicationIndex(ctx, repo, "task", "feat: publish\n\nFeature body")
 			if kind == "hook changes tree" {
 				require.NoError(t, err)
 				assert.NotEqual(t, tree, strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD^{tree}")))

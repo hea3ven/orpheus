@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
@@ -54,7 +55,7 @@ func (s *Service) recoveryOperation(ref work.AttemptRef) phaseexec.Operation {
 			execution = &observed
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			result := s.reconcileCheckpoint(ctx, ref, opts, checkpoint, execution, local, inspection.Reason)
+			result := s.reconcileCheckpoint(ctx, ref, opts, checkpoint, execution, local, inspection.Reason, nil)
 			if result.Err == nil {
 				s.reconciled = true
 			}
@@ -76,7 +77,7 @@ func (s *Service) recoverFailure(ctx context.Context, ref work.AttemptRef, opts 
 			return phaseexec.Result{Err: errors.Join(cause, err)}
 		}
 	}
-	result := s.reconcileCheckpoint(ctx, ref, opts, checkpoint, execution, local, cause.Error())
+	result := s.reconcileCheckpoint(ctx, ref, opts, checkpoint, execution, local, cause.Error(), cause)
 	result.Err = errors.Join(cause, result.Err)
 	return result
 }
@@ -114,8 +115,14 @@ func (s *Service) inspectResolver(execution *taskstate.AgentExecution) (phaseexe
 	return inspection, nil
 }
 
-func (s *Service) reconcileCheckpoint(ctx context.Context, ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, checkpoint work.BranchSyncCheckpoint, execution *work.AgentExecution, local, reason string) phaseexec.Result {
-	remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
+func (s *Service) reconcileCheckpoint(ctx context.Context, ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, checkpoint work.BranchSyncCheckpoint, execution *work.AgentExecution, local, reason string, cause error) phaseexec.Result {
+	var remote string
+	var err error
+	if push, ok := errors.AsType[gitmeta.UnconfirmedPushError](cause); ok {
+		remote, err = push.Resolve(ctx, checkpoint.RemoteHead, local)
+	} else {
+		remote, err = branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
+	}
 	if err != nil {
 		return phaseexec.Result{Err: s.unresolved("remote inspection failed: " + err.Error())}
 	}

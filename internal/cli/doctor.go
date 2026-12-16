@@ -51,6 +51,7 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix bool) error {
 	}
 
 	result, err := doctor.Run(doctor.Options{
+		Logger:         deps.logger,
 		Effects:        deps.doctorEffects,
 		CleanupGit:     deps.cleanupGit,
 		Probe:          deps.processProbe,

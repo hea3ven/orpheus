@@ -1492,14 +1492,6 @@ func runTaskEdit(command *cobra.Command, opts *rootOptions, taskID string, editO
 			return fmt.Errorf("task edit %s: %w", taskID, err)
 		}
 
-		logger.DebugContext(
-			command.Context(),
-			"updated task",
-			slog.String("repo_id", resolved.Source.Repository.ID),
-			slog.String("task_id", updated.ID),
-			slog.String("title", updated.Title),
-		)
-
 		return renderTaskEditResult(command.OutOrStdout(), updated, repo)
 	})
 }

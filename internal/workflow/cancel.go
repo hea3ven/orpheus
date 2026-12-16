@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -108,6 +110,7 @@ func (s CancelService) cleanupCancelledTask(ctx context.Context, repo task.Repos
 		}
 		return finalization.WorktreeCleanupResult{Outcome: finalization.WorktreeCleanupUnsafe, Worktree: directory, Reason: reason}
 	}
+	ctx = gitmeta.ContextWithLogger(ctx, logging.ForTask(s.Logger, repo.ID, id))
 	result := finalization.CleanClosedTaskWorktree(ctx, finalization.ClosedTaskWorktreeCleanupOptions{
 		Paths: s.Paths, Repository: repo, Task: confirmed, TaskState: snapshot, Git: s.CleanupGit, Fix: true,
 	})

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -69,7 +71,7 @@ func removeRepository(ctx context.Context, deps *invocationDependencies, token s
 	if err := task.CheckRepositoryRemovalRelationships(ctx, sources, deps.taskBackendFactory, repo.ID); err != nil {
 		return err
 	}
-	if err := removeRepositoryWorktrees(ctx, deps.paths, repo, deps.repositoryRemovalGit); err != nil {
+	if err := removeRepositoryWorktrees(ctx, deps, repo); err != nil {
 		return fmt.Errorf("repository %s: task history, managed source data, and registration retained; some worktrees may already be removed; repair the listed paths and retry `orpheus repo remove %s`: %w", repo.ID, repo.ID, err)
 	}
 	if err := deps.paths.RemoveDataTree(rel); err != nil {
@@ -111,9 +113,10 @@ func repositoryRemovalDataPath(paths state.Paths, reg registry.Registry, repo re
 	return rel, nil
 }
 
-func removeRepositoryWorktrees(ctx context.Context, paths state.Paths, repo registry.Repo, git RepositoryRemovalGit) error {
+func removeRepositoryWorktrees(ctx context.Context, deps *invocationDependencies, repo registry.Repo) error {
+	git := deps.repositoryRemovalGit
 	worktrees, err := tasktarget.DiscoverRepositoryWorktrees(ctx, git, tasktarget.TaskWorktreeOptions{
-		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, Paths: paths,
+		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, Paths: deps.paths,
 	})
 	if err != nil {
 		return fmt.Errorf("cannot establish safe worktree ownership; inspect and repair Git worktree registrations and owned paths: %w", err)
@@ -129,7 +132,8 @@ func removeRepositoryWorktrees(ctx context.Context, paths state.Paths, repo regi
 		return errors.Join(failures...)
 	}
 	for _, worktree := range worktrees {
-		removal := tasktarget.RemoveClosedTaskWorktree(ctx, git, worktree)
+		taskCtx := gitmeta.ContextWithLogger(ctx, logging.ForTask(deps.logger, repo.ID, worktree.TaskID))
+		removal := tasktarget.RemoveClosedTaskWorktree(taskCtx, git, worktree)
 		if removal.Outcome != tasktarget.ClosedTaskWorktreeRemoved && removal.Outcome != tasktarget.ClosedTaskWorktreeAbsent {
 			failures = append(failures, repositoryWorktreeRepair(removal.Worktree, removal.Reason))
 		}

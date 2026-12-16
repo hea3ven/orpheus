@@ -3,6 +3,7 @@ package branchsync
 import (
 	"context"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/workflow/revision"
 )
@@ -34,7 +35,7 @@ type RecoveryGit interface {
 
 type ResolutionGit interface {
 	CheckoutGit
-	CommitResolution(ctx context.Context, dir string, conflictFiles []string) ([]string, error)
+	CommitResolution(ctx context.Context, dir, branch string, conflictFiles []string) (string, []string, error)
 }
 
 type MergeGit interface {
@@ -42,12 +43,7 @@ type MergeGit interface {
 	HeadCommit(ctx context.Context, dir string) (string, error)
 	Contains(ctx context.Context, dir, tip, ancestor string) (bool, error)
 	CheckMerge(ctx context.Context, dir string, remoteRef string) error
-	Merge(
-		ctx context.Context,
-		dir string,
-		defaultBranch string,
-		remoteRef string,
-	) error
+	Merge(ctx context.Context, dir, defaultBranch string, before gitmeta.CheckoutIdentity) (string, error)
 	UnmergedFiles(ctx context.Context, dir string) ([]string, error)
 }
 

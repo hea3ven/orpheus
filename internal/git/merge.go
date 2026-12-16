@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,6 +38,7 @@ func (c Commands) FastForwardFromOrigin(ctx context.Context, repoRoot string, br
 	if err != nil {
 		return fmt.Errorf("fast-forward task branch %q from origin/%s: %w%s", branch, branch, err, gitOutputSuffix(output))
 	}
+	logMutation(ctx, repoRoot, "fast_forward", "branch fast-forwarded", slog.String("branch", branch), slog.String("source", remoteRef))
 	return nil
 }
 
@@ -62,20 +64,20 @@ func (Commands) CheckMerge(ctx context.Context, dir string, remoteRef string) er
 	return fmt.Errorf("preflight merge default branch %s into task branch: %w%s", remoteRef, err, gitOutputSuffix(output))
 }
 
-func (Commands) Merge(
-	ctx context.Context,
-	dir string,
-	defaultBranch string,
-	remoteRef string,
-) error {
+func (c Commands) Merge(ctx context.Context, dir, defaultBranch string, before CheckoutIdentity) (string, error) {
+	remoteRef := "refs/remotes/origin/" + defaultBranch
 	output, err := runGitContext(ctx, dir, "merge", "--no-edit", remoteRef)
-	if err == nil {
-		return nil
+	if err != nil {
+		if gitExitCode(err) == 1 {
+			return "", fmt.Errorf("%w: merge default branch %q into task branch%s", ErrMergeConflict, defaultBranch, gitOutputSuffix(output))
+		}
+		return "", fmt.Errorf("merge default branch %q into task branch for conflict resolution: %w%s", defaultBranch, err, gitOutputSuffix(output))
 	}
-	if gitExitCode(err) == 1 {
-		return fmt.Errorf("%w: merge default branch %q into task branch%s", ErrMergeConflict, defaultBranch, gitOutputSuffix(output))
+	head, err := c.HeadCommit(ctx, dir)
+	if err != nil || head != before.Commit {
+		logMutation(ctx, dir, "merge", "branch merged", slog.String("branch", strings.TrimPrefix(before.Ref, "refs/heads/")), slog.String("source", remoteRef), commitAttr(head))
 	}
-	return fmt.Errorf("merge default branch %q into task branch for conflict resolution: %w%s", defaultBranch, err, gitOutputSuffix(output))
+	return head, err
 }
 
 func requireMergeInProgress(ctx context.Context, dir string) error {
@@ -368,15 +370,21 @@ func hasConflictMarker(content []byte) bool {
 	return false
 }
 
-func commitResolvedMerge(ctx context.Context, dir string) error {
+func (c Commands) CommitResolution(ctx context.Context, dir, branch string, conflictFiles []string) (string, []string, error) {
+	unresolved, err := c.stageResolution(ctx, dir, conflictFiles)
+	if err != nil || len(unresolved) > 0 {
+		return "", unresolved, err
+	}
 	output, err := runGitContext(ctx, dir, "commit", "--no-edit")
 	if err != nil {
-		return fmt.Errorf("commit resolved merge: %w%s", err, gitOutputSuffix(output))
+		return "", nil, fmt.Errorf("commit resolved merge: %w%s", err, gitOutputSuffix(output))
 	}
-	return nil
+	head, err := c.HeadCommit(ctx, dir)
+	logCommit(ctx, dir, "conflict_resolution", branch, head)
+	return head, nil, err
 }
 
-func (c Commands) CommitResolution(ctx context.Context, dir string, conflictFiles []string) ([]string, error) {
+func (c Commands) stageResolution(ctx context.Context, dir string, conflictFiles []string) ([]string, error) {
 	if err := requireMergeInProgress(ctx, dir); err != nil {
 		return nil, err
 	}
@@ -400,25 +408,27 @@ func (c Commands) CommitResolution(ctx context.Context, dir string, conflictFile
 	if err := rejectConflictMarkers(dir, conflictFiles); err != nil {
 		return nil, err
 	}
-	if err := commitResolvedMerge(ctx, dir); err != nil {
-		return nil, err
-	}
-
 	return nil, nil
 }
 
 func (Commands) AbortMerge(ctx context.Context, dir string) error {
 	_, err := runGitContext(ctx, dir, "merge", "--abort")
+	if err == nil {
+		logMutation(ctx, dir, "merge_abort", "merge aborted")
+	}
 	return err
 }
 
 func (Commands) ResetHard(ctx context.Context, dir, commit string) error {
 	_, err := runGitContext(ctx, dir, "reset", "--hard", commit)
+	if err == nil {
+		logReset(ctx, dir, "hard", commit)
+	}
 	return err
 }
 
 func (Commands) CleanFiles(ctx context.Context, dir string) error {
-	_, err := runGitContext(ctx, dir, "clean", "-fd")
+	_, err := runClean(ctx, dir, "clean_untracked")
 	return err
 }
 
@@ -428,6 +438,10 @@ func (Commands) MergeActive(ctx context.Context, dir string) bool {
 }
 
 func (Commands) RemoteHead(ctx context.Context, dir, branch string) (string, error) {
+	return remoteHead(ctx, dir, branch)
+}
+
+func remoteHead(ctx context.Context, dir, branch string) (string, error) {
 	output, err := runGitContext(ctx, dir, "ls-remote", "--heads", "origin", "refs/heads/"+branch)
 	if err != nil {
 		return "", fmt.Errorf("inspect remote task branch: %w", err)

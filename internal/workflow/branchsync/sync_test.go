@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,7 +96,10 @@ func (g *localSyncFacts) CheckMerge(context.Context, string, string) error {
 func (g *localSyncFacts) UnmergedFiles(context.Context, string) ([]string, error) {
 	panic("unexpected conflicts")
 }
-func (g *localSyncFacts) Merge(context.Context, string, string, string) error { g.merges++; return nil }
+func (g *localSyncFacts) Merge(context.Context, string, string, gitmeta.CheckoutIdentity) (string, error) {
+	g.merges++
+	return g.head, nil
+}
 
 func TestLocalSyncRequiresBothCleanCheckoutsAndRecordedDestination(t *testing.T) {
 	opts := branchsync.TaskBranchSyncOptions{RepoPath: "/fixture/repo", Worktree: "/fixture/task", Branch: "task", DefaultBranch: "main"}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -11,19 +12,24 @@ func (Commands) PublicationDiff(ctx context.Context, dir, from, to string) (stri
 	return runGitContext(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", from, to, "--")
 }
 
-func (Commands) ResetSoft(ctx context.Context, dir, parent string) error {
+func (Commands) ResetSoft(ctx context.Context, dir string, before CheckoutIdentity, parent string) error {
 	_, err := runGitContext(ctx, dir, "reset", "--soft", parent)
+	if err == nil && before.Commit != parent {
+		logMutation(ctx, dir, "reset", "checkout reset", slog.String("mode", "soft"), slog.String("branch", strings.TrimPrefix(before.Ref, "refs/heads/")), commitAttr(parent))
+	}
 	return err
 }
 
-func (Commands) CommitPublicationIndex(ctx context.Context, dir, message string) error {
+func (c Commands) CommitPublicationIndex(ctx context.Context, dir, branch, message string) (CheckoutIdentity, error) {
 	output, err := runCommand(ctx, loggerFromContext(ctx), "package_publication", Command{
 		Directory: dir, Args: []string{"commit", "--allow-empty", "--file=-"}, Input: message,
 	})
 	if err != nil {
-		return fmt.Errorf("%w%s", err, gitOutputSuffix(output))
+		return CheckoutIdentity{}, fmt.Errorf("%w%s", err, gitOutputSuffix(output))
 	}
-	return nil
+	head, err := c.CheckoutIdentity(ctx, dir)
+	logCommit(ctx, dir, "publication", branch, head.Commit)
+	return head, err
 }
 
 func (Commands) PushNewPublicBranch(ctx context.Context, dir, branch, commit string) error {
@@ -31,6 +37,7 @@ func (Commands) PushNewPublicBranch(ctx context.Context, dir, branch, commit str
 	if err != nil {
 		return fmt.Errorf("push initial public commit: %w%s", err, gitOutputSuffix(output))
 	}
+	logPush(ctx, dir, branch, commit)
 	return nil
 }
 

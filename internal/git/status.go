@@ -117,15 +117,7 @@ func (ops Commands) CleanUntrackedFiles(ctx context.Context, dir string) error {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContextLogger(
-		ctx,
-		loggerFromContext(ctx),
-		dir,
-		"candidate_clean_untracked",
-		"clean",
-		"-fd",
-		"--",
-	)
+	output, err := runClean(ctx, dir, "candidate_clean_untracked", "--")
 	if err != nil {
 		return fmt.Errorf("remove new untracked files: %w: %s", err, strings.TrimSpace(output))
 	}
