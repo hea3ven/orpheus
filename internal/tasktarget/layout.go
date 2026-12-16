@@ -242,5 +242,4 @@ func (Disk) PathMode(path string) (fs.FileMode, error) {
 	return info.Mode(), nil
 }
 
-func (Disk) RemoveAll(path string) error                { return os.RemoveAll(path) }
 func (Disk) ReadDir(path string) ([]fs.DirEntry, error) { return os.ReadDir(path) }

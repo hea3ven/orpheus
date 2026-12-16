@@ -215,14 +215,14 @@ func (g *outputCaptureGit) IndexTree(context.Context, string) (string, error) {
 	return testutil.OutputTree, nil
 }
 
-func (g *outputCaptureGit) CommitIndex(_ context.Context, dir, message, action string) error {
+func (g *outputCaptureGit) CommitIndex(_ context.Context, dir string, _ gitmeta.CheckoutIdentity, message, action string) (string, error) {
 	assert.Equal(g.t, "feat: original intent\n\nFeature rationale", message)
 	if *g.gitFailure != nil {
-		return *g.gitFailure
+		return "", *g.gitFailure
 	}
 	*g.commits++
 	g.head, g.action = testutil.OutputCommit, action
-	return nil
+	return g.head, nil
 }
 
 func (g *outputCaptureGit) CommitParents(context.Context, string, string) ([]string, error) {

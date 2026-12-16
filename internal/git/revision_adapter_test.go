@@ -40,10 +40,13 @@ func TestIntegrationAdapterContractRevisionCommitIndexRecordsHookOutputAndRecove
 			const message = subject + "\n\nKeep O'Brien, `code` and $variables."
 			const action = "orpheus capture evidence"
 
-			require.NoError(t, commands.CommitIndex(ctx, dir, message, action))
+			input := gitmeta.CheckoutIdentity{Commit: parent, Ref: "refs/heads/" + branch}
+			committed, err := commands.CommitIndex(ctx, dir, input, message, action)
+			require.NoError(t, err)
 
 			head := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 			assert.NotEqual(t, parent, head)
+			assert.Equal(t, head, committed)
 			assert.Equal(t, "hook output\n", runGit(t, dir, "show", head+":hook.txt"))
 			assert.Equal(t, "feature\n", runGit(t, dir, "show", head+":feature.txt"))
 			assert.Equal(t, "post-commit output\n", readRevisionTestFile(t, dir, "leftover.txt"))
@@ -85,7 +88,9 @@ func TestIntegrationAdapterContractRevisionCommitIndexHonorsHookAndSigningFailur
 			runGit(t, dir, "add", "feature.txt")
 			before := runGit(t, dir, "rev-parse", "HEAD")
 
-			err := (gitmeta.Commands{}).CommitIndex(t.Context(), dir, "feat: ordinary policy", "test capture")
+			input := gitmeta.CheckoutIdentity{Commit: strings.TrimSpace(before), Ref: "refs/heads/main"}
+			committed, err := (gitmeta.Commands{}).CommitIndex(t.Context(), dir, input, "feat: ordinary policy", "test capture")
+			assert.Empty(t, committed)
 
 			require.Error(t, err)
 			assert.Equal(t, before, runGit(t, dir, "rev-parse", "HEAD"))

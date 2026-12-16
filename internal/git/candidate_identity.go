@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -19,11 +20,13 @@ func (c Commands) CheckoutIdentity(ctx context.Context, dir string) (CheckoutIde
 	if err != nil {
 		return CheckoutIdentity{}, err
 	}
-	ref, err := runGitContextLogger(ctx, loggerFromContext(ctx), dir, "candidate_head_ref", "symbolic-ref", "--quiet", "HEAD")
+	ref, err := runCommandResult(ctx, loggerFromContext(ctx), "candidate_head_ref", Command{
+		Directory: dir, Args: []string{"symbolic-ref", "--quiet", "HEAD"},
+	})
 	if err != nil && gitExitCode(err) != 1 {
-		return CheckoutIdentity{}, fmt.Errorf("read candidate HEAD attachment: %w: %s", err, strings.TrimSpace(ref))
+		return CheckoutIdentity{}, fmt.Errorf("read candidate HEAD attachment: %w: %s", err, strings.TrimSpace(combineCommandOutput(ref)))
 	}
-	return CheckoutIdentity{Commit: head, Ref: strings.TrimSpace(ref)}, nil
+	return CheckoutIdentity{Commit: head, Ref: strings.TrimSpace(ref.Stdout)}, nil
 }
 
 // RestoreCheckoutIdentity restores only the captured branch (or detached HEAD),
@@ -51,14 +54,15 @@ func (c Commands) RestoreCheckoutIdentity(ctx context.Context, dir string, ident
 	if output, err := runGitContext(ctx, dir, "reset", "--hard", identity.Commit, "--"); err != nil {
 		return fmt.Errorf("restore review checkout: %w: %s", err, strings.TrimSpace(output))
 	}
+	logReset(ctx, dir, "hard", identity.Commit)
 	// Preserve both the restored ignore rules and paths ignored before reset.
 	// These are names for clean's exclusions, not content snapshots.
-	args := []string{"clean", "-fd"}
+	var args []string
 	escape := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`)
 	for _, path := range ignored {
 		args = append(args, "-e", "/"+escape.Replace(path))
 	}
-	if output, err := runGitContext(ctx, dir, args...); err != nil {
+	if output, err := runClean(ctx, dir, "clean_untracked", args...); err != nil {
 		return fmt.Errorf("clean review checkout: %w: %s", err, strings.TrimSpace(output))
 	}
 	return nil
@@ -77,6 +81,9 @@ func (c Commands) restoreReviewHEAD(ctx context.Context, dir string, identity Ch
 	}
 	if _, err := runGitContext(ctx, dir, "update-ref", identity.Ref, identity.Commit, current); err != nil {
 		return fmt.Errorf("restore review branch: %w", err)
+	}
+	if current != identity.Commit {
+		logMutation(ctx, dir, "restore_branch", "review branch restored", slog.String("branch", strings.TrimPrefix(identity.Ref, "refs/heads/")), commitAttr(identity.Commit))
 	}
 	if _, err := runGitContext(ctx, dir, "symbolic-ref", "HEAD", identity.Ref); err != nil {
 		return fmt.Errorf("restore review HEAD attachment: %w", err)

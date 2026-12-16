@@ -31,11 +31,11 @@ func TestIntegrationAdapterContractPublicationCommitAndPushPreserveMessageAndRem
 
 			commands := gitmeta.Commands{}
 			require.NoError(t, commands.StageAll(ctx, repo))
-			require.NoError(t, commands.CommitPublicationIndex(ctx, repo, message))
-			commit, err := commands.HeadCommit(ctx, repo)
+			head, err := commands.CommitPublicationIndex(ctx, repo, branch, message)
 			require.NoError(t, err)
+			commit := head.Commit
 			if branch == "main" {
-				err = commands.PushExactCommit(ctx, repo, branch, commit)
+				_, err = commands.PushExactCommit(ctx, repo, branch, commit)
 			} else {
 				err = commands.PushTaskBranch(ctx, repo, branch)
 			}
@@ -69,7 +69,7 @@ func TestIntegrationAdapterContractPublicationPushReportsUnavailableOriginWithou
 			commands := gitmeta.Commands{}
 			var err error
 			if branch == "main" {
-				err = commands.PushExactCommit(context.Background(), repo, branch, commit)
+				_, err = commands.PushExactCommit(context.Background(), repo, branch, commit)
 			} else {
 				err = commands.PushTaskBranch(context.Background(), repo, branch)
 			}

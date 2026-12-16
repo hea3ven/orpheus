@@ -60,9 +60,18 @@ for bulk reads rather than emitting a record per file. During a rolling review
 tail, the CLI holds terminal diagnostics until the tail is cleared or retained;
 file records are written as they occur.
 
+Report Git changes inside `internal/git`, not in workflow callers. Use command
+results and existing readbacks for confirmation, not extra probes. Staging,
+fetching, inspections and internal ref bookkeeping stay at DEBUG. Task-source
+adapters share mutation diagnostics and own activation and closure; do not
+repeat those milestones when the workflow records a receipt. Report each
+confirmed part of a multi-write operation, not a blanket success. Omit no-ops
+and retries that only observe earlier changes.
+
 Use structured context such as component, operation, task, and attempt. Never
 log whole environments, secrets, tokens, or credentials. Keep raw command
-output and agent transcripts out of diagnostics.
+output, agent transcripts, commit messages, task content and URLs out of
+diagnostics. Identify edits by field name, not value.
 
 Do not write logging-only tests or assert diagnostic text. Persisted task events
 and usage records are application data and remain testable contracts. See

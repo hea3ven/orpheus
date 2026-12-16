@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/stretchr/testify/require"
 )
@@ -56,7 +57,7 @@ type worktreePublicationGit struct {
 	releaseError  error
 }
 
-func (g *worktreePublicationGit) ResetSoft(_ context.Context, dir, commit string) error {
+func (g *worktreePublicationGit) ResetSoft(_ context.Context, dir string, _ gitmeta.CheckoutIdentity, commit string) error {
 	if g.beforePackage != nil {
 		g.beforePackage()
 	}
@@ -72,17 +73,20 @@ func (g *worktreePublicationGit) ResetSoft(_ context.Context, dir, commit string
 	return nil
 }
 
-func (g *worktreePublicationGit) CommitPublicationIndex(_ context.Context, dir, message string) error {
+func (g *worktreePublicationGit) CommitPublicationIndex(ctx context.Context, dir, _, message string) (gitmeta.CheckoutIdentity, error) {
 	w, err := g.checkout(dir)
 	if err != nil {
-		return err
+		return gitmeta.CheckoutIdentity{}, err
 	}
 	if g.hook != nil {
 		if err := g.hook(w); err != nil {
-			return err
+			return gitmeta.CheckoutIdentity{}, err
 		}
 	}
-	return w.commitIndex(message, "publication")
+	if err := w.commitIndex(message, "publication"); err != nil {
+		return gitmeta.CheckoutIdentity{}, err
+	}
+	return w.CheckoutIdentity(ctx, dir)
 }
 
 func (g *worktreePublicationGit) ObservePublicHead(_ context.Context, dir, branch string) (string, error) {

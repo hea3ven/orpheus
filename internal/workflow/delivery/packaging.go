@@ -34,21 +34,23 @@ func RetainPublicationInput(ctx context.Context, git Git, req PublicCommitReques
 func PackagePublicCommit(ctx context.Context, git Git, req PublicCommitRequest) (revisions.Record, error) {
 	saved := req.Input
 	saved.RetainedRef = req.Ref + "/input"
-	if err := revisions.VerifyRevision(ctx, git, req.Directory, gitmeta.CheckoutIdentity{Commit: saved.Commit, Ref: "refs/heads/" + req.Branch}, saved); err != nil {
+	before := gitmeta.CheckoutIdentity{Commit: saved.Commit, Ref: "refs/heads/" + req.Branch}
+	if err := revisions.VerifyRevision(ctx, git, req.Directory, before, saved); err != nil {
 		return revisions.Record{}, err
 	}
 	if err := git.CheckNoOperation(ctx, req.Directory); err != nil {
 		return revisions.Record{}, err
 	}
-	if err := git.ResetSoft(ctx, req.Directory, req.Parent); err != nil {
+	if err := git.ResetSoft(ctx, req.Directory, before, req.Parent); err != nil {
 		return revisions.Record{}, err
 	}
-	if err := git.CommitPublicationIndex(ctx, req.Directory, req.Message); err != nil {
+	head, err := git.CommitPublicationIndex(ctx, req.Directory, req.Branch, req.Message)
+	if err != nil {
 		return revisions.Record{}, fmt.Errorf("publication packaging interrupted; use task run for restore-or-manual-repair recovery: %w", err)
 	}
-	result, err := InspectPublicationCheckout(ctx, git, req.Directory, req.Branch)
+	result, err := revisions.InspectCheckoutAt(ctx, git, req.Directory, req.Branch, head)
 	if err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, fmt.Errorf("inspect publication checkout: %w", err)
 	}
 	if err := verifyPublicParent(ctx, git, req, result.Commit); err != nil {
 		return revisions.Record{}, err

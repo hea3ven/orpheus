@@ -28,13 +28,17 @@ func (b Backend) MarkInProgress(ctx context.Context, id, branch, worktree string
 				return nil
 			}
 			item.Metadata[task.MetadataWorktree] = worktree
-			return saveMetadata(ctx, store, *stored)
+			if err := saveMetadata(ctx, store, *stored); err != nil {
+				return err
+			}
+			b.mutations().Dispatch(ctx, *item, metadata, branch, worktree)
+			return nil
 		case task.StatusOpen:
 			if strings.TrimSpace(metadata.PRURL) != "" {
 				return conflict(id, "PR URL is already set")
 			}
 			item.Metadata[task.MetadataBranch], item.Metadata[task.MetadataWorktree] = branch, worktree
-			return start(ctx, store, stored)
+			return b.start(ctx, store, stored, metadata)
 		default:
 			return conflict(id, "status is not eligible for dispatch")
 		}
@@ -51,7 +55,7 @@ func (b Backend) StartEpic(ctx context.Context, id string) error {
 		case task.StatusInProgress:
 			return nil
 		case task.StatusOpen:
-			return start(ctx, store, stored)
+			return b.start(ctx, store, stored, item.OrpheusMetadata())
 		default:
 			return conflict(id, "status is not eligible to start")
 		}
@@ -60,7 +64,7 @@ func (b Backend) StartEpic(ctx context.Context, id string) error {
 
 // Persist execution pointers before the status transition. A failed transition
 // leaves an open task that a matching dispatch can safely retry.
-func start(ctx context.Context, store *sdk.Store, stored *storedTask) error {
+func (b Backend) start(ctx context.Context, store *sdk.Store, stored *storedTask, previous task.OrpheusMetadata) error {
 	if stored.item.StartedAt == nil {
 		now := time.Now().UTC()
 		stored.item.StartedAt = &now
@@ -68,6 +72,8 @@ func start(ctx context.Context, store *sdk.Store, stored *storedTask) error {
 	if err := saveMetadata(ctx, store, *stored); err != nil {
 		return err
 	}
+	metadata := stored.item.OrpheusMetadata()
+	b.mutations().Dispatch(ctx, stored.item, previous, metadata.Branch, metadata.Worktree)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -80,8 +86,15 @@ func (b Backend) SetPRURL(ctx context.Context, id, prURL string) error {
 		return errors.New("PR URL is required")
 	}
 	return b.mutate(ctx, id, func(store *sdk.Store, stored *storedTask) error {
+		previous := stored.item.Metadata[task.MetadataPRURL]
 		stored.item.Metadata[task.MetadataPRURL] = prURL
-		return saveMetadata(ctx, store, *stored)
+		if err := saveMetadata(ctx, store, *stored); err != nil {
+			return err
+		}
+		if previous != prURL {
+			b.mutations().PullRequest(ctx, stored.item)
+		}
+		return nil
 	})
 }
 

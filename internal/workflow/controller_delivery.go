@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -155,7 +157,6 @@ func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (ph
 		Task:       base.Task,
 		Backend:    backend,
 		Git:        s.CleanupGit,
-		Logger:     s.Logger,
 		Progress:   func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
 	}
 	runner := s.runner(base.RepoID(), base.TaskID())
@@ -248,6 +249,7 @@ func (s Controller) respondDelivery(ctx context.Context, id InteractionID, respo
 	if err != nil {
 		return View{}, err
 	}
+	ctx = gitmeta.ContextWithLogger(ctx, logging.ForTask(s.Logger, base.RepoID(), base.TaskID()))
 	saved, err := runner.Execute(ctx, current, op)
 	if err != nil {
 		return View{}, err

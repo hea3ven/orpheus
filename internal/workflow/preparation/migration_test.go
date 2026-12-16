@@ -82,7 +82,7 @@ func (g *resetRepository) CommitTree(context.Context, string, string) (string, e
 	return g.tree, nil
 }
 
-func (g *resetRepository) RemoveAll(path string) error {
+func (g *resetRepository) RemovePartialWorktree(_ context.Context, _, path string) error {
 	if path != g.partial {
 		return fs.ErrNotExist
 	}
@@ -90,7 +90,7 @@ func (g *resetRepository) RemoveAll(path string) error {
 	return nil
 }
 
-func (g *resetRepository) RemoveOwnedWorktreeRegistration(common, path string) error {
+func (g *resetRepository) RemoveOwnedWorktreeRegistration(_ context.Context, common, path string) error {
 	if common != "/fixture/repo/.git" || path != g.registration.Path {
 		return fs.ErrNotExist
 	}

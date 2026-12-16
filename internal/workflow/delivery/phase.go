@@ -138,9 +138,9 @@ func (s *Service) logDelivery(ctx context.Context, saved work.State) {
 		slog.String("task_id", saved.TaskID),
 		slog.String("destination", p.Destination.Branch),
 	}
-	switch receipt := p.Delivery.(type) {
+	switch p.Delivery.(type) {
 	case *work.PullRequestDelivery:
-		attrs = append(attrs, slog.String("flow", string(publication.IntegrationFlowPullRequest)), slog.String("pr_url", receipt.PullRequest.URL))
+		attrs = append(attrs, slog.String("flow", string(publication.IntegrationFlowPullRequest)))
 	case *work.DirectDelivery:
 		attrs = append(attrs, slog.String("flow", string(publication.IntegrationFlowDirectMerge)))
 	}

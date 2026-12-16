@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -59,7 +58,10 @@ func CaptureRevision(ctx context.Context, git OutputGit, opts RevisionCapture) (
 		if checkpoint == "" {
 			return revisions.Record{}, fmt.Errorf("revision capture requires input commit %s, got %s", opts.Input.Commit, head.Commit)
 		}
-		return reconcileCommit(ctx, git, opts, head.Commit)
+		if err := gitmeta.VerifyCheckpoint(ctx, git, opts.Directory, opts.Input, head.Commit, revisionReflogAction(opts)); err != nil {
+			return revisions.Record{}, err
+		}
+		return retain(ctx, git, opts, head.Commit)
 	}
 	if err := revisions.Retain(ctx, git, opts.Directory, opts.Ref+"/input", opts.Input.Commit); err != nil {
 		return revisions.Record{}, err
@@ -107,19 +109,13 @@ func commit(ctx context.Context, git OutputGit, opts RevisionCapture) (revisions
 	if staged == tree {
 		return retain(ctx, git, opts, opts.Input.Commit)
 	}
-	commitErr := git.CommitIndex(ctx, opts.Directory, opts.Message, revisionReflogAction(opts))
-	// Even a canceled command can have committed. Reconcile through an independent
-	// bounded context, but always report the original command failure to its caller.
+	head, commitErr := git.CommitIndex(ctx, opts.Directory, opts.Input, opts.Message, revisionReflogAction(opts))
+	if commitErr != nil && head == "" {
+		return revisions.Record{}, commitErr
+	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	head, inspectErr := git.CheckoutIdentity(cleanup, opts.Directory)
-	if inspectErr != nil {
-		return revisions.Record{}, errors.Join(commitErr, inspectErr)
-	}
-	if head.Ref != opts.Input.Ref || head.Commit == opts.Input.Commit {
-		return revisions.Record{}, errors.Join(commitErr, errors.New("revision commit did not establish the expected branch output"))
-	}
-	result, reconcileErr := reconcileCommit(cleanup, git, opts, head.Commit)
+	result, reconcileErr := retain(cleanup, git, opts, head)
 	if commitErr != nil {
 		return revisions.Record{}, errors.Join(fmt.Errorf("revision commit failed; inspect retained Git output before retry: %w", commitErr), reconcileErr)
 	}
@@ -127,24 +123,6 @@ func commit(ctx context.Context, git OutputGit, opts RevisionCapture) (revisions
 }
 
 func revisionReflogAction(opts RevisionCapture) string { return "orpheus revision " + opts.Ref }
-
-func reconcileCommit(ctx context.Context, git OutputGit, opts RevisionCapture, head string) (revisions.Record, error) {
-	parents, err := git.CommitParents(ctx, opts.Directory, head)
-	if err != nil {
-		return revisions.Record{}, err
-	}
-	if !slices.Equal(parents, []string{opts.Input.Commit}) {
-		return revisions.Record{}, fmt.Errorf("unresolved revision capture: HEAD is not one ordinary commit on its recorded input")
-	}
-	entry, err := git.LatestReflogEntry(ctx, opts.Directory, opts.Input.Ref)
-	if err != nil {
-		return revisions.Record{}, err
-	}
-	if entry.Commit != head || entry.Action != revisionReflogAction(opts) {
-		return revisions.Record{}, fmt.Errorf("unresolved revision capture: branch reflog does not identify this effort; inspect Git history before retry")
-	}
-	return retain(ctx, git, opts, head)
-}
 
 func retain(ctx context.Context, git OutputGit, opts RevisionCapture, head string) (revisions.Record, error) {
 	// Retention and recording are independent of subsequent checkout admission.

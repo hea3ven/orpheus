@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -56,7 +57,10 @@ func (c Commands) FetchDestination(ctx context.Context, dir, destinationBranch s
 	return c.Resolve(ctx, dir, "refs/remotes/origin/"+destinationBranch)
 }
 
-func (Commands) FastForward(ctx context.Context, dir, commit string) error {
+func (Commands) FastForward(ctx context.Context, dir, branch, commit string) error {
 	output, err := runGitContext(ctx, dir, "merge", "--ff-only", commit)
+	if err == nil {
+		logMutation(ctx, dir, "fast_forward", "branch fast-forwarded", slog.String("branch", branch), commitAttr(commit))
+	}
 	return worktreeCommandError(output, err)
 }

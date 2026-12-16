@@ -11,6 +11,20 @@ arguments. For task runs it also records decisions such as the review pipeline
 and fresh or resumed execution, and milestones such as activation, handoff to
 review, review outcomes, confirmed publication, and task closure.
 
+INFO also reports changes as they happen:
+- Git: branch creation and checkout, worktree creation and removal, checkpoint,
+  publication and conflict-resolution commits, merges, fast-forwards, pushes,
+  resets, merge aborts and destructive cleanup.
+- Beads and Gig: task and epic creation, status transitions (including the
+  previous status when known), edits by field name, parent and dependency
+  changes, and checkout and pull-request metadata updates.
+
+A change can succeed even if a later step fails. For example, a local commit
+does not mean a push succeeded. Reusing an existing result on resume is not a
+new change. Commit messages, edited text, cancellation reasons, remote URLs and
+pull-request URLs are not included. Use DEBUG for individual Git calls such as
+fetching, staging, inspecting the checkout and maintaining internal refs.
+
 For `status`, `task list`, and `task show`, INFO identifies the global
 configuration file or defaults, the repository registry, and the task-source
 workspaces queried. `status` and `task list` summarize the saved local state

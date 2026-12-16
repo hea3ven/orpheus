@@ -75,8 +75,10 @@ func (r *memoryWorktreeRepo) CheckRepoRootIgnoredObstructions(context.Context, s
 	return nil
 }
 
-func (r *memoryWorktreeRepo) RemoveAll(string) error { panic("unexpected partial directory removal") }
-func (r *memoryWorktreeRepo) RemoveOwnedWorktreeRegistration(string, string) error {
+func (r *memoryWorktreeRepo) RemovePartialWorktree(context.Context, string, string) error {
+	panic("unexpected partial directory removal")
+}
+func (r *memoryWorktreeRepo) RemoveOwnedWorktreeRegistration(context.Context, string, string) error {
 	panic("unexpected stale registration removal")
 }
 

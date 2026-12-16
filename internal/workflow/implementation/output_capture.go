@@ -19,7 +19,7 @@ type OutputGit interface {
 	CheckNoOperation(ctx context.Context, dir string) error
 	CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error)
 	CheckRefFormat(ctx context.Context, dir, ref string) error
-	CommitIndex(ctx context.Context, dir, message, reflogAction string) error
+	CommitIndex(ctx context.Context, dir string, input gitmeta.CheckoutIdentity, message, reflogAction string) (string, error)
 	CommitParents(ctx context.Context, dir, commit string) ([]string, error)
 	IndexTree(ctx context.Context, dir string) (string, error)
 	LatestReflogEntry(ctx context.Context, dir, ref string) (gitmeta.ReflogEntry, error)

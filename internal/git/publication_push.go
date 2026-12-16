@@ -2,19 +2,26 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
-func (Commands) PushExactCommit(ctx context.Context, dir, branch, commit string) error {
+// PushExactCommit returns the remote tip even when a failed push can be
+// reconciled. The caller still verifies the exact authorized commit and tree.
+func (c Commands) PushExactCommit(ctx context.Context, dir, branch, commit string) (string, error) {
 	if err := validateBranchRef(ctx, dir, "publication branch", branch); err != nil {
-		return err
+		return "", err
 	}
 	if !ValidObjectID(commit) {
-		return fmt.Errorf("publication push requires an exact commit")
+		return "", fmt.Errorf("publication push requires an exact commit")
 	}
-	output, err := runGitContext(ctx, dir, "push", "--no-follow-tags", "origin", commit+":refs/heads/"+branch)
-	if err != nil {
-		return fmt.Errorf("push authorized commit to origin/%s: %w%s", branch, err, gitOutputSuffix(output))
+	output, pushErr := runGitContext(ctx, dir, "push", "--no-follow-tags", "origin", commit+":refs/heads/"+branch)
+	if pushErr != nil {
+		pushErr = fmt.Errorf("push authorized commit to origin/%s: %w%s", branch, pushErr, gitOutputSuffix(output))
 	}
-	return nil
+	remote, err := c.ObserveRemoteBranch(ctx, dir, branch)
+	if pushErr == nil || remote == commit {
+		logPush(ctx, dir, branch, commit)
+	}
+	return remote, errors.Join(pushErr, err)
 }

@@ -132,16 +132,22 @@ func Retain(ctx context.Context, git Refs, dir, ref, commit string) error {
 }
 
 func InspectCheckout(ctx context.Context, git Reader, dir, branch string) (Record, error) {
+	head, err := git.CheckoutIdentity(ctx, dir)
+	if err != nil {
+		return Record{}, err
+	}
+	return InspectCheckoutAt(ctx, git, dir, branch, head)
+}
+
+// InspectCheckoutAt checks an observed head against the owned root, branch
+// and clean checkout, including the final identity check after reading the tree.
+func InspectCheckoutAt(ctx context.Context, git Reader, dir, branch string, head gitmeta.CheckoutIdentity) (Record, error) {
 	root, err := git.WorktreeRoot(ctx, dir)
 	if err != nil {
 		return Record{}, err
 	}
 	if root != dir {
 		return Record{}, errors.New("requires exact owned worktree root")
-	}
-	head, err := git.CheckoutIdentity(ctx, dir)
-	if err != nil {
-		return Record{}, err
 	}
 	if head.Ref != "refs/heads/"+branch {
 		return Record{}, errors.New("requires HEAD on the owned task branch")

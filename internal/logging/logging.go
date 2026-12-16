@@ -40,6 +40,14 @@ func New(w io.Writer, cfg Config) *slog.Logger {
 	return slog.New(fanoutHandler{terminal, file})
 }
 
+// ForTask adds repository and task identity without enabling a disabled logger.
+func ForTask(logger *slog.Logger, repoID, taskID string) *slog.Logger {
+	if logger == nil {
+		return nil
+	}
+	return logger.With(slog.String("repo_id", repoID), slog.String("task_id", taskID))
+}
+
 // Discard returns a no-op logger suitable for tests.
 func Discard() *slog.Logger {
 	return slog.New(discardHandler{})

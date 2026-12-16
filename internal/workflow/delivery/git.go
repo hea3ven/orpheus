@@ -47,10 +47,10 @@ type Git interface {
 	RefCleanup
 	CheckNoOperation(ctx context.Context, dir string) error
 	CommitParents(ctx context.Context, dir, commit string) ([]string, error)
-	CommitPublicationIndex(ctx context.Context, dir, message string) error
+	CommitPublicationIndex(ctx context.Context, dir, branch, message string) (gitmeta.CheckoutIdentity, error)
 	ObservePublicHead(ctx context.Context, dir, branch string) (string, error)
 	PushNewPublicBranch(ctx context.Context, dir, branch, commit string) error
-	ResetSoft(ctx context.Context, dir, parent string) error
+	ResetSoft(ctx context.Context, dir string, before gitmeta.CheckoutIdentity, parent string) error
 	TrackPublicBranch(ctx context.Context, dir, branch, commit string) error
 }
 
@@ -61,9 +61,9 @@ type DirectGit interface {
 	PublishedGit
 	CheckoutBranch(ctx context.Context, dir, branch string) error
 	CheckoutTrackingBranch(ctx context.Context, repoRoot string, defaultBranch string) error
-	FastForward(ctx context.Context, dir, commit string) error
+	FastForward(ctx context.Context, dir, branch, commit string) error
 	FetchDestination(ctx context.Context, dir, destinationBranch string) (string, error)
 	LocalBranchExists(ctx context.Context, dir, branch string) (bool, error)
 	PublicationDiff(ctx context.Context, dir, from, to string) (string, error)
-	PushExactCommit(ctx context.Context, dir, branch, commit string) error
+	PushExactCommit(ctx context.Context, dir, branch, commit string) (string, error)
 }
