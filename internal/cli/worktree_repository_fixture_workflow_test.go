@@ -38,6 +38,7 @@ func (f *taskWorkflowFixture) withMemoryWorktreeRepo(root string, originMain map
 	d := &f.options.Dependencies
 	d.DispatchGit, d.OutputGit, d.AgentGit, d.ReviewCandidateGit = git, git, git, git
 	f.wireWorktreeReview(git)
+	f.withPRDelivery(repo)
 	f.withWorktreeCleanup(repo)
 	return repo
 }

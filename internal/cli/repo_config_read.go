@@ -81,7 +81,7 @@ func repoConfigBaseSettings(repo registry.Repo, reviews review.Config, global pu
 			string(repo.IntegrationFlow), string(global.IntegrationFlow), publication.ResolveIntegrationFlow("", repo.IntegrationFlow, global.IntegrationFlow)),
 		repoConfigBool(repoConfigPRDraft,
 			"Controls whether new pull requests are created as drafts by default.",
-			repo.PRDraft, publication.ResolvePRDraft(repo.PRDraft, global.PRDraft), global.PRDraftConfigured()),
+			repo.PRDraft, publication.ResolvePRDraft(nil, repo.PRDraft, global.PRDraft), global.PRDraftConfigured()),
 		repoConfigBool(repoConfigIncludePRReviewProcess,
 			"Controls whether the generated review-process section is included in the pull request body.",
 			repo.IncludePRReviewProcess, reviews.ResolveIncludePRReviewProcess(repo.IncludePRReviewProcess), reviews.IncludePRReviewProcessConfigured()),

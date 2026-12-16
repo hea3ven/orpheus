@@ -44,10 +44,12 @@ type workflowRead struct {
 }
 
 type workflowReadConfig struct {
-	WorkDirectory  string  `json:"work_directory"`
-	Implementer    *string `json:"implementer"`
-	Interactive    bool    `json:"interactive"`
-	ReviewPipeline *string `json:"review_pipeline"`
+	WorkDirectory   string  `json:"work_directory"`
+	Implementer     *string `json:"implementer"`
+	Interactive     bool    `json:"interactive"`
+	ReviewPipeline  *string `json:"review_pipeline"`
+	IntegrationFlow *string `json:"integration_flow"`
+	PRDraft         *bool   `json:"pr_draft"`
 }
 
 type workflowReadStep struct {
@@ -107,6 +109,8 @@ type workflowReadPublication struct {
 	Consented           bool                   `json:"consented"`
 	DeliveryObservedAt  *time.Time             `json:"delivery_observed_at"`
 	PublicCommit        *string                `json:"public_commit"`
+	PublicTree          *string                `json:"public_tree"`
+	Delivered           *workflowReadCode      `json:"delivered"`
 	PRURL               *string                `json:"pr_url"`
 	PROutcome           *workflowReadPROutcome `json:"pr_outcome"`
 }
@@ -198,10 +202,12 @@ func newWorkflowRead(repositoryName string, view workflow.View, reviews []taskst
 func (r *workflowRead) fillFacts(view workflow.View) {
 	if cfg := view.Config; cfg != nil {
 		r.Config = &workflowReadConfig{
-			WorkDirectory:  string(cfg.EffectiveWorkDirectory()),
-			Implementer:    optionalTaskShowString(cfg.Implementer),
-			Interactive:    cfg.Interactive,
-			ReviewPipeline: optionalTaskShowString(cfg.ReviewPipeline),
+			WorkDirectory:   string(cfg.EffectiveWorkDirectory()),
+			Implementer:     optionalTaskShowString(cfg.Implementer),
+			Interactive:     cfg.Interactive,
+			ReviewPipeline:  optionalTaskShowString(cfg.ReviewPipeline),
+			IntegrationFlow: optionalTaskShowString(cfg.IntegrationFlow),
+			PRDraft:         cfg.PRDraft,
 		}
 	}
 	if c := view.Context; c != nil {
@@ -249,7 +255,11 @@ func readWorkflowPublication(number int, p *workflow.PublicationView) *workflowR
 		Input:      workflowReadInput{Code: readWorkflowCode(p.Input.Code.CodeIdentity), RetainedRef: p.Input.Code.RetainedRef, Provenance: string(p.Input.Provenance)},
 		Comparison: workflowReadComparison{Relationship: p.Comparison.Relationship, Changes: p.Comparison.Changes},
 		Flow:       p.Flow, Operation: p.Operation, Effects: append([]string{}, p.Effects...), Consented: p.Consented,
-		DeliveryObservedAt: reviewReadTime(p.DeliveryObservedAt), PublicCommit: optionalTaskShowString(p.PublicCommit), PRURL: optionalTaskShowString(p.PRURL),
+		DeliveryObservedAt: reviewReadTime(p.DeliveryObservedAt), PublicCommit: optionalTaskShowString(p.PublicCommit), PublicTree: optionalTaskShowString(p.PublicTree), PRURL: optionalTaskShowString(p.PRURL),
+	}
+	if p.Delivered != nil {
+		code := readWorkflowCode(*p.Delivered)
+		r.Delivered = &code
 	}
 	if p.Flow == "pull-request" {
 		r.PRDraft = &p.PRDraft

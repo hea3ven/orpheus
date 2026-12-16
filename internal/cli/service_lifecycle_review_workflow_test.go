@@ -94,7 +94,7 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	is.Equal(2, latest.Attempt)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
 	is.Empty(latest.Findings)
-	assertUnconsentedPublication(t, state)
+	assertPRDelivered(t, state)
 	show, _ := fixture.mustExecute("task", "show", "review", taskID, "1")
 	is.Contains(show, "Outcome: passed_with_waivers")
 }

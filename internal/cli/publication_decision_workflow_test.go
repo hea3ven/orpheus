@@ -25,49 +25,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDeliverAnotherIntent(t *testing.T) {
+func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerifiedHistory(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
-	id, checkout, pr := f.withCapturedPRInput()
+	id, checkout, pr := f.withCapturedPRInput("--pr-draft=true")
 	branch, reviewed := checkout.branch, checkout.head
-	f.run("a\nq\np\n", "task", "run", id)
+	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+	git.observeError = errors.New("preflight unavailable")
+	_, _, err := f.runError("a\n", "task", "run", id)
+	require.ErrorIs(t, err, git.observeError)
 	original := inspectTaskRunWorkflow(t, f, id)
-	require.NotNil(t, original.Pending)
+	assert.Nil(t, original.Pending)
 	assert.Equal(t, "create-pr", original.Publication.Operation)
-	assert.False(t, *original.Publication.PRDraft, "unconfigured publication is ready for review")
+	assert.True(t, *original.Publication.PRDraft)
 	assert.Equal(t, checkout.initial, original.Publication.Destination.Commit)
 	assert.Equal(t, "passed", original.Publication.ReviewOutcome)
 	assert.Equal(t, reviewed, original.Revision.Code.Commit)
-	assert.False(t, original.Publication.Consented, "q returns without reading another answer")
-	assert.Equal(t, "publication_consent", original.Pending.Kind)
-	assert.Equal(t, []string{"authorize", "revise", "pause"}, original.Pending.Responses)
-	assert.NotEmpty(t, original.Pending.ID)
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, branch)
 
-	beforeEdits, _ := f.loadFinalTask(id)
-	for _, input := range []string{"i\nother\n"} {
-		_, _, err := f.runError(input, "task", "run", id)
-		require.Error(t, err)
-		preserved, _ := f.loadFinalTask(id)
-		assert.Equal(t, beforeEdits, preserved)
-	}
+	f.mustExecute("task", "config", id, "--integration-flow=direct-merge", "--pr-draft=false")
 	item := f.backend.tasks[id]
-	item.Title = "Edited title before authorization"
-	f.backend.tasks[item.ID] = item
-	f.run("i\ndirect-merge\ni\npull-request\nd\nq\n", "task", "run", id)
-	edited := inspectTaskRunWorkflow(t, f, id)
-	require.NotNil(t, edited.Pending)
-	assert.NotEqual(t, original.Pending.ID, edited.Pending.ID)
-	assert.Equal(t, original.Publication.Review, edited.Publication.Review)
-	assert.Equal(t, original.Revision, edited.Revision)
-	assert.Equal(t, original.PublicationContent, edited.PublicationContent)
-	assert.False(t, edited.Publication.Consented)
-	assert.True(t, *edited.Publication.PRDraft, "explicit draft selection survives pause")
-	f.run("i\npull-request\nq\n", "task", "run", id)
-	assert.Equal(t, edited.Pending.ID, inspectTaskRunWorkflow(t, f, id).Pending.ID, "unchanged intent does not create a new operation")
-
+	item.Title = "Edited title during interruption"
+	f.backend.tasks[id] = item
 	advanced := pr.repo.advanceOriginMain("Advance destination")
-	_, notice := f.run("q\n", "task", "run", id)
+	_, notice, err := f.runError("", "task", "run", id)
+	require.ErrorIs(t, err, git.observeError)
+	git.observeError = nil
 	assert.Contains(t, notice, advanced)
 	refreshed := inspectTaskRunWorkflow(t, f, id)
 	assert.Equal(t, advanced, refreshed.Publication.Destination.Commit)
@@ -76,7 +59,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Equal(t, original.Publication.Review, refreshed.Publication.Review, "same-branch advancement does not replay review")
 	before, _ := f.loadFinalTask(id)
 	checkout.write("operator.txt", "dirty operator changes\n")
-	_, _, err := f.runError("p\n", "task", "run", id)
+	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorContains(t, err, "uncommitted changes")
 	refused, _ := f.loadFinalTask(id)
 	assert.Equal(t, before, refused)
@@ -87,7 +70,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	// Authorization continues immediately; interrupt after PR creation succeeded
 	// but before its observation can be saved. The same operation must reconcile.
 	pr.statusError = errors.New("observation disconnected")
-	_, _, err = f.runError("p\n", "task", "run", id)
+	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, pr.statusError)
 	authorized, _ := f.loadFinalTask(id)
 	grant := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
@@ -113,6 +96,7 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 			"Release obsolete private refs after durable delivery", "Record pull request URL; keep task open",
 		},
 		"consented": true, "public_commit": pr.repo.originHeads[branch], "delivery_observed_at": nil, "pr_url": nil, "pr_outcome": nil,
+		"public_tree": memoryTreeID(checkout.filesAt(reviewed)), "delivered": nil,
 	}, unobserved["publication"])
 	assert.Len(t, authorized.Reviews, 1, "flow edits do not repeat review")
 	require.NotNil(t, pr.request)
@@ -186,12 +170,12 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	// released private revision refs are not reconstructed from historical SHAs.
 	stopped := errors.New("stop reset after branch move")
 	f.configureImplementer("restart", agent.Profile{Command: "unused-implementer"})
-	git := &resetFixtureGit{memoryWorktreeRepo: pr.repo, cleanError: stopped}
-	f.options.Dependencies.DispatchGit = git
+	resetGit := &resetFixtureGit{memoryWorktreeRepo: pr.repo, cleanError: stopped}
+	f.options.Dependencies.DispatchGit = resetGit
 	pr.repo.advanceOriginMain("Default branch after restart")
 	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, stopped)
-	require.Len(t, git.applies, 1)
+	require.Len(t, resetGit.applies, 1)
 	var retained []string
 	for ref, commit := range pr.repo.refs {
 		if strings.Contains(ref, "-history/") {
@@ -203,74 +187,8 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	assert.Equal(t, remoteHead, pr.repo.originHeads[branch])
 }
 
-func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOutput(t *testing.T) {
-	f := newCommandWorkflow(t).withTaskRunner()
-	taskID, checkout, pr := f.withCapturedPRInput()
-	direct := &memoryDirectGit{memoryWorktreeRepo: pr.repo}
-	f.options.Dependencies.DirectPublicationGit = direct
-	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
-	f.options.Dependencies.Terminal.OutputIsTerminal = func(io.Writer) bool { return false }
-	f.setConfig("publication", map[string]any{"pr_draft": true})
-	_, output := f.run("a\nd\np", "task", "run", taskID)
-	for _, fact := range []string{"PUBLICATION", "publication-decision (manual)", "PUBLICATION COMMIT", aCompletion().CommitSubject, "FLOW", "DESTINATION", "EFFECTS", "PR MODE", "ready for review", "d=change draft/ready", "Publication decision [p=publish (Enter), i=flow, q=pause"} {
-		assert.Contains(t, output, fact)
-	}
-	assert.NotContains(t, output, "\x1b")
-	paused := inspectTaskRunWorkflow(t, f, taskID)
-	require.NotNil(t, paused.Pending, "an unterminated answer at EOF is not consent")
-	assert.False(t, *paused.Publication.PRDraft, "explicit ready selection overrides global draft default")
-	assert.Nil(t, pr.request)
-	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
-	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
-
-	_, output = f.run("i\ndirect-merge\nq\n", "task", "run", taskID)
-	assert.Contains(t, output, "Push destination")
-	// The last displayed decision belongs to direct merge, which has no PR mode editor.
-	require.Contains(t, output, "Publication decision")
-	directPrompt := output[strings.LastIndex(output, "Publication decision"):]
-	assert.Contains(t, directPrompt, "p=publish (Enter)")
-	assert.NotContains(t, directPrompt, "draft")
-	changed := inspectTaskRunWorkflow(t, f, taskID)
-	require.NotNil(t, changed.Pending)
-	assert.Equal(t, "direct-merge", changed.Publication.Flow)
-	assert.NotEqual(t, paused.Pending.ID, changed.Pending.ID)
-	assert.Nil(t, pr.request)
-	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
-	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	command := cli.NewRootCommandWithOptions(f.options)
-	command.SetIn(strings.NewReader("\n"))
-	command.SetOut(io.Discard)
-	command.SetErr(&publicationConsentMutation{Writer: io.Discard, trigger: "Publication decision [", mutate: cancel})
-	command.SetArgs([]string{"task", "run", taskID})
-	require.ErrorIs(t, command.ExecuteContext(ctx), context.Canceled)
-	canceled := inspectTaskRunWorkflow(t, f, taskID)
-	require.NotNil(t, canceled.Pending)
-	assert.Equal(t, changed.Pending.ID, canceled.Pending.ID)
-	assert.False(t, canceled.Publication.Consented)
-	assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
-
-	f.withWorktreeCleanup(pr.repo)
-	var diagnostics bytes.Buffer
-	err := f.runWithWriters("\n", unavailableOutput{}, &diagnostics, "task", "run", taskID)
-	require.ErrorContains(t, err, "output unavailable")
-	accepted := inspectTaskRunWorkflow(t, f, taskID)
-	assert.Nil(t, accepted.Pending)
-	assert.True(t, accepted.Publication.Consented)
-	final, item := f.loadFinalTask(taskID)
-	assert.Equal(t, taskmodel.StatusClosed, item.Status, "failed result output cannot undo closure")
-	assert.NotNil(t, taskstate.FinalizationFacts(final).ClosedAt)
-	assert.NotContains(t, pr.repo.worktrees, checkout.dir, "result output cannot block cleanup")
-	assert.NotNil(t, taskstate.FinalizationFacts(final).PushedAt, "failed result output cannot erase verified delivery")
-	assert.Equal(t, checkout.head, pr.repo.originHeads["main"])
-	assert.Equal(t, checkout.head, taskstate.FinalizationFacts(final).MergeCommit)
-	assert.Nil(t, pr.request)
-}
-
 func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutReplay(t *testing.T) {
-	for _, boundary := range []string{"manual assessment", "manual command", "findings", "follow-up selection", "publication"} {
+	for _, boundary := range []string{"manual assessment", "manual command", "findings", "automated review with advisory finding"} {
 		t.Run(boundary, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			taskID, checkout, pr := f.withCapturedPRInput()
@@ -281,19 +199,19 @@ func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutRep
 			switch boundary {
 			case "manual assessment":
 				steps = append(steps, map[string]any{"kind": "manual", "name": "assessment"})
-				input = "a\np\n"
+				input = "a\n"
 			case "manual command":
 				command := script.check("inspection", checkResult{})
 				steps = append(steps, map[string]any{"kind": "manual", "name": "assessment", "command": command})
-				input = "y\na\np\n"
+				input = "y\na\n"
 			case "findings":
 				command := script.check("blocker", checkResult{code: 7})
 				steps = append(steps, map[string]any{"kind": "check", "name": "blocker", "command": command})
-				input = "w\nAccepted risk\np\n"
-			case "follow-up selection":
+				input = "w\nAccepted risk\n"
+			case "automated review with advisory finding":
 				f.reviewers(semanticAgentOutcome{findings: []taskstate.ReviewFinding{{Type: taskstate.FindingTypeSeparateTask, Title: "Follow up", Description: "Retain this proposal", TaskProposal: taskstate.ReviewTaskProposal{Title: "Separate improvement", Description: "Improve it later", AcceptanceCriteria: "Verified separately"}}}})
 				steps = append(steps, map[string]any{"kind": "agent_review", "name": "reviewer"})
-				input = "n\np\n"
+				input = "n\n"
 			}
 			f.pipelines("standard", map[string][]map[string]any{"standard": steps})
 			f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
@@ -304,10 +222,20 @@ func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutRep
 			command.SetErr(io.Discard)
 			command.SetArgs([]string{"task", "run", taskID})
 			err := command.Execute()
+			assert.Zero(t, piped.reads)
+			if boundary == "automated review with advisory finding" {
+				require.NoError(t, err)
+				final, _ := f.loadFinalTask(taskID)
+				assertPRDelivered(t, final)
+				require.Len(t, final.Reviews, 1)
+				assert.Contains(t, readThreadFixture(t, f, taskID).Comments[0].Body, "Retain this proposal")
+				assert.Len(t, f.agent.launches, 2)
+				assert.Len(t, f.loadFinalTaskIDs(), 1)
+				return
+			}
 			require.ErrorIs(t, err, review.ErrInteractionRequired)
 			require.ErrorContains(t, err, "orpheus task run "+taskID)
 			require.ErrorContains(t, err, "interactive terminal")
-			assert.Zero(t, piped.reads, "piped answers must never be read as operator decisions")
 			state, item := f.loadFinalTask(taskID)
 			assert.Empty(t, item.OrpheusMetadata().PRURL)
 			assert.Empty(t, taskstate.FinalizationFacts(state).Commit)
@@ -329,12 +257,20 @@ func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutRep
 			assert.Equal(t, before.Reviews[0].StartedAt, final.Reviews[0].StartedAt)
 			assert.Equal(t, 1, strings.Count(strings.Join(script.checkCalls, ","), "prior"), "completed checks must not replay")
 			assert.Len(t, f.loadFinalTaskIDs(), 1)
-			if boundary == "follow-up selection" {
-				assert.Len(t, f.agent.launches, 2)
-				assert.Equal(t, before.Reviews[0].Findings, final.Reviews[0].Findings)
-			}
 		})
 	}
+}
+
+func (f *taskWorkflowFixture) interruptBeforePackaging(id string) {
+	f.t.Helper()
+	interrupted := errors.New("stop before packaging")
+	f.rejectWorkWrite(id, interrupted, func(w *work.Workflow) bool {
+		p, ok := w.LastPhase().(*work.PublicationPhase)
+		return ok && p.Operation != nil
+	})
+	_, _, err := f.runError("a\n", "task", "run", id)
+	require.ErrorIs(f.t, err, interrupted)
+	require.NoError(f.t, state.SetMemoryDataWriteError(f.paths, nil))
 }
 
 type countedDecisionInput struct {
@@ -347,7 +283,7 @@ func (r *countedDecisionInput) Read(p []byte) (int, error) {
 	return r.Reader.Read(p)
 }
 
-func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *testing.T) {
+func TestIntegrationWorkflowPublicationOperatorInputIsDeliveredWithoutRepeatingReview(t *testing.T) {
 	for _, flow := range []string{"pull-request", "direct-merge"} {
 		for _, repoRoot := range []bool{false, true} {
 			for _, kind := range []string{"added", "amended", "rewritten"} {
@@ -362,7 +298,7 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 					direct := &memoryDirectGit{memoryWorktreeRepo: pr.repo}
 					f.options.Dependencies.DirectPublicationGit = direct
 					f.withWorktreeCleanup(pr.repo)
-					f.run("a\n", "task", "run", id)
+					f.interruptBeforePackaging(id)
 					before, _ := f.loadFinalTask(id)
 					require.Len(t, before.Reviews, 1)
 					reviewed := inspectTaskRunWorkflow(t, f, id)
@@ -386,47 +322,39 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 					registered := f.loadFinalRegistry()
 					registered.Repos[0].DefaultBranch = "other-default"
 					require.NoError(t, f.registryStore.Save(registered))
-					_, notice := f.run("\np\n", "task", "run", id)
-					for _, fact := range []string{"NOTICE", reviewedCommit, actual, relation, "review gap", "Publication decision [p=publish, i=flow, q=pause"} {
-						assert.Contains(t, notice, fact)
-					}
-					assert.NotContains(t, notice, "(Enter)")
-					assert.NotContains(t, notice, "d=destination")
-					pending := inspectTaskRunWorkflow(t, f, id)
-					require.NotNil(t, pending.Pending)
-					assert.False(t, pending.Publication.Consented, "blank input does not accept a review gap")
-					assert.Equal(t, "operator_selected", pending.Publication.Input.Provenance)
-					assert.Equal(t, actual, pending.Publication.Input.Code.Commit)
-					assert.Equal(t, actualTree, pending.Publication.Input.Code.Tree)
-					assert.NotEqual(t, reviewedCommit, pending.Publication.Input.Code.Commit)
-					if kind == "amended" {
-						assert.Equal(t, reviewed.Revision.Code.Tree, actualTree, "an identity-only change still needs consent")
-						assert.Contains(t, notice, "No tree differences; commit identity changed.")
-					}
-					assert.Equal(t, "main", pending.Publication.Destination.Branch)
-					assert.Equal(t, reviewed.Publication.Review, pending.Publication.Review)
-					assert.Nil(t, pr.request)
-					assert.NotContains(t, pr.repo.originHeads, checkout.branch)
-					assert.Equal(t, checkout.initial, pr.repo.originHeads["main"])
+					f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 					if flow == "direct-merge" && repoRoot && kind == "rewritten" {
 						direct.pushError = errors.New("destination disconnected")
-						_, _, err := f.runError("p\n", "task", "run", id)
+						_, _, err := f.runError("", "task", "run", id)
 						require.ErrorIs(t, err, direct.pushError)
 						accepted, _ := f.loadFinalTask(id)
 						grant := *accepted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
 						direct.pushError = nil
 						f.run("", "task", "run", id)
 						recovered, _ := f.loadFinalTask(id)
-						assert.Equal(t, grant, *recovered.Work.Workflows[0].Phases[pending.Publication.PhaseNumber-1].(*work.PublicationPhase).Consent)
+						assert.Equal(t, grant, *recovered.Work.Workflows[0].Phases[4].(*work.PublicationPhase).Consent)
 					} else {
-						f.run("p\n", "task", "run", id)
+						f.run("", "task", "run", id)
 					}
+					pending := inspectTaskRunWorkflow(t, f, id)
+					require.Nil(t, pending.Pending)
+					assert.Equal(t, "operator_selected", pending.Publication.Input.Provenance)
+					assert.Equal(t, actual, pending.Publication.Input.Code.Commit)
+					assert.Equal(t, actualTree, pending.Publication.Input.Code.Tree)
+					assert.Equal(t, reviewedCommit, pending.Revision.Code.Commit)
+					assert.Equal(t, "main", pending.Publication.Destination.Branch)
+					assert.Equal(t, reviewed.Publication.Review, pending.Publication.Review)
 					final, item := f.loadFinalTask(id)
 					assert.Equal(t, before.Reviews, final.Reviews, "operator input must not replay or fabricate review")
 					assert.Equal(t, before.Runs, final.Runs, "operator commits must not manufacture an agent effort or completion")
 					plan := final.Work.Workflows[0].Phases[pending.Publication.PhaseNumber-1].(*work.PublicationPhase)
 					require.NotNil(t, plan.Consent)
 					assert.Equal(t, actual, plan.Input.Code.Commit)
+					assert.Equal(t, relation, plan.Comparison.Relationship)
+					if kind == "amended" {
+						assert.Equal(t, reviewed.Revision.Code.Tree, actualTree)
+						assert.Contains(t, plan.Comparison.Changes, "No tree differences; commit identity changed.")
+					}
 					assert.Equal(t, reviewedCommit, final.Runs[0].Completion.Commit)
 					public := taskstate.FinalizationFacts(final).Commit
 					assert.NotEqual(t, actual, public)
@@ -434,6 +362,9 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 						assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 						assert.Equal(t, public, pr.repo.originHeads[before.GitFacts.Branch])
 						assert.Equal(t, "main", pr.request.BaseBranch)
+						assert.Contains(t, pr.request.Body, reviewedCommit)
+						assert.Contains(t, pr.request.Body, actual)
+						assert.Contains(t, pr.request.Body, "not reviewed")
 						require.IsType(t, &work.PullRequestDelivery{}, plan.Delivery)
 						assert.Equal(t, actualTree, plan.Operation.Public.Tree)
 						assert.Equal(t, actualTree, memoryTreeID(checkout.filesAt(pr.repo.originHeads[before.GitFacts.Branch])))
@@ -451,7 +382,7 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 	}
 }
 
-func TestIntegrationWorkflowPublicationInputChangingBetweenConsentAndDeliveryNeedsNewDecision(t *testing.T) {
+func TestIntegrationWorkflowPublicationInputChangingBeforePackagingIsReselectedOnRetry(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout, pr := f.withCapturedPRInput()
 	reviewed := checkout.head
@@ -461,7 +392,7 @@ func TestIntegrationWorkflowPublicationInputChangingBetweenConsentAndDeliveryNee
 		checkout.write("operator.txt", "operator race output\n")
 		moved = f.commitOperatorChanges(checkout, "Operator change between consent and delivery")
 	}}
-	err := f.runWithWriters("a\np\n", io.Discard, writer, "task", "run", taskID)
+	err := f.runWithWriters("a\n", io.Discard, writer, "task", "run", taskID)
 	require.ErrorIs(t, err, revisions.ErrCheckoutIdentityMismatch)
 	require.NotEmpty(t, moved)
 	assert.Nil(t, pr.request)
@@ -470,14 +401,12 @@ func TestIntegrationWorkflowPublicationInputChangingBetweenConsentAndDeliveryNee
 	old := accepted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 	require.NotNil(t, old.Consent)
 	assert.Equal(t, reviewed, old.Input.Code.Commit)
-	f.run("q\n", "task", "run", taskID)
+	f.run("", "task", "run", taskID)
 	pending := inspectTaskRunWorkflow(t, f, taskID)
-	require.NotNil(t, pending.Pending)
+	require.Nil(t, pending.Pending)
 	assert.Equal(t, moved, pending.Publication.Input.Code.Commit)
-	assert.False(t, pending.Publication.Consented)
 	retained, _ := f.loadFinalTask(taskID)
 	assert.Equal(t, old, retained.Work.Workflows[0].Phases[len(accepted.Work.Workflows[0].Phases)-1])
-	f.run("p\n", "task", "run", taskID)
 	final, item := f.loadFinalTask(taskID)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	public := pr.repo.originHeads[checkout.branch]
@@ -496,7 +425,7 @@ type publicationConsentMutation struct {
 func (w *publicationConsentMutation) Write(p []byte) (int, error) {
 	trigger := w.trigger
 	if trigger == "" {
-		trigger = "Recorded for this unchanged plan"
+		trigger = "deliver-plan"
 	}
 	if w.mutate != nil && strings.Contains(string(p), trigger) {
 		w.mutate()
@@ -510,7 +439,6 @@ func TestIntegrationWorkflowInitialPublicationRefusesUnrelatedRemoteHistory(t *t
 		t.Run(remoteChange, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			id, checkout, pr := f.withCapturedPRInput()
-			f.run("a\n", "task", "run", id)
 			reviewed := checkout.head
 			if remoteChange == "branch exists" {
 				pr.repo.originHeads[checkout.branch] = "unexpected-remote"
@@ -521,7 +449,7 @@ func TestIntegrationWorkflowInitialPublicationRefusesUnrelatedRemoteHistory(t *t
 					pr.state = pullrequest.StateOpen
 				}
 			}
-			_, _, err := f.runError("p\n", "task", "run", id)
+			_, _, err := f.runError("a\n", "task", "run", id)
 			if remoteChange == "branch exists" {
 				require.ErrorContains(t, err, "unexpected public head")
 				assert.Equal(t, "unexpected-remote", pr.repo.originHeads[checkout.branch])
@@ -544,38 +472,35 @@ func TestIntegrationWorkflowInitialPublicationRefusesUnrelatedRemoteHistory(t *t
 	}
 }
 
-func TestIntegrationWorkflowPackagingTreeChangesRequireActualInputAndRenewedConsent(t *testing.T) {
+func TestIntegrationWorkflowPackagingTreeChangesDeliverActualCommitAndDiscloseReviewGap(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	id, checkout, pr := f.withCapturedPRInput()
-	f.run("a\n", "task", "run", id)
+	reviewed := checkout.head
 	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
 	git.hook = func(w *memoryWorktree) error {
 		w.write("hook.txt", "actual hook output\n")
 		w.stageWorkingFiles()
 		return nil
 	}
-	_, _, err := f.runError("p\n", "task", "run", id)
-	require.ErrorContains(t, err, "packaging changed authorized tree")
-	saved, _ := f.loadFinalTask(id)
-	p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	git.losePush = true
+	_, _, err := f.runError("a\n", "task", "run", id)
+	require.ErrorIs(t, err, git.observeError)
+	git.losePush, git.observeError = false, nil
+	f.run("", "task", "run", id)
+	final, _ := f.loadFinalTask(id)
+	p := assertPRDelivered(t, final)
 	hookCommit := checkout.head
 	assert.Equal(t, memoryTreeID(map[string]string{"filters.conf": "alpha\n", "hook.txt": "actual hook output\n"}), p.Operation.Public.Tree)
 	assert.Equal(t, p.Operation.Public.Commit, hookCommit)
-	assert.Nil(t, p.Delivery)
-	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
-	assert.Nil(t, pr.request)
-	grant := *p.Consent
-	git.hook = nil
-	f.run("q\n", "task", "run", id)
-	pending := inspectTaskRunWorkflow(t, f, id)
-	require.NotNil(t, pending.Pending)
-	assert.Equal(t, hookCommit, pending.Publication.Input.Code.Commit)
-	assert.Equal(t, "operator_selected", pending.Publication.Input.Provenance)
-	f.run("p\n", "task", "run", id)
-	final, _ := f.loadFinalTask(id)
-	assert.Equal(t, grant, *final.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
+	assert.Equal(t, reviewed, p.Input.Code.Commit)
+	assert.Contains(t, p.Operation.InputChanges, "hook.txt")
+	assert.Equal(t, hookCommit, pr.repo.originHeads[checkout.branch])
+	inspection := readWorkflowInspection(t, f.workflowFixture, id)
+	delivered := workflowJSONObject(t, workflowJSONObject(t, inspection["publication"])["delivered"])
+	assert.Equal(t, hookCommit, delivered["commit"])
+	assert.Equal(t, p.Operation.Public.Tree, delivered["tree"])
 	assert.Len(t, final.Reviews, 1)
-	assert.Contains(t, pr.request.Body, "not reported as reviewed")
+	assert.Contains(t, pr.request.Body, "not reviewed")
 	assert.Equal(t, checkout.filesAt(hookCommit), checkout.filesAt(pr.repo.originHeads[checkout.branch]))
 }
 
@@ -585,10 +510,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			f := newCommandWorkflow(t).withTaskRunner()
 			id, checkout, pr := f.withCapturedPRInput()
 			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
-			f.run("a\n", "task", "run", id)
-			initial, _ := f.loadFinalTask(id)
 			reviewed := checkout.head
-			retained := initial.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Input.Code.RetainedRef
 			branch := checkout.branch
 			var sourceFault error
 			f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
@@ -666,11 +588,12 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				require.NotNil(t, p.Delivery, "verified delivery must be durable before private ref deletion")
 				require.NotNil(t, p.Consent)
 			}
-			_, _, err := f.runError("p\n", "task", "run", id)
+			_, _, err := f.runError("a\n", "task", "run", id)
 			require.Error(t, err)
 			interrupted, _ := f.loadFinalTask(id)
 			p := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 			require.NotNil(t, p.Consent)
+			retained := p.Input.Code.RetainedRef
 			grant := *p.Consent
 			if p.Operation != nil && p.Operation.Public != nil {
 				public = p.Operation.Public.Commit
@@ -725,7 +648,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				assert.NotEmpty(t, pending.Pending.ID)
 				beforeHead, beforeContents := checkout.head, checkout.files["filters.conf"]
 				_, notice := f.run("m\n", "task", "run", id)
-				assert.Contains(t, notice, "Saved input: "+reviewed)
+				assert.Contains(t, notice, "to saved input "+reviewed)
 				assert.Contains(t, notice, "Tracked changes and these untracked paths will be discarded")
 				assert.Contains(t, notice, "?? notes.txt")
 				assert.Equal(t, beforeHead, checkout.head)
@@ -775,8 +698,8 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			}
 			public = checkout.head
 			assert.Equal(t, checkout.head, pr.repo.originHeads[branch])
-			assert.Equal(t, initial.Runs, final.Runs)
-			assert.Equal(t, initial.Reviews, final.Reviews)
+			assert.Equal(t, interrupted.Runs, final.Runs)
+			assert.Equal(t, interrupted.Reviews, final.Reviews)
 			assert.NotNil(t, pr.request)
 			expectedPackages := 1
 			if requiresRecovery {

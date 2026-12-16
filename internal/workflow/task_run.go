@@ -204,7 +204,7 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 		}
 		return reviewRunAdvice(view, latest), nil
 	case *work.PublicationPhase:
-		if p.Consent == nil || (p.NeedsPublicationRecovery()) {
+		if p.NeedsPublicationRecovery() {
 			return TaskRunRoute{Action: TaskRunActionAwaitDecision}, nil
 		}
 		return TaskRunRoute{Action: TaskRunActionPublish}, nil

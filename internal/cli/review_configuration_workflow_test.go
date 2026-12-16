@@ -104,8 +104,8 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 			require.Len(t, contracts, 2)
 			assert.Equal(t, oldContract, contracts[0], "the original contract stays immutable history")
 			assert.Equal(t, []work.ReviewSlot{oldContract.Slots[0], oldContract.Slots[1], {Kind: work.ReviewCheck, ConfigKey: "later"}}, contracts[1].Slots)
-			assert.Empty(t, item.OrpheusMetadata().PRURL)
-			assertUnconsentedPublication(t, final)
+			assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+			assertPRDelivered(t, final)
 		})
 	}
 }

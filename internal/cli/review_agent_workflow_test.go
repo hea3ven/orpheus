@@ -13,7 +13,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,8 +25,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	fixture.reviewers(semanticAgentOutcome{})
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-	stdout, stderr, err := fixture.runError("p\n", "task", "run", taskID)
-	must.ErrorIs(err, review.ErrInteractionRequired)
+	stdout, stderr := fixture.run("", "task", "run", taskID)
 
 	is.Contains(stdout, "Review passed for "+taskID)
 	must.Len(fixture.agent.launches, 2)
@@ -56,16 +54,17 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	is.Contains(latest.Steps[0].Execution.Args[0], "Reviewing "+taskID+" An open task - ")
 	is.Contains(latest.Steps[0].Execution.Args[0], "You are an agent dispatched by Orpheus.")
 	is.Empty(latest.Findings)
-	assertUnconsentedPublication(t, state)
+	assertPRDelivered(t, state)
 	pending := inspectTaskRunWorkflow(t, fixture, taskID)
-	must.NotNil(pending.Pending)
-	is.Equal("publication_consent", pending.Pending.Kind)
-	for _, fact := range []string{"PUBLICATION", "PUBLICATION COMMIT", aCompletion().CommitSubject, "FLOW", "DESTINATION", "EFFECTS"} {
+	must.Nil(pending.Pending)
+	is.NotContains(stderr, "Publication decision")
+	for _, fact := range []string{"PUBLICATION", "FLOW", "DESTINATION", "EFFECTS", "EXTERNAL REVIEW"} {
 		is.Contains(stderr, fact)
 	}
 	_, item := fixture.loadFinalTask(taskID)
 	is.Equal(taskmodel.StatusInProgress, item.Status)
-	is.Empty(item.OrpheusMetadata().PRURL)
+	is.Equal(fixturePRURL, item.OrpheusMetadata().PRURL)
+	is.False(*pending.Publication.PRDraft, "unconfigured PRs are ready for review")
 }
 
 func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStartedUsage(t *testing.T) {

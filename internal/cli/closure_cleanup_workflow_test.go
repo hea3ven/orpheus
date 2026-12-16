@@ -33,7 +33,6 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 				var direct *memoryDirectGit
 				taskID, checkout, direct = f.withCapturedDirectInput()
 				repo = direct.memoryWorktreeRepo
-				f.run("a\n", "task", "run", taskID)
 			}
 			f.withWorktreeCleanup(repo)
 			dir := checkout.dir
@@ -52,7 +51,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			if pr != nil {
 				stdout, stderr = f.run("", "task", "sync")
 			} else {
-				stdout, stderr = f.run("p\n", "task", "run", taskID)
+				stdout, stderr = f.run("a\n", "task", "run", taskID)
 			}
 			assert.Contains(t, stderr, "TASK")
 			assert.Contains(t, stdout, "task was closed")
@@ -94,7 +93,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			assert.NotContains(t, repo.worktrees, dir)
 			assert.Equal(t, taskstate.EventWorktreeRemoved, cleaned.Events[len(cleaned.Events)-1].Type)
 			assert.Equal(t, before.Runs, cleaned.Runs)
-			assert.Equal(t, before.Reviews, cleaned.Reviews)
+			assert.Equal(t, saved.Reviews, cleaned.Reviews)
 			facts := taskstate.FinalizationFacts(saved)
 			require.NotNil(t, facts.PushedAt)
 			assert.Equal(t, facts, taskstate.FinalizationFacts(cleaned), "cleanup retries preserve delivery and closure facts")

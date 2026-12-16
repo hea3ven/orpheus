@@ -87,7 +87,7 @@ func PushPublicCommit(ctx context.Context, git Git, req PublicCommitRequest, pub
 	if err != nil {
 		return err
 	}
-	if current.Commit != public.Commit || current.Tree != public.Tree || public.Tree != req.Input.Tree {
+	if current.Commit != public.Commit || current.Tree != public.Tree {
 		return errors.New("public checkout differs from the recorded authorized publication")
 	}
 	if err := verifyPublicParent(ctx, git, req, public.Commit); err != nil {

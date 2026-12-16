@@ -623,7 +623,7 @@ func TestProjectUsesControllerActionsBeforeHistoricalPRAndReviewFacts(t *testing
 		text   string
 	}{
 		{workflow.TaskRunActionResumeReview, status.GroupInReview, status.DetailReviewContinuation, "review continuation ready; run task run"},
-		{workflow.TaskRunActionAwaitDecision, status.GroupInReview, status.DetailPublicationDecision, "publication decision pending"},
+		{workflow.TaskRunActionAwaitDecision, status.GroupInReview, status.DetailPublicationRecovery, "publication recovery pending"},
 		{workflow.TaskRunActionPublish, status.GroupInReview, status.DetailPublicationAuthorized, "publication authorized"},
 		{workflow.TaskRunActionRetryFinalization, status.GroupNeedsAttention, status.DetailFinalizationPending, "delivery verified"},
 		{workflow.TaskRunActionCompleted, status.GroupNeedsAttention, status.DetailFinalizedButOpen, "finalization recorded but backend task is not closed"},

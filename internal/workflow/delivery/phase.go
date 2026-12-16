@@ -4,7 +4,6 @@ package delivery
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -15,9 +14,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
-
-// ErrConsentRequired distinguishes publication consent from task review approval.
-var ErrConsentRequired = errors.New("publication awaits explicit exact-plan authorization; review approval and retained commits do not grant consent")
 
 type Backend interface {
 	task.Getter
@@ -46,7 +42,6 @@ type Service struct {
 	refreshed        bool
 	syncInput        *work.CodeIdentity
 	freshConflict    bool
-	packageDescribed bool
 	preflight        *publicPreflight
 	prObservation    *prObservation
 	metadataObserved bool
@@ -54,21 +49,8 @@ type Service struct {
 	resolverObserved bool
 }
 
-type Request interface{ deliveryRequest() }
-type ConsentRequest struct {
-	ID          phaseexec.InputID
-	Content     work.PublicationContent
-	Input       work.PublicationInput
-	Destination work.Destination
-	Comparison  work.PublicationComparison
-	Flow        publication.IntegrationFlow
-	PRDraft     bool
-}
-
-type RecoveryRequest struct{ ID phaseexec.InputID }
-
-func (ConsentRequest) deliveryRequest()  {}
-func (RecoveryRequest) deliveryRequest() {}
+// Request is a decision about recovery of an interrupted local operation.
+type Request struct{ ID phaseexec.InputID }
 
 type Outcome interface{ deliveryOutcome() }
 type PRDelivered struct {
@@ -85,10 +67,7 @@ type DirectDelivered struct {
 func (PRDelivered) deliveryOutcome()     {}
 func (DirectDelivered) deliveryOutcome() {}
 
-const (
-	ConsentInput  = "publication_consent"
-	RecoveryInput = "publication_recovery"
-)
+const RecoveryInput = "publication_recovery"
 
 // StartAfter selects admission from a passed Review, without recording a phase.
 func (s *Service) StartAfter(review work.AttemptRef) { s.entry = &review }
@@ -99,10 +78,7 @@ func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome
 	if s.entry != nil && !s.entered(current, w) {
 		return phaseexec.Run[Request, Outcome](s.reserve(*s.entry)), nil
 	}
-	if w == nil {
-		return phaseexec.Selection[Request, Outcome]{}, ErrConsentRequired
-	}
-	selected, err := selectPublication(&current, s.Task)
+	selected, err := selectCommittedPublication(&current, s.Task)
 	if err != nil {
 		return phaseexec.Selection[Request, Outcome]{}, err
 	}
@@ -112,10 +88,10 @@ func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome
 		return phaseexec.Run[Request, Outcome](s.refresh(owner)), nil
 	}
 	if p.NeedsPublicationRecovery() && !s.canContinueLocal(p) {
-		return phaseexec.Await[Request, Outcome](RecoveryRequest{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: RecoveryInput}}), nil
+		return phaseexec.Await[Request, Outcome](Request{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: RecoveryInput}}), nil
 	}
 	if p.Consent == nil {
-		return phaseexec.Await[Request, Outcome](consentRequest(current, owner, w, p)), nil
+		return phaseexec.Run[Request, Outcome](s.authorize(owner)), nil
 	}
 	if !s.reported && s.Progress != nil {
 		return phaseexec.Run[Request, Outcome](operation("report publication", owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
@@ -326,26 +302,21 @@ func (s *Service) canContinueLocal(p *work.PublicationPhase) bool {
 	return p.DirectSync != nil && p.DirectSync.Result == nil && (s.freshConflict || s.resolverLaunch != nil || s.resolverObserved)
 }
 
-func packageTreeError(expected, actual work.CodeIdentity) error {
-	return fmt.Errorf("packaging changed authorized tree %s to actual committed tree %s at %s on the owned task branch; nothing was pushed. Continue task run for a new proceed-or-abort decision on the actual committed input", expected.Tree, actual.Tree, actual.Commit)
-}
-
-func selectPublication(snapshot *work.State, item task.Task) (committedPublication, error) {
-	// Refresh checks an unconsented selection before it becomes an input request.
-	selected, err := selectCommittedPublication(snapshot, item)
-	if !errors.Is(err, ErrConsentRequired) {
-		return selected, err
-	}
-	if len(snapshot.Workflows) == 0 {
-		return selected, err
-	}
-	w := lastWorkflow(snapshot)
-	pi, ownerErr := publicationPhaseIndex(w)
-	if ownerErr != nil {
-		return selected, ownerErr
-	}
-	p := w.Phases[pi].(*work.PublicationPhase)
-	return committedPublication{workflowIndex: len(snapshot.Workflows) - 1, phaseIndex: pi, workflow: w, publication: p, prepared: w.Context(), output: &p.Input.Code, destination: &p.Destination}, nil
+// task run authorizes committed output after review. Bind that authority to
+// each immutable selection before performing any delivery effects.
+func (s *Service) authorize(owner work.AttemptRef) phaseexec.Operation {
+	return operation("authorize configured delivery", owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
+			if err := s.verifyPublicationInput(ctx, *snapshot, owner); err != nil {
+				return phaseexec.Result{Err: err}
+			}
+			at := time.Now().UTC()
+			return phaseexec.Result{Update: change(owner, func(current *work.State, _ *work.Workflow, _ *work.PublicationPhase) (bool, error) {
+				err := current.AuthorizePublication(owner.Workflow, work.PublicationRef{Phase: owner.Phase}, at, "task run authorized delivery of committed output after successful review")
+				return err == nil, err
+			})}
+		}}, nil
+	})
 }
 
 func lastWorkflow(current *work.State) *work.Workflow {

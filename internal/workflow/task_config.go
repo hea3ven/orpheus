@@ -3,9 +3,11 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
@@ -15,6 +17,33 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
+// DeliveryOverrides distinguishes omitted flags from empty values (inherit).
+type DeliveryOverrides struct {
+	IntegrationFlow *string
+	PRDraft         *string
+}
+
+func (opts DeliveryOverrides) apply(cfg *work.WorkflowConfig) error {
+	if opts.IntegrationFlow != nil {
+		flow := strings.TrimSpace(*opts.IntegrationFlow)
+		if err := publication.ValidateIntegrationFlow(publication.IntegrationFlow(flow)); err != nil {
+			return err
+		}
+		cfg.IntegrationFlow = flow
+	}
+	if opts.PRDraft != nil {
+		switch draft := strings.TrimSpace(*opts.PRDraft); draft {
+		case "":
+			cfg.PRDraft = nil
+		case "true", "false":
+			cfg.PRDraft = new(draft == "true")
+		default:
+			return fmt.Errorf("--pr-draft must be true, false, or empty")
+		}
+	}
+	return nil
+}
+
 // StartTaskOptions specifies initial workflow configuration for an open task.
 type StartTaskOptions struct {
 	TaskID       string
@@ -22,6 +51,7 @@ type StartTaskOptions struct {
 	AgentName    string
 	Interactive  bool
 	PipelineName string
+	Delivery     DeliveryOverrides
 }
 
 // StartTaskResult reports the persisted workflow configuration created by StartTask.
@@ -38,6 +68,7 @@ type ConfigureTaskOptions struct {
 	Implementer    *string
 	Interactive    *bool
 	ReviewPipeline *string
+	Delivery       DeliveryOverrides
 }
 
 // ConfigureTaskResult reports the active workflow's Config after ConfigureTask.
@@ -119,7 +150,11 @@ func (s Controller) validateStartConfig(repo task.Repository, taskID string, opt
 	if opts.RepoRoot {
 		workDir = work.WorkDirectoryRepoRoot
 	}
-	return work.WorkflowConfig{WorkDirectory: workDir, Implementer: agentName, Interactive: opts.Interactive, ReviewPipeline: pipelineName}, nil
+	cfg := work.WorkflowConfig{WorkDirectory: workDir, Implementer: agentName, Interactive: opts.Interactive, ReviewPipeline: pipelineName}
+	if err := opts.Delivery.apply(&cfg); err != nil {
+		return work.WorkflowConfig{}, fmt.Errorf("task start %s: %w", taskID, err)
+	}
+	return cfg, nil
 }
 
 func (s Controller) validateStartTaskStatus(ctx context.Context, base ReviewContext) error {
@@ -143,8 +178,8 @@ func alreadyStartedError(taskID string) error {
 // using normal CAS persistence. Empty strings clear overrides back to defaults;
 // work-directory mode can only be changed before Preparation prepares, records, or establishes a checkout.
 func (s Controller) ConfigureTask(ctx context.Context, opts ConfigureTaskOptions) (ConfigureTaskResult, error) {
-	if opts.RepoRoot == nil && opts.Implementer == nil && opts.Interactive == nil && opts.ReviewPipeline == nil {
-		return ConfigureTaskResult{}, fmt.Errorf("task config %s: specify at least one of --agent, --interactive, --pipeline, or --repo-root", strings.TrimSpace(opts.TaskID))
+	if opts.RepoRoot == nil && opts.Implementer == nil && opts.Interactive == nil && opts.ReviewPipeline == nil && opts.Delivery == (DeliveryOverrides{}) {
+		return ConfigureTaskResult{}, fmt.Errorf("task config %s: specify at least one of --agent, --interactive, --pipeline, --integration-flow, --pr-draft, or --repo-root", strings.TrimSpace(opts.TaskID))
 	}
 	base, err := s.resolveTask(ctx, opts.TaskID, "task config", false)
 	if err != nil {
@@ -187,6 +222,7 @@ type workflowConfigPatch struct {
 	implementer         *string
 	interactive         *bool
 	reviewPipeline      *string
+	delivery            DeliveryOverrides
 }
 
 func (p workflowConfigPatch) needsCheckoutProbe() bool {
@@ -224,7 +260,7 @@ func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.
 
 func (s Controller) validateConfigPatch(base ReviewContext, opts ConfigureTaskOptions) (workflowConfigPatch, error) {
 	repo, taskID := base.Source.Repository, base.TaskID()
-	patch := workflowConfigPatch{repoRoot: opts.RepoRoot, interactive: opts.Interactive}
+	patch := workflowConfigPatch{repoRoot: opts.RepoRoot, interactive: opts.Interactive, delivery: opts.Delivery}
 	if opts.RepoRoot != nil {
 		_, patch.hasRecordedTarget, patch.recordedTargetErr = preparation.RecordedMetadataTarget(repo, base.Task, s.Paths)
 	}
@@ -274,9 +310,12 @@ func applyWorkflowConfigPatch(snapshot *work.State, taskID string, patch workflo
 	if patch.reviewPipeline != nil {
 		next.ReviewPipeline = *patch.reviewPipeline
 	}
+	if err := patch.delivery.apply(&next); err != nil {
+		return work.WorkflowConfig{}, false, fmt.Errorf("task config %s: %w", taskID, err)
+	}
 	reported := next
 	reported.WorkDirectory = reported.EffectiveWorkDirectory()
-	if next == w.Config {
+	if reflect.DeepEqual(next, w.Config) {
 		return reported, false, nil
 	}
 	w.Config = next

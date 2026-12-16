@@ -78,7 +78,7 @@ const (
 	DetailReviewFailed                   DetailKind = "review_failed"
 	DetailReviewInterrupted              DetailKind = "review_interrupted"
 	DetailReviewPassed                   DetailKind = "review_passed"
-	DetailPublicationDecision            DetailKind = "publication_decision"
+	DetailPublicationRecovery            DetailKind = "publication_recovery"
 	DetailPublicationAuthorized          DetailKind = "publication_authorized"
 	DetailFinalizationPending            DetailKind = "finalization_pending"
 	DetailReviewUnknownState             DetailKind = "review_unknown_state"
@@ -990,7 +990,7 @@ func classifyWorkflow(local *LocalTaskState) policyResult {
 	case workflow.TaskRunActionNeedsAttention:
 		return classifyWorkflowAttention(local)
 	case workflow.TaskRunActionAwaitDecision:
-		return newPolicyResult(readinessReview, "publication decision pending; run task run", Detail{Kind: DetailPublicationDecision, State: string(view.Phase)})
+		return newPolicyResult(readinessReview, "publication recovery pending; run task run", Detail{Kind: DetailPublicationRecovery, State: string(view.Phase)})
 	case workflow.TaskRunActionPublish:
 		return newPolicyResult(readinessReview, "publication authorized; run task run", Detail{Kind: DetailPublicationAuthorized, State: string(view.Phase)})
 	case workflow.TaskRunActionRetryFinalization:

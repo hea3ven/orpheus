@@ -253,7 +253,7 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline", "standard")
 	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.fast", "quick")
 
-	f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "strict")
+	f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "strict", "--integration-flow=direct-merge", "--pr-draft=true")
 	completion := aCompletion()
 	f.agent.outcomes = []semanticAgentOutcome{{completion: &completion, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v1\n") })}}
 	_, _ = f.run("p\n", "task", "run", taskID)
@@ -262,10 +262,11 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	require.Len(t, before.Work.Workflows, 1)
 	workflow0 := before.Work.Workflows[0]
 	assert.Equal(t, work.WorkflowConfig{
-		WorkDirectory:  work.WorkDirectoryRepoRoot,
-		Implementer:    "custom-impl",
-		Interactive:    true,
-		ReviewPipeline: "strict",
+		WorkDirectory:   work.WorkDirectoryRepoRoot,
+		Implementer:     "custom-impl",
+		Interactive:     true,
+		ReviewPipeline:  "strict",
+		IntegrationFlow: "direct-merge", PRDraft: new(true),
 	}, workflow0.Config)
 
 	// Invalid overrides are rejected up front before confirmation.
@@ -286,21 +287,23 @@ func TestIntegrationWorkflowTaskResetReconfiguresWorkflowAndPreservesOmittedFlag
 	assert.Equal(t, workflow0.Config, afterPlain.Work.Workflows[1].Config)
 
 	// Explicit false overrides interactivity while preserving directory and pipeline.
-	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "alt-impl", "--interactive=false")
+	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "alt-impl", "--interactive=false", "--integration-flow=pull-request", "--pr-draft=false")
 	require.NoError(t, err, stderr)
 	assert.Contains(t, stdout, "Restart scheduled")
 	assert.Contains(t, stderr, "implementer: alt-impl")
 	assert.Contains(t, stderr, "interactive: false")
+	assert.Contains(t, stderr, "PR draft: false")
 	afterAgentOverride, _ := f.loadFinalTask(taskID)
 	require.Len(t, afterAgentOverride.Work.Workflows, 3)
 	assert.Equal(t, work.WorkflowConfig{
-		WorkDirectory:  work.WorkDirectoryRepoRoot,
-		Implementer:    "alt-impl",
-		ReviewPipeline: "strict",
+		WorkDirectory:   work.WorkDirectoryRepoRoot,
+		Implementer:     "alt-impl",
+		ReviewPipeline:  "strict",
+		IntegrationFlow: "pull-request", PRDraft: new(false),
 	}, afterAgentOverride.Work.Workflows[2].Config)
 
 	// Empty strings clear --agent and --pipeline overrides back to defaults while preserving mode.
-	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "", "--pipeline", "", "--interactive")
+	stdout, stderr, err = f.executeWithInput("y\n", "task", "reset", taskID, "--agent", "", "--pipeline", "", "--interactive", "--integration-flow=", "--pr-draft=")
 	require.NoError(t, err, stderr)
 	assert.Contains(t, stdout, "Restart scheduled")
 	afterClear, _ := f.loadFinalTask(taskID)

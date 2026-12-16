@@ -27,9 +27,10 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			if global {
 				f.setConfig("publication", map[string]any{"summary_guidance": "Write a concise global release note.", "summary_guidance_style": registry.SummaryGuidanceStyleCapitalized, "title_template": "[{{external_ref}}] {{summary}}", "pr_draft": true})
 			} else {
-				f.setConfig("publication", map[string]any{"pr_draft": true})
+				f.setConfig("publication", map[string]any{"integration_flow": "direct-merge", "pr_draft": true})
 				for _, args := range [][]string{
 					{"repo", "config", "set", "alpha", "pr-draft", "false"},
+					{"repo", "config", "set", "alpha", "integration-flow", "pull-request"},
 					{"repo", "config", "set", "alpha", "summary-style", registry.SummaryGuidanceStyleCapitalized},
 					{"repo", "config", "set", "alpha", "title-template", "[{{external_ref}}] {{summary}}"},
 				} {
@@ -57,9 +58,11 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			}
 			state, _ := f.loadFinalTask(taskID)
 			assertCompletionRecorded(t, completion, state.Runs[0].Completion)
-			f.run("a\n", "task", "run", taskID)
-
-			stdout, stderr = f.run("p\n", "task", "run", taskID)
+			if global {
+				f.mustExecute("task", "config", taskID, "--pr-draft=false")
+				f.mustExecute("task", "config", taskID, "--pr-draft=")
+			}
+			stdout, stderr = f.run("a\n", "task", "run", taskID)
 
 			assert.Contains(t, stderr, "TASK")
 			assert.Contains(t, stdout, "observed PR "+fixturePRURL)
@@ -108,10 +111,9 @@ func TestIntegrationWorkflowMissingPublicationExternalReferenceBlocksDispatchAnd
 	state, _ = f.loadFinalTask(taskID)
 	_, ok := taskstate.LatestRun(state)
 	require.True(t, ok)
-	f.run("a\n", "task", "run", taskID)
 	f.run("", "repo", "config", "set", "alpha", "title-template", "[{{external_ref}}] {{summary}}")
 
-	stdout, stderr, err = f.runError("p\n", "task", "run", taskID)
+	stdout, stderr, err = f.runError("a\n", "task", "run", taskID)
 
 	require.ErrorContains(t, err, "requires a task external reference")
 	assert.NotContains(t, stdout, "Published "+taskID)

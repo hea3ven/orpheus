@@ -63,7 +63,7 @@ func TestWorkflowHeadersPresentPhaseFactsAndWrapCompleteIdentitiesAtDisplayWidth
 		{workflow.PhasePreparation, []string{"WORKDIR", "/fixture/worktree", "BRANCH", "orpheus/op-42", "BASELINE", "task-baseline"}},
 		{workflow.PhaseImplementation, []string{"AGENT", "repairer (implementer)", "START", "R2 | retained-output", "FINDINGS", "finding 4"}},
 		{workflow.PhaseReview, []string{"REVISION", "Full task | task-baseline -> retained-output", "PUBLISHED", "public-1", "PR", "https://example.test/pr/42"}},
-		{workflow.PhasePublication, []string{"REVIEW", "Attempt 2 passed", "FLOW", "direct-merge", "DESTINATION", "origin/main", "CONSENT", "Awaiting publication decision"}},
+		{workflow.PhasePublication, []string{"REVIEW", "Attempt 2 passed", "FLOW", "direct-merge", "DESTINATION", "origin/main"}},
 		{workflow.PhaseExternalReview, []string{"PR", "https://example.test/pr/42 | merged", "PUBLISHED", "public-2", "DESTINATION", "origin/main"}},
 		{workflow.PhaseFinalization, []string{"REVIEWED", "retained-output", "DELIVERY", "https://example.test/pr/42 | merged", "CLOSURE", "pr_merged"}},
 	} {

@@ -33,7 +33,6 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	require.NoError(t, base.registryStore.Save(registry))
 	pr.repo.originHeads[destination] = checkout.initial
 	base.run("a\n", "task", "run", id)
-	base.run("p\n", "task", "run", id)
 	require.NotNil(t, pr.request)
 	require.Equal(t, destination, pr.request.BaseBranch)
 	// Later configuration cannot retarget synchronization of the existing PR.
@@ -330,7 +329,6 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				} else {
 					id, checkout, direct = f.withCapturedDirectInput()
 					repo = direct.memoryWorktreeRepo
-					f.run("a\n", "task", "run", id)
 				}
 				closes, pushes := 0, 0
 				if direct != nil {
@@ -387,14 +385,14 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					args := []string{"task", "run", id}
 					input := ""
 					if direct != nil {
-						input = "p\n"
+						input = "a\n"
 					}
 					err = f.runWithWriters(input, io.Discard, stopAtFinalization{injected}, args...)
 				} else if direct == nil {
 					_, _, err = f.runError("", "task", "run", id)
 				} else {
 					var output string
-					output, _, err = f.runError("p\n", "task", "run", id)
+					output, _, err = f.runError("a\n", "task", "run", id)
 					assert.Contains(t, output, "Published "+id)
 					assert.NotContains(t, output, "task was closed", "closure was not yet recorded")
 					assert.ErrorContains(t, err, "task run "+id)
@@ -408,7 +406,11 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				pending, loadErr := f.taskStore.Load("alpha", id)
 				require.NoError(t, loadErr)
 				assert.Equal(t, before.Runs, pending.Runs)
-				assert.Equal(t, before.Reviews, pending.Reviews)
+				if direct == nil {
+					assert.Equal(t, before.Reviews, pending.Reviews)
+				} else {
+					assert.Len(t, pending.Reviews, 1)
+				}
 				facts := taskstate.FinalizationFacts(pending)
 				assert.Nil(t, facts.ClosedAt)
 				if direct != nil {
@@ -495,10 +497,9 @@ func (w stopAtFinalization) Write(p []byte) (int, error) {
 func TestIntegrationWorkflowPublicationRetriesPRLookupWithoutRepublishing(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout, pr := f.withCapturedPRInput()
-	f.run("a\n", "task", "run", taskID)
 	pr.findError = errors.New("PR lookup unavailable")
 
-	_, _, err := f.runError("p\n", "task", "run", taskID)
+	_, _, err := f.runError("a\n", "task", "run", taskID)
 
 	require.ErrorIs(t, err, pr.findError)
 	assert.Nil(t, pr.request)

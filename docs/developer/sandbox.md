@@ -46,8 +46,7 @@ sample repository uses `direct-merge` to its local `origin/main`. Rebuilding
 preserves configuration; to try the defaults in an older sandbox, see
 [Reset and cleanup](#reset-and-cleanup) first.
 
-Pick a ready ID from `.sandbox/orpheus task list`. To inspect the decision
-before publishing, start without terminal input:
+Pick a ready ID from `.sandbox/orpheus task list` and run without terminal input:
 
 ```sh
 id=demo-abc123  # replace with your task ID
@@ -58,15 +57,10 @@ git -C .sandbox/sample worktree list
 
 The implementer ignores the task text, appends the ID to `CHANGELOG.md` in
 its worktree and calls `orpheus agent done`. The reviewer always calls
-`orpheus agent review verdict approve`. The first run **exits nonzero** with
-`operator interaction required`. Look for `Pending decision: publication_consent`;
-the reviewed commit is retained but the remote hasn't changed.
-
-Resume from a terminal. Wait for the publication prompt, check the destination
-and enter `p` to publish (`q` pauses instead):
+`orpheus agent review verdict approve`. With these settings the same run
+publishes automatically to the sandbox remote. Inspect the result:
 
 ```sh
-.sandbox/orpheus task run "$id"
 .sandbox/orpheus task show "$id"
 git --git-dir=.sandbox/origin.git log -2 --oneline main
 git --git-dir=.sandbox/origin.git show main:CHANGELOG.md

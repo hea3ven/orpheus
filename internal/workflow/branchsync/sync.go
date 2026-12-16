@@ -526,7 +526,7 @@ func BeginLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBranch
 		return TaskBranchSyncResult{}, err
 	}
 	if actual != destinationCommit {
-		return TaskBranchSyncResult{}, errors.New("destination advanced; reconcile synchronization and consent before delivery")
+		return TaskBranchSyncResult{}, errors.New("destination advanced; retry task run to synchronize before delivery")
 	}
 	return beginFetchedTaskBranchConflictResolution(ctx, git, plan, newTaskBranchSyncResult(plan))
 }

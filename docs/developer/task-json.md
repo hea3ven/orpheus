@@ -155,7 +155,7 @@ no native task-source status, repository ID, or persistence version field.
 | --- | --- |
 | `task_id`, `repository_name`, `title` | Strings from the resolved task and registered repository. |
 | `workflow`, `workflow_count` | Latest workflow number (integer or null) and number of recorded workflows (integer). |
-| `config` | Object or null (null before a workflow exists): `work_directory` (`worktree` or `repo_root`), `implementer` (profile string or null when using defaults), `interactive` (boolean for subsequent implementation and repair launches), and `review_pipeline` (pipeline/alias string or null when using defaults). |
+| `config` | Object or null (null before a workflow exists): `work_directory` (`worktree` or `repo_root`), `implementer` (profile string or null when using defaults), `interactive` (boolean for subsequent implementation and repair launches), `review_pipeline` (pipeline/alias string or null when using defaults), `integration_flow` (string or null), and `pr_draft` (boolean or null). Null delivery settings inherit; false is an explicit override. |
 | `phase` | String: `preparation`, `implementation`, `review`, `publication`, `external_review`, or `finalization`. With no recorded phase, `preparation` is the initial workflow position, not a recorded attempt. |
 | `phase_number`, `phase_attempt` | Integers or null. Phase occurrence within this workflow, and attempt among phases of the same kind. |
 | `step` | Object or null: `name` and `kind` are strings; `attempt` is the integer attempt of that step. `number` is the recorded review step occurrence (integer), or null for a phase-owned operation. |
@@ -182,8 +182,8 @@ Neither `finding` nor `report_number` is a CLI selector. Use
 
 - `publication_content` is null until initialized, then contains authored strings
   `commit_subject`, `commit_body`, and `pr_description`. The boolean
-  `publication_content_locked` reflects the first explicit proceed, even if a
-  later plan needs renewed consent.
+  `publication_content_locked` becomes true at first delivery authorization and
+  stays true across retries.
 - `publication` is null when no publication plan is projected for the phase.
   It refers to the plan in effect, including during external review and finalization.
 - `published` is null until the workflow has a recorded PR delivery. Otherwise
@@ -200,8 +200,9 @@ Neither `finding` nor `report_number` is a CLI selector. Use
 | `comparison` | Object with `relationship` and `changes` strings describing input versus reviewed code. It does not extend review approval to different input. |
 | `flow`, `pr_draft` | Flow string (`pull-request` or `direct-merge`); draft is a boolean for PRs, null for direct merge. |
 | `operation`, `effects` | String (`create-pr` or `direct-merge`) and array of human-readable strings describing planned effects, not receipts. |
-| `consented`, `delivery_observed_at` | Boolean for consent to this plan and timestamp or null for observed PR or destination delivery. Consent and local preparation are not evidence of delivery. |
-| `public_commit`, `pr_url` | Strings or null. Public commit is the prepared publication history (or the known commit of a recorded PR delivery), not necessarily the final integrated commit. PR URL is recorded only on observed PR delivery. |
+| `consented`, `delivery_observed_at` | Whether `task run` recorded automatic authorization for this plan, and timestamp or null for observed PR or destination delivery. Authorization alone is not delivery. |
+| `public_commit`, `public_tree`, `pr_url` | Strings or null. Prepared public history can differ from the input (e.g. Git hooks) and the eventual integrated commit. PR URL is recorded only on observed PR delivery. |
+| `delivered` | Code identity of the verified public PR head or integrated destination commit, null until observed. This is not a review claim. |
 | `pr_outcome` | Object with `state` (`merged` or `closed_unmerged`) and `observed_at` (timestamp) for a terminal PR observation. Null means no terminal observation, not necessarily an open PR. |
 
 ### Next action and pending decision
@@ -234,7 +235,6 @@ for a paused check; continuing may select fresh review if the branch tip changed
 | --- | --- |
 | `manual_review` | `pause`, `abort`, `approve`, and `request_changes`, regardless of thread status. At a capped agent handoff, `continue` replaces `approve` and explicitly accepts the override and skips. The built-in assessment for an already-kept failed check omits `approve`. |
 | `finding_dispositions` | `keep`, `waive`, `downgrade`, `pause`. Non-pause responses apply to the referenced blockers. |
-| `publication_consent` | `authorize`, `revise`, `pause`. A passed review does not supply consent. |
 | `publication_recovery` | `pause`, `authorize`. Authorizing recovery is not a recorded delivery. |
 
 For example, the following are excerpts from paused review and interrupted

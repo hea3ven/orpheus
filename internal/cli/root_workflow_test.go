@@ -89,7 +89,7 @@ var reviewWorkflowHelpCases = []reviewWorkflowHelpCase{
 			"PR delivery stops for external review",
 			"Use `task sync` to batch-reconcile published tasks across all registered repositories",
 			"Operator decisions require interactive stdin",
-			"Publication authorization continues delivery in this invocation",
+			"task run authorizes automatic delivery",
 			"Rerun `task run <task-id>` to retry interrupted publication",
 		},
 	},

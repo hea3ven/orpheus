@@ -117,8 +117,7 @@ func assertFreshManualReviewAfterRollback(t *testing.T, f *taskWorkflowFixture, 
 	assert.Equal(t, restored, retried.Work.ActiveWorkflow().Phases[retried.Reviews[0].Address.Phase])
 	assert.Equal(t, taskstate.ReviewStatusPassed, retried.Reviews[1].Status)
 	assert.Len(t, f.agent.launches, 2)
-	assertUnconsentedPublication(t, retried)
-	assert.Equal(t, selected, retried.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Input.Code.Commit)
+	assert.Equal(t, selected, assertPRDelivered(t, retried).Input.Code.Commit)
 }
 
 func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
@@ -277,7 +276,7 @@ func TestIntegrationWorkflowManualReviewCanRestartAfterResumeAdmissionFails(t *t
 	assert.Equal(t, taskstate.ReviewStatusFailed, retried.Reviews[0].Status)
 	assert.Equal(t, failed, retried.Work.ActiveWorkflow().Phases[retried.Reviews[0].Address.Phase])
 	assert.Equal(t, taskstate.ReviewStatusPassed, retried.Reviews[1].Status)
-	assertUnconsentedPublication(t, retried)
+	assertPRDelivered(t, retried)
 }
 
 func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testing.T) {
@@ -479,7 +478,7 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 				assert.Equal(t, taskstate.ReviewStatusFailed, fresh.Reviews[0].Status)
 				assert.Equal(t, taskstate.ReviewStatusPassed, fresh.Reviews[1].Status)
 				assert.Equal(t, []string{"must-not-run"}, script.checkCalls)
-				assertUnconsentedPublication(t, fresh)
+				assertPRDelivered(t, fresh)
 			}
 		})
 	}

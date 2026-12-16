@@ -74,17 +74,13 @@ func configureTaskFlagCompletions(task *cobra.Command, complete completionProvid
 		"throughput", "implementation", "review", "consumption", "implementation-model", "reviewer-model", "model-pair",
 	))
 
-	taskStart := commandAt(task, "start")
-	registerCompletion(taskStart, "agent", complete.agentProfiles)
-	registerCompletion(taskStart, "pipeline", complete.pipelinesForTask)
-
-	taskConfig := commandAt(task, "config")
-	registerCompletion(taskConfig, "agent", complete.agentProfiles)
-	registerCompletion(taskConfig, "pipeline", complete.pipelinesForTask)
-
-	taskReset := commandAt(task, "reset")
-	registerCompletion(taskReset, "agent", complete.agentProfiles)
-	registerCompletion(taskReset, "pipeline", complete.pipelinesForTask)
+	for _, name := range []string{"start", "config", "reset"} {
+		cmd := commandAt(task, name)
+		registerCompletion(cmd, "agent", complete.agentProfiles)
+		registerCompletion(cmd, "pipeline", complete.pipelinesForTask)
+		registerCompletion(cmd, "integration-flow", fixedCompletion(string(publication.IntegrationFlowPullRequest), string(publication.IntegrationFlowDirectMerge)))
+		registerCompletion(cmd, "pr-draft", fixedCompletion("true", "false"))
+	}
 
 	taskEdit := commandAt(task, "edit")
 	registerCompletion(taskEdit, "parent", complete.activeEpicsForTask)

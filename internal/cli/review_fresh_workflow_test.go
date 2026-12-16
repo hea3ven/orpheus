@@ -74,7 +74,9 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 			assert.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Reviews[0].Status)
 			assertTaskNotPublished(t, paused, item)
 			// Native PR metadata is not an independent continuation authority.
-			require.NoError(t, fixture.backend.SetPRURL(context.Background(), taskID, "https://example.test/pr/existing"))
+			if !repairCase.completed {
+				require.NoError(t, fixture.backend.SetPRURL(context.Background(), taskID, "https://example.test/pr/existing"))
+			}
 			fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "other"}, profiles)
 			inserted := "must-not-run-before-repair"
 			if repairCase.completed {
@@ -137,8 +139,8 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 			assert.Equal(t, "first", fresh.Steps[1].Name)
 			assert.Equal(t, "correctness", fresh.Steps[2].Name)
 			assert.Empty(t, fresh.Findings)
-			assertUnconsentedPublication(t, final)
-			assert.Equal(t, "https://example.test/pr/existing", item.OrpheusMetadata().PRURL)
+			assertPRDelivered(t, final)
+			assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 			checkout := repo.worktrees[taskWorkflowRepoRoot]
 			assert.Equal(t, map[string]string{"filters.conf": "repaired\n"}, checkout.filesAt(final.Runs[1].Completion.Commit))
 			assert.Equal(t, checkout.files, checkout.index)

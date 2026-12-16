@@ -53,9 +53,9 @@ Exercise ordinary prerequisites through commands without reasserting each one.
 |---|---|
 | Repository registration | Use `withRepoDiscovery` to provide virtual Git facts and run `repo add`. For configuration or authoring, `withRegisteredGigRepos` registers each repo with its own in-memory task backend. |
 | Implementation | `withTaskRunner` wires the scripted agent; `withOpenTask` registers a repo, runs `task create`, and returns the ID. Arrange edits in the virtual checkout so real capture logic sees the working files, index, and commit. |
-| First review | `withCapturedImplementation` returns the task ID and clean checkout before review admission. Set the pipeline and use `withReviewCommands` to supply command output, exit status, or Hunk notes. The pipeline decides what they mean. This fixture supports publication planning for unchanged reviewed output, not delivery. |
-| PR sync or closure | `withDeliveredPR` runs capture, review approval, separate publication consent, and verified delivery. Change the PR or Git observations on that same fixture. |
-| Direct merge | `withCapturedDirectInput` supplies synchronization and fast-forward effects but leaves review and consent to the scenario. |
+| First review | `withCapturedImplementation` returns the task ID and clean checkout before review admission. Set the pipeline and use `withReviewCommands` to supply command output, exit status, or Hunk notes. The pipeline decides what they mean. A passed review continues through in-memory PR delivery by default. |
+| PR sync or closure | `withDeliveredPR` runs capture, review approval and automatic verified delivery. Change the PR or Git observations on that same fixture. |
+| Direct merge | `withCapturedDirectInput` supplies synchronization and fast-forward effects but leaves review and automatic delivery to the scenario. |
 
 For readers, seed the historical snapshot that distinguishes the case. For
 recovery, establish normal prerequisites and seed the checkpoint the next

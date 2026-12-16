@@ -230,7 +230,7 @@ func TestIntegrationWorkflowCappedManualSendBackRestartsReview(t *testing.T) {
 	assert.Nil(t, finished.Reviews[4].AgentHandoff)
 	assert.Equal(t, taskstate.ReviewStatusPassed, finished.Reviews[4].Status)
 	assert.Equal(t, []string{"preflight", "preflight", "preflight", "preflight", "preflight", "suffix"}, commands.checkCalls)
-	assertUnconsentedPublication(t, finished)
+	assertPRDelivered(t, finished)
 }
 
 func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *testing.T) {
@@ -281,7 +281,7 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 	assert.Equal(t, work.VerdictSendBack, attempt.Steps[0].Verdict.Decision)
 	assert.Equal(t, "Retain this saved thread unchanged.", readThreadFixture(t, f, id).Comments[0].Body)
 	assert.Len(t, f.agent.launches, 4)
-	assertUnconsentedPublication(t, finished)
+	assertPRDelivered(t, finished)
 }
 
 // The previous writer recorded a budget stop without the new handoff field.

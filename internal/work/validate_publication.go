@@ -110,7 +110,7 @@ func (v *validator) publicationOperation(p *PublicationPhase) {
 		v.check(pr && op.Public != nil && !op.PRCreationStartedAt.Before(op.StartedAt), "PR creation intent requires recorded public output and ordered time")
 	}
 	if d, ok := p.Delivery.(*PullRequestDelivery); ok && d != nil {
-		v.check(op.Public != nil && op.Public.Tree == p.Input.Code.Tree, "packaged PR delivery must preserve selected input tree")
+		v.check(op.Public != nil && (op.Public.Tree == p.Input.Code.Tree || op.InputChanges != ""), "packaged PR delivery requires recorded public output and any packaging changes")
 	}
 }
 
@@ -234,7 +234,7 @@ func (v *validator) directIntegration(p, prepared *PublicationPhase) {
 		v.code(*integration.Result)
 		v.check(integration.Result.Tree == source.Tree, "integration preserves authorized sync result")
 		if _, delivered := p.Delivery.(*DirectDelivery); delivered {
-			v.check(integration.Result.Tree == p.Input.Code.Tree, "destination delivery must preserve selected input tree")
+			v.check(integration.Result.Tree == p.Input.Code.Tree || (matchesPreparation && prepared.Operation.InputChanges != ""), "destination delivery requires the selected input or recorded packaging changes")
 		}
 	}
 }

@@ -25,6 +25,7 @@ type ResetOptions struct {
 	Implementer    *string
 	Interactive    *bool
 	ReviewPipeline *string
+	Delivery       DeliveryOverrides
 }
 
 // ResetDisclosure describes authorization for deferred effects, not a baseline preview.
@@ -74,6 +75,9 @@ func (s Controller) inspectResetDisclosure(ctx context.Context, base ReviewConte
 	}
 	prevConfig = normalizeResetConfig(prevConfig, *previous, base.Source.Repository, s.Paths)
 	nextConfig := applyResetOptions(prevConfig, opts)
+	if err := opts.Delivery.apply(&nextConfig); err != nil {
+		return ResetDisclosure{}, fmt.Errorf("task reset %s: %w", base.TaskID(), err)
+	}
 	targetDir, err := preparation.ResetTargetDirectory(s.Paths, base.Source.Repository, base.TaskID(), *previous, nextConfig)
 	if err != nil {
 		return ResetDisclosure{}, err
