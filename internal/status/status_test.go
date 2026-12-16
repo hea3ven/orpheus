@@ -208,6 +208,12 @@ func TestProjectCarriesEpicProgressWithoutReplacingStatusDetail(t *testing.T) {
 				Relations: task.RelationSummary{ParentID: "a-epic"},
 			},
 			{
+				ID:        "a-waiting-child",
+				Status:    task.StatusOpen,
+				IssueType: task.IssueTypeTask,
+				Relations: task.RelationSummary{ParentID: "a-epic", DependencyIDs: []string{"a-open-child"}},
+			},
+			{
 				ID:        "a-closed-child",
 				Title:     "closed child",
 				Status:    task.StatusClosed,
@@ -234,6 +240,13 @@ func TestProjectCarriesEpicProgressWithoutReplacingStatusDetail(t *testing.T) {
 			entry.EpicProgress.Completed,
 			entry.EpicProgress.Total,
 		)
+	}
+
+	snapshot.Repositories[0].Tasks[0].Relations.ChildCount = 0
+	observed := status.Project(snapshot)
+	assertGroupTaskIDs(t, observed, status.GroupBlocked, []string{"a-waiting-child"})
+	if got := projectionEntryByTaskID(t, observed, "a-epic").EpicProgress.Total; got != 3 {
+		t.Fatalf("observed child total = %d, want 3 including the dependency-blocked child", got)
 	}
 }
 

@@ -139,21 +139,24 @@ same checkout again to start fresh; new managed storage can use a different
 
 ## Task views
 
-`status` is the cross-repository action queue. It groups active and ready work into epic trees,
-then shows blocked items as standalone rows. Closed and cancelled items are hidden.
-Add `--full` to retain epic grouping for blocked children and include terminal items.
-In the table, a childless epic shows `no child tasks`.
-`task list` defaults to active tasks and epics, including blocked items, and keeps
-its epic grouping. Both use the same projected statuses; these
-are not the task source's lifecycle statuses.
+`status` is the cross-repository action queue. It hides closed and cancelled
+items and work blocked only by unfinished dependencies or an inactive parent
+epic. Tasks and epics explicitly marked `blocked` in the task source stay
+visible even under those conditions. With the default sort, they appear as
+standalone rows after the active and ready epic trees.
+
+Use `status --full` to see all blocked and terminal items in their epic trees.
+`task list` includes all blocked items by default and keeps its epic grouping.
+Epic progress counts hidden children too. A childless epic shows `no child tasks`.
 
 `status` defaults to `--sort status`; `task list` defaults to `--sort created`.
 Explicit `--sort created` or `--sort updated` uses newest-first ordering within
 the usual epic grouping, without forcing blocked items to the end.
 
-A native task-source `blocked` status projects as Blocked without adding an
-explanation to DETAIL. Dependency and parent-gate explanations remain visible;
-relationship, policy, and operational problems still require Needs attention.
+Both commands show projected statuses, not task-source lifecycle statuses.
+A native `blocked` status adds no explanation to DETAIL, but applicable
+dependency or parent explanations still appear. Relationship, policy, and
+operational problems remain visible as Needs attention.
 
 Useful inventory filters:
 
@@ -290,8 +293,9 @@ Wait for active work to finish; inspect `orpheus doctor` for unverifiable histor
 or continue review/publication through `task run` as directed.
 Blocking does not take a reason or stop a running process.
 
-Blocking an epic prevents new child starts and presents waiting children as
-Blocked. Existing child executions and in-progress retries are not stopped.
+Blocking an epic prevents new child starts. Waiting children appear as Blocked
+in `status --full` and `task list`. Existing child executions and in-progress
+retries are not stopped.
 Explicit unblocking restores the recorded open or in-progress lifecycle; items
 blocked outside Orpheus without restoration information return to open. Repeated
 commands are safe. Unblocking removes no dependencies and bypasses no readiness,

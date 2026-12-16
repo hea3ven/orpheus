@@ -113,10 +113,6 @@ func taskWFBlocks(ids ...string) func(*taskmodel.Task) {
 	}
 }
 
-func taskWFChildCount(count int) func(*taskmodel.Task) {
-	return func(item *taskmodel.Task) { item.Relations.ChildCount = count }
-}
-
 func taskWFCreated(value string) func(*taskmodel.Task) {
 	return func(item *taskmodel.Task) { item.CreatedAt = taskWFTimePtr(value) }
 }

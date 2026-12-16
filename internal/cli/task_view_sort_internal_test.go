@@ -64,7 +64,11 @@ func TestStatusDisplayRowsKeepSortedEpicSubtreesContiguous(t *testing.T) {
 	}
 }
 
-func TestDefaultStatusKeepsBlockedEpicsAndTheirBlockedChildrenStandalone(t *testing.T) {
+func TestDefaultStatusKeepsExplicitlyBlockedEpicsAndChildrenStandalone(t *testing.T) {
+	epic := taskViewSortEntry("alpha", "a-blocked-epic", task.IssueTypeEpic, 0, nil, nil, "a-active")
+	epic.Task.Status = task.StatusBlocked
+	child := taskViewSortEntry("alpha", "a-blocked-child", task.IssueTypeTask, 1, nil, nil, "a-blocked-epic")
+	child.Task.Status = task.StatusBlocked
 	projection := taskViewSortProjection(
 		statusGroup(status.GroupWorking,
 			taskViewSortEntry("alpha", "a-active", task.IssueTypeEpic, 1, nil, nil, ""),
@@ -73,10 +77,7 @@ func TestDefaultStatusKeepsBlockedEpicsAndTheirBlockedChildrenStandalone(t *test
 			taskViewSortEntry("alpha", "a-ready", task.IssueTypeTask, 1, nil, nil, "a-active"),
 			taskViewSortEntry("alpha", "a-standalone", task.IssueTypeTask, 1, nil, nil, ""),
 		),
-		statusGroup(status.GroupBlocked,
-			taskViewSortEntry("alpha", "a-blocked-epic", task.IssueTypeEpic, 0, nil, nil, "a-active"),
-			taskViewSortEntry("alpha", "a-blocked-child", task.IssueTypeTask, 1, nil, nil, "a-blocked-epic"),
-		),
+		statusGroup(status.GroupBlocked, epic, child),
 	)
 
 	rows := selectedTaskViewRows(projection, false, taskViewSortStatus)

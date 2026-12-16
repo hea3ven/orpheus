@@ -4,11 +4,15 @@
 `task show <id> --json` returns one `Task`, including closed and cancelled tasks and epics.
 `Task` extends the summary at the top level, not under a nested property.
 
-`status --json` includes blocked items after active/ready epic trees as standalone
-entries and excludes closed and cancelled items. `status --full --json` retains
-epic ordering, including blocked children and terminal items. `task list --json` keeps inventory
-grouping; date sorts keep their usual chronological ordering instead of placing
-blocked items last. JSON order matches the corresponding text view.
+`status --json` excludes closed and cancelled items. Of items projected as
+`blocked`, it includes only those explicitly marked `blocked` in the task source.
+Needs attention diagnostics remain visible. Hidden children still count toward
+epic progress. The default sort places explicit blocks after active/ready epic
+trees as standalone entries; date sorts keep their usual epic grouping.
+
+`status --full --json` includes all blocked and terminal items in epic order.
+`task list --json` keeps inventory grouping and includes blocked items by
+default. JSON selection and order match the corresponding text view.
 
 Native task-source `blocked` projects as `status: "blocked"` with
 `detail: {"kind": "none"}` unless a readiness gate provides an explanation or a
