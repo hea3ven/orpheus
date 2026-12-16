@@ -27,8 +27,7 @@ type PublicationContent struct {
 // CommitMessage contains only authored publication commit text.
 func (c PublicationContent) CommitMessage() string { return c.CommitSubject + "\n\n" + c.CommitBody }
 
-// PublicationLocked remains true after the first explicit operator proceed,
-// including when later attempts need renewed consent for different input.
+// PublicationLocked freezes authored content at the first task run authorization.
 func (w *Workflow) PublicationLocked() bool {
 	for _, phase := range w.Phases {
 		if p, ok := phase.(*PublicationPhase); ok && p.Consent != nil {
@@ -157,7 +156,7 @@ type DirectIntegration struct {
 	Result        *CodeIdentity
 }
 
-// PublicPreparation resolves initial packaging across renewed direct consent.
+// PublicPreparation resolves initial packaging across direct delivery continuations.
 func (w *Workflow) PublicPreparation(p *PublicationPhase) *PublicationPhase {
 	if p.PreparedFrom == nil {
 		return p

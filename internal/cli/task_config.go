@@ -7,8 +7,29 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type deliveryFlags struct {
+	flow, draft string
+}
+
+func (f *deliveryFlags) bind(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.flow, "integration-flow", "", "delivery after review: pull-request or direct-merge (empty restores inheritance)")
+	cmd.Flags().StringVar(&f.draft, "pr-draft", "", "create new PRs as drafts: true or false (empty restores inheritance)")
+}
+
+func (f *deliveryFlags) overrides(cmd *cobra.Command) workflow.DeliveryOverrides {
+	var opts workflow.DeliveryOverrides
+	if cmd.Flags().Changed("integration-flow") {
+		opts.IntegrationFlow = &f.flow
+	}
+	if cmd.Flags().Changed("pr-draft") {
+		opts.PRDraft = &f.draft
+	}
+	return opts
+}
+
 func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 	var (
+		delivery     deliveryFlags
 		repoRoot     bool
 		interactive  bool
 		agentName    string
@@ -18,11 +39,11 @@ func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 		Use:   "config <task-id>",
 		Short: "Update configuration on an active task workflow",
 		Long: "Update durable workflow configuration on an active task workflow.\n\n" +
-			"Pass --agent or --pipeline to set an implementer profile or review pipeline override; pass an empty string (\"\" ) to clear an override back to repository/global defaults. " +
-			"Pass --repo-root or --repo-root=false to change work-directory mode; this is permitted only before Preparation establishes a checkout.",
+			"Pass --agent or --pipeline to set an implementer profile or review pipeline override; pass an empty string (\"\") to clear an override back to repository/global defaults. " +
+			"Delivery options override repository and global defaults for future publication; an interrupted publication keeps its selected target. Pass --repo-root or --repo-root=false to change work-directory mode; this is permitted only before Preparation establishes a checkout.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			req := workflow.ConfigureTaskOptions{TaskID: args[0]}
+			req := workflow.ConfigureTaskOptions{TaskID: args[0], Delivery: delivery.overrides(command)}
 			if command.Flags().Changed("repo-root") {
 				req.RepoRoot = &repoRoot
 			}
@@ -42,6 +63,7 @@ func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&interactive, "interactive", false, "run subsequent implementation and repair agents interactively (use --interactive=false to disable)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile override (empty string restores default)")
 	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias override (empty string restores default)")
+	delivery.bind(cmd)
 	return cmd
 }
 

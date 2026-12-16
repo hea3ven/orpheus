@@ -131,11 +131,11 @@ The publication commit subject and body and PR description maintained for the cu
 _Avoid_: Detailed summary, publication draft, completion summary
 
 **Publication Consent**:
-The operator's decision authorizing delivery of selected task output with particular publication content, an integration flow, and an integration destination. It is distinct from task review approval.
+The operator's authorization to deliver committed task output after successful review using the configured integration flow and destination. It does not extend review approval to later changes.
 _Avoid_: Review approval, agent completion, task completion
 
 **Publication Commit**:
-The commit selected to deliver task changes through publication. It may present the changes developed across several revisions as one commit while preserving the selected output.
+The public commit prepared for delivery. It can combine multiple revisions and include changes made after review.
 _Avoid_: Revision, agent completion, review approval
 
 **PR Description**:

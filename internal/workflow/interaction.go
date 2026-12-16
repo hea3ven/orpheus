@@ -18,7 +18,6 @@ type InteractionKind string
 const (
 	InteractionManualReview        InteractionKind = "manual_review"
 	InteractionFindings            InteractionKind = "finding_dispositions"
-	InteractionPublication         InteractionKind = "publication_consent"
 	InteractionPublicationRecovery InteractionKind = "publication_recovery"
 )
 
@@ -48,7 +47,6 @@ type DecisionAction string
 const (
 	DecisionPause     DecisionAction = "pause"
 	DecisionAuthorize DecisionAction = "authorize"
-	DecisionRevise    DecisionAction = "revise"
 )
 
 // PauseResponse is the facade's phase-independent request to leave input pending.
@@ -61,16 +59,12 @@ func pendingInteraction(v View, snapshot taskstate.TaskState) (*Interaction, err
 	interaction := &Interaction{}
 	switch snapshot.Work.ActiveWorkflow().LastPhase().(type) {
 	case *work.PublicationPhase:
-		switch request := delivery.Pending(*snapshot.Work).(type) {
-		case delivery.RecoveryRequest:
-			interaction.ID = InteractionID{Owner: request.ID.Owner, Version: request.ID.Version, Kind: InteractionPublicationRecovery}
-			interaction.Actions = []DecisionAction{DecisionPause, DecisionAuthorize}
-		case delivery.ConsentRequest:
-			interaction.ID = InteractionID{Owner: request.ID.Owner, Version: request.ID.Version, Kind: InteractionPublication}
-			interaction.Actions = []DecisionAction{DecisionAuthorize, DecisionRevise, DecisionPause}
-		default:
+		request := delivery.Pending(*snapshot.Work)
+		if request == nil {
 			return nil, nil
 		}
+		interaction.ID = InteractionID{Owner: request.ID.Owner, Version: request.ID.Version, Kind: InteractionPublicationRecovery}
+		interaction.Actions = []DecisionAction{DecisionPause, DecisionAuthorize}
 	case *work.ReviewPhase:
 		request, err := review.PendingDecision(*snapshot.Work)
 		if err != nil || request == nil {
@@ -92,7 +86,7 @@ func pendingInteraction(v View, snapshot taskstate.TaskState) (*Interaction, err
 // Respond routes typed phase answers through the existing inspection boundary.
 // A response does not authorize a cross-phase transition or further execution.
 func (s Controller) Respond(ctx context.Context, id InteractionID, response any) (View, error) {
-	if id.Kind == InteractionPublication || id.Kind == InteractionPublicationRecovery {
+	if id.Kind == InteractionPublicationRecovery {
 		return s.respondDelivery(ctx, id, response)
 	}
 	return s.respondReview(ctx, id, response)

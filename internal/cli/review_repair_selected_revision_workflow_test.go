@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,7 +63,6 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 	assert.Equal(t, map[string]string{
 		"filters.conf": "alpha\n", "operator-change.txt": "Operator extension\n", "repair.txt": "Repair based on the operator's commit\n",
 	}, checkout.filesAt(repaired))
-	w := state.Work.ActiveWorkflow()
 	earlier, _ := f.run("", "task", "show", "review", taskID, "1")
 	assert.Contains(t, earlier, "Full-task comparison: "+checkout.initial+" -> "+selected+"\n")
 	assert.NotContains(t, earlier, "Repair-delta comparison:")
@@ -74,6 +72,5 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 	assert.Contains(t, later, "Repair-delta comparison: "+selected+" -> "+repaired+"\n")
 	prior := readReviewInspectionJSON(t, f.workflowFixture, taskID, "1")
 	assert.JSONEq(t, `[{"attempt":2,"status":"succeeded","completion_recorded":true}]`, reviewInspectionJSON(t, prior["follow_up_runs"]))
-	assertUnconsentedPublication(t, state)
-	assert.Equal(t, repaired, w.LastPhase().(*work.PublicationPhase).Input.Code.Commit)
+	assert.Equal(t, repaired, assertPRDelivered(t, state).Input.Code.Commit)
 }

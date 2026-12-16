@@ -3,6 +3,7 @@ package delivery
 import (
 	"errors"
 	"fmt"
+
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 )
@@ -12,7 +13,6 @@ type committedPublication struct {
 	workflow                  *work.Workflow
 	publication               *work.PublicationPhase
 	prepared                  *work.WorkContext
-	output                    *work.CodeOutput
 	destination               *work.Destination
 }
 
@@ -21,7 +21,7 @@ func selectCommittedPublication(snapshot *work.State, item task.Task) (committed
 		return committedPublication{}, err
 	}
 	if len(snapshot.Workflows) == 0 {
-		return committedPublication{}, ErrConsentRequired
+		return committedPublication{}, errors.New("publication requires a workflow")
 	}
 	wi := len(snapshot.Workflows) - 1
 	w := &snapshot.Workflows[wi]
@@ -30,9 +30,6 @@ func selectCommittedPublication(snapshot *work.State, item task.Task) (committed
 		return committedPublication{}, err
 	}
 	p := w.Phases[pi].(*work.PublicationPhase)
-	if p.Consent == nil {
-		return committedPublication{}, ErrConsentRequired
-	}
 	review := w.Phases[p.Review.Phase].(*work.ReviewPhase)
 	latest, exists := w.LatestOutput()
 	if !exists || latest != review.Scope.RevisionRef(p.Review.Phase) {
@@ -46,11 +43,10 @@ func selectCommittedPublication(snapshot *work.State, item task.Task) (committed
 	if item.Status != task.StatusInProgress {
 		return committedPublication{}, fmt.Errorf("task %s is %s, expected in_progress for publication", item.ID, item.Status)
 	}
-	output := &p.Input.Code
 	destination := &p.Destination
 	if destination.Branch == prepared.TaskBranch {
 		return committedPublication{}, errors.New("publication destination cannot be the task branch")
 	}
 
-	return committedPublication{workflowIndex: wi, phaseIndex: pi, workflow: w, publication: p, prepared: prepared, output: output, destination: destination}, nil
+	return committedPublication{workflowIndex: wi, phaseIndex: pi, workflow: w, publication: p, prepared: prepared, destination: destination}, nil
 }

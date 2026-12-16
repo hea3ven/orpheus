@@ -45,22 +45,6 @@ func (s *Service) nextDirect(current work.State, selected committedPublication) 
 	return phaseexec.Run[Request, Outcome](s.pushIntegration(owner)), nil
 }
 
-func (s *Service) describePackageChanges(owner work.AttemptRef) phaseexec.Operation {
-	return operation("describe changed public output", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			diff, err := DescribePublicChanges(ctx, s.DirectGit, w.Context().Directory, p.Input.Code.Commit, p.Operation.Public.Commit)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			s.packageDescribed = true
-			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				p.Operation.InputChanges = diff
-				return true, nil
-			})}
-		}}, nil
-	})
-}
-
 func (s *Service) beginDirectSync(owner work.AttemptRef) phaseexec.Operation {
 	// Observe the checkout before reserving the destructive merge intent.
 	return operation("inspect direct sync input", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
@@ -179,16 +163,13 @@ func (s *Service) nextPublicPreparation(owner work.AttemptRef, p *work.Publicati
 	if p.Operation.Public == nil {
 		return nil, errors.New("publication packaging needs an interactive restore-or-manual-repair decision; continue task run")
 	}
-	if p.Operation.Public.Tree != p.Input.Code.Tree && p.Operation.InputChanges == "" && !s.packageDescribed {
+	if needsPackageComparison(p) {
 		op := s.describePackageChanges(owner)
 		return &op, nil
 	}
 	if needsRefRelease(p) {
 		op := s.releaseHistory(owner)
 		return &op, nil
-	}
-	if p.Operation.Public.Tree != p.Input.Code.Tree {
-		return nil, packageTreeError(p.Input.Code.CodeIdentity, *p.Operation.Public)
 	}
 	return nil, nil
 }

@@ -39,7 +39,8 @@ orpheus task run <task-id>
 ```
 
 `task run` advances implementation, review, repair, publication, external PR
-reconciliation, and finalization (including closed-task worktree cleanup). Direct
+reconciliation, and finalization. Running it authorizes automatic publication of all
+committed output once review passes, without a separate prompt. Direct
 delivery closes the task and attempts safe cleanup in the same run. Use
 `orpheus task sync` to batch-reconcile published PRs and pending finalization across
 all registered repositories. See the guides for

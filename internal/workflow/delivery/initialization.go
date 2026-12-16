@@ -78,11 +78,11 @@ func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owne
 	}
 	flow := taskstate.FinalizationFacts(view).IntegrationFlow
 	if flow == "" {
-		flow = publication.ResolveIntegrationFlow("", publication.IntegrationFlow(s.Source.Repository.IntegrationFlow), config.IntegrationFlow)
+		flow = publication.ResolveIntegrationFlow(publication.IntegrationFlow(w.Config.IntegrationFlow), publication.IntegrationFlow(s.Source.Repository.IntegrationFlow), config.IntegrationFlow)
 	}
 	var target work.PublicationTarget = &work.DirectMergeTarget{}
 	if flow == publication.IntegrationFlowPullRequest {
-		target = &work.PullRequestTarget{Draft: publication.ResolvePRDraft(s.Source.Repository.PRDraft, config.PRDraft)}
+		target = &work.PullRequestTarget{Draft: publication.ResolvePRDraft(w.Config.PRDraft, s.Source.Repository.PRDraft, config.PRDraft)}
 	}
 	plan := &work.PublicationPhase{Review: work.ReviewRef{Phase: owner.Phase - 1}, Target: target}
 	if err := s.observePublicationInput(ctx, w, owner, plan, nil); err != nil {

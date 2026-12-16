@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -17,53 +16,6 @@ import (
 // continuation retains selection facts, not consent or delivery operations.
 func publicationContinuation(p *work.PublicationPhase) work.PublicationPhase {
 	return work.PublicationPhase{Review: p.Review, Input: p.Input, Destination: p.Destination, Comparison: p.Comparison, Target: p.Target}
-}
-
-func (s *Service) proposePublicationChoices(ctx context.Context, snapshot work.State, owner work.AttemptRef, proposal FlowAnswer) (*work.PublicationPhase, error) {
-	if err := s.verifyPublicationInput(ctx, snapshot, owner); err != nil {
-		return nil, err
-	}
-	w := snapshot.ActiveWorkflow()
-	p := w.LastPhase().(*work.PublicationPhase)
-	_, selectedPR := p.Target.(*work.PullRequestTarget)
-	if proposal.Flow == publication.IntegrationFlowPullRequest && proposal.PRDraft == nil && !selectedPR {
-		draft, err := s.defaultPRDraft(s.Source.Repository.PRDraft)
-		if err != nil {
-			return nil, err
-		}
-		proposal.PRDraft = &draft
-	}
-	return revisePublication(w, p, proposal)
-}
-
-func revisePublication(w *work.Workflow, previous *work.PublicationPhase, response FlowAnswer) (*work.PublicationPhase, error) {
-	if response.Flow == "" {
-		return nil, errors.New("publication requires an explicit flow")
-	}
-	if err := publication.ValidateIntegrationFlow(response.Flow); err != nil {
-		return nil, err
-	}
-	next := publicationContinuation(previous)
-	next.Target = &work.DirectMergeTarget{}
-	if response.Flow == publication.IntegrationFlowPullRequest {
-		target := work.PullRequestTarget{}
-		if previousTarget, ok := previous.Target.(*work.PullRequestTarget); ok {
-			target = *previousTarget
-		}
-		if response.PRDraft != nil {
-			target.Draft = *response.PRDraft
-		}
-		next.Target = &target
-	} else if response.PRDraft != nil {
-		return nil, errors.New("draft status applies only to pull-request publication")
-	}
-	if reflect.DeepEqual(next, publicationContinuation(previous)) {
-		return nil, nil
-	}
-	if err := continueDirectPublication(w, previous, &next); err != nil {
-		return nil, err
-	}
-	return &next, nil
 }
 
 func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow, owner work.AttemptRef, plan *work.PublicationPhase, consent *work.PublicationConsent) error {
@@ -161,14 +113,6 @@ func (s *Service) verifyPublicationOwnership(ctx context.Context, source task.Re
 	return nil
 }
 
-func (s *Service) defaultPRDraft(repository *bool) (bool, error) {
-	config, err := publication.LoadConfig(s.Paths)
-	if err != nil {
-		return false, err
-	}
-	return publication.ResolvePRDraft(repository, config.PRDraft), nil
-}
-
 func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.State, owner work.AttemptRef) error {
 	w := &snapshot.Workflows[owner.Workflow]
 	p := w.Phases[owner.Phase].(*work.PublicationPhase)
@@ -195,7 +139,7 @@ func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.Stat
 		return err
 	}
 	if !reflect.DeepEqual(observed, publicationContinuation(p)) {
-		return fmt.Errorf("%w: publication input or destination context changed; continue task run for a new decision", phaseexec.ErrStaleInput)
+		return fmt.Errorf("%w: publication input or destination context changed; retry task run", phaseexec.ErrStaleInput)
 	}
 	return nil
 }
@@ -204,7 +148,7 @@ func publicationReviewGap(input work.PublicationInput, reviewed string) string {
 	if input.Provenance == work.InputReviewed {
 		return ""
 	}
-	return fmt.Sprintf("\n\n## Publication review gap\n\nThe operator selected commit %s (tree %s) instead of reviewed commit %s. These differences were explicitly accepted for publication, not reported as reviewed.", input.Code.Commit, input.Code.Tree, reviewed)
+	return fmt.Sprintf("\n\n## Publication review gap\n\nPublication input %s (tree %s) differs from reviewed commit %s. These differences were not reviewed.", input.Code.Commit, input.Code.Tree, reviewed)
 }
 
 func (s *Service) recordedPublicationUnchanged(ctx context.Context, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
@@ -218,7 +162,7 @@ func (s *Service) recordedPublicationUnchanged(ctx context.Context, w *work.Work
 	if err != nil {
 		return false, err
 	}
-	if current.Commit == p.Operation.Public.Commit && current.Tree == p.Operation.Public.Tree && current.Tree == p.Input.Code.Tree {
+	if current.Commit == p.Operation.Public.Commit && current.Tree == p.Operation.Public.Tree {
 		return true, nil
 	}
 	remote, err := s.Git.ObservePublicHead(ctx, w.Context().Directory, w.Context().TaskBranch)
@@ -229,23 +173,4 @@ func (s *Service) recordedPublicationUnchanged(ctx context.Context, w *work.Work
 		return false, errors.New("recorded publication checkout changed after remote delivery; reconcile public history without another initial squash")
 	}
 	return false, nil
-}
-
-func continueDirectPublication(w *work.Workflow, previous, next *work.PublicationPhase) error {
-	prepared := w.PublicPreparation(previous)
-	if prepared == nil || prepared.Operation == nil || prepared.Operation.Public == nil {
-		return nil
-	}
-	if _, direct := previous.Target.(*work.DirectMergeTarget); !direct {
-		return nil
-	}
-	if _, direct := next.Target.(*work.DirectMergeTarget); !direct {
-		return errors.New("prepared direct delivery cannot change integration flow")
-	}
-	next.PreparedFrom = previous.PreparedFrom
-	if next.PreparedFrom == nil {
-		next.PreparedFrom = &work.PublicationRef{Phase: len(w.Phases) - 1}
-	}
-	next.SyncFrom = previous.SyncFrom
-	return nil
 }

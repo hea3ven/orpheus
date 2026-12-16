@@ -46,7 +46,7 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 		"phase_number": float64(3), "phase_attempt": float64(1),
 		"step":        map[string]any{"name": "local-review", "kind": "manual", "attempt": float64(1), "number": float64(1)},
 		"branch_sync": nil,
-		"config":      map[string]any{"work_directory": "worktree", "interactive": false, "implementer": nil, "review_pipeline": nil},
+		"config":      map[string]any{"work_directory": "worktree", "interactive": false, "implementer": nil, "review_pipeline": nil, "integration_flow": nil, "pr_draft": nil},
 		"experiments": map[string]any{"review_scope": "full"},
 		"work": map[string]any{
 			"directory": checkout.dir, "branch": checkout.branch, "checkpoint_ref": before.Work.ActiveWorkflow().Context().CheckpointRef,
@@ -164,12 +164,11 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 
 			assert.Contains(t, stdout, "Review passed for "+taskID)
 			publication := inspectTaskRunWorkflow(t, fixture, taskID)
-			require.NotNil(t, publication.Pending)
-			assert.Equal(t, "publication_consent", publication.Pending.Kind)
+			require.Nil(t, publication.Pending)
 			require.NotNil(t, publication.Publication)
 			assert.Equal(t, originalCommit, publication.Publication.Input.Code.Commit)
 			approved, _ := fixture.loadFinalTask(taskID)
-			assertUnconsentedPublication(t, approved)
+			assertPRDelivered(t, approved)
 			assert.Equal(t, final.Runs, approved.Runs)
 			require.Len(t, approved.Reviews, 1, "approval resumes the same assessment")
 			assert.Equal(t, final.Reviews[0].Address, approved.Reviews[0].Address)

@@ -44,7 +44,7 @@ func appendPublicationState(builder *strings.Builder, ctx ActiveContext) {
 	case ctx.PublicationLocked:
 		builder.WriteString("- **Publication content:** initialized and locked (read-only)\n")
 	default:
-		builder.WriteString("- **Publication content:** initialized and editable until operator proceed\n")
+		builder.WriteString("- **Publication content:** initialized and editable until publication starts\n")
 	}
 }
 

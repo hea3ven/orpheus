@@ -138,7 +138,7 @@ func assertFirstHandoffContext(t *testing.T, options cli.CommandOptions, taskID,
 	require.NoError(t, err)
 	for _, text := range []string{
 		"first handoff requires a cumulative PR description", "or its file flag, not both",
-		"reviewer-facing technical explanation", "read-only at the first explicit operator proceed",
+		"reviewer-facing technical explanation", "read-only when delivery is first authorized by task run",
 		"Never place generated prose inside a double-quoted shell argument", "base64 --decode",
 		"Verify every reporting command succeeded",
 	} {

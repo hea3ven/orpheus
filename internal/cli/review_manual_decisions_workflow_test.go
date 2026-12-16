@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptWithoutPublishing(t *testing.T) {
+func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptAndPublishes(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
@@ -41,10 +41,10 @@ func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptWithoutPublish
 	must.Len(latest.Steps, 1)
 	is.Equal("local-review", latest.Steps[0].Name)
 	is.Empty(latest.Findings)
-	assertUnconsentedPublication(t, state)
+	assertPRDelivered(t, state)
 	_, task := fixture.loadFinalTask(taskID)
 	is.Equal(taskmodel.StatusInProgress, task.Status)
-	is.False(task.OrpheusMetadata().HasPRURL)
+	is.Equal(fixturePRURL, task.OrpheusMetadata().PRURL)
 }
 
 func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) {

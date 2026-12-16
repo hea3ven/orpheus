@@ -1,57 +1,42 @@
 # Publication
 
-Publication requires both a passed [task review](reviews.md) and explicit consent
-for its exact publication input, content, flow, PR mode, and destination. `task run` retains committed reviewed output and
-stops at a distinct publication decision, including after fully automated review.
-The prompt displays the reviewed revision/evidence separately from the actual
-publication commit/tree, authored content, flow, fixed destination, and intended
-effects. Use `orpheus task run <task-id>` with interactive stdin. Choose
-`p=publish`, or press Enter once the prompt is displayed if the input is the
-reviewed output. Either records consent and continues delivery in the same
-invocation, including when resuming a pending decision. Orpheus discards queued
-terminal input before showing the prompt. Choose `q=pause` to leave publication
-pending.
-
-After review, you may add commits, amend a commit, or rewrite history on the owned
-task branch. If its clean committed HEAD differs from reviewed output, Orpheus
-shows both commits, their relationship, and a diff. There is no Enter default
-for changed input: a blank answer leaves publication pending. Choosing `p`
-explicitly accepts the review gap; it does not claim that operator changes
-passed review. The actual selected input is retained with operator
-provenance, without creating an agent effort, completion, or review result.
-
-Uncommitted and untracked output is not included: commit or otherwise resolve it
-yourself before publication. Orpheus does not stage, capture, discard, or silently
-publish those files. Review admission and reviewer read-only checks remain strict.
-The operator decides when edits to the task title, description, or acceptance
-criteria warrant repeating review. Those edits do not trigger review, invalidate
-publication consent, or block delivery retries and explicitly authorized recovery.
-Historical review scopes and consent remain unchanged; newly started reviews
-capture current requirements. Controller-produced implementation and repair keep
-their normal review/safety contracts. Local direct-delivery sync is the explicit
-no-task-review exception described below.
-
-Noninteractive stdin returns a nonzero interaction-required error without reading
-piped answers. The decision remains pending for an interactive `task run`.
-Redirecting stdout/stderr is supported. EOF and cancellation never grant consent.
-Read-only inspection remains available:
+**Running `orpheus task run <task-id>` authorizes delivery of all committed
+output after [task review](reviews.md) passes.** Manual and automated pipelines
+continue directly into publication. There is no separate publication prompt or
+terminal requirement for delivery. Configure the task before running it.
 
 ```sh
+orpheus task start op-123 --integration-flow pull-request --pr-draft true
+orpheus task config op-123 --pr-draft false
 orpheus task show workflow op-123 --json
+orpheus task config op-123 --integration-flow '' --pr-draft ''
 ```
 
-Consent covers only the displayed input and publication choices. A later input or delivery-choice change
-requires another decision, including a change after confirmation but before
-delivery. An unchanged interrupted operation keeps its valid grant and reconciles
-observed effects. A review pass, `agent done`, or commit existence alone never
-authorizes delivery or closure.
+Each setting resolves independently: task override, repository setting, global
+setting, then built-in default (`pull-request`, `false`). An empty value restores
+inheritance. [Task reset](tasks.md#restart-a-workflow) accepts the same flags and
+preserves omitted settings. Once publication starts, retries keep its selected
+flow and PR mode even if configuration changes.
+
+Publication uses the clean committed HEAD of the owned task branch. Commits
+added, amended or rewritten after review, including during an interruption,
+do not trigger another review or confirmation. Neither do changes committed
+by hooks, synchronization or conflict resolution. Inspect `task show workflow`
+to distinguish the reviewed revision, selected publication input and actual
+delivery. The original review does not cover subsequent changes.
+
+Commit or otherwise resolve uncommitted changes and non-ignored untracked
+files yourself. Publication does not stage or discard them. Review admission,
+read-only checks and controller-requested repair reviews still apply. The
+operator decides when manual changes warrant repeating review. Destructive
+recovery still requires explicit confirmation from a terminal.
 
 Rerun `orpheus task run <task-id>` to resume interrupted publication. It reuses
 completed work. PR delivery stops for external review; direct delivery closes
 the task and attempts safe worktree cleanup in the same run.
 
 The work directory and integration flow are independent. Both worktree and
-repository-root tasks publish a reviewed task branch. Choosing `--repo-root`
+repository-root tasks publish the task branch after review passes. Choosing `--repo-root`
 with `task start` or `task config` does not select direct merge. Preparation
 selects the task branch before the agent starts; publication uses that recorded
 branch without moving changes from the default branch.
@@ -73,17 +58,13 @@ orpheus repo config set my-repo integration-flow direct-merge
 orpheus repo config set my-repo integration-flow ''
 ```
 
-Only `pull-request` and `direct-merge` are valid non-empty values. New publication attempts use
-repository configuration, global configuration, then `pull-request`. At the
-publication prompt, `i` changes flow; manual review offers no delivery choices.
-
 Initial review entry captures the registered default branch as the workflow's
 fixed destination. Later review, publication, sync, and default/configuration
 edits do not retarget it. There is no destination editor. Selecting another
 base/destination needs a future dedicated flow.
 
 The same destination branch advancing does not itself require re-review. Its
-current tip is refreshed/disclosed for consent; an interrupted direct delivery
+current tip is recorded for publication; an interrupted direct delivery
 reconciles its retained checkpoint rather than mistaking its own push for a new
 selection. This never permits force-pushing over unexpected remote work, stale
 writes, bypassing active executions, discarding dirty files, or unresolved
@@ -92,7 +73,7 @@ conflicts. Accepted operations needing reconciliation cannot be casually retarge
 | Flow | What Orpheus does |
 | --- | --- |
 | `pull-request` | Squash authorized input in the existing task checkout, push the recorded public commit, and create/recover the operation's PR, and record verified delivery. The task stays open until merge reconciliation. |
-| `direct-merge` | Prepare public history once, locally sync the fixed destination, and obtain fresh consent for changed output. Fast-forward the destination to the exact synchronized task tip, record that result, then push only the destination and verify delivery. Close the task and attempt safe cleanup in the same run. |
+| `direct-merge` | Prepare public history once and locally sync the fixed destination. Fast-forward the destination to the exact synchronized task tip, record that result, then push only the destination and verify delivery. Close the task and attempt safe cleanup in the same run. |
 
 Direct delivery synchronizes the destination into the public task branch locally.
 If the branches diverged, this sync creates the merge commit that joins their
@@ -100,9 +81,8 @@ histories. Integration then fast-forwards the destination without a second merge
 commit. If the tips are already identical, no branch update is needed.
 Conflicts use the configured sync-conflict resolver. Neither clean sync nor resolver
 edits run another task-review pipeline; the actual output and resolver execution
-are recorded as not separately reviewed. Changed input requires a fresh `p`
-answer to publish. Direct delivery never queries/creates a PR or pushes the task
-branch.
+are recorded as not separately reviewed. Direct delivery never queries or
+creates a PR or pushes the task branch.
 Destination advancement that invalidates a checkpoint stops for reconciliation,
 not overwrite, retargeting, or an automatic review/retry loop.
 
@@ -129,14 +109,8 @@ orpheus repo config set my-repo pr-draft false
 orpheus repo config set my-repo pr-draft ''
 ```
 
-The publication choice takes precedence over the repository override, global
-setting, then `false`. An explicit repository `false` overrides global `true`;
-clearing it restores inheritance. At the PR publication decision, `PR MODE`
-shows `draft` or `ready for review`; `d` toggles the mode before publishing.
-Changing it does not grant consent. Direct merge offers no draft choice.
-
-The saved selection and its consent retain this mode across pauses and
-interrupted retries, regardless of subsequent configuration changes. Initial PR
+An explicit task or repository `false` overrides an inherited `true`.
+Direct merge ignores this setting without clearing it. Initial PR
 creation uses the selected mode; recovery reuses the operation's existing PR
 without duplicate creation. Changing an existing PR between draft and ready
 remains manual; Orpheus does not convert its status during recovery or sync.
@@ -154,25 +128,25 @@ Before rewriting, Orpheus saves the exact committed input under a temporary
 recovery ref and records operation intent. It uses ordinary hooks and signing,
 then records the resulting public commit before any push or PR write. The public
 commit's new SHA is an expected packaging result, not an operator review gap.
-If hooks change the authorized tree, delivery stops, shows the actual committed
-input on the next `task run`, and requires fresh consent without inventing review.
+If hooks change the tree, Orpheus records the actual commit and tree separately
+from the selected input and discloses the unreviewed changes in the PR.
 
 If packaging stops before its public commit is durably recorded, `task run`
 displays the saved reset target and the checkout/index changes and untracked
 paths that restoration would discard. Choose `r` to explicitly restore that input
 and retry, or `m` to leave everything untouched for manual repair and a later
 retry. After repairing a clean committed checkout, choose `c` to continue with
-a fresh publication decision instead of forcing a later reset. Ignored files are kept. Pause, partial/complete EOF, cancellation, and
-noninteractive stdin never authorize restoration. Orpheus does not infer or
+that input instead of resetting it. Ignored files are kept. Pause, partial or
+complete EOF, cancellation, and noninteractive stdin never authorize
+restoration. Orpheus does not infer or
 reconstruct an unrecorded commit from intermediate trees or reflogs.
 
 Once a public commit is recorded, unchanged retries reuse it and reconcile push
 and PR outcomes without squashing again. PR creation intent is durable before the
 provider write; only that interrupted operation's PR can be recovered. Unrelated
 remote heads or PRs, retargeting, and merged/closed PRs require reconciliation,
-not overwrite or another PR. Changed input before delivery needs fresh consent;
-changing an already pushed public checkout requires reconciling public history,
-not another initial squash.
+not overwrite or another PR. Changing an already pushed public checkout
+requires reconciling public history, not another initial squash.
 
 Direct delivery releases obsolete private refs immediately after public preparation
 and its selected-input mapping are durable, before sync or delivery. Public
@@ -186,7 +160,7 @@ Before verified delivery, changing the committed task input or local destination
 invalidates a recorded integration. `task run` offers explicit recovery and keeps
 the old result as history. For manual repair, restore the local destination to
 the disclosed checkpoint or observed destination, then choose `c` to select the
-clean task input for fresh consent. This does not squash again or rerun task review.
+clean task input for delivery. This does not squash again or rerun task review.
 
 For PR publication, only after push/PR delivery is verified and durably recorded does Orpheus release
 the workflow's obsolete private revision/input refs, including the recovery ref.
@@ -250,10 +224,9 @@ each supplied field replaces only itself. Agents should maintain one cumulative
 PR description, not author a full PR description for every repair. See the
 [handoff commands](reviews.md#completion-and-approval).
 
-Publication content stays editable through handoffs after review passes, until
-the first publication consent. Then all three fields are read-only for the
-workflow. Renewed consent, recovery, and unchanged publication retries do not
-unlock or replace them. Later handoffs may still describe local work without
+Publication content becomes read-only when `task run` first authorizes delivery
+after review. Recovery and retries do not unlock or replace those fields.
+Later handoffs may still describe local work without
 publication updates. There is no standalone publication-content editor.
 
 Both integration flows construct their public squash message solely from the
@@ -331,9 +304,9 @@ incorporates the integration destination into the public task branch (`always`
 policy), even when Git can merge it cleanly. Batch `orpheus task sync` uses the
 `conflicts_only` policy, leaving a branch unchanged when it would merge cleanly
 and updating it only when conflict repair is required. Conflict resolution
-releases the mutation lock while the attached resolver agent runs. Content-changing
-sync review/authorization and post-publication repair routing retain their existing
-owners; this publication change does not add that automation.
+releases the mutation lock while the attached resolver agent runs. Sync records
+its own result. It does not repeat task review or mark the synchronized commit
+as reviewed.
 
 Conflict repair uses `agents.defaults.sync_conflict_resolver`, falling back to
 `agents.defaults.implementer` when unset. See [agent profiles](agents.md).

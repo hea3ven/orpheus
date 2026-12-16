@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDelivery(t *testing.T) {
+func TestIntegrationWorkflowReviewApprovalContinuesToVerifiedPRDelivery(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID := f.withOpenTask()
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
@@ -21,29 +21,20 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	completion.PublicationCommitBody = "Cumulative public change rationale.\n"
 	f.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("filters.conf", "alpha\n") })
 	f.agent.outcomes[0].completion = &completion
-	checkout := f.captureImplementationBeforeReview(taskID, repo)
+	f.mustExecute("repo", "config", "set", "alpha", "integration-flow", "direct-merge")
+	f.mustExecute("repo", "config", "set", "alpha", "pr-draft", "true")
+	checkout := f.captureImplementationBeforeReview(taskID, repo, "--integration-flow=pull-request")
+	f.mustExecute("task", "config", taskID, "--pr-draft=false")
 	pr := f.withPRDelivery(repo)
 	f.withWorktreeCleanup(repo)
 	branch := "orpheus/" + taskID
 	reviewedCommit := checkout.head
 
-	reviewOutput, _ := f.run("a\n", "task", "run", taskID)
-
-	assert.Contains(t, reviewOutput, "publication awaits explicit authorization")
-	pending := inspectTaskRunWorkflow(t, f, taskID)
-	require.NotNil(t, pending.Pending)
-	assert.Equal(t, "publication_consent", pending.Pending.Kind)
-	before, item := f.loadFinalTask(taskID)
-	assertUnconsentedPublication(t, before)
-	assert.Empty(t, item.OrpheusMetadata().PRURL)
-	assert.Equal(t, reviewedCommit, checkout.head)
-	assert.NotContains(t, repo.originHeads, branch)
-	assert.Nil(t, pr.request)
-
-	output, _ := f.run("p\n", "task", "run", taskID)
+	output, stderr := f.run("a\n", "task", "run", taskID)
+	assert.NotContains(t, stderr, "Publication decision")
 
 	assert.Contains(t, output, "Published "+taskID)
-	assert.Contains(t, output, "authorized input "+reviewedCommit)
+	assert.Contains(t, output, "delivered commit "+checkout.head)
 	assert.Contains(t, output, "pushed "+branch)
 	assert.Contains(t, output, "observed PR "+fixturePRURL)
 	assert.Contains(t, output, "Backend task remains open for PR review")
@@ -57,6 +48,7 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	assert.Equal(t, checkout.initial, repo.originHeads["main"], "PR delivery leaves the destination branch alone")
 
 	require.NotNil(t, pr.request)
+	assert.False(t, pr.request.Draft, "explicit task false overrides repository true")
 	assert.Equal(t, pullrequest.StateOpen, pr.state)
 	assert.Positive(t, pr.statusReads, "creation alone is not verified delivery")
 	assert.Equal(t, taskWorkflowRepoRoot, pr.request.RepositoryPath)
@@ -74,7 +66,7 @@ func TestIntegrationWorkflowReviewApprovalRequiresConsentBeforeVerifiedPRDeliver
 	assert.Contains(t, repo.worktrees, checkout.dir, "PR delivery does not clean up the worktree")
 	require.Len(t, state.Runs, 1)
 	assert.Equal(t, reviewedCommit, state.Runs[0].Completion.Commit)
-	assert.Equal(t, before.Reviews, state.Reviews)
+	assert.Len(t, state.Reviews, 1)
 	active := state.Work.ActiveWorkflow()
 	external, ok := active.LastPhase().(*work.ExternalReviewPhase)
 	require.True(t, ok, "verified delivery hands off to external review")

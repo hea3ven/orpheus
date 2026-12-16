@@ -28,12 +28,15 @@ const (
 
 // WorkflowConfig records durable workflow-level operator choices.
 // WorkDirectory freezes once Preparation establishes Context; Implementer,
-// Interactive and ReviewPipeline remain mutable on an active workflow.
+// Interactive, ReviewPipeline and delivery overrides remain mutable.
+// A reserved publication retains its own resolved target.
 type WorkflowConfig struct {
-	WorkDirectory  WorkDirectoryMode
-	Implementer    string
-	Interactive    bool
-	ReviewPipeline string
+	WorkDirectory   WorkDirectoryMode
+	Implementer     string
+	Interactive     bool
+	ReviewPipeline  string
+	IntegrationFlow string
+	PRDraft         *bool
 }
 
 // EffectiveWorkDirectory returns the work-directory mode, defaulting empty

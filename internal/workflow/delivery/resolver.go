@@ -25,7 +25,7 @@ func (s *Service) nextResolver(current work.State, selected committedPublication
 	if s.freshConflict {
 		return phaseexec.Run[Request, Outcome](s.prepareResolver(owner)), nil
 	}
-	return phaseexec.Await[Request, Outcome](RecoveryRequest{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: RecoveryInput}}), nil
+	return phaseexec.Await[Request, Outcome](Request{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: RecoveryInput}}), nil
 }
 
 func (s *Service) prepareResolver(owner work.AttemptRef) phaseexec.Operation {

@@ -231,7 +231,7 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 			} else {
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.Contains(t, stdout, "Review passed for "+taskID)
-				assertUnconsentedPublication(t, state)
+				assertPRDelivered(t, state)
 				assertCheckException(t, fixture, taskID, test.waiver, test.downgrade)
 				if test.manual {
 					assert.Contains(t, stderr, "-- STEP: approval (manual)")

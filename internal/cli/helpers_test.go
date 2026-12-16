@@ -21,7 +21,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/spf13/cobra"
-	"github.com/stretchr/testify/require"
 )
 
 // writeTestExecutable makes a fixture visible only after its complete content and
@@ -300,40 +299,6 @@ func canonicalFixturePath(t *testing.T, path string) string {
 	return canonicalPath
 }
 
-func executeCommandWithScriptedInput(t *testing.T, args []string, input ...string) (stdout string, stderr string) {
-	t.Helper()
-	must := require.New(t)
-
-	stdout, stderr, err := executeCommandWithReaderAndError(t, args, &scriptedInput{chunks: input})
-	must.NoError(err, "execute %v\nstderr: %s", args, stderr)
-	return stdout, stderr
-}
-
-type scriptedInput struct {
-	chunks []string
-	index  int
-	offset int
-}
-
-func (r *scriptedInput) Read(p []byte) (int, error) {
-	if r.index >= len(r.chunks) {
-		return 0, io.EOF
-	}
-	chunk := r.chunks[r.index]
-	if chunk == "" {
-		r.index++
-		r.offset = 0
-		return 0, io.EOF
-	}
-	n := copy(p, chunk[r.offset:])
-	r.offset += n
-	if r.offset >= len(chunk) {
-		r.index++
-		r.offset = 0
-	}
-	return n, nil
-}
-
 func executeCommandWithReaderAndError(t *testing.T, args []string, input io.Reader) (stdout string, stderr string, err error) {
 	t.Helper()
 
@@ -370,10 +335,7 @@ func newTestRootCommand(t *testing.T) *cobra.Command {
 
 	fixture := testInvocationFor(t)
 	deps := newInvocationDependenciesWithPaths(fixture.paths, logging.Discard(), fixture.environment, Dependencies{})
-	deps.terminal.InputIsTerminal = func(reader io.Reader) bool {
-		_, scripted := reader.(*scriptedInput)
-		return scripted
-	}
+	deps.terminal.InputIsTerminal = func(io.Reader) bool { return false }
 	return newRootCommand(&rootOptions{invocationDeps: deps})
 }
 

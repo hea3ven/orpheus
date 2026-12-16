@@ -59,6 +59,8 @@ func (v *validator) workflow() {
 	}
 	v.check(strings.TrimSpace(v.w.Config.Implementer) == v.w.Config.Implementer, "workflow implementer override cannot have surrounding whitespace")
 	v.check(strings.TrimSpace(v.w.Config.ReviewPipeline) == v.w.Config.ReviewPipeline, "workflow review pipeline override cannot have surrounding whitespace")
+	flow := v.w.Config.IntegrationFlow
+	v.check(flow == "" || flow == "pull-request" || flow == "direct-merge", "invalid workflow integration flow %q", flow)
 	if v.w.ResetRequestedAt != nil {
 		v.check(!v.w.ResetRequestedAt.IsZero() && v.w.Context() == nil, "reset authorization must be pending preparation")
 		v.check(len(v.w.Phases) <= 1, "pending reset has only one preparation checkpoint")

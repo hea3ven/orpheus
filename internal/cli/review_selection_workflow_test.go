@@ -38,32 +38,26 @@ func TestIntegrationWorkflowFreshReviewSelectsBranchTipAndPreparesPublication(t 
 	scope := reviewScopeJSON(t, scopeOutput)
 	assert.Equal(t, selected, workflowJSONObject(t, scope["revision"])["commit"], "review the selected revision, not the implementation handoff commit")
 	assert.Contains(t, f.agent.contexts[1], aCompletion().TechnicalExplanation)
-	assert.Contains(t, stdout, "publication awaits explicit authorization")
+	assert.Contains(t, stdout, "Published "+taskID)
 	state, item := f.loadFinalTask(taskID)
 	require.Len(t, state.Runs, 1)
 	assert.Equal(t, implementation, state.Runs[0].Completion.Commit)
 	assert.Equal(t, aCompletion().CommitBody, state.Runs[0].Completion.CommitBody)
 	require.Len(t, state.Reviews, 1)
 	assert.Equal(t, taskstate.ReviewStatusPassed, state.Reviews[0].Status)
-	assertUnconsentedPublication(t, state)
-	assert.Empty(t, item.OrpheusMetadata().PRURL)
-	assert.NotContains(t, checkout.refs, "refs/remotes/origin/"+checkout.branch)
-	plan := state.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	plan := assertPRDelivered(t, state)
+	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+	assert.Equal(t, checkout.head, plan.Operation.Public.Commit)
 	assert.Equal(t, work.InputReviewed, plan.Input.Provenance)
 	assert.Equal(t, selected, plan.Input.Code.Commit)
-	assert.Equal(t, selected, checkout.refs[plan.Input.Code.RetainedRef])
+	assert.NotContains(t, checkout.refs, plan.Input.Code.RetainedRef)
 	shown, _ := f.run("", "task", "show", "review", taskID, "1")
 	assert.Contains(t, shown, "Full-task comparison: "+checkout.initial+" -> "+selected)
 	view := inspectTaskRunWorkflow(t, f, taskID)
 	require.NotNil(t, view.Revision)
 	assert.Equal(t, selected, view.Revision.Code.Commit)
 
-	_, prompt := f.run("q\n", "task", "run", taskID)
-	assert.Contains(t, prompt, "Publication decision [")
-	assert.NotContains(t, prompt, "publication input differs from reviewed output")
-	paused, _ := f.loadFinalTask(taskID)
-	assertUnconsentedPublication(t, paused)
-	assert.NotContains(t, checkout.refs, "refs/remotes/origin/"+checkout.branch)
+	assert.NotContains(t, stderr, "Publication decision")
 }
 
 func TestIntegrationWorkflowFreshReviewRetainsAnAmendedOrEarlierBranchTip(t *testing.T) {
@@ -259,7 +253,7 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			assert.Equal(t, []string{"first@" + selected, "environment@" + selected,
 				"first@" + fixCommit, lastStep + "@" + fixCommit}, observed)
 			assert.Len(t, f.agent.launches, 1, "only the initial implementer ran")
-			assert.Equal(t, fixCommit, checkout.head)
+			assert.Equal(t, checkout.filesAt(fixCommit), checkout.filesAt(checkout.head))
 			final, _ := f.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 1)
 			require.Len(t, final.Reviews, 2)
@@ -284,8 +278,7 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			}
 			assert.Equal(t, "standard", final.Reviews[1].Pipeline)
 			assert.Empty(t, final.Reviews[1].Findings)
-			assertUnconsentedPublication(t, final)
-			assert.Equal(t, fixCommit, w.LastPhase().(*work.PublicationPhase).Input.Code.Commit)
+			assert.Equal(t, fixCommit, assertPRDelivered(t, final).Input.Code.Commit)
 		})
 	}
 }

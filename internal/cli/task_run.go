@@ -27,10 +27,10 @@ func newTaskRunCommand(opts *rootOptions) *cobra.Command {
 		Short: "Advance or resume a task's workflow",
 		Long: "Advance or resume a task's persisted implement-review-fix-publish-finalize workflow.\n\n" +
 			"task run selects the next safe transition: preparation, implementation, review, a paused review resume, targeted repair, publication, external pull-request reconciliation, or finalization retry. It reports active runs without starting inappropriate work. " +
-			"Unstarted eligible tasks auto-start with default workflow settings (a deterministic task branch and dedicated worktree, non-interactive execution with the default implementer profile, and repository/global review pipeline). Use `task start <task-id>` before running to configure `--repo-root`, `--agent`, `--interactive`, or `--pipeline`, or `task config <task-id>` to update an active workflow's configuration.\n\n" +
-			"Review pipeline selection uses the workflow's recorded review pipeline override, then the repo registry review_pipeline, reviews.default_pipeline, and finally the built-in manual local-review step. Configured pipelines may include check, manual, and agent_review steps. A paused review attempt continues on its recorded pipeline. Approval records a passed review attempt and prepares publication without granting delivery consent.\n\n" +
+			"Unstarted eligible tasks auto-start with default workflow settings (a deterministic task branch and dedicated worktree, non-interactive execution with the default implementer profile, and repository/global review pipeline). Use `task start <task-id>` before running to configure `--repo-root`, `--agent`, `--interactive`, `--pipeline`, `--integration-flow`, or `--pr-draft`, or `task config <task-id>` to update an active workflow's configuration.\n\n" +
+			"Review pipeline selection uses the workflow's recorded review pipeline override, then the repo registry review_pipeline, reviews.default_pipeline, and finally the built-in manual local-review step. Configured pipelines may include check, manual, and agent_review steps. A paused review attempt continues on its recorded pipeline. task run authorizes automatic delivery of all committed output after review passes, including later operator, sync, conflict resolution and hook changes. These changes are not separately reviewed.\n\n" +
 			"A reviewer must submit an explicit verdict. Send back starts a generic follow-up; at the autonomous limit, an agent send-back stops without another launch. A completed follow-up starts fresh review at step one, even if the commit is unchanged. Failed checks retain their separate decision path, including restart or pause. In manual review, Finish submits thread edits and the step decision together. Pausing discards draft edits and retains the unanswered assessment.\n\n" +
-			"Agent reviews and sync conflict resolution always run non-interactively. Operator decisions require interactive stdin; redirected stdout/stderr remain supported. Noninteractive input returns an actionable error and preserves pending work. Publication authorization continues delivery in this invocation.\n\n" +
+			"Agent reviews and sync conflict resolution always run non-interactively. Operator decisions require interactive stdin; redirected stdout/stderr remain supported. Noninteractive input returns an actionable error and preserves pending work. Publication needs no terminal unless recovery requires a decision.\n\n" +
 			"Fix operational review failures, then rerun task run. Use `task show review` for outcomes and check results, and `task show thread` for conversations. Rerun `task run <task-id>` to retry interrupted publication. Direct delivery closes the task and attempts safe cleanup in the same run. PR delivery stops for external review; rerun `task run <task-id>` to poll the PR, incorporate the integration branch into an open PR branch, finalize a merged PR, or retry pending closure and worktree cleanup (including on already-closed tasks). Use `task sync` to batch-reconcile published tasks across all registered repositories.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
@@ -70,7 +70,7 @@ func executeTaskRun(command *cobra.Command, controller workflow.Controller, read
 			}
 			return advanceErr
 		}
-		if result.View.Pending == nil || (result.View.Pending.ID.Kind != workflow.InteractionPublication && result.View.Pending.ID.Kind != workflow.InteractionPublicationRecovery) {
+		if result.View.Pending == nil || result.View.Pending.ID.Kind != workflow.InteractionPublicationRecovery {
 			return renderTaskRunAdvanceResult(command, opts.TaskID, result)
 		}
 		if result.Review != nil {
@@ -78,21 +78,24 @@ func executeTaskRun(command *cobra.Command, controller workflow.Controller, read
 				return err
 			}
 		}
-		view, err := presentPublicationDecision(command, controller, reader, result.View, terminal)
+		view, err := presentPublicationRecovery(command, controller, reader, result.View, terminal)
 		if err != nil {
 			return err
 		}
 		if view.Pending != nil {
 			return nil
 		}
-		// Consent continues delivery of the selected publication input.
-		// Initial CLI overrides must not be reapplied to these continuations.
 		opts = workflow.AdvanceOptions{TaskID: opts.TaskID}
 	}
 }
 
 func renderTaskRunAdvanceResult(command *cobra.Command, taskID string, result workflow.AdvanceResult) error {
 	output := command.OutOrStdout()
+	if result.Review != nil {
+		if err := renderTaskReviewLifecycleOutcome(command, *result.Review); err != nil {
+			return err
+		}
+	}
 	if result.Delivery != nil {
 		if err := renderPublicationResult(output, *result.Delivery); err != nil {
 			return err
@@ -112,10 +115,7 @@ func renderTaskRunAdvanceResult(command *cobra.Command, taskID string, result wo
 	if result.ExternalReview != nil {
 		return renderExternalReviewResult(output, *result.ExternalReview)
 	}
-	if result.Review != nil {
-		return renderTaskReviewLifecycleOutcome(command, *result.Review)
-	}
-	if result.Implementation != nil {
+	if result.Review != nil || result.Implementation != nil {
 		return nil
 	}
 	return renderTaskRunRoute(output, taskID, result.Route)
@@ -154,11 +154,11 @@ func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunR
 	case workflow.TaskRunActionResumeReview:
 		message = fmt.Sprintf("Task %s: resuming review attempt %d at step %q.\n", taskID, route.Attempt, route.Step)
 	case workflow.TaskRunActionPreparePublication:
-		message = fmt.Sprintf("Task %s: preparing the publication decision.\n", taskID)
+		message = fmt.Sprintf("Task %s: preparing publication.\n", taskID)
 	case workflow.TaskRunActionNeedsAttention:
 		message = fmt.Sprintf("Task %s: %s\n", taskID, route.Advice)
 	case workflow.TaskRunActionAwaitDecision:
-		message = fmt.Sprintf("Task %s: publication awaits explicit authorization; inspect the pending publication decision.\n", taskID)
+		message = fmt.Sprintf("Task %s: publication requires recovery; run task run interactively.\n", taskID)
 	case workflow.TaskRunActionPublish:
 		message = fmt.Sprintf("Task %s: continuing publication.\n", taskID)
 	case workflow.TaskRunActionRetryFinalization:
@@ -180,10 +180,10 @@ func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunR
 
 func renderPublicationResult(output io.Writer, published workflow.PublicationResult) error {
 	if published.PRURL != "" {
-		_, err := fmt.Fprintf(output, "Published %s: delivered authorized input %s, pushed %s, and observed PR %s. Backend task remains open for PR review.\n", published.TaskID, published.InputCommit, published.Branch, published.PRURL)
+		_, err := fmt.Fprintf(output, "Published %s: delivered commit %s, pushed %s, and observed PR %s. Backend task remains open for PR review.\n", published.TaskID, published.DeliveredCommit, published.Branch, published.PRURL)
 		return err
 	}
-	_, err := fmt.Fprintf(output, "Published %s: delivered authorized input %s and pushed %s.\n", published.TaskID, published.InputCommit, published.Branch)
+	_, err := fmt.Fprintf(output, "Published %s: delivered commit %s and pushed %s.\n", published.TaskID, published.DeliveredCommit, published.Branch)
 	return err
 }
 

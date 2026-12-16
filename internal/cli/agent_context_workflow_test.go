@@ -102,6 +102,8 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 	f.run("", "task", "run", id)
 
 	require.Len(t, f.agent.contexts, 3)
+	saved, _ := f.loadFinalTask(id)
+	repaired := saved.Runs[1].Completion.Commit
 	output := f.agent.contexts[2]
 	for _, want := range []string{
 		"Original completion:", "- Local commit subject: " + original.CommitSubject,
@@ -109,7 +111,7 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 		"- Commit: " + initial,
 		"Latest fix completion:", "- Local commit subject: " + repair.CommitSubject,
 		"- Local commit body: " + repair.CommitBody, "- Technical explanation: " + repair.TechnicalExplanation,
-		"- Commit: " + checkout.head,
+		"- Commit: " + repaired,
 	} {
 		assert.Contains(t, output, want)
 	}
@@ -129,7 +131,7 @@ func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t
 	scope := reviewScopeJSON(t, scopeOutput)
 	assert.Equal(t, "Title: An open task\n\nDescription:\nMake the requested change.\n\nAcceptance criteria:\nThe change is ready for review.", scope["requirements"])
 	assert.Equal(t, checkout.initial, scope["baseline"].(map[string]any)["commit"])
-	assert.Equal(t, checkout.head, scope["revision"].(map[string]any)["commit"])
+	assert.Equal(t, repaired, scope["revision"].(map[string]any)["commit"])
 	assert.Equal(t, initial, scope["delta_from"].(map[string]any)["commit"])
 }
 
@@ -153,7 +155,8 @@ func TestIntegrationWorkflowAgentContextUsesLastReviewedRevisionPerReviewer(t *t
 
 	f.run("", "task", "run", id)
 
-	c := checkout.head
+	saved, _ := f.loadFinalTask(id)
+	c := saved.Runs[2].Completion.Commit
 	b := checkout.commits[c].parent
 	require.Equal(t, a, checkout.commits[b].parent)
 	var reviews []string

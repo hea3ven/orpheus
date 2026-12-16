@@ -253,7 +253,7 @@ not enforce cross-repository readiness or show incoming cross-repository links.
 `orpheus task start <epic-id>` activates an eligible epic;
 `orpheus task close <epic-id>` requires every direct child across registered
 repositories to be verified as done or cancelled. Task-only workflow flags
-(`--repo-root`, `--agent`, `--interactive`, `--pipeline`) are rejected on epics.
+(`--repo-root`, `--agent`, `--interactive`, `--pipeline`, `--integration-flow`, `--pr-draft`) are rejected on epics.
 Task completion instead goes through review and publication. When working on the
 Orpheus repository itself, agents must also follow the task-management restrictions
 in [AGENTS.md](../../AGENTS.md).
@@ -339,8 +339,8 @@ See [task sources](../developer/task-sources.md) for mapping and storage limits.
 ## Start, configure, and run a task
 
 ```sh
-orpheus task start op-123 [--repo-root] [--agent <profile>] [--pipeline <name>] [--interactive[=false]]
-orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root] [--interactive[=false]]
+orpheus task start op-123 [--repo-root] [--agent <profile>] [--pipeline <name>] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
+orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
 orpheus task run op-123
 orpheus task dir op-123
 ```
@@ -357,20 +357,23 @@ workflow without running Git commands or changing task-source status from
 `task list`, and their recorded configuration is visible in
 `task show workflow <task-id>` (text and `--json`).
 
+Set `--integration-flow pull-request` or `--integration-flow direct-merge` and
+`--pr-draft true|false` to override [delivery defaults](publication.md).
+
 `task config <task-id>` edits durable workflow configuration on an active
-workflow. Pass an empty string (`""`) to `--agent` or `--pipeline` to clear an
+workflow. Pass an empty string (`""`) to `--agent`, `--pipeline`, `--integration-flow` or `--pr-draft` to clear an
 override back to repository/global defaults. `--repo-root` and
 `--repo-root=false` are permitted only before Preparation establishes a
 checkout; once Preparation has established the work directory, work-directory
-mode is fixed while `--agent`, `--interactive`, and `--pipeline` remain editable.
+mode is fixed while other options remain editable. In-progress publication keeps its selected delivery options.
 
 Implementation and repair agents run non-interactively by default. Use
 `orpheus task config op-123 --interactive` to enable interaction or
 `orpheus task config op-123 --interactive=false` to disable it. The choice
 applies to subsequent launches, including resumed repairs. It does not change
 running agents or past execution records. Agent reviews and sync conflict
-resolution always run non-interactively. Manual review, publication consent,
-and other operator confirmations still require operator input.
+resolution always run non-interactively. Manual review and destructive recovery
+still require operator input.
 
 Running `task run <task-id>` directly on an unstarted eligible task auto-starts
 a workflow with default settings (dedicated worktree, non-interactive
@@ -408,8 +411,8 @@ Once Preparation establishes the work directory, it stays fixed across retries,
 repairs, and publication, even if the checked-out branch changes. Rerunning
 `task run` advances the existing workflow rather than blindly launching another
 implementer. It can resume [review](reviews.md), dispatch targeted repairs, or
-prepare [publication](publication.md) after approval. A separate publication
-decision supplies consent; approval alone does not authorize delivery. The last recorded phase selects continuation: a PR URL does not prevent an
+automatically [publish](publication.md) all committed output after review passes.
+The last recorded phase selects continuation: a PR URL does not prevent an
 already selected implementation or repair. After PR delivery stops for external
 review, rerun `task run <task-id>` to poll PR state, merge the integration
 branch into an open PR branch, finalize a merged PR, or retry pending closure
@@ -430,7 +433,7 @@ conversation. Missing run history does not authorize dirty reuse.
 ## Restart a workflow
 
 ```sh
-orpheus task reset op-123 [--repo-root[=false]] [--agent <profile>] [--pipeline <name>] [--interactive[=false]]
+orpheus task reset op-123 [--repo-root[=false]] [--agent <profile>] [--pipeline <name>] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
 orpheus task run op-123
 ```
 
@@ -443,9 +446,9 @@ restarts and scheduled workflow configuration with `task show workflow <task-id>
 Configuration flags follow the same semantics as `task start` and `task config`:
 omitted flags preserve the previous workflow's settings. Pass `--interactive`
 or `--interactive=false` to change the agent interaction mode, `--repo-root` or
-`--repo-root=false` to switch work-directory mode on reset, and `--agent` or
-`--pipeline` (or an empty string `""` to restore repository/global defaults) to
-override only those settings. Overrides are validated before confirmation, and
+`--repo-root=false` to switch work-directory mode on reset, and `--agent`,
+`--pipeline`, `--integration-flow` or `--pr-draft` to override or clear individual
+settings. Overrides are validated before confirmation, and
 prior workflow history remains immutable. Task branch names do not change during
 a reset.
 
@@ -477,7 +480,7 @@ records its reset target, partial failures—including interrupted cross-mode
 migrations or metadata updates—retry idempotently against that recorded commit
 rather than selecting a newer remote tip. Successful Preparation consumes the
 authorization; later runs preserve normal unfinished work. Earlier executions,
-revisions, threads, and publication decisions remain history, but the new workflow
+revisions, threads, and publication records remain history, but the new workflow
 inherits no completion, approval, or publication consent. Reset never rewrites
 remote branches or closes PRs. Live or unverifiable Orpheus executions prevent
 reset. Workflow numbers appear in headers only after a restart.

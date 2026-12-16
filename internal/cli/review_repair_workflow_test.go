@@ -36,7 +36,7 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	stdout, stderr := fixture.run("k\n", "task", "run", taskID)
 
 	is.Contains(stdout, "Review passed for "+taskID)
-	is.Contains(stdout, "publication awaits explicit authorization")
+	is.Contains(stdout, "Published "+taskID)
 	is.Contains(stderr, "Review blocked for "+taskID+" by check \"status\".")
 	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
 	is.NotContains(stderr, "repair-assessment")
@@ -44,8 +44,8 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
 	must.NotNil(checkout)
 	state, finalTask := fixture.loadFinalTask(taskID)
-	is.Empty(finalTask.OrpheusMetadata().PRURL)
 	must.Len(state.Runs, 2)
+	is.Equal(fixturePRURL, finalTask.OrpheusMetadata().PRURL)
 	must.Len(state.Reviews, 2)
 	is.False(state.Runs[0].Execution.Interactive)
 	is.False(state.Runs[1].Execution.Interactive)
@@ -56,9 +56,9 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
 	is.False(latest.AutonomousBudgetExhausted)
-	assertUnconsentedPublication(t, state)
+	assertPRDelivered(t, state)
 	w := &state.Work.Workflows[0]
-	must.Len(w.Phases, 6)
+	must.Len(w.Phases, 7)
 	is.Equal([]work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "status"}}, w.ReviewContracts[0].Slots)
 	is.Equal([]work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "status"}}, w.ReviewContracts[1].Slots)
 	priorReview := w.Phases[2].(*work.ReviewPhase)
@@ -73,20 +73,21 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	is.Equal("fix: repair discovered issue", repairPhase.Completion.CommitSubject)
 	is.Equal(&work.OutputRef{Phase: 1}, repairPhase.Input)
 	is.Equal([]work.FindingRef{{Phase: 2, Step: 0, Finding: 0}}, repairPhase.TargetFindings)
-	is.Equal(state.Runs[0].Completion.Commit, checkout.commits[checkout.head].parent)
-	is.Equal(checkout.head, state.Runs[1].Completion.Commit)
+	reviewed := w.Phases[5].(*work.PublicationPhase).Input.Code.Commit
+	is.Equal(state.Runs[0].Completion.Commit, checkout.commits[reviewed].parent)
+	is.Equal(reviewed, state.Runs[1].Completion.Commit)
 	scope := w.Phases[4].(*work.ReviewPhase).Scope
 	is.Equal(work.OutputRef{Phase: 3}, scope.Output)
 	is.Equal(&work.OutputRef{Phase: 1}, scope.DeltaFrom)
 	is.Contains(scope.Requirements, "An open task")
 	is.Equal(checkout.initial, w.Context().Baseline.Commit)
-	is.Len(checkout.commits, 3)
-	is.NotContains(repo.originHeads, checkout.branch)
+	is.Len(checkout.commits, 4)
+	is.Equal(checkout.head, repo.originHeads[checkout.branch])
 	must.NotNil(w.FeatureCompletion())
 	is.Equal("feat: original feature intent", w.FeatureCompletion().CommitSubject)
 }
 
-func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalKeepPublicationUnconsented(t *testing.T) {
+func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
@@ -113,19 +114,19 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalKeepPublicationUncon
 	is.NotContains(stderr, "Resume with `orpheus task run "+taskID+"`")
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
 	must.NotNil(checkout)
-	is.Contains(stderr, "TASK CHANGES SINCE BASELINE\n"+checkout.initial+" -> "+checkout.head+"\noriginal.txt\nrepair.txt")
 	is.Contains(stderr, "GIT STATUS --SHORT (LIVE CHECKOUT)\n(clean)")
 
 	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Runs, 2)
 	must.Len(state.Reviews, 2)
+	is.Contains(stderr, "TASK CHANGES SINCE BASELINE\n"+checkout.initial+" -> "+state.Runs[1].Completion.Commit+"\noriginal.txt\nrepair.txt")
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(1, state.Runs[1].ReviewFollowUp.ReviewAttempt)
 	is.Empty(state.Runs[1].ReviewFollowUp.FindingIndexes)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-	assertUnconsentedPublication(t, state)
+	assertPRDelivered(t, state)
 	w := &state.Work.Workflows[0]
 	prior := w.Phases[2].(*work.ReviewPhase)
 	current := w.Phases[4].(*work.ReviewPhase)
@@ -135,7 +136,7 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalKeepPublicationUncon
 	is.IsType(&work.ApprovedReview{}, current.Steps[1].(*work.ManualReviewStep).Decision)
 	is.IsType(&work.PullRequestTarget{}, w.Phases[5].(*work.PublicationPhase).Target)
 	is.Equal([]string{"scope-check", "scope-check"}, script.checkCalls)
-	is.NotContains(repo.originHeads, checkout.branch)
+	is.Equal(checkout.head, repo.originHeads[checkout.branch])
 
 	view := inspectTaskRunWorkflow(t, fixture, taskID)
 	priorReview := view.Publication.Review
@@ -147,24 +148,20 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalKeepPublicationUncon
 	registered := fixture.loadFinalRegistry()
 	registered.Repos[0].DefaultBranch = "release/final"
 	must.NoError(fixture.registryStore.Save(registered))
-	_, _, err = fixture.runError("q\n", "task", "run", taskID)
-	must.NoError(err)
 	final, _ := fixture.loadFinalTask(taskID)
 	is.Equal(state.Reviews, final.Reviews, "requirement edits preserve review evidence without rerunning checks")
 	is.Equal(state.Runs, final.Runs, "requirement edits do not launch another agent")
-	is.Equal(state.Work, final.Work, "requirement edits alone do not append phases or change the pending decision")
+	is.Equal(state.Work, final.Work, "requirement edits alone do not append phases or change delivery")
 	is.Equal([]string{"scope-check", "scope-check"}, script.checkCalls)
 	view = inspectTaskRunWorkflow(t, fixture, taskID)
-	must.NotNil(view.Pending)
-	is.Equal("publication_consent", view.Pending.Kind)
+	is.Nil(view.Pending)
 	is.Equal("pull-request", view.Publication.Flow)
 	is.Equal(priorReview, view.Publication.Review)
 	is.Equal("reviewed_output", view.Publication.Input.Provenance)
-	is.Equal(checkout.head, view.Revision.Code.Commit, "requirement edits preserve the reviewed output")
+	is.Equal(state.Runs[1].Completion.Commit, view.Revision.Code.Commit, "requirement edits preserve the reviewed output")
 	is.Equal("main", view.Publication.Destination.Branch)
 	is.Equal(checkout.initial, view.Publication.Destination.Commit)
-	assertUnconsentedPublication(t, final)
-	is.NotContains(repo.originHeads, checkout.branch)
+	assertPRDelivered(t, final)
 
 }
 
@@ -193,7 +190,7 @@ func TestIntegrationWorkflowTaskRunManualChangesResetAutonomousRepairStreak(t *t
 		assert.IsType(t, &work.RequestedChanges{}, phase.Steps[0].(*work.ManualReviewStep).Decision)
 		assert.Equal(t, i+1, snapshot.Runs[i+1].ReviewFollowUp.ReviewAttempt)
 	}
-	assertUnconsentedPublication(t, snapshot)
+	assertPRDelivered(t, snapshot)
 }
 
 func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssessment(t *testing.T) {
@@ -236,7 +233,7 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 			if pass {
 				assert.Contains(t, stdout, "Review passed for "+taskID)
 				assert.Len(t, latest.Steps, 1)
-				assertUnconsentedPublication(t, snapshot)
+				assertPRDelivered(t, snapshot)
 				return
 			}
 
@@ -286,7 +283,7 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 			require.Contains(t, stdout, "Review passed for "+taskID, stderr)
 			repaired, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, repaired.Runs, 5)
-			assertUnconsentedPublication(t, repaired)
+			assertPRDelivered(t, repaired)
 		})
 	}
 }
@@ -338,18 +335,19 @@ func TestIntegrationWorkflowTaskReviewResumedAutonomousFollowUpPreservesSelected
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-	assertUnconsentedPublication(t, state)
+	assertPRDelivered(t, state)
 }
 
-func assertUnconsentedPublication(t *testing.T, state taskstate.TaskState) {
+func assertPRDelivered(t *testing.T, state taskstate.TaskState) *work.PublicationPhase {
 	t.Helper()
-	require.NotNil(t, state.Work)
-	w := &state.Work.Workflows[len(state.Work.Workflows)-1]
-	plan, ok := w.LastPhase().(*work.PublicationPhase)
-	require.True(t, ok, "passed review prepares immutable publication intent")
-	assert.Nil(t, plan.Consent, "approval is not publication authorization")
-	assert.Nil(t, plan.Delivery, "retaining local commits is not publication")
-	assert.Empty(t, taskstate.FinalizationFacts(state).Commit)
+	w := state.Work.ActiveWorkflow()
+	external, ok := w.LastPhase().(*work.ExternalReviewPhase)
+	require.True(t, ok, "passed review continues to external PR review")
+	plan := w.Phases[external.Publication.Phase].(*work.PublicationPhase)
+	require.NotNil(t, plan.Consent)
+	require.IsType(t, &work.PullRequestDelivery{}, plan.Delivery)
+	assert.Equal(t, fixturePRURL, plan.Delivery.(*work.PullRequestDelivery).PullRequest.URL)
+	return plan
 }
 
 func TestIntegrationWorkflowTaskReviewManualContextShowsOriginalAndLatestFollowUpCompletion(t *testing.T) {
@@ -378,7 +376,8 @@ func TestIntegrationWorkflowTaskReviewManualContextShowsOriginalAndLatestFollowU
 	is.NotContains(stderr, "Latest fix completion: First fix")
 	is.Contains(stdout, "Review passed for "+taskID)
 
-	message := checkout.commits[checkout.commits[checkout.commits[checkout.head].parent].parent].message
+	saved, _ := fixture.loadFinalTask(taskID)
+	message := checkout.commits[saved.Runs[0].Completion.Commit].message
 	is.Equal("feat: add search filters\n\nFilter search results by repository.", message)
 }
 
@@ -421,8 +420,8 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	assert.Equal(t, []string{"scope", "scope"}, script.checkCalls, "resumption skips completed scope check; repair starts a fresh pipeline")
 	assert.Len(t, fixture.agent.launches, 2)
 	assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-	assertUnconsentedPublication(t, final)
-	assert.NotContains(t, repo.originHeads, checkout.branch)
+	assertPRDelivered(t, final)
+	assert.Equal(t, checkout.head, repo.originHeads[checkout.branch])
 }
 
 func TestIntegrationWorkflowTaskReviewRepairAntigravityResumesAndFallsBack(t *testing.T) {

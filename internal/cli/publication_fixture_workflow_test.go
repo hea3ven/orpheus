@@ -29,14 +29,13 @@ func (f *taskWorkflowFixture) withDeliveredPR(options ...string) (string, *memor
 	f.t.Helper()
 	taskID, checkout, pr := f.withCapturedPRInput(options...)
 	f.run("a\n", "task", "run", taskID)
-	f.run("p\n", "task", "run", taskID)
 	_, item := f.loadFinalTask(taskID)
 	require.Equal(f.t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	return taskID, checkout, pr
 }
 
 // withPRDelivery adds boundary effects for the PR path on the same repository
-// that produced and reviewed the task revision. It does not grant consent.
+// that produced and reviewed the task revision.
 func (f *taskWorkflowFixture) withPRDelivery(repo *memoryWorktreeRepo) *memoryHostedPR {
 	f.t.Helper()
 	git := publicationPreviewFor(repo)

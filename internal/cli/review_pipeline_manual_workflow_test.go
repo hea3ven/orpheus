@@ -109,10 +109,10 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 			} else {
 				require.NoError(t, err, "stderr: %s", stderr)
 				assert.Equal(t, taskstate.ReviewStatusPassed, final.Reviews[0].Status)
-				assertUnconsentedPublication(t, final)
+				assertPRDelivered(t, final)
 			}
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.False(t, item.OrpheusMetadata().HasPRURL)
+			assert.Equal(t, exitCode == 0, item.OrpheusMetadata().HasPRURL)
 		})
 	}
 }

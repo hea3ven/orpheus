@@ -20,7 +20,7 @@ import (
 
 // Admission is separate from the complete publication journey: it must refuse
 // a blocked or replaced review before observing inputs or saving a new phase.
-func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSelection(t *testing.T) {
+func TestPublicationInitializationRequiresItsPassedReviewAndReservesSelectionBeforeAutomaticDelivery(t *testing.T) {
 	current, err := testutil.DeliveredPRWork("repo", "op-1", "/fixture/task", "orpheus/op-1", "https://example.test/pr/1")
 	require.NoError(t, err)
 	current.Workflows[0].Phases = current.Workflows[0].Phases[:3]
@@ -34,7 +34,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	store := &initializationStore{data: original}
 	runner := phaseexec.Runner{Paths: paths, Store: store, RepositoryID: "repo", TaskID: "op-1"}
 	boundary := &initializationGit{checkout: testutil.RetainedCheckout{Branch: "orpheus/op-1"}}
-	service := &delivery.Service{Paths: paths, Git: boundary, Source: task.RepositorySource{Repository: task.Repository{ID: "repo", DefaultBranch: "main"}}}
+	service := &delivery.Service{Task: task.Task{ID: "op-1", Status: task.StatusInProgress, Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-1", task.MetadataWorktree: "/fixture/task"}}, Paths: paths, Git: boundary, Source: task.RepositorySource{Repository: task.Repository{ID: "repo", DefaultBranch: "main"}}}
 
 	foreign := reviewOwner
 	foreign.Workflow = 1
@@ -81,11 +81,8 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	assert.Equal(t, "destination", p.Destination.Commit)
 	selected, err := service.Next(committed)
 	require.NoError(t, err)
-	request, ok := selected.Input()
-	require.True(t, ok)
-	consent := request.(delivery.ConsentRequest)
-	assert.Equal(t, work.StateVersion(9), consent.ID.Version)
-	assert.Equal(t, 3, consent.ID.Owner.Phase)
+	_, ok := selected.Operation()
+	require.True(t, ok, "delivery advances without an input request")
 	assert.Equal(t, reads, store.reads, "a successful operation uses the saved state directly for the next selection")
 }
 

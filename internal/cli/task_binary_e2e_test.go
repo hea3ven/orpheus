@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -82,10 +83,10 @@ exit 9
 		{dir: repoPath, args: "--json --sandbox close op-main", stdout: "{}"},
 	})
 
-	withFakeGHPRResponses(t, fakeGHPRResponses{listStdout: "[]", createStdout: "https://github.test/org/alpha/pull/1\n"})
-	stdout, _ := executeCommandWithScriptedInput(t, []string{"task", "run", "op-main"}, "", "q\n")
-
-	is.Contains(stdout, "Review passed for op-main")
+	// Stop at the provider boundary after the recursive reviewer has finished.
+	withFakeGHPRResponses(t, fakeGHPRResponses{listExit: 1})
+	_, _, err = executeCommandWithReaderAndError(t, []string{"task", "run", "op-main"}, strings.NewReader(""))
+	must.ErrorContains(err, "find GitHub PR")
 	state, err := taskstate.NewStore(paths).Load("alpha", "op-main")
 	must.NoError(err)
 	latest, ok := taskstate.LatestReview(state)
@@ -97,7 +98,7 @@ exit 9
 	threads := state.Work.ActiveWorkflow().Threads
 	must.Len(threads, 1)
 	is.Equal("Consider extracting the helper.\n\nKeep existing callers.", threads[0].Comments[0].Body)
-	is.Nil(state.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent)
+	is.NotNil(state.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent)
 }
 func buildOrpheusTestBinary(t *testing.T, sourceRoot string) string {
 	t.Helper()

@@ -3,7 +3,7 @@
 A task review is the approval boundary between implementation and
 [publication](publication.md). `orpheus task run <task-id>` advances the workflow:
 it runs the implementer, retains safely completed output, enters review, and handles
-repairs. A passed review prepares publication but does not authorize it. Later
+repairs. After review passes, delivery continues automatically. Later
 invocations resume pending work. Separate phase and step headers show the task,
 retained revision, full-task scope, and configured step kind; a resumed invocation
 repeats this context without creating another attempt.
@@ -31,13 +31,13 @@ orpheus agent done --commit-subject 'fix: handle unknown repositories' \
   --technical-explanation-file /tmp/repair-technical.md
 ```
 
-Before the first publication consent, `--publication-commit-subject`,
+Before publication starts, `--publication-commit-subject`,
 `--publication-commit-body-file`, and `--pr-description-file` replace only supplied
 publication fields. Body and description fields also accept inline forms without
 `-file`; use exactly one source per supplied field. Maintain one cumulative PR
 description rather than a full description for each repair. Local and publication
-commit bodies remain mandatory. Review approval alone does not lock publication
-content; the first consent does, including across publication retries.
+commit bodies remain mandatory. Publication content locks when delivery is
+first authorized and stays locked across retries.
 See [publication](publication.md#publication-content).
 
 The handoff records completion, not approval, process exit, or a commit. Its
@@ -66,12 +66,12 @@ that retained revision, not a moving HEAD. Any requested repair starts from that
 revision. Use the exact `orpheus task show review` command in the reviewer context
 to read the captured requirements, full-task comparison endpoints, and any repair
 delta. The repair delta supplements the full-task comparison.
-Publication separately permits explicitly accepted clean operator commits after
+Publication includes clean operator commits made after
 review, without claiming they passed it; see [publication](publication.md). This
 does not relax review admission or read-only checks. The operator decides when
 manual requirement edits warrant repeating review; publication does not enforce
 that decision. Each newly started review captures current requirements without
-rewriting earlier scopes or consent.
+rewriting earlier scopes or delivery records.
 
 Without configuration, Orpheus uses a single manual `local-review` step. Normal
 review context stays in scrollback above an inline thread browser. Use ↑/↓ and
@@ -110,7 +110,7 @@ retains recovery information and the unresolved choice; it never reports success
 Keep temporary review reports outside the task checkout.
 
 Rerun `task run <task-id>` to resume interrupted publication. It cannot bypass
-review, a live process, or missing publication consent.
+review, a live process, or an unresolved recovery decision.
 
 ## Inspection and operator decisions
 
@@ -138,10 +138,8 @@ input before displaying a prompt, including follow-ups and retries. If it cannot
 clear the terminal input, it reports an error instead of accepting an answer.
 
 EOF (including an unterminated answer), cancellation, explicit pause, and failed
-prompt output preserve unanswered decisions. A review pass never grants publication
-consent. A distinct publication prompt displays the exact plan, and its explicit
-authorization continues delivery in the same invocation. See
-[publication](publication.md) for that boundary and unchanged-delivery retries.
+prompt output preserve unanswered decisions. After review passes, `task run`
+continues directly into [publication](publication.md) without a prompt.
 
 ## Configure a pipeline
 
@@ -340,7 +338,7 @@ workflow. Attempts show captured scope, requirements, check commands and exit
 codes, step outcomes, and follow-up runs. Step detail shows actual process
 results, review decisions, and checkout observations; it does not store raw
 stdout or stderr. The optional PR review-process summary includes outcomes,
-never thread text. Publication still needs separate consent.
+never thread text.
 
 ## Upgrade to threaded review
 

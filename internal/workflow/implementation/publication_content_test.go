@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestImplementationHandoffReplacesOnlySuppliedPublicationFieldsUntilFirstProceed(t *testing.T) {
+func TestImplementationHandoffReplacesOnlySuppliedPublicationFieldsUntilFirstAuthorization(t *testing.T) {
 	for _, consented := range []bool{false, true} {
 		name := "passed review without consent"
 		if consented {
@@ -33,12 +33,12 @@ func TestImplementationHandoffReplacesOnlySuppliedPublicationFieldsUntilFirstPro
 					w := &history.Workflows[0]
 					w.Publication = &work.PublicationContent{CommitSubject: "feat: task filters", CommitBody: "Original public rationale", PRDescription: "Original cumulative description"}
 					// Arrange a passed review independently of this handoff. A renewed
-					// unconsented selection must not unlock an earlier proceed.
+					// unconsented selection must not unlock an earlier authorization.
 					p := w.Phases[3].(*work.PublicationPhase)
 					p.Consent, p.Delivery = nil, nil
 					w.Phases = w.Phases[:4]
 					if consented {
-						require.NoError(t, history.AuthorizePublication(0, work.PublicationRef{Phase: 3}, time.Date(2026, 1, 1, 0, 0, 7, 0, time.UTC), "Operator proceed"))
+						require.NoError(t, history.AuthorizePublication(0, work.PublicationRef{Phase: 3}, time.Date(2026, 1, 1, 0, 0, 7, 0, time.UTC), "task run after successful review"))
 						w.Phases = append(w.Phases, &work.PublicationPhase{Review: p.Review, Input: p.Input, Destination: p.Destination, Comparison: p.Comparison, Target: p.Target})
 					}
 					ref := work.AttemptRef{RepositoryID: "repo", TaskID: "task", Phase: len(w.Phases)}
@@ -51,7 +51,7 @@ func TestImplementationHandoffReplacesOnlySuppliedPublicationFieldsUntilFirstPro
 					result, err := store.CompleteImplementation(ref, opts)
 
 					if consented && update.name != "no publication update" {
-						require.ErrorContains(t, err, "read-only after operator proceed")
+						require.ErrorContains(t, err, "read-only after publication starts")
 						preserved, loadErr := raw.Load("repo", "task")
 						require.NoError(t, loadErr)
 						assert.Equal(t, before, preserved, "refusal must preserve both publication and local handoff state")

@@ -53,7 +53,7 @@ func PrepareDirectIntegration(ctx context.Context, git DirectGit, req DirectInte
 		return revisions.Record{}, err
 	}
 	if fetched != req.DestinationCommit {
-		return revisions.Record{}, errors.New("destination advanced after sync; reconcile and renew consent")
+		return revisions.Record{}, errors.New("destination advanced after sync; retry task run to reconcile")
 	}
 	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source, current); err != nil {
 		return revisions.Record{}, err

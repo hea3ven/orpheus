@@ -55,11 +55,16 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	require.ErrorContains(t, err, `agent profile "missing" is not configured`)
 	_, _, err = f.execute("task", "start", taskID, "--pipeline", "missing")
 	require.ErrorContains(t, err, `review pipeline "missing" does not match a configured review pipeline`)
+	_, _, err = f.execute("task", "start", taskID, "--integration-flow=invalid")
+	require.ErrorContains(t, err, "integration_flow")
 	assert.Len(t, repo.worktrees, 1, "failed task start does not touch Git")
+
+	_, _, err = f.execute("task", "start", epicID, "--pr-draft=false")
+	require.ErrorContains(t, err, "only to tasks, not epics")
 
 	// task config rejects unstarted tasks, epics, and missing flags.
 	_, _, err = f.execute("task", "config", taskID)
-	require.ErrorContains(t, err, "specify at least one of --agent, --interactive, --pipeline, or --repo-root")
+	require.ErrorContains(t, err, "specify at least one of")
 	_, _, err = f.execute("task", "config", taskID, "--agent", "custom-impl")
 	require.ErrorContains(t, err, "task has no active workflow")
 	_, _, err = f.execute("task", "config", epicID, "--agent", "custom-impl")
@@ -75,7 +80,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	f.options.Dependencies.CaptureExperiments = func(func(string) string) (map[string]string, error) {
 		return map[string]string{"mode": "v2"}, nil
 	}
-	stdout, stderr := f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "fast")
+	stdout, stderr := f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "fast", "--integration-flow", "direct-merge", "--pr-draft=false")
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "Task "+taskID+" started")
 	assert.Len(t, repo.worktrees, 1, "task start does not create worktrees")
@@ -87,10 +92,11 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	require.Len(t, startedState.Work.Workflows, 1)
 	assert.Empty(t, startedState.Work.Workflows[0].Phases)
 	assert.Equal(t, work.WorkflowConfig{
-		WorkDirectory:  work.WorkDirectoryRepoRoot,
-		Implementer:    "custom-impl",
-		Interactive:    true,
-		ReviewPipeline: "fast",
+		WorkDirectory:   work.WorkDirectoryRepoRoot,
+		Implementer:     "custom-impl",
+		Interactive:     true,
+		ReviewPipeline:  "fast",
+		IntegrationFlow: "direct-merge", PRDraft: new(false),
 	}, startedState.Work.Workflows[0].Config)
 	assert.Equal(t, map[string]string{"mode": "v2"}, startedState.Work.Workflows[0].Experiments)
 
@@ -104,13 +110,16 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Contains(t, wfText, "Implementer: custom-impl")
 	assert.Contains(t, wfText, "Interactive: true")
 	assert.Contains(t, wfText, "Review pipeline: fast")
+	assert.Contains(t, wfText, "Integration flow: direct-merge")
+	assert.Contains(t, wfText, "PR draft: false")
 	assert.Contains(t, wfText, "Experiment: mode=v2")
 	wfJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
 	assert.Equal(t, map[string]any{
-		"work_directory":  "repo_root",
-		"implementer":     "custom-impl",
-		"interactive":     true,
-		"review_pipeline": "fast",
+		"work_directory":   "repo_root",
+		"implementer":      "custom-impl",
+		"interactive":      true,
+		"review_pipeline":  "fast",
+		"integration_flow": "direct-merge", "pr_draft": false,
 	}, wfJSON["config"])
 
 	// status and task list project started-but-unprepared tasks as Ready to run, not Idle or Needs attention.
@@ -122,14 +131,19 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.NotContains(t, listAttention, taskID)
 
 	// Before preparation, task config can toggle --repo-root and update/clear --agent and --pipeline.
-	f.mustExecute("task", "config", taskID, "--repo-root=false", "--pipeline", "strict")
+	_, _, err = f.execute("task", "config", taskID, "--integration-flow=pull-request", "--pr-draft=maybe")
+	require.ErrorContains(t, err, "--pr-draft")
+	preserved, _ := f.loadFinalTask(taskID)
+	assert.Equal(t, startedState.Work, preserved.Work)
+	f.mustExecute("task", "config", taskID, "--repo-root=false", "--pipeline", "strict", "--integration-flow=pull-request", "--pr-draft", "true")
 	f.mustExecute("task", "config", taskID, "--repo-root")
 	cfgAfterPrePrep, _ := f.loadFinalTask(taskID)
 	assert.Equal(t, work.WorkflowConfig{
-		WorkDirectory:  work.WorkDirectoryRepoRoot,
-		Implementer:    "custom-impl",
-		Interactive:    true,
-		ReviewPipeline: "strict",
+		WorkDirectory:   work.WorkDirectoryRepoRoot,
+		Implementer:     "custom-impl",
+		Interactive:     true,
+		ReviewPipeline:  "strict",
+		IntegrationFlow: "pull-request", PRDraft: new(true),
 	}, cfgAfterPrePrep.Work.ActiveWorkflow().Config)
 
 	// task run prepares repo-root, activates task source, runs custom-impl, and enters strict review (pauses on failing check).
@@ -188,13 +202,14 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 
 	// Clearing overrides before send-back keeps the paused attempt on its recorded pipeline
 	// while restoring defaults for the subsequent repair and fresh review.
-	f.mustExecute("task", "config", taskID, "--agent", "", "--pipeline", "")
+	f.mustExecute("task", "config", taskID, "--agent", "", "--pipeline", "", "--integration-flow=", "--pr-draft=")
 	clearedJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
 	assert.Equal(t, map[string]any{
-		"work_directory":  "repo_root",
-		"implementer":     nil,
-		"interactive":     false,
-		"review_pipeline": nil,
+		"work_directory":   "repo_root",
+		"implementer":      nil,
+		"interactive":      false,
+		"review_pipeline":  nil,
+		"integration_flow": nil, "pr_draft": nil,
 	}, clearedJSON["config"])
 
 	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "v3\n") })
@@ -241,9 +256,10 @@ func TestIntegrationWorkflowLegacyFormat3StateWithoutConfigAdvancesWithDefaults(
 	assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[0].Status)
 	wfJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
 	assert.Equal(t, map[string]any{
-		"work_directory":  "worktree",
-		"implementer":     nil,
-		"interactive":     false,
-		"review_pipeline": nil,
+		"work_directory":   "worktree",
+		"implementer":      nil,
+		"interactive":      false,
+		"review_pipeline":  nil,
+		"integration_flow": nil, "pr_draft": nil,
 	}, wfJSON["config"])
 }

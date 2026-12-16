@@ -139,11 +139,10 @@ func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.
 	f := newCommandWorkflow(t).withTaskRunner()
 	id, checkout, pr := f.withCapturedPRInput()
 	f.withWorktreeCleanup(pr.repo)
-	f.run("a\n", "task", "run", id)
 	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
 	interrupted := errors.New("packaging interrupted")
 	git.hook = func(*memoryWorktree) error { return interrupted }
-	_, _, err := f.runError("p\n", "task", "run", id)
+	_, _, err := f.runError("a\n", "task", "run", id)
 	require.ErrorIs(t, err, interrupted)
 	before, item := f.loadFinalTask(id)
 
@@ -157,7 +156,6 @@ func TestIntegrationWorkflowTaskCancelAfterManualPublicationRecovery(t *testing.
 	checkout.write("filters.conf", "operator-repaired contents\n")
 	repaired := f.commitOperatorChanges(checkout, "Operator repair")
 	f.run("c\n", "task", "run", id)
-	f.run("p\n", "task", "run", id)
 	assert.Equal(t, checkout.filesAt(repaired), checkout.filesAt(pr.repo.originHeads[checkout.branch]))
 	_, published := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, published.OrpheusMetadata().PRURL)

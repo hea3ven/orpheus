@@ -196,7 +196,7 @@ func CompletionChange(owner work.AttemptRef, opts taskstate.CompleteRunOptions, 
 		w := &current.Workflows[owner.Workflow]
 		supplied := opts.PublicationCommitSubject != "" || opts.PublicationCommitBody != "" || opts.PRDescription != ""
 		if w.PublicationLocked() && supplied {
-			return false, errors.New("publication content is read-only after operator proceed")
+			return false, errors.New("publication content is read-only after publication starts")
 		}
 		if w.Publication == nil {
 			w.Publication = &work.PublicationContent{CommitSubject: opts.CommitSubject, CommitBody: opts.CommitBody}

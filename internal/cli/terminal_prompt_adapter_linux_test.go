@@ -10,16 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/publication"
-	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
-func TestIntegrationAdapterContractPublicationPromptsDiscardTerminalTypeahead(t *testing.T) {
+func TestIntegrationAdapterContractPromptsDiscardTerminalTypeahead(t *testing.T) {
 	master, terminal := openPromptPTY(t)
 	fd := int(terminal.Fd())
 	settings, err := unix.IoctlGetTermios(fd, unix.TCGETS)
@@ -37,44 +32,29 @@ func TestIntegrationAdapterContractPublicationPromptsDiscardTerminalTypeahead(t 
 			return err == nil && pending >= len(input)
 		}, time.Second, time.Millisecond, "input %q never reached the terminal queue", input)
 	}
-	command := &cobra.Command{}
-	answers := []string{"invalid\n\n", "i\n\n", "direct-merge\n"}
-	var prompts []string
-	command.SetErr(promptTestWriter(func(p []byte) (int, error) {
+	answers := []string{"pause\nrestore\n", "manual\n"}
+	output := promptTestWriter(func(p []byte) (int, error) {
 		require.NotEmpty(t, answers, "unexpected prompt: %s", p)
-		prompts = append(prompts, string(p))
 		queue(answers[0])
 		answers = answers[1:]
 		return len(p), nil
-	}))
-
+	})
 	queue("\n")
-	view := workflow.View{Publication: &workflow.PublicationView{
-		Flow:  string(publication.IntegrationFlowPullRequest),
-		Input: work.PublicationInput{Provenance: work.InputReviewed},
-	}}
-	answer, err := promptPublicationResponse(command, newPromptInput(terminal, TerminalCapabilities{}), view)
-
-	require.NoError(t, err)
-	require.Equal(t, delivery.FlowAnswer{Flow: publication.IntegrationFlowDirectMerge}, answer)
-	require.Len(t, prompts, 3)
-	require.Contains(t, prompts[0], "Publication decision")
-	require.Contains(t, prompts[1], "Publication decision")
-	require.Contains(t, prompts[2], "Flow [")
+	reader := newPromptInput(terminal, TerminalCapabilities{})
+	for _, want := range []string{"pause", "manual"} {
+		require.NoError(t, reader.showPrompt(output, "Recovery: "))
+		answer, err := reader.readLine()
+		require.NoError(t, err)
+		require.Equal(t, want+"\n", answer)
+	}
 }
 
-func TestIntegrationAdapterContractPublicationPromptReportsUnavailableTerminal(t *testing.T) {
+func TestIntegrationAdapterContractPromptReportsUnavailableTerminal(t *testing.T) {
 	_, terminal := openPromptPTY(t)
 	require.NoError(t, terminal.Close())
 	var output bytes.Buffer
-	command := &cobra.Command{}
-	command.SetErr(&output)
-	view := workflow.View{Publication: &workflow.PublicationView{Flow: string(publication.IntegrationFlowPullRequest)}}
-
-	answer, err := promptPublicationResponse(command, newPromptInput(terminal, TerminalCapabilities{}), view)
-
+	err := newPromptInput(terminal, TerminalCapabilities{}).showPrompt(&output, "Recovery: ")
 	require.ErrorContains(t, err, "clear terminal input before prompt")
-	require.Nil(t, answer)
 	require.Empty(t, output.String())
 }
 

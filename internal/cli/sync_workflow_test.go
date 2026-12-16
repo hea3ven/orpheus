@@ -335,7 +335,7 @@ func TestIntegrationWorkflowTaskSyncSkipsUnpublishedTargetsWithoutEffects(t *tes
 				options = []string{"--repo-root"}
 			}
 			taskID, checkout, pr := f.withCapturedPRInput(options...)
-			f.run("a\n", "task", "run", taskID)
+			f.interruptBeforePackaging(taskID)
 			if target == "malformed metadata" {
 				item := f.backend.tasks[taskID]
 				delete(item.Metadata, taskmodel.MetadataBranch)

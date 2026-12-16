@@ -777,8 +777,8 @@ func renderTaskReviewLifecycleOutcome(
 	outcome workflow.ReviewLifecycleOutcome,
 ) error {
 	switch outcome.Kind {
-	case workflow.ReviewLifecycleOutcomePublicationPending:
-		_, err := fmt.Fprintf(command.OutOrStdout(), "Review passed for %s. Committed output is retained; publication awaits explicit authorization.\n", outcome.Context.TaskID())
+	case workflow.ReviewLifecycleOutcomePassed:
+		_, err := fmt.Fprintf(command.OutOrStdout(), "Review passed for %s.\n", outcome.Context.TaskID())
 		return err
 	case workflow.ReviewLifecycleOutcomeExecutionRecovered, workflow.ReviewLifecycleOutcomeExecutionLive, workflow.ReviewLifecycleOutcomeExecutionUnknown:
 		output := command.ErrOrStderr()

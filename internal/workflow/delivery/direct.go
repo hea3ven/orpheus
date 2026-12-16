@@ -31,11 +31,36 @@ func directIntegrationRequest(repo task.Repository, w *work.Workflow, p *work.Pu
 func (s *Service) renewedDirectPlan(ctx context.Context, selected committedPublication, input work.CodeIdentity, destination work.Destination, disclosure string, keepSync bool) (*work.PublicationPhase, error) {
 	p := selected.publication
 	plan := publicationContinuation(p)
-	provenance := work.InputOperator
-	if keepSync {
-		provenance = work.InputSynchronized
+	plan.Input = work.PublicationInput{
+		Code:       work.CodeOutput{CodeIdentity: input, RetainedRef: "refs/heads/" + selected.prepared.TaskBranch},
+		Provenance: work.InputOperator,
 	}
-	plan.Input = work.PublicationInput{Code: work.CodeOutput{CodeIdentity: input, RetainedRef: "refs/heads/" + selected.prepared.TaskBranch}, Provenance: provenance}
+	plan.Destination = destination
+	plan.PreparedFrom = p.PreparedFrom
+	if plan.PreparedFrom == nil {
+		plan.PreparedFrom = &work.PublicationRef{Phase: selected.phaseIndex}
+	}
+	if keepSync {
+		plan.Input.Provenance = work.InputSynchronized
+		plan.SyncFrom = p.SyncFrom
+		if plan.SyncFrom == nil {
+			plan.SyncFrom = &work.PublicationRef{Phase: selected.phaseIndex}
+		}
+	}
+
+	// A squash can reproduce the reviewed commit. Compare against the recorded
+	// revision, not the preparation input, which may include operator edits.
+	review := selected.workflow.Phases[p.Review.Phase].(*work.ReviewPhase)
+	reviewed, err := selected.workflow.Output(review.Scope.RevisionRef(p.Review.Phase))
+	if err != nil {
+		return nil, err
+	}
+	if input == reviewed.CodeIdentity {
+		plan.Input.Provenance = work.InputReviewed
+		plan.Comparison = work.PublicationComparison{Relationship: "reviewed"}
+		return &plan, nil
+	}
+
 	prepared := selected.workflow.PublicPreparation(p)
 	changes := prepared.Comparison.Changes + prepared.Operation.InputChanges
 	if input.Commit != prepared.Operation.Public.Commit {
@@ -47,18 +72,6 @@ func (s *Service) renewedDirectPlan(ctx context.Context, selected committedPubli
 	}
 	disclosure += "\n" + changes
 	plan.Comparison = work.PublicationComparison{Relationship: "public history continuation (not separately reviewed)", Changes: disclosure}
-	plan.Destination = destination
-	preparation := p.PreparedFrom
-	if preparation == nil {
-		preparation = &work.PublicationRef{Phase: selected.phaseIndex}
-	}
-	plan.PreparedFrom = preparation
-	if keepSync {
-		plan.SyncFrom = p.SyncFrom
-		if plan.SyncFrom == nil {
-			plan.SyncFrom = &work.PublicationRef{Phase: selected.phaseIndex}
-		}
-	}
 	return &plan, nil
 }
 
@@ -89,10 +102,8 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 	if sync != nil && sync.Result != nil {
 		expected = *sync.Result
 	}
-	if current.Commit == expected.Commit && current.Tree == expected.Tree && destination == p.Destination && current.Tree == prepared.Operation.Public.Tree && current.Tree == prepared.Input.Code.Tree {
-		return nil, nil
-	}
-	if current.Commit == expected.Commit && current.Tree == expected.Tree && destination == p.Destination && p.Input.Code.CodeIdentity == expected {
+	if current.Commit == expected.Commit && current.Tree == expected.Tree && destination == p.Destination &&
+		(current.Tree == prepared.Operation.Public.Tree || p.Input.Code.CodeIdentity == expected) {
 		return nil, nil
 	}
 	selected := committedPublication{workflowIndex: owner.Workflow, phaseIndex: owner.Phase, workflow: w, publication: p, prepared: w.Context()}

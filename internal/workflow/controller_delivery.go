@@ -17,10 +17,10 @@ import (
 
 // PublicationResult reports delivery, not task-source closure or worktree cleanup.
 type PublicationResult struct {
-	TaskID      string
-	Branch      string
-	InputCommit string
-	PRURL       string
+	TaskID          string
+	Branch          string
+	DeliveredCommit string
+	PRURL           string
 }
 
 type publicationDelivered struct{ Outcome delivery.Outcome }
@@ -61,10 +61,10 @@ func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	return s.publicationPhaseDriver(base, phase, nil), nil
+	return s.publicationPhaseDriver(base, phase), nil
 }
 
-func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.Service, pending func()) phaseDriver {
+func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.Service) phaseDriver {
 	runner := s.runner(base.RepoID(), base.TaskID())
 	return phaseDriver{execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
 		return phase.Execute(ctx, current, op, runner.Execute)
@@ -77,9 +77,6 @@ func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.S
 			return runPhase(op), nil
 		}
 		if request, ok := selected.Input(); ok {
-			if pending != nil {
-				pending()
-			}
 			return phaseexec.Await[delivery.Request, phaseOutcome](request), nil
 		}
 		outcome, _ := selected.Outcome()
@@ -183,12 +180,13 @@ func (s Controller) completeDelivery(current work.State, inv *advanceInvocation,
 	case delivery.DirectDelivered:
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
-		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: p.Destination.Branch}
+		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, DeliveredCommit: p.Integration.Result.Commit, Branch: p.Destination.Branch}
 		return s.finalizationDriver(inv, false)
 	case delivery.PRDelivered:
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
-		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, InputCommit: p.Input.Code.Commit, Branch: w.Context().TaskBranch, PRURL: delivered.PRURL}
+		public, _ := w.PublicCode(p)
+		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, DeliveredCommit: public.Commit, Branch: w.Context().TaskBranch, PRURL: delivered.PRURL}
 		return s.externalReviewEntry(delivered), nil
 	default:
 		return phaseDriver{}, errors.New("delivery returned no semantic outcome")
@@ -210,9 +208,8 @@ func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemp
 		return phaseDriver{}, err
 	}
 	phase.StartAfter(passed.Review.Address)
-	return s.publicationPhaseDriver(inv.base, phase, func() {
-		inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePublicationPending, Context: passed}
-	}), nil
+	inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePassed, Context: passed}
+	return s.publicationPhaseDriver(inv.base, phase), nil
 }
 
 func (s Controller) respondDelivery(ctx context.Context, id InteractionID, response any) (View, error) {

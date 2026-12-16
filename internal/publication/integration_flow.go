@@ -187,9 +187,9 @@ func firstConfigured(values ...string) string {
 	return ""
 }
 
-// ResolveIntegrationFlow applies manual, repository, global, and compatibility defaults.
-func ResolveIntegrationFlow(manual, repository, global IntegrationFlow) IntegrationFlow {
-	for _, candidate := range []IntegrationFlow{manual, repository, global} {
+// ResolveIntegrationFlow applies task, repository, global, and built-in defaults.
+func ResolveIntegrationFlow(task, repository, global IntegrationFlow) IntegrationFlow {
+	for _, candidate := range []IntegrationFlow{task, repository, global} {
 		if candidate = normalizeIntegrationFlow(candidate); candidate != "" {
 			return candidate
 		}
@@ -197,9 +197,12 @@ func ResolveIntegrationFlow(manual, repository, global IntegrationFlow) Integrat
 	return IntegrationFlowPullRequest
 }
 
-// ResolvePRDraft applies a repository override or the global default (false when unset).
+// ResolvePRDraft applies task and repository overrides or the global default (false when unset).
 // A saved publication choice is authoritative and does not need resolution again.
-func ResolvePRDraft(repository *bool, global bool) bool {
+func ResolvePRDraft(task, repository *bool, global bool) bool {
+	if task != nil {
+		return *task
+	}
 	if repository != nil {
 		return *repository
 	}

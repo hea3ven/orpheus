@@ -108,6 +108,8 @@ type PublicationView struct {
 	PRState             string
 	PROutcome           *work.PROutcome
 	PublicCommit        string
+	PublicTree          string
+	Delivered           *work.CodeIdentity
 }
 
 // Progress is a synchronous notification, separate from attached process stdio.
@@ -236,8 +238,6 @@ func fillPhaseView(v *View, w *work.Workflow) error {
 		v.Step = &StepView{Name: "deliver-plan", Kind: "system", Attempt: 1}
 		if p.NeedsPublicationRecovery() {
 			v.Step = &StepView{Name: "recover-publication", Kind: "manual", Attempt: 1}
-		} else if p.Consent == nil {
-			v.Step = &StepView{Name: "publication-decision", Kind: "manual", Attempt: 1}
 		}
 	case *work.ExternalReviewPhase:
 		fillPublicationView(v, w, w.Phases[p.Publication.Phase].(*work.PublicationPhase))
@@ -409,7 +409,7 @@ func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
 	if _, direct := p.Target.(*work.DirectMergeTarget); direct {
 		info.Flow = "direct-merge"
 		info.Operation = "direct-merge"
-		info.Effects = []string{"Squash once in the task checkout and record public history", "Release obsolete private refs before sync or delivery", "Locally sync the fixed destination without another task review", "Renew consent for changed delivery input", "Record integration merge before destination push", "Push destination", "Close task after verified delivery", "Attempt safe worktree cleanup after closure"}
+		info.Effects = []string{"Squash once in the task checkout and record public history", "Release obsolete private refs before sync or delivery", "Locally sync the fixed destination without another task review", "Record integration merge before destination push", "Push destination", "Close task after verified delivery", "Attempt safe worktree cleanup after closure"}
 	}
 	for i, phase := range w.Phases {
 		if i > p.Review.Phase {
@@ -419,15 +419,19 @@ func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
 			info.ReviewAttempt++
 		}
 	}
-	if public, ok := w.PublicCode(p); ok {
+	public, ok := w.PublicCode(p)
+	if ok {
 		info.PublicCommit = public.Commit
+		info.PublicTree = public.Tree
 	}
 	switch delivered := p.Delivery.(type) {
 	case *work.PullRequestDelivery:
+		info.Delivered = &public
 		info.PRURL = delivered.PullRequest.URL
 		observed := delivered.ObservedAt
 		info.DeliveryObservedAt = &observed
 	case *work.DirectDelivery:
+		info.Delivered = p.Integration.Result
 		observed := delivered.ObservedAt
 		info.DeliveryObservedAt = &observed
 	}

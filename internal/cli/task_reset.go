@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/work"
@@ -13,6 +14,7 @@ import (
 
 func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 	var (
+		delivery     deliveryFlags
 		repoRoot     bool
 		interactive  bool
 		agentName    string
@@ -32,7 +34,7 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				req := workflow.ResetOptions{TaskID: args[0]}
+				req := workflow.ResetOptions{TaskID: args[0], Delivery: delivery.overrides(command)}
 				if command.Flags().Changed("repo-root") {
 					req.RepoRoot = &repoRoot
 				}
@@ -64,6 +66,7 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&interactive, "interactive", false, "run subsequent implementation and repair agents interactively (use --interactive=false to disable)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile override (empty string restores default)")
 	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias override (empty string restores default)")
+	delivery.bind(cmd)
 	return cmd
 }
 
@@ -106,7 +109,7 @@ func renderResetDisclosure(d workflow.ResetDisclosure) string {
 		fmt.Fprintf(&b, "Directory: %s\n", d.Directory)
 	}
 	fmt.Fprintf(&b, "Branch: %s\n", d.Branch)
-	if migrating || d.NextConfig != d.PreviousConfig {
+	if migrating || !reflect.DeepEqual(d.NextConfig, d.PreviousConfig) {
 		fmt.Fprintf(&b, "Workflow config: %s\n", formatWorkflowConfigSummary(d.NextConfig))
 	}
 	fmt.Fprintf(&b, "\nCurrent changes:\n%s\n", d.Changes)

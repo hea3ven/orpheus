@@ -172,11 +172,7 @@ func publicationHeaderFields(v workflow.View) []workflowHeaderField {
 	}
 	switch v.Phase {
 	case workflow.PhasePublication:
-		consent := "Awaiting publication decision"
-		if p.Consented {
-			consent = "Recorded for this unchanged plan"
-		}
-		fields := []workflowHeaderField{{"REVIEWED", workflowRevisionLabel(v.Revision)}, {"REVIEW", fmt.Sprintf("Attempt %d %s | phase %d", p.ReviewAttempt, p.ReviewOutcome, p.Review.Phase)}, {"INPUT", fmt.Sprintf("%s | tree %s | %s", p.Input.Code.Commit, p.Input.Code.Tree, p.Input.Provenance)}, {"RELATIONSHIP", p.Comparison.Relationship}, {"REVIEW DEST", fmt.Sprintf("%s/%s at %s", p.ReviewedDestination.Remote, p.ReviewedDestination.Branch, p.ReviewedDestination.Commit)}, {"PUBLICATION", fmt.Sprintf("phase %d | %s", p.Phase.Phase, p.Operation)}, {"FLOW", p.Flow}, {"DESTINATION", destination}, {"PR", p.PRURL}, {"PUBLIC COMMIT", p.PublicCommit}, {"EFFECTS", strings.Join(p.Effects, "; ")}, {"CONSENT", consent}}
+		fields := []workflowHeaderField{{"REVIEWED", workflowRevisionLabel(v.Revision)}, {"REVIEW", fmt.Sprintf("Attempt %d %s | phase %d", p.ReviewAttempt, p.ReviewOutcome, p.Review.Phase)}, {"INPUT", fmt.Sprintf("%s | tree %s | %s", p.Input.Code.Commit, p.Input.Code.Tree, p.Input.Provenance)}, {"RELATIONSHIP", p.Comparison.Relationship}, {"REVIEW DEST", fmt.Sprintf("%s/%s at %s", p.ReviewedDestination.Remote, p.ReviewedDestination.Branch, p.ReviewedDestination.Commit)}, {"PUBLICATION", fmt.Sprintf("phase %d | %s", p.Phase.Phase, p.Operation)}, {"FLOW", p.Flow}, {"DESTINATION", destination}, {"PR", p.PRURL}, {"PUBLIC COMMIT", p.PublicCommit}, {"EFFECTS", strings.Join(p.Effects, "; ")}}
 		if p.Flow == "pull-request" {
 			mode := "ready for review"
 			if p.PRDraft {
@@ -186,13 +182,16 @@ func publicationHeaderFields(v workflow.View) []workflowHeaderField {
 		}
 		return fields
 	case workflow.PhaseExternalReview:
-		return []workflowHeaderField{{"PR", p.PRURL + " | " + p.PRState}, {"REVIEWED", workflowRevisionLabel(v.Revision)}, {"PUBLISHED", p.Input.Code.Commit + " | public commit " + p.PublicCommit}, {"DESTINATION", destination}}
+		return []workflowHeaderField{{"PR", p.PRURL + " | " + p.PRState}, {"REVIEWED", workflowRevisionLabel(v.Revision)}, {"INPUT", p.Input.Code.Commit + " | tree " + p.Input.Code.Tree}, {"PUBLISHED", p.PublicCommit + " | tree " + p.PublicTree}, {"DESTINATION", destination}}
 	case workflow.PhaseFinalization:
 		observed := "Verified destination delivery"
 		if p.PROutcome != nil {
 			observed = p.PRURL + " | " + p.PRState
 		}
 		fields := []workflowHeaderField{{"REVIEWED", workflowRevisionLabel(v.Revision)}, {"INPUT", p.Input.Code.Commit + " | tree " + p.Input.Code.Tree}, {"DELIVERY", observed}}
+		if p.Delivered != nil {
+			fields = append(fields, workflowHeaderField{"DELIVERED", p.Delivered.Commit + " | tree " + p.Delivered.Tree})
+		}
 		if v.Closure != nil {
 			fields = append(fields, workflowHeaderField{"CLOSURE", v.Closure.Reason})
 		}

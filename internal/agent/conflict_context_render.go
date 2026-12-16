@@ -77,7 +77,7 @@ func appendConflictResolutionContract(builder *strings.Builder, ctx ConflictReso
 	if ctx.PRURL != "" {
 		builder.WriteString("- Leave the merge in progress after staging the resolved conflict files; Orpheus sync will commit and push after you exit.\n")
 	} else {
-		builder.WriteString("- Leave the merge in progress after staging the resolved conflict files; Orpheus will commit the local sync after you exit. Destination delivery requires publication consent; the task branch is not pushed.\n")
+		builder.WriteString("- Leave the merge in progress after staging the resolved conflict files; Orpheus will commit the local sync after you exit. Destination delivery continues automatically; the task branch is not pushed.\n")
 	}
 	builder.WriteString("- If the conflicts cannot be resolved safely, exit nonzero and explain the blocker in the visible terminal/session output.\n")
 }
@@ -88,7 +88,7 @@ func appendPublicationContext(builder *strings.Builder, content *work.Publicatio
 		builder.WriteString("- Not initialized: first handoff must supply the cumulative PR description.\n")
 		return
 	}
-	appendPromptLine(builder, "- Read-only after operator proceed", fmt.Sprint(locked))
+	appendPromptLine(builder, "- Read-only after publication starts", fmt.Sprint(locked))
 	appendPromptLine(builder, "- Publication commit subject", content.CommitSubject)
 	appendPromptBlock(builder, "- Publication commit body", content.CommitBody)
 	appendPromptBlock(builder, "- PR description", content.PRDescription)

@@ -79,16 +79,17 @@ func TestIntegrationWorkflowCheckNeedsDurableAdmissionReservationAndResult(t *te
 			})
 			_, _, err := f.runError("", "task", "run", id)
 			after, got := f.loadFinalTask(id)
-			assert.Equal(t, item, got)
-			assert.Equal(t, checkout.head, before.Runs[0].Completion.Commit)
 			if stop == "none" {
 				require.NoError(t, err)
 				assert.Equal(t, []string{"first", "later"}, calls)
 				assert.Equal(t, taskstate.ReviewStatusPassed, after.Reviews[0].Status)
-				assertUnconsentedPublication(t, after)
+				assert.Equal(t, fixturePRURL, got.OrpheusMetadata().PRURL)
+				assert.Equal(t, before.Runs[0].Completion.Commit, assertPRDelivered(t, after).Input.Code.Commit)
 				return
 			}
 			require.ErrorIs(t, err, fault)
+			assert.Equal(t, item, got)
+			assert.Equal(t, checkout.head, before.Runs[0].Completion.Commit)
 			if stop == "admission" || stop == "destination" {
 				assert.Empty(t, calls)
 				assert.Equal(t, before, after)

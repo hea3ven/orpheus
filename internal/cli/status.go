@@ -829,8 +829,8 @@ func compactStatusDetail(detail status.Detail, fallback string) string {
 		return "wrong PR target"
 	case status.DetailWrongLocalTarget:
 		return "wrong local target"
-	case status.DetailPublicationDecision:
-		return "publication decision"
+	case status.DetailPublicationRecovery:
+		return "publication recovery"
 	case status.DetailPublicationAuthorized:
 		return "publication authorized"
 	case status.DetailFinalizationPending:

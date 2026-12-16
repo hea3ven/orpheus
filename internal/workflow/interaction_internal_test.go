@@ -36,7 +36,6 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 		{"sign-off after handoff", InteractionManualReview, review.ManualApprove, review.ManualContinue, TaskRunActionPreparePublication, seedPostHandoffSignOff},
 		{"kept-check assessment", InteractionManualReview, review.ManualRequestChanges, review.ManualApprove, TaskRunActionTargetedRepair, seedKeptCheckAssessment},
 		{"failed check", InteractionFindings, "", "", TaskRunActionPreparePublication, nil},
-		{"publication", InteractionPublication, "", "", TaskRunActionPublish, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kind := tc.kind
@@ -81,11 +80,7 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			require.ErrorContains(t, err, "does not match")
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			var canceledResponse any = PauseResponse{}
-			if kind == InteractionPublication {
-				canceledResponse = delivery.ConsentAnswer{Evidence: "Canceled grant"}
-			}
-			_, err = controller.Respond(ctx, originalID, canceledResponse)
+			_, err = controller.Respond(ctx, originalID, PauseResponse{})
 			require.ErrorIs(t, err, context.Canceled)
 			paused, err := controller.Respond(context.Background(), originalID, PauseResponse{})
 			require.NoError(t, err)
@@ -109,10 +104,7 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 				decisions[1].Reason = "Advisory only"
 				response = review.FindingsAnswer{Decisions: decisions}
 			}
-			if kind == InteractionPublication {
-				response = delivery.ConsentAnswer{Evidence: "Operator accepts this exact displayed plan"}
-			}
-			if kind != InteractionPublication && tc.manual != review.ManualRequestChanges {
+			if tc.manual != review.ManualRequestChanges {
 				// The interaction version cannot detect operator configuration edits
 				// made while its prompt was attached. Keep state storage fixed while
 				// resolving an empty, isolated configuration at the response boundary.
@@ -187,17 +179,6 @@ func interactionSnapshot(t *testing.T, kind InteractionKind, setupManual func(*w
 	case InteractionFindings:
 		phase := appendRouteReview(&snapshot.Workflows[0], false)
 		phase.Steps = []work.ReviewStep{&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: routeNumber(7), FinishedAt: routeAt(7)}, Findings: []work.Finding{routeFinding(), routeFinding()}}}
-	case InteractionPublication:
-		var err error
-		snapshot, err = testutil.DeliveredPRWork("alpha", "op-review", "/fixture/task", "orpheus/op-review", "https://example.test/pr/1")
-		require.NoError(t, err)
-		snapshot.Workflows[0].Phases = snapshot.Workflows[0].Phases[:4]
-		publication := snapshot.Workflows[0].Phases[3].(*work.PublicationPhase)
-		testutil.UseNativeOutput(&snapshot)
-		publication.Input.Code.CodeIdentity = work.CodeIdentity{Commit: testutil.OutputCommit, Tree: testutil.OutputTree}
-		publication.Consent = nil
-		publication.Delivery = nil
-		snapshot.Workflows[0].Phases[2].(*work.ReviewPhase).Scope.Requirements = "Task intent\n\n\n\n"
 	}
 	return snapshot
 }

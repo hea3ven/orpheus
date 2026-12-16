@@ -58,7 +58,6 @@ const (
 	ReviewLifecycleOutcomeBlocked                     ReviewLifecycleOutcomeKind = "blocked"
 	ReviewLifecycleOutcomeOperationalFail             ReviewLifecycleOutcomeKind = "operational_failure"
 	ReviewLifecycleOutcomePassed                      ReviewLifecycleOutcomeKind = "passed"
-	ReviewLifecycleOutcomePublicationPending          ReviewLifecycleOutcomeKind = "publication_pending"
 	ReviewLifecycleOutcomeAborted                     ReviewLifecycleOutcomeKind = "aborted"
 	ReviewLifecycleOutcomeExecutionRecovered          ReviewLifecycleOutcomeKind = "review_recovered"
 	ReviewLifecycleOutcomeExecutionLive               ReviewLifecycleOutcomeKind = "review_live"

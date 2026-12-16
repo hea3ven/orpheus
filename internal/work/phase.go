@@ -42,7 +42,7 @@ type ReviewPhase struct {
 	Steps             []ReviewStep
 }
 
-// PublicationPhase owns input selection, explicit consent, and observed delivery.
+// PublicationPhase owns input selection, task run authorization, and observed delivery.
 // Packaging and provider reconciliation establish Delivery in this same record.
 type PublicationPhase struct {
 	Review      ReviewRef

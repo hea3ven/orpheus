@@ -124,9 +124,9 @@ func TestPublicationRequiresConsentAndIndependentMatchingRemoteEvidence(t *testi
 		{"failed latest reviewer", func(s *work.State, _ *work.PublicationPhase) {
 			*s.Workflows[0].Phases[8].(*work.ReviewPhase).Steps[2].(*work.AgentReviewStep).Execution.Process.(*work.ExitedProcess).Code = 1
 		}, "passed exact review"},
-		{"packaging changed tree", func(_ *work.State, p *work.PublicationPhase) {
+		{"packaging changed tree without recording changes", func(_ *work.State, p *work.PublicationPhase) {
 			p.Operation = &work.PublicationOperation{StartedAt: at(101), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: "unreviewed-tree"}}
-		}, "preserve selected input tree"},
+		}, "packaging changes"},
 		{"packaging intent without result", func(_ *work.State, p *work.PublicationPhase) {
 			p.Operation = &work.PublicationOperation{StartedAt: at(101), Ref: "refs/orpheus/public"}
 		}, "packaged PR delivery"},
