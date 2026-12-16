@@ -6,4 +6,5 @@
 .beads.gate.lock
 
 /orpheus
+/.sandbox/
 .agent/*.md
