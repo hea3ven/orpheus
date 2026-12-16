@@ -1,0 +1,15 @@
+agents:
+  defaults:
+    implementer: simulated
+    reviewer: simulated
+  profiles:
+    simulated:
+      command: sandbox-agent
+
+reviews:
+  default_pipeline: sandbox
+  pipelines:
+    sandbox:
+      steps:
+        - kind: agent_review
+          name: simulated-review

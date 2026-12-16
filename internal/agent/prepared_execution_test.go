@@ -26,11 +26,11 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 		prepare                                func(agent.Config) (agent.PreparedExecution, error)
 		step, sync                             *int
 	}{
-		{name: "implementation defaults to no stdin", profile: "implementer", session: "Feature",
+		{name: "implementation defaults to no stdin", profile: "implementer", session: "Feature", purpose: "implementation",
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
 				return agent.PrepareImplementation(c, agent.ImplementationPreparation{SessionName: "Feature"})
 			}},
-		{name: "interactive implementation override", profile: "selected", session: "Feature", stdin: "operator input",
+		{name: "interactive implementation override", profile: "selected", session: "Feature", purpose: "implementation", stdin: "operator input",
 			prepare: func(c agent.Config) (agent.PreparedExecution, error) {
 				return agent.PrepareImplementation(c, agent.ImplementationPreparation{Profile: "selected", Interactive: true, SessionName: "Feature"})
 			}},

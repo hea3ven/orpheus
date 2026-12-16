@@ -125,7 +125,9 @@ does not replace the current task context or reporting contract.
 
 ## Raw commands
 
-Use raw profiles for a custom launch contract:
+Use raw profiles for a custom launch contract. A command shared across roles can
+read `ORPHEUS_AGENT_PURPOSE`: `implementation` (including repairs), `review`,
+or `conflict_resolution`.
 
 ```yaml
 agents:

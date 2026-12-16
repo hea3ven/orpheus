@@ -24,7 +24,10 @@ seed() {
   git -C "$repo" push -qu origin main
   git -C "$repo" remote set-head origin main
 
+  mkdir -p "$root/config/orpheus"
+  install -m 600 scripts/sandbox-config.yaml "$root/config/orpheus/config.yaml"
   "$cli" repo add "$repo" --task-source gig --prefix demo
+  "$cli" repo config set sample integration-flow direct-merge
   "$cli" task create --repo sample --title "Link the observations" \
     --description "Help readers find the field notes from the README." \
     --acceptance "README.md links to notes.md."
@@ -59,6 +62,7 @@ fi
 
 go build -buildvcs=false -o "$root/bin/orpheus" ./cmd/orpheus
 install -m 755 scripts/sandbox-orpheus.sh "$cli"
+install -m 755 scripts/sandbox-agent.sh "$root/bin/sandbox-agent"
 
 if [[ ! -f "$root/.ready" ]]; then
   seed </dev/null
