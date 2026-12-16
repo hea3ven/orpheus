@@ -14,7 +14,7 @@ import (
 func TestIntegrationAdapterContractPublicationDiffReportsCommittedChangesWithoutEditingCheckout(t *testing.T) {
 	repo := newGitRepo(t)
 	dir := addTaskBranchWorktree(t, repo, "task")
-	commands := gitmeta.NativePublicationCommands{}
+	commands := gitmeta.Commands{}
 	commitFile(t, dir, "feature.txt", "reviewed\n", "reviewed output")
 	reviewed := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	runGit(t, dir, "commit", "--amend", "-m", "change commit identity")
@@ -35,24 +35,29 @@ func TestIntegrationAdapterContractPublicationDiffReportsCommittedChangesWithout
 	assert.Equal(t, before, captureRepoRootCheckout(t, dir))
 }
 
-func TestIntegrationAdapterContractVerifyDirectPublicationResultChecksNativeTreeAndAncestry(t *testing.T) {
+func TestIntegrationAdapterContractCommitResolutionAndAncestryRequireNativeCommits(t *testing.T) {
 	dir := newGitRepo(t)
 	base := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	commitFile(t, dir, "feature.txt", "synchronized output\n", "synchronized output")
-	source := gitmeta.Revision{
-		Commit: strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD")),
-		Tree:   strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}")),
-	}
+	source := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+	tree := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD^{tree}"))
 	runGit(t, dir, "commit", "--allow-empty", "-m", "destination advanced")
 	ahead := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	before := captureRepoRootCheckout(t, dir)
-	commands := gitmeta.NativePublicationCommands{}
+	commands := gitmeta.Commands{}
 	ctx := t.Context()
 
-	require.NoError(t, commands.VerifyDirectPublicationResult(ctx, dir, base, source, source))
-	assert.ErrorContains(t, commands.VerifyDirectPublicationResult(ctx, dir, ahead, source, source), "does not contain the recorded destination")
-	wrong := source
-	wrong.Tree = strings.TrimSpace(runGit(t, dir, "rev-parse", base+"^{tree}"))
-	assert.ErrorContains(t, commands.VerifyDirectPublicationResult(ctx, dir, base, wrong, wrong), "tree differs from the synchronized task tree")
+	commit, err := commands.RefCommit(ctx, dir, source)
+	require.NoError(t, err)
+	assert.Equal(t, source, commit)
+	for _, invalid := range []string{tree, strings.Repeat("a", 40)} {
+		_, err = commands.RefCommit(ctx, dir, invalid)
+		require.Error(t, err)
+	}
+	for ancestor, want := range map[string]bool{base: true, ahead: false} {
+		contains, err := commands.Contains(ctx, dir, source, ancestor)
+		require.NoError(t, err)
+		assert.Equal(t, want, contains, ancestor)
+	}
 	assert.Equal(t, before, captureRepoRootCheckout(t, dir))
 }

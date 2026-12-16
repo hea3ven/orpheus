@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -34,12 +33,6 @@ type WorktreeCleanupResult struct {
 	Reason   string
 }
 
-// ClosedTaskWorktreeGit is the Git boundary used by the shared cleanup policy.
-type ClosedTaskWorktreeGit interface {
-	InspectClosedTaskWorktree(context.Context, gitmeta.ClosedTaskWorktreeOptions) gitmeta.ClosedTaskWorktreeInspection
-	RemoveClosedTaskWorktree(context.Context, gitmeta.ClosedTaskWorktreeOptions) gitmeta.ClosedTaskWorktreeRemoval
-}
-
 // WorktreeCleanupRecorder records successful cleanup in local task history.
 type WorktreeCleanupRecorder interface {
 	RecordWorktreeCleanup(repoID, taskID string, opts taskstate.WorktreeCleanupOptions) (taskstate.Event, error)
@@ -53,7 +46,7 @@ type ClosedTaskWorktreeCleanupOptions struct {
 	Task       task.Task
 	TaskState  taskstate.TaskState
 	Fix        bool
-	Git        ClosedTaskWorktreeGit
+	Git        tasktarget.CleanupGit
 	Recorder   WorktreeCleanupRecorder
 }
 
@@ -104,16 +97,16 @@ func CleanClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeCleanup
 			return WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: stateTarget.Worktree, Reason: reason}
 		}
 	}
-	gitOpts := gitmeta.ClosedTaskWorktreeOptions{
+	gitOpts := tasktarget.TaskWorktreeOptions{
 		RepoID: opts.Repository.ID, RepoName: opts.Repository.Name, RepoPath: opts.Repository.Path,
 		DefaultBranch: opts.Repository.DefaultBranch, TaskID: opts.Task.ID, Branch: stateTarget.Branch, Paths: opts.Paths,
 	}
-	inspection := opts.Git.InspectClosedTaskWorktree(ctx, gitOpts)
-	if !opts.Fix || inspection.Outcome != gitmeta.ClosedTaskWorktreeEligible {
+	inspection := tasktarget.InspectClosedTaskWorktree(ctx, opts.Git, gitOpts)
+	if !opts.Fix || inspection.Outcome != tasktarget.ClosedTaskWorktreeEligible {
 		return worktreeCleanupInspectionResult(inspection)
 	}
 
-	removal := opts.Git.RemoveClosedTaskWorktree(ctx, gitOpts)
+	removal := tasktarget.RemoveClosedTaskWorktree(ctx, opts.Git, gitOpts)
 	result := worktreeCleanupRemovalResult(removal)
 	// Cancellation is source-owned and has no delivery finalization phase to update.
 	if result.Outcome != WorktreeCleanupRemoved || opts.Recorder == nil || opts.Task.Status == task.StatusCancelled {
@@ -129,26 +122,26 @@ func unsafeClosedTaskWorktreeCleanup(worktree string, operation string, err erro
 	return WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: worktree, Reason: operation + ": " + err.Error()}
 }
 
-func worktreeCleanupInspectionResult(inspection gitmeta.ClosedTaskWorktreeInspection) WorktreeCleanupResult {
+func worktreeCleanupInspectionResult(inspection tasktarget.ClosedTaskWorktreeInspection) WorktreeCleanupResult {
 	switch inspection.Outcome {
-	case gitmeta.ClosedTaskWorktreeEligible:
+	case tasktarget.ClosedTaskWorktreeEligible:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupPending, Worktree: inspection.Worktree, Reason: "cleanup pending; run `orpheus doctor --fix` to attempt non-forced Git removal"}
-	case gitmeta.ClosedTaskWorktreeAbsent:
+	case tasktarget.ClosedTaskWorktreeAbsent:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupAlreadyAbsent, Worktree: inspection.Worktree, Reason: inspection.Reason}
-	case gitmeta.ClosedTaskWorktreeUnsafe:
+	case tasktarget.ClosedTaskWorktreeUnsafe:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: inspection.Worktree, Reason: inspection.Reason}
 	default:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupFailed, Worktree: inspection.Worktree, Reason: joinCleanupReason(inspection.Reason, "unexpected Git cleanup inspection result")}
 	}
 }
 
-func worktreeCleanupRemovalResult(removal gitmeta.ClosedTaskWorktreeRemoval) WorktreeCleanupResult {
+func worktreeCleanupRemovalResult(removal tasktarget.ClosedTaskWorktreeRemoval) WorktreeCleanupResult {
 	switch removal.Outcome {
-	case gitmeta.ClosedTaskWorktreeRemoved:
+	case tasktarget.ClosedTaskWorktreeRemoved:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupRemoved, Worktree: removal.Worktree, Reason: removal.Reason}
-	case gitmeta.ClosedTaskWorktreeAbsent:
+	case tasktarget.ClosedTaskWorktreeAbsent:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupAlreadyAbsent, Worktree: removal.Worktree, Reason: removal.Reason}
-	case gitmeta.ClosedTaskWorktreeUnsafe:
+	case tasktarget.ClosedTaskWorktreeUnsafe:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Worktree: removal.Worktree, Reason: removal.Reason}
 	default:
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupFailed, Worktree: removal.Worktree, Reason: removal.Reason}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/stretchr/testify/require"
 )
@@ -40,7 +39,7 @@ func (f *taskWorkflowFixture) withDeliveredPR(options ...string) (string, *memor
 // that produced and reviewed the task revision. It does not grant consent.
 func (f *taskWorkflowFixture) withPRDelivery(repo *memoryWorktreeRepo) *memoryHostedPR {
 	f.t.Helper()
-	git := &worktreePublicationGit{reviewPublicationPreview: publicationPreviewFor(repo)}
+	git := publicationPreviewFor(repo)
 	provider := &memoryHostedPR{repo: repo}
 	f.options.Dependencies.FinalizationGit = git
 	f.options.Dependencies.PRProvider = provider
@@ -48,9 +47,9 @@ func (f *taskWorkflowFixture) withPRDelivery(repo *memoryWorktreeRepo) *memoryHo
 }
 
 type worktreePublicationGit struct {
-	reviewPublicationPreview
-	beforePackage func(gitmeta.PublicCommitRequest)
-	beforePush    func(gitmeta.PublicCommitRequest)
+	*memoryWorktreeRepo
+	beforePackage func()
+	beforePush    func()
 	beforeRelease func()
 	hook          func(*memoryWorktree) error
 	observeError  error
@@ -58,65 +57,54 @@ type worktreePublicationGit struct {
 	releaseError  error
 }
 
-func (g *worktreePublicationGit) publicationAt(dir string) (gitmeta.PublicationOperations, error) {
-	repo := g.worktree.repo
-	checkout, err := repo.checkout(dir)
-	if err != nil {
-		return gitmeta.PublicationOperations{}, err
-	}
-	return gitmeta.NewPublicationOperations(memoryPublicationCommands{memoryWorktree: checkout, repo: repo, hook: g.hook}), nil
-}
-
-func (g *worktreePublicationGit) VerifyRevision(ctx context.Context, dir string, identity gitmeta.CheckoutIdentity, revision gitmeta.Revision) error {
-	return g.worktree.VerifyRevision(ctx, dir, identity, revision)
-}
-
-func (g *worktreePublicationGit) ObservePublicationInput(ctx context.Context, req gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {
-	ops, err := g.publicationAt(req.Directory)
-	if err != nil {
-		return gitmeta.PublicationInputObservation{}, err
-	}
-	return ops.ObservePublicationInput(ctx, req)
-}
-
-func (g *worktreePublicationGit) RetainPublicationInput(ctx context.Context, req gitmeta.PublicCommitRequest) error {
-	ops, err := g.publicationAt(req.Directory)
-	if err != nil {
-		return err
-	}
-	return ops.RetainPublicationInput(ctx, req)
-}
-
-func (g *worktreePublicationGit) PackagePublicCommit(ctx context.Context, req gitmeta.PublicCommitRequest) (gitmeta.Revision, error) {
+func (g *worktreePublicationGit) ResetSoft(_ context.Context, dir, commit string) error {
 	if g.beforePackage != nil {
-		g.beforePackage(req)
+		g.beforePackage()
 	}
-	ops, err := g.publicationAt(req.Directory)
+	w, err := g.checkout(dir)
 	if err != nil {
-		return gitmeta.Revision{}, err
+		return err
 	}
-	return ops.PackagePublicCommit(ctx, req)
+	if _, ok := g.commits[commit]; !ok {
+		return fmt.Errorf("unknown fixture commit %q", commit)
+	}
+	w.head = commit
+	g.refs["refs/heads/"+w.branch] = commit
+	return nil
 }
 
-func (g *worktreePublicationGit) InspectPublicationCheckout(ctx context.Context, dir, branch string) (gitmeta.Revision, error) {
-	ops, err := g.publicationAt(dir)
+func (g *worktreePublicationGit) CommitPublicationIndex(_ context.Context, dir, message string) error {
+	w, err := g.checkout(dir)
 	if err != nil {
-		return gitmeta.Revision{}, err
+		return err
 	}
-	return ops.InspectPublicationCheckout(ctx, dir, branch)
+	if g.hook != nil {
+		if err := g.hook(w); err != nil {
+			return err
+		}
+	}
+	return w.commitIndex(message, "publication")
 }
 
-func (g *worktreePublicationGit) PushPublicCommit(ctx context.Context, req gitmeta.PublicCommitRequest, revision gitmeta.Revision) error {
+func (g *worktreePublicationGit) ObservePublicHead(_ context.Context, dir, branch string) (string, error) {
+	if g.observeError != nil {
+		return "", g.observeError
+	}
+	_, err := g.checkout(dir)
+	return g.originHeads[branch], err
+}
+
+func (g *worktreePublicationGit) PushNewPublicBranch(_ context.Context, dir, branch, commit string) error {
 	if g.beforePush != nil {
-		g.beforePush(req)
+		g.beforePush()
 	}
-	ops, err := g.publicationAt(req.Directory)
-	if err != nil {
-		return err
+	if g.worktrees[dir] == nil || g.originHeads[branch] != "" {
+		return errors.New("push requires the fixture checkout and an absent remote branch")
 	}
-	if err := ops.PushPublicCommit(ctx, req, revision); err != nil {
-		return err
+	if _, ok := g.commits[commit]; !ok {
+		return fmt.Errorf("unknown fixture commit %q", commit)
 	}
+	g.originHeads[branch] = commit
 	if g.losePush {
 		g.observeError = errors.New("lost push observation")
 		return g.observeError
@@ -124,140 +112,38 @@ func (g *worktreePublicationGit) PushPublicCommit(ctx context.Context, req gitme
 	return nil
 }
 
-func (g *worktreePublicationGit) ObservePublicHead(_ context.Context, dir, branch string) (string, error) {
-	if g.observeError != nil {
-		return "", g.observeError
+func (g *worktreePublicationGit) TrackPublicBranch(_ context.Context, dir, branch, commit string) error {
+	if g.worktrees[dir] == nil || commit == "" || g.originHeads[branch] != commit {
+		return errors.New("tracking requires the observed remote commit")
 	}
-	if _, err := g.worktree.repo.checkout(dir); err != nil {
-		return "", err
-	}
-	return g.worktree.repo.originHeads[branch], nil
+	g.refs["refs/remotes/origin/"+branch] = commit
+	return nil
 }
 
-func (g *worktreePublicationGit) PublishedRevision(ctx context.Context, dir, branch string) (gitmeta.Revision, error) {
-	head, err := g.ObservePublicHead(ctx, dir, branch)
+func (g *worktreePublicationGit) CheckoutChanges(ctx context.Context, dir, commit string) (string, string, string, error) {
+	w, err := g.checkout(dir)
 	if err != nil {
-		return gitmeta.Revision{}, err
+		return "", "", "", err
 	}
-	checkout, err := g.worktree.repo.checkout(dir)
-	if err != nil {
-		return gitmeta.Revision{}, err
-	}
-	tree, err := checkout.CommitTree(ctx, dir, head)
-	return gitmeta.Revision{Commit: head, Tree: tree}, err
+	status, err := w.shortStatus(ctx, dir)
+	return status, memoryTreeID(w.files), memoryTreeID(w.index), err
 }
 
-func (g *worktreePublicationGit) InspectPublicationRecovery(ctx context.Context, req gitmeta.PublicCommitRequest) (gitmeta.PublicationRecovery, error) {
-	checkout, err := g.worktree.repo.checkout(req.Directory)
-	if err != nil {
-		return gitmeta.PublicationRecovery{}, err
-	}
-	saved := req.Input
-	if saved.Tree != "" {
-		saved.RetainedRef = req.Ref + "/input"
-		if err := g.worktree.VerifyRetainedRevision(ctx, req.Directory, saved); err != nil {
-			return gitmeta.PublicationRecovery{}, err
-		}
-	}
-	head, err := checkout.CheckoutIdentity(ctx, req.Directory)
-	return gitmeta.PublicationRecovery{Head: head, Changes: fmt.Sprintf("Directory %s, branch %s. Discard checkout and index changes at %s and restore saved input %s", req.Directory, req.Branch, head.Commit, req.Input.Commit)}, err
-}
-
-func (g *worktreePublicationGit) RestorePublicationInput(ctx context.Context, req gitmeta.PublicCommitRequest, expected gitmeta.PublicationRecovery) error {
-	observed, err := g.InspectPublicationRecovery(ctx, req)
-	if err != nil {
-		return err
-	}
-	if observed != expected || observed.Head.Ref != "refs/heads/"+req.Branch {
-		return errors.New("checkout no longer matches the disclosed restoration target")
-	}
-	return g.worktree.repo.worktrees[req.Directory].resetTo(req.Branch, req.Input.Commit)
-}
-
-func (g *worktreePublicationGit) ReleasePrivatePublicationRefs(_ context.Context, dir string, namespaces []string) error {
-	if g.beforeRelease != nil {
+func (g *worktreePublicationGit) DeleteDirectRefs(_ context.Context, dir, prefix string) error {
+	if g.beforeRelease != nil && strings.Contains(prefix, "/revisions/") {
 		g.beforeRelease()
 	}
 	if g.releaseError != nil {
 		return g.releaseError
 	}
-	checkout, err := g.worktree.repo.checkout(dir)
-	if err != nil {
+	if _, err := g.checkout(dir); err != nil {
 		return err
 	}
-	for ref := range checkout.refs {
-		for _, namespace := range namespaces {
-			if strings.HasPrefix(ref, namespace) {
-				delete(checkout.refs, ref)
-			}
+	for ref := range g.refs {
+		if strings.HasPrefix(ref, prefix) {
+			delete(g.refs, ref)
 		}
 	}
-	return nil
-}
-
-// memoryPublicationCommands supplies Git effects, not the decision to rewrite,
-// the result to publish, or evidence that the PR was delivered.
-type memoryPublicationCommands struct {
-	*memoryWorktree
-	repo *memoryWorktreeRepo
-	hook func(*memoryWorktree) error
-}
-
-func (g memoryPublicationCommands) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
-	return (worktreeFixtureGit{repo: g.repo}).DiffStat(ctx, dir, from, to)
-}
-
-func (g memoryPublicationCommands) VerifyDirectPublicationResult(context.Context, string, string, gitmeta.Revision, gitmeta.Revision) error {
-	return errors.New("no direct integration result in PR fixture")
-}
-
-func (g memoryPublicationCommands) ResetSoft(_ context.Context, dir, commit string) error {
-	if dir != g.dir {
-		return fmt.Errorf("unknown fixture checkout %q", dir)
-	}
-	if _, ok := g.commits[commit]; !ok {
-		return fmt.Errorf("unknown fixture commit %q", commit)
-	}
-	g.head = commit
-	g.refs["refs/heads/"+g.branch] = commit
-	return nil
-}
-
-func (g memoryPublicationCommands) CommitPublicationIndex(_ context.Context, dir, message string) error {
-	if dir != g.dir {
-		return fmt.Errorf("unknown fixture checkout %q", dir)
-	}
-	if g.hook != nil {
-		if err := g.hook(g.memoryWorktree); err != nil {
-			return err
-		}
-	}
-	return g.commitIndex(message, "publication")
-}
-
-func (g memoryPublicationCommands) ReadPublicHead(_ context.Context, dir, branch string) (string, error) {
-	if dir != g.dir {
-		return "", fmt.Errorf("unknown fixture checkout %q", dir)
-	}
-	return g.repo.originHeads[branch], nil
-}
-
-func (g memoryPublicationCommands) PushNewPublicBranch(_ context.Context, dir, branch, commit string) error {
-	if dir != g.dir || g.repo.originHeads[branch] != "" {
-		return errors.New("push requires the fixture checkout and an absent remote branch")
-	}
-	if _, ok := g.commits[commit]; !ok {
-		return fmt.Errorf("unknown fixture commit %q", commit)
-	}
-	g.repo.originHeads[branch] = commit
-	return nil
-}
-
-func (g memoryPublicationCommands) TrackPublicBranch(_ context.Context, dir, branch, commit string) error {
-	if dir != g.dir || commit == "" || g.repo.originHeads[branch] != commit {
-		return errors.New("tracking requires the observed remote commit")
-	}
-	g.refs["refs/remotes/origin/"+branch] = commit
 	return nil
 }
 

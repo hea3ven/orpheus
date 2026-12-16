@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // ResetTargetDirectory computes the destination checkout directory for a reset
@@ -72,7 +72,7 @@ func (s *Service) resolveResetSelection(git ResetGit, owner int, previous work.W
 	if err != nil {
 		return phaseexec.Selection[Request, ContextEstablished]{}, err
 	}
-	req := gitmeta.WorkflowResetRequest{
+	req := WorkflowResetRequest{
 		RepoPath:        s.Repository.Path,
 		Directory:       previous.Directory,
 		TargetDirectory: targetDir,
@@ -90,11 +90,11 @@ func (s *Service) resolveResetSelection(git ResetGit, owner int, previous work.W
 	}}), nil
 }
 
-func (s *Service) runResolveReset(ctx context.Context, git ResetGit, owner int, previous work.WorkContext, targetDir string, req gitmeta.WorkflowResetRequest) phaseexec.Result {
+func (s *Service) runResolveReset(ctx context.Context, git ResetGit, owner int, previous work.WorkContext, targetDir string, req WorkflowResetRequest) phaseexec.Result {
 	if err := s.checkResetMigrationOwnership(ctx, previous.Directory, targetDir, previous.TaskBranch); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	resolved, err := git.ResolveWorkflowReset(ctx, req)
+	resolved, err := ResolveWorkflowReset(ctx, git, req)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
@@ -113,14 +113,14 @@ func (s *Service) runResolveReset(ctx context.Context, git ResetGit, owner int, 
 }
 
 func (s *Service) applyResetSelection(git ResetGit, owner int, current work.State, previous, target work.WorkContext) phaseexec.Selection[Request, ContextEstablished] {
-	req := gitmeta.WorkflowResetRequest{
+	req := WorkflowResetRequest{
 		RepoPath:        s.Repository.Path,
 		Directory:       previous.Directory,
 		TargetDirectory: target.Directory,
 		Branch:          previous.TaskBranch,
 		DefaultBranch:   s.Repository.DefaultBranch,
 		Ref:             BaselineRef(s.Repository.ID, s.Task.ID, owner),
-		Target:          gitmeta.Revision{Commit: target.Baseline.Commit, Tree: target.Baseline.Tree, RetainedRef: target.CheckpointRef},
+		Target:          revisions.Record{Commit: target.Baseline.Commit, Tree: target.Baseline.Tree, RetainedRef: target.CheckpointRef},
 		RetainCommits:   resetPublicHistory(&current),
 	}
 	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "apply authorized workflow reset", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
@@ -133,14 +133,14 @@ func (s *Service) applyResetSelection(git ResetGit, owner int, current work.Stat
 	}})
 }
 
-func (s *Service) runApplyReset(ctx context.Context, git ResetGit, owner int, previous, target work.WorkContext, req gitmeta.WorkflowResetRequest) phaseexec.Result {
+func (s *Service) runApplyReset(ctx context.Context, git ResetGit, owner int, previous, target work.WorkContext, req WorkflowResetRequest) phaseexec.Result {
 	if err := s.checkResetMigrationOwnership(ctx, previous.Directory, target.Directory, target.TaskBranch); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	if err := git.ApplyWorkflowReset(ctx, req); err != nil {
+	if err := ApplyWorkflowReset(ctx, git, req); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	s.setup = &gitmeta.TaskWorktreeSetupResult{
+	s.setup = &Setup{
 		Branch:         target.TaskBranch,
 		WorktreePath:   target.Directory,
 		StartingCommit: target.Baseline.Commit,
@@ -157,13 +157,13 @@ func (s *Service) runApplyReset(ctx context.Context, git ResetGit, owner int, pr
 	}}
 }
 
-func (s *Service) resetSetupLifecycle(sourceDir, targetDir string) gitmeta.TaskWorktreeLifecycle {
+func (s *Service) resetSetupLifecycle(sourceDir, targetDir string) TaskWorktreeLifecycle {
 	cleanTarget := pathutil.CleanPath(targetDir, s.Paths.CanonicalPath)
 	if cleanTarget != pathutil.CleanPath(sourceDir, s.Paths.CanonicalPath) &&
 		cleanTarget != pathutil.CleanPath(s.Repository.Path, s.Paths.CanonicalPath) {
-		return gitmeta.TaskWorktreeLifecycleCreated
+		return TaskWorktreeLifecycleCreated
 	}
-	return gitmeta.TaskWorktreeLifecycleReused
+	return TaskWorktreeLifecycleReused
 }
 
 func (s *Service) checkResetMigrationOwnership(ctx context.Context, sourceDir, targetDir, branch string) error {
@@ -173,9 +173,9 @@ func (s *Service) checkResetMigrationOwnership(ctx context.Context, sourceDir, t
 	if s.Backend == nil {
 		return errors.New("task dispatch backend is required")
 	}
-	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, s.Backend, s.Repository, s.Task.ID, gitmeta.TaskWorktreeSetupResult{
-		Branch:       branch,
-		WorktreePath: targetDir,
+	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, s.Backend, s.Repository, s.Task.ID, tasktarget.Target{
+		Branch:   branch,
+		Worktree: targetDir,
 	})
 }
 

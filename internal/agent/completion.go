@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -40,29 +39,6 @@ type CompletionRunStore interface {
 // GitStateReader provides the Git checks and commit operations needed before completion.
 type GitStateReader interface {
 	CurrentBranch(ctx context.Context, dir string) (string, error)
-}
-
-// LocalGitState reads Git state from the local checkout.
-type LocalGitState struct{}
-
-// CurrentBranch returns the current local Git branch.
-func (LocalGitState) CurrentBranch(ctx context.Context, dir string) (string, error) {
-	return gitmeta.CurrentBranch(ctx, dir)
-}
-
-// HasWorkingTreeChanges reports whether the checkout has local changes.
-func (LocalGitState) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
-	return gitmeta.HasWorkingTreeChanges(ctx, dir)
-}
-
-// StageAll stages tracked changes and untracked non-ignored files.
-func (LocalGitState) StageAll(ctx context.Context, dir string) error {
-	return gitmeta.StageAll(ctx, dir)
-}
-
-// Commit creates a local Git commit and returns the resulting SHA.
-func (LocalGitState) Commit(ctx context.Context, dir string, message string) (string, error) {
-	return gitmeta.Commit(ctx, dir, message)
 }
 
 // CompletionService validates and records agent completion for supported targets.

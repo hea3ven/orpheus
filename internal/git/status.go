@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 )
 
 // HasStagedChanges reports whether dir has changes staged in the Git index.
-func HasStagedChanges(ctx context.Context, dir string) (bool, error) {
+func (Commands) HasStagedChanges(ctx context.Context, dir string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -25,7 +24,7 @@ func HasStagedChanges(ctx context.Context, dir string) (bool, error) {
 }
 
 // ShortStatus returns git status --short output for dir.
-func ShortStatus(ctx context.Context, dir string) (string, error) {
+func (Commands) ShortStatus(ctx context.Context, dir string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -39,7 +38,7 @@ func ShortStatus(ctx context.Context, dir string) (string, error) {
 
 // DiffStat returns the cumulative file and change counts between two commits.
 // It does not include index or working-tree changes or invoke external diff tools.
-func DiffStat(ctx context.Context, dir, baseline, revision string) (string, error) {
+func (Commands) DiffStat(ctx context.Context, dir, baseline, revision string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -53,42 +52,15 @@ func DiffStat(ctx context.Context, dir, baseline, revision string) (string, erro
 	return output, nil
 }
 
-// CandidateOperations observes review checkouts and performs confirmed restoration.
-//
-// The zero value is valid and emits no diagnostics unless the context carries a
-// Git logger. Use NewCandidateOperations at diagnostic boundaries so callers
-// pass logging intent explicitly instead of depending on context values.
-type CandidateOperations struct {
-	logger *slog.Logger
-}
-
-// NewCandidateOperations returns review-candidate Git operations with safe
-// diagnostics enabled.
-func NewCandidateOperations(logger *slog.Logger) CandidateOperations {
-	return CandidateOperations{logger: logger}
-}
-
-func (ops CandidateOperations) loggerFor(ctx context.Context) *slog.Logger {
-	if ops.logger != nil {
-		return ops.logger
-	}
-	return loggerFromContext(ctx)
-}
-
-// CandidateStatus returns the porcelain status used to detect review candidate changes.
-func CandidateStatus(ctx context.Context, dir string) ([]byte, error) {
-	return CandidateOperations{}.Status(ctx, dir)
-}
-
 // Status returns the porcelain status used to detect review candidate changes.
-func (ops CandidateOperations) Status(ctx context.Context, dir string) ([]byte, error) {
+func (ops Commands) Status(ctx context.Context, dir string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	output, err := runGitContextLogger(
 		ctx,
-		ops.loggerFor(ctx),
+		loggerFromContext(ctx),
 		dir,
 		"candidate_status",
 		"status",
@@ -100,59 +72,6 @@ func (ops CandidateOperations) Status(ctx context.Context, dir string) ([]byte, 
 		return nil, fmt.Errorf("read candidate status: %w: %s", err, strings.TrimSpace(output))
 	}
 	return []byte(output), nil
-}
-
-// UntrackedFiles returns unignored untracked file paths using slash-separated Git paths.
-func UntrackedFiles(ctx context.Context, dir string) ([]string, error) {
-	return CandidateOperations{}.UntrackedFiles(ctx, dir)
-}
-
-// UntrackedFiles returns unignored untracked file paths using slash-separated Git paths.
-func (ops CandidateOperations) UntrackedFiles(ctx context.Context, dir string) ([]string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	output, err := runGitContextLogger(
-		ctx,
-		ops.loggerFor(ctx),
-		dir,
-		"candidate_untracked",
-		"ls-files",
-		"--others",
-		"--exclude-standard",
-		"-z",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list untracked candidate files: %w: %s", err, strings.TrimSpace(output))
-	}
-	return splitNUL([]byte(output)), nil
-}
-
-// CleanUntrackedFiles removes untracked files and directories from dir.
-func CleanUntrackedFiles(ctx context.Context, dir string) error {
-	return CandidateOperations{}.CleanUntrackedFiles(ctx, dir)
-}
-
-// CleanUntrackedFiles removes untracked files and directories from dir.
-func (ops CandidateOperations) CleanUntrackedFiles(ctx context.Context, dir string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	output, err := runGitContextLogger(
-		ctx,
-		ops.loggerFor(ctx),
-		dir,
-		"candidate_clean_untracked",
-		"clean",
-		"-fd",
-		"--",
-	)
-	if err != nil {
-		return fmt.Errorf("remove new untracked files: %w: %s", err, strings.TrimSpace(output))
-	}
-	return nil
 }
 
 func splitNUL(output []byte) []string {
@@ -168,4 +87,47 @@ func splitNUL(output []byte) []string {
 		paths = append(paths, string(part))
 	}
 	return paths
+}
+
+// UntrackedFiles returns unignored untracked file paths using slash-separated Git paths.
+func (ops Commands) UntrackedFiles(ctx context.Context, dir string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	output, err := runGitContextLogger(
+		ctx,
+		loggerFromContext(ctx),
+		dir,
+		"candidate_untracked",
+		"ls-files",
+		"--others",
+		"--exclude-standard",
+		"-z",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list untracked candidate files: %w: %s", err, strings.TrimSpace(output))
+	}
+	return splitNUL([]byte(output)), nil
+}
+
+// CleanUntrackedFiles removes untracked files and directories from dir.
+func (ops Commands) CleanUntrackedFiles(ctx context.Context, dir string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	output, err := runGitContextLogger(
+		ctx,
+		loggerFromContext(ctx),
+		dir,
+		"candidate_clean_untracked",
+		"clean",
+		"-fd",
+		"--",
+	)
+	if err != nil {
+		return fmt.Errorf("remove new untracked files: %w: %s", err, strings.TrimSpace(output))
+	}
+	return nil
 }

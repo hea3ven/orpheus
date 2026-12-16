@@ -24,7 +24,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 		t.Run(fmt.Sprintf("repo_root_%t", repoRoot), func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			taskID := f.withOpenTask()
-			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "baseline\n"})
 			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "original\n") })
 			// A reset starts a new implementation, even when the previous agent left a usable session.
 			profile := agent.Profile{Harness: "pi", Model: "gpt-5"}
@@ -47,7 +47,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			}
 			checkout := f.captureImplementationBeforeReview(taskID, repo, options...)
 			f.run("", "task", "run", taskID)
-			git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
+			git := &resetFixtureGit{memoryWorktreeRepo: repo}
 			f.options.Dependencies.DispatchGit = git
 			before, _ := f.loadFinalTask(taskID)
 			require.NotEmpty(t, before.Reviews)
@@ -58,12 +58,14 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			head := checkout.head
 			checkout.write("reviewed.txt", "staged before reset\n")
 			checkout.stageWorkingFiles()
+			checkout.write("notes.txt", "untracked before reset\n")
 
 			f.options.Environment["ORPHEUS_EXPERIMENT_AGENT_CONTEXT"] = "invalid"
 			for _, answer := range []string{"n\n", "", "y"} {
 				stdout, _, err := f.executeWithInput(answer, "task", "reset", taskID)
 				require.NoError(t, err)
 				assert.Contains(t, stdout, "not scheduled")
+				assert.Equal(t, "untracked before reset\n", checkout.files["notes.txt"])
 				unchanged, _ := f.loadFinalTask(taskID)
 				assert.Equal(t, before.Work, unchanged.Work)
 			}
@@ -74,7 +76,12 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			stdout, warning, err := f.executeWithInput("y\n", "task", "reset", taskID)
 			require.NoError(t, err)
 			assert.Contains(t, stdout, "Restart scheduled")
-			for _, fact := range []string{taskID, dir, checkout.branch, "A  reviewed.txt", "including any edits made before that run", "Ignored files may be overwritten or", "removed when needed to restore the baseline", "Other ignored files and recorded", "No backup", "latest remote default branch", "Nothing in the checkout will change now"} {
+			for _, fact := range []string{
+				taskID, dir, checkout.branch, "A  reviewed.txt", "?? notes.txt",
+				"including any edits made before that run", "Ignored files may be overwritten or",
+				"removed when needed to restore the baseline", "Other ignored files and recorded",
+				"No backup", "latest remote default branch", "Nothing in the checkout will change now",
+			} {
 				assert.Contains(t, warning, fact)
 			}
 			assert.Equal(t, head, checkout.head)
@@ -122,26 +129,29 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Empty(t, git.applies)
 			assert.Equal(t, head, checkout.head)
 			assert.Equal(t, "staged before reset\n", checkout.index["reviewed.txt"])
+			assert.Equal(t, "untracked before reset\n", checkout.files["notes.txt"])
 			assert.Equal(t, workflowJSON, readWorkflowInspection(t, f.workflowFixture, taskID))
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 			advanced := repo.advanceOriginMain("new default branch")
 			partial := errors.New("cleanup interrupted")
-			git.applyError = partial
+			git.cleanError = partial
 			_, _, err = f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, partial)
 			partialView := readWorkflowInspection(t, f.workflowFixture, taskID)
 			assert.Nil(t, partialView["work"])
 			assert.Equal(t, true, partialView["reset_pending"])
 			assert.Equal(t, advanced, checkout.head)
-			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
+			assert.Equal(t, map[string]string{"filters.conf": "baseline\n"}, checkout.index)
+			assert.Equal(t, "untracked before reset\n", checkout.files["notes.txt"], "hard reset alone leaves untracked files")
 			assert.Len(t, f.agent.launches, 1)
 
 			repo.advanceOriginMain("even newer default branch")
-			git.applyError = nil
+			git.cleanError = nil
 			fault = errors.New("establishment write failed")
 			f.rejectWorkWrite(taskID, fault, func(w *work.Workflow) bool { return w.ResetRequestedAt == nil && w.Context() != nil })
 			_, _, err = f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, fault)
+			assert.NotContains(t, checkout.files, "notes.txt", "retry must clean the checkout before recording establishment")
 			assert.Equal(t, checkout.filesAt(advanced), checkout.files)
 			assert.Equal(t, partialView, readWorkflowInspection(t, f.workflowFixture, taskID))
 			assert.Len(t, f.agent.launches, 1)
@@ -322,7 +332,7 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		f := newCommandWorkflow(t).withTaskRunner()
 		taskID := f.withOpenTask()
 		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
-		git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
+		git := &resetFixtureGit{memoryWorktreeRepo: repo}
 		f.options.Dependencies.DispatchGit = git
 		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "default-impl"}, map[string]agent.Profile{
 			"default-impl": {Command: "default-agent", Args: []string{"default", "{{prompt}}"}},
@@ -345,6 +355,13 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		rootCheckout.write("dirty.txt", "unsaved root edit\n")
 		rootCheckout.stageWorkingFiles()
 		branch, expectedWT := f.expectedTarget(taskID)
+
+		repo.addCheckout(expectedWT, "operator", rootCheckout.initial)
+		_, _, err = f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root=false")
+		require.ErrorContains(t, err, "already exists")
+		assert.Equal(t, "unsaved root edit\n", rootCheckout.index["dirty.txt"])
+		assert.Equal(t, "operator", repo.worktrees[expectedWT].branch)
+		delete(repo.worktrees, expectedWT)
 
 		// Schedule repo-root -> worktree with --repo-root=false and --agent override (preserving --pipeline).
 		stdout, warning, err := f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root=false", "--agent", "alt-impl")
@@ -394,7 +411,7 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		assert.Equal(t, branch, updatedTask.OrpheusMetadata().Branch)
 		assert.Equal(t, advanced, final.BaselineCommit)
 		assert.Equal(t, "main", rootCheckout.branch)
-		assert.Len(t, git.resolutions, 1, "retry never re-fetches a newer tip once ResetTarget is persisted")
+		assert.Len(t, git.resolutions, 2, "initial setup and reset only; retry never re-fetches a newer tip once ResetTarget is persisted")
 		require.Len(t, f.agent.launches, 2)
 		assert.Equal(t, expectedWT, f.agent.launches[1].dir)
 		require.Len(t, final.Runs, 2)
@@ -408,7 +425,7 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		taskID := f.withOpenTask()
 		otherID := f.createOpenTask("Other repo-root task")
 		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
-		git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
+		git := &resetFixtureGit{memoryWorktreeRepo: repo}
 		f.options.Dependencies.DispatchGit = git
 		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "default-impl"}, map[string]agent.Profile{
 			"default-impl": {Command: "default-agent", Args: []string{"default", "{{prompt}}"}},
@@ -432,6 +449,17 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 
 		rootCheckout, err := repo.checkout(taskWorkflowRepoRoot)
 		require.NoError(t, err)
+
+		rootCheckout.branch = "other"
+		_, _, err = f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root")
+		require.ErrorContains(t, err, "unrelated branch")
+		rootCheckout.branch = "main"
+		git.lockedPath = wtDir
+		_, _, err = f.executeWithInput("y\n", "task", "reset", taskID, "--repo-root")
+		require.ErrorContains(t, err, "locked")
+		assert.Equal(t, wtHeadBefore, wtCheckout.head)
+		assert.Equal(t, "worktree edit\n", wtCheckout.index["wt-edit.txt"])
+		git.lockedPath = ""
 
 		// Dirty repo root refuses task reset --repo-root before confirmation and without mutating old worktree.
 		rootCheckout.write("dirty-root.txt", "keep operator edit\n")
@@ -479,6 +507,14 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		otherTask.Status = task.StatusClosed
 		f.backend.tasks[otherID] = otherTask
 
+		git.obstruction = errors.New("incoming.txt would overwrite an ignored file")
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorIs(t, err, git.obstruction)
+		assert.Equal(t, wtHeadBefore, wtCheckout.head)
+		assert.Equal(t, "worktree edit\n", wtCheckout.index["wt-edit.txt"])
+		assert.Empty(t, git.applies)
+		git.obstruction = nil
+
 		// Interrupt mid-migration (old worktree removed before repo root checks out branch), then retry idempotently.
 		advanced := repo.advanceOriginMain("reset target for root")
 		partialErr := errors.New("interrupted after worktree remove")
@@ -502,7 +538,7 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		assert.Equal(t, advanced, rootCheckout.head)
 		assert.Equal(t, advanced, final.BaselineCommit)
 		assert.Nil(t, repo.worktrees[wtDir])
-		assert.Len(t, git.resolutions, 2, "failed dirty check + one persisted resolution; retry never re-fetches")
+		assert.Len(t, git.resolutions, 3, "initial setup, obstructed resolution and saved target; retry never re-fetches")
 		require.Len(t, f.agent.launches, 2)
 		assert.Equal(t, taskWorkflowRepoRoot, f.agent.launches[1].dir)
 		require.Len(t, final.Runs, 2)

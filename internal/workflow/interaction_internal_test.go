@@ -4,21 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"os"
 	"path/filepath"
-
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/state"
-
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -54,7 +51,7 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			require.NotNil(t, view.Pending)
 			assert.Equal(t, kind, view.Pending.ID.Kind)
 			assert.Equal(t, "/fixture/task", view.Context.Directory)
-			assert.Equal(t, "fixture-output", view.Revision.Code.Commit)
+			assert.Equal(t, testutil.OutputCommit, view.Revision.Code.Commit)
 			before, err := store.Load("alpha", "op-review")
 			require.NoError(t, err)
 			originalID := view.Pending.ID
@@ -93,7 +90,7 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			paused, err := controller.Respond(context.Background(), originalID, PauseResponse{})
 			require.NoError(t, err)
 			assert.Equal(t, originalID, paused.Pending.ID)
-			assert.Empty(t, boundary.dir, "refused and paused decisions must not inspect or mutate the checkout")
+			assert.Empty(t, boundary.Directory, "refused and paused decisions must not inspect or mutate the checkout")
 			preserved, err = store.Load("alpha", "op-review")
 			require.NoError(t, err)
 			assert.Equal(t, before, preserved)
@@ -129,13 +126,13 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 				controller.Paths = originalPaths
 			}
 			{
-				boundary.err = errors.New("revision changed during the decision")
+				boundary.Err = errors.New("revision changed during the decision")
 				_, err = controller.Respond(context.Background(), originalID, response)
-				require.ErrorIs(t, err, boundary.err)
+				require.ErrorIs(t, err, boundary.Err)
 				preserved, err = store.Load("alpha", "op-review")
 				require.NoError(t, err)
 				assert.Equal(t, before, preserved, "a response cannot approve or waive a different checkout")
-				boundary.err = nil
+				boundary.Err = nil
 			}
 			accepted, err := controller.Respond(context.Background(), originalID, response)
 			require.NoError(t, err)
@@ -172,13 +169,14 @@ func assertManualResponseRejected(t *testing.T, controller Controller, store wor
 	preserved, err := store.Load("alpha", "op-review")
 	require.NoError(t, err)
 	assert.Equal(t, before, preserved, "a wrong decision cannot save the assessment or its draft")
-	assert.Empty(t, boundary.dir, "the wrong decision is refused before checking the revision")
+	assert.Empty(t, boundary.Directory, "the wrong decision is refused before checking the revision")
 	return review.ManualSubmission{Decision: accepted, Threads: draft}
 }
 
 func interactionSnapshot(t *testing.T, kind InteractionKind, setupManual func(*work.Workflow, *work.ReviewPhase)) work.State {
 	t.Helper()
 	snapshot := testutil.ReviewableWork("alpha", "op-review", "/fixture/task", "orpheus/op-review")
+	testutil.UseNativeOutput(&snapshot)
 	switch kind {
 	case InteractionManualReview:
 		phase := appendRouteReview(&snapshot.Workflows[0], true)
@@ -195,6 +193,8 @@ func interactionSnapshot(t *testing.T, kind InteractionKind, setupManual func(*w
 		require.NoError(t, err)
 		snapshot.Workflows[0].Phases = snapshot.Workflows[0].Phases[:4]
 		publication := snapshot.Workflows[0].Phases[3].(*work.PublicationPhase)
+		testutil.UseNativeOutput(&snapshot)
+		publication.Input.Code.CodeIdentity = work.CodeIdentity{Commit: testutil.OutputCommit, Tree: testutil.OutputTree}
 		publication.Consent = nil
 		publication.Delivery = nil
 		snapshot.Workflows[0].Phases[2].(*work.ReviewPhase).Scope.Requirements = "Task intent\n\n\n\n"
@@ -273,7 +273,7 @@ func interactionController(t *testing.T, snapshot work.State) (Controller, works
 	store := workstate.NewStore(paths)
 	_, err = store.Save(snapshot, 0)
 	require.NoError(t, err)
-	boundary := &candidateReadinessGit{}
+	boundary := &candidateReadinessGit{&testutil.RetainedCheckout{Branch: "orpheus/op-review"}}
 	backend := interactionBackend{item: task.Task{ID: "op-review", Title: "Task intent", Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-review", task.MetadataWorktree: "/fixture/task"}, IssueType: task.IssueTypeTask, Status: task.StatusInProgress}}
 	controller := Controller{
 		Paths:          paths,
@@ -301,15 +301,30 @@ type interactionPublicationGit struct {
 	boundary *candidateReadinessGit
 }
 
-func (g interactionPublicationGit) ObservePublicationInput(ctx context.Context, req gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {
-	err := g.boundary.VerifyRevision(ctx, req.Directory, gitmeta.CheckoutIdentity{Commit: req.Reviewed.Commit, Ref: "refs/heads/" + req.Branch}, req.Reviewed)
-	return gitmeta.PublicationInputObservation{Revision: req.Reviewed, Relationship: "reviewed"}, err
+func (g interactionPublicationGit) WorktreeRoot(_ context.Context, dir string) (string, error) {
+	return dir, nil
+}
+
+func (g interactionPublicationGit) CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error) {
+	return g.boundary.CheckoutIdentity(ctx, dir)
+}
+
+func (g interactionPublicationGit) HasWorkingTreeChanges(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func (g interactionPublicationGit) CommitTree(context.Context, string, string) (string, error) {
+	return testutil.OutputTree, nil
+}
+
+func (g interactionPublicationGit) DirectRef(ctx context.Context, dir, ref string) (string, error) {
+	return g.boundary.DirectRef(ctx, dir, ref)
 }
 
 func (b interactionBackend) List(context.Context) ([]task.Task, error) {
 	return []task.Task{b.item.Clone()}, nil
 }
 
-func (g interactionPublicationGit) ObserveDestination(ctx context.Context, dir, branch string) (work.Destination, error) {
-	return g.boundary.ObserveDestination(ctx, dir, branch)
+func (g interactionPublicationGit) ObserveRemoteBranch(ctx context.Context, dir, branch string) (string, error) {
+	return g.boundary.ObserveRemoteBranch(ctx, dir, branch)
 }

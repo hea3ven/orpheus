@@ -60,7 +60,7 @@ func TestIntegrationWorkflowTaskReviewConfirmedManualCommandRerunsAfterPauseWith
 				return script.runCheck(opts)
 			}
 			const confirmation = `Run manual command for step "inspect" ("manual" "diff" "$base" "literal $base" "$HOME")`
-			repo := fixture.options.Dependencies.FinalizationGit.(reviewPublicationPreview).worktree.repo
+			repo := fixture.options.Dependencies.FinalizationGit.(*worktreePublicationGit).memoryWorktreeRepo
 			reviewedDestination := checkout.head
 			repo.originHeads["main"] = reviewedDestination
 			fixture.forceInteractiveReviewOutput(100)

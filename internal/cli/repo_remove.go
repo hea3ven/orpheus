@@ -4,22 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"path/filepath"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/spf13/cobra"
 )
 
 // RepositoryRemovalGit supplies discovery and non-forced removal of owned
 // worktrees. Discovery must include paths without task or task-state records.
 type RepositoryRemovalGit interface {
-	finalization.ClosedTaskWorktreeGit
-	DiscoverRepositoryWorktrees(context.Context, gitmeta.TaskWorktreeOptions) ([]gitmeta.TaskWorktreeOptions, error)
+	tasktarget.CleanupGit
+	tasktarget.InventoryGit
 }
 
 func newRepoRemoveCommand(opts *rootOptions) *cobra.Command {
@@ -113,7 +112,7 @@ func repositoryRemovalDataPath(paths state.Paths, reg registry.Registry, repo re
 }
 
 func removeRepositoryWorktrees(ctx context.Context, paths state.Paths, repo registry.Repo, git RepositoryRemovalGit) error {
-	worktrees, err := git.DiscoverRepositoryWorktrees(ctx, gitmeta.TaskWorktreeOptions{
+	worktrees, err := tasktarget.DiscoverRepositoryWorktrees(ctx, git, tasktarget.TaskWorktreeOptions{
 		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, Paths: paths,
 	})
 	if err != nil {
@@ -121,8 +120,8 @@ func removeRepositoryWorktrees(ctx context.Context, paths state.Paths, repo regi
 	}
 	var failures []error
 	for _, worktree := range worktrees {
-		inspection := git.InspectClosedTaskWorktree(ctx, worktree)
-		if inspection.Outcome != gitmeta.ClosedTaskWorktreeEligible && inspection.Outcome != gitmeta.ClosedTaskWorktreeAbsent {
+		inspection := tasktarget.InspectClosedTaskWorktree(ctx, git, worktree)
+		if inspection.Outcome != tasktarget.ClosedTaskWorktreeEligible && inspection.Outcome != tasktarget.ClosedTaskWorktreeAbsent {
 			failures = append(failures, repositoryWorktreeRepair(inspection.Worktree, inspection.Reason))
 		}
 	}
@@ -130,8 +129,8 @@ func removeRepositoryWorktrees(ctx context.Context, paths state.Paths, repo regi
 		return errors.Join(failures...)
 	}
 	for _, worktree := range worktrees {
-		removal := git.RemoveClosedTaskWorktree(ctx, worktree)
-		if removal.Outcome != gitmeta.ClosedTaskWorktreeRemoved && removal.Outcome != gitmeta.ClosedTaskWorktreeAbsent {
+		removal := tasktarget.RemoveClosedTaskWorktree(ctx, git, worktree)
+		if removal.Outcome != tasktarget.ClosedTaskWorktreeRemoved && removal.Outcome != tasktarget.ClosedTaskWorktreeAbsent {
 			failures = append(failures, repositoryWorktreeRepair(removal.Worktree, removal.Reason))
 		}
 	}

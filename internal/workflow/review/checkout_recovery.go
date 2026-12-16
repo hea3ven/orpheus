@@ -79,7 +79,7 @@ func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 			}
 			restore := s.Restore
 			if restore == nil {
-				restore = RestoreCommittedCandidate
+				restore = restoreLocalCandidate
 			}
 			v := request.Violation
 			restoreErr := restore(ctx, v.Workdir, v.Candidate)

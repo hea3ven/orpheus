@@ -36,13 +36,15 @@ func TestIntegrationAdapterContractRestoreCheckoutIdentityRestoresOnlyAuthorized
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
 			dir, candidate := committedReviewAdapterCandidate(t)
-			ops := gitmeta.CandidateOperations{}
+			ops := gitmeta.Commands{}
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "ignored.log"), []byte("keep ignored\n"), 0o644))
 			mutate(t, dir)
 			refsBefore := runGit(t, dir, "for-each-ref", "--format=%(refname):%(objectname)", "refs/heads/other")
 
 			require.NoError(t, ops.RestoreCheckoutIdentity(t.Context(), dir, candidate))
-			require.NoError(t, gitmeta.CheckCheckout(t.Context(), dir, candidate))
+			assert.Equal(t, candidate.Commit, strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD")))
+			assert.Equal(t, candidate.Ref, strings.TrimSpace(runGit(t, dir, "symbolic-ref", "HEAD")))
+			assert.Empty(t, runGit(t, dir, "status", "--porcelain"))
 			assert.Equal(t, "candidate\n", readRevisionTestFile(t, dir, "candidate.txt"))
 			assert.Equal(t, "keep ignored\n", readRevisionTestFile(t, dir, "ignored.log"))
 			assert.Equal(t, refsBefore, runGit(t, dir, "for-each-ref", "--format=%(refname):%(objectname)", "refs/heads/other"))
@@ -69,7 +71,7 @@ func TestIntegrationAdapterContractRestoreCheckoutIdentityRefusesDataLossAndRepo
 	require.NoError(t, os.WriteFile(path, []byte("inspect me\n"), 0o644))
 	lock := filepath.Join(dir, ".git", "index.lock")
 	require.NoError(t, os.WriteFile(lock, []byte("existing lock"), 0o644))
-	require.ErrorContains(t, (gitmeta.CandidateOperations{}).RestoreCheckoutIdentity(t.Context(), dir, candidate), "restore review checkout")
+	require.ErrorContains(t, (gitmeta.Commands{}).RestoreCheckoutIdentity(t.Context(), dir, candidate), "restore review checkout")
 	assert.Equal(t, "inspect me\n", readRevisionTestFile(t, filepath.Dir(path), filepath.Base(path)))
 	assert.Equal(t, "existing lock", readRevisionTestFile(t, filepath.Dir(lock), filepath.Base(lock)))
 	require.NoError(t, os.Remove(lock))
@@ -78,7 +80,7 @@ func TestIntegrationAdapterContractRestoreCheckoutIdentityRefusesDataLossAndRepo
 	outsidePath := filepath.Join(outside, "candidate.txt")
 	require.NoError(t, os.WriteFile(outsidePath, []byte("unrelated\n"), 0o644))
 	runGit(t, dir, "config", "core.worktree", outside)
-	require.ErrorContains(t, (gitmeta.CandidateOperations{}).RestoreCheckoutIdentity(t.Context(), dir, candidate), "redirected")
+	require.ErrorContains(t, (gitmeta.Commands{}).RestoreCheckoutIdentity(t.Context(), dir, candidate), "redirected")
 	assert.Equal(t, "unrelated\n", readRevisionTestFile(t, filepath.Dir(outsidePath), filepath.Base(outsidePath)))
 	assert.Equal(t, "inspect me\n", readRevisionTestFile(t, filepath.Dir(path), filepath.Base(path)))
 	runGit(t, dir, "config", "--unset", "core.worktree")
@@ -91,16 +93,16 @@ func TestIntegrationAdapterContractRestoreCheckoutIdentityRefusesDataLossAndRepo
 	require.NoError(t, os.Mkdir(scratch, 0o755))
 	wildcard := filepath.Join(scratch, "[keep]*?.txt")
 	require.NoError(t, os.WriteFile(wildcard, []byte("literal filename\n"), 0o644))
-	require.NoError(t, (gitmeta.CandidateOperations{}).RestoreCheckoutIdentity(t.Context(), dir, candidate))
+	require.NoError(t, (gitmeta.Commands{}).RestoreCheckoutIdentity(t.Context(), dir, candidate))
 	assert.Equal(t, "preserve ignored output\n", readRevisionTestFile(t, dir, "inspection.txt"))
 	assert.Equal(t, "literal filename\n", readRevisionTestFile(t, scratch, filepath.Base(wildcard)))
-	require.ErrorContains(t, gitmeta.CheckCheckout(t.Context(), dir, candidate), "uncommitted changes", "the preserved files are no longer ignored")
+	assert.NotEmpty(t, runGit(t, dir, "status", "--porcelain"), "the preserved files are no longer ignored")
 	require.NoError(t, os.Remove(inspection))
 	require.NoError(t, os.RemoveAll(scratch))
 
 	runGit(t, dir, "rm", "--force", "candidate.txt")
 	require.NoError(t, os.WriteFile(path, []byte("ignored operator data\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("candidate.txt\n"), 0o644))
-	require.ErrorContains(t, (gitmeta.CandidateOperations{}).RestoreCheckoutIdentity(t.Context(), dir, candidate), "ignored path")
+	require.ErrorContains(t, (gitmeta.Commands{}).RestoreCheckoutIdentity(t.Context(), dir, candidate), "ignored path")
 	assert.Equal(t, "ignored operator data\n", readRevisionTestFile(t, filepath.Dir(path), filepath.Base(path)))
 }

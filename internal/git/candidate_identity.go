@@ -14,12 +14,12 @@ type CheckoutIdentity struct {
 }
 
 // CheckoutIdentity observes a checkout's actual commit and symbolic HEAD.
-func (ops CandidateOperations) CheckoutIdentity(ctx context.Context, dir string) (CheckoutIdentity, error) {
-	head, err := HeadCommit(ctx, dir)
+func (c Commands) CheckoutIdentity(ctx context.Context, dir string) (CheckoutIdentity, error) {
+	head, err := c.HeadCommit(ctx, dir)
 	if err != nil {
 		return CheckoutIdentity{}, err
 	}
-	ref, err := runGitContextLogger(ctx, ops.loggerFor(ctx), dir, "candidate_head_ref", "symbolic-ref", "--quiet", "HEAD")
+	ref, err := runGitContextLogger(ctx, loggerFromContext(ctx), dir, "candidate_head_ref", "symbolic-ref", "--quiet", "HEAD")
 	if err != nil && gitExitCode(err) != 1 {
 		return CheckoutIdentity{}, fmt.Errorf("read candidate HEAD attachment: %w: %s", err, strings.TrimSpace(ref))
 	}
@@ -30,11 +30,11 @@ func (ops CandidateOperations) CheckoutIdentity(ctx context.Context, dir string)
 // without moving a different branch that a reviewer may have selected. Reset
 // restores the tracked tree and index and cleans non-ignored untracked paths.
 // Ignored paths obstructing restoration cause refusal rather than data loss.
-func (ops CandidateOperations) RestoreCheckoutIdentity(ctx context.Context, dir string, identity CheckoutIdentity) error {
+func (c Commands) RestoreCheckoutIdentity(ctx context.Context, dir string, identity CheckoutIdentity) error {
 	if identity.Commit == "" || (identity.Ref != "" && !strings.HasPrefix(identity.Ref, "refs/heads/")) {
 		return fmt.Errorf("invalid captured checkout identity")
 	}
-	root, err := worktreeRoot(ctx, dir)
+	root, err := c.WorktreeRoot(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func (ops CandidateOperations) RestoreCheckoutIdentity(ctx context.Context, dir 
 	if err != nil {
 		return err
 	}
-	if err := restoreReviewHEAD(ctx, dir, identity); err != nil {
+	if err := c.restoreReviewHEAD(ctx, dir, identity); err != nil {
 		return err
 	}
 	if output, err := runGitContext(ctx, dir, "reset", "--hard", identity.Commit, "--"); err != nil {
@@ -64,14 +64,14 @@ func (ops CandidateOperations) RestoreCheckoutIdentity(ctx context.Context, dir 
 	return nil
 }
 
-func restoreReviewHEAD(ctx context.Context, dir string, identity CheckoutIdentity) error {
+func (c Commands) restoreReviewHEAD(ctx context.Context, dir string, identity CheckoutIdentity) error {
 	if identity.Ref == "" {
 		if _, err := runGitContext(ctx, dir, "update-ref", "--no-deref", "HEAD", identity.Commit); err != nil {
 			return fmt.Errorf("restore detached review HEAD: %w", err)
 		}
 		return nil
 	}
-	current, err := gitRefCommit(ctx, dir, identity.Ref)
+	current, err := c.RefCommit(ctx, dir, identity.Ref)
 	if err != nil {
 		return err
 	}

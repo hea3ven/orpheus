@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,14 +67,9 @@ type candidateReadinessGit struct {
 	stat, baseline, comparedRevision string
 	err                              error
 	dir                              string
-	identity                         gitmeta.CheckoutIdentity
-	revision                         gitmeta.Revision
+	revisions.Reader
 }
 
-func (g *candidateReadinessGit) VerifyRevision(_ context.Context, dir string, identity gitmeta.CheckoutIdentity, revision gitmeta.Revision) error {
-	g.dir, g.identity, g.revision = dir, identity, revision
-	return g.err
-}
 func (g *candidateReadinessGit) DiffStat(_ context.Context, dir, baseline, revision string) (string, error) {
 	g.dir, g.baseline, g.comparedRevision = dir, baseline, revision
 	return g.stat, g.err

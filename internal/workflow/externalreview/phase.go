@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
@@ -24,7 +24,7 @@ type Service struct {
 	Paths            state.Paths
 	Repository       task.Repository
 	Task             task.Task
-	Git              Git
+	Git              branchsync.Git
 	PRProvider       pullrequest.Provider
 	ConflictResolver phaseexec.ConflictResolver
 	ProcessProbe     phaseexec.ProcessProbe
@@ -37,15 +37,16 @@ type Service struct {
 	status       *pullrequest.PullRequestStatus
 	presented    bool
 	checkpointed bool
-	branchResult *gitmeta.TaskBranchSyncResult
+	branchResult *branchsync.TaskBranchSyncResult
 	resolver     *phaseexec.PreparedConflictResolution
 	outcome      *Open
 }
 
 type Intent struct {
-	UpdatePolicy gitmeta.TaskBranchUpdatePolicy
+	UpdatePolicy branchsync.TaskBranchUpdatePolicy
 	RecoveryOnly bool
 }
+
 type Request struct{}
 type Outcome interface{ externalReviewOutcome() }
 type Open struct {
@@ -53,6 +54,7 @@ type Open struct {
 	Reason  string
 	PRURL   string
 }
+
 type Merged struct{ PRURL string }
 type ClosedUnmerged struct{ PRURL string }
 type Reconciled struct{}
@@ -143,7 +145,7 @@ func (s *Service) nextBranch(current work.State, intent Intent, url string) (pha
 	if s.branchResult == nil {
 		return phaseexec.Run[Request, Outcome](s.mergeOperation(ref, opts)), nil
 	}
-	if s.branchResult.Status == gitmeta.TaskBranchSyncConflicted {
+	if s.branchResult.Status == branchsync.TaskBranchSyncConflicted {
 		if sync.ConflictResolution == nil {
 			if s.resolver == nil {
 				return phaseexec.Run[Request, Outcome](s.resolverSelectionOperation(ref, opts, url)), nil
@@ -198,28 +200,28 @@ func syncAt(current *work.State, ref work.AttemptRef) (*work.BranchSync, error) 
 	return sync, nil
 }
 
-func (s *Service) branchOptions(current work.State, intent Intent) (gitmeta.TaskBranchSyncOptions, string, error) {
+func (s *Service) branchOptions(current work.State, intent Intent) (branchsync.TaskBranchSyncOptions, string, error) {
 	w, _, publication, err := externalAt(&current)
 	if err != nil {
-		return gitmeta.TaskBranchSyncOptions{}, "", err
+		return branchsync.TaskBranchSyncOptions{}, "", err
 	}
 	destination, err := w.ReviewDestination(publication.Review)
 	if err != nil {
-		return gitmeta.TaskBranchSyncOptions{}, "", err
+		return branchsync.TaskBranchSyncOptions{}, "", err
 	}
 	metadata := s.Task.OrpheusMetadata()
 	targets, err := tasktarget.ExpectedTargetsForTaskOrRecordedBranch(s.Repository, s.Task, metadata.Branch, s.Paths)
 	if err != nil {
-		return gitmeta.TaskBranchSyncOptions{}, "", fmt.Errorf("resolve sync targets for task %s: %w", s.Task.ID, err)
+		return branchsync.TaskBranchSyncOptions{}, "", fmt.Errorf("resolve sync targets for task %s: %w", s.Task.ID, err)
 	}
 	target, err := tasktarget.ClassifyMetadataTarget(metadata, targets)
 	if err != nil {
-		return gitmeta.TaskBranchSyncOptions{}, fmt.Sprintf("task metadata target is incomplete or unsupported: %v", err), nil
+		return branchsync.TaskBranchSyncOptions{}, fmt.Sprintf("task metadata target is incomplete or unsupported: %v", err), nil
 	}
 	if target.Kind != tasktarget.TargetWorktreeTeam && target.Kind != tasktarget.TargetRepoRootTeam {
-		return gitmeta.TaskBranchSyncOptions{}, fmt.Sprintf("task target %s is not an Orpheus-managed PR branch", target.Kind.DisplayName()), nil
+		return branchsync.TaskBranchSyncOptions{}, fmt.Sprintf("task target %s is not an Orpheus-managed PR branch", target.Kind.DisplayName()), nil
 	}
-	return gitmeta.TaskBranchSyncOptions{RepoPath: s.Repository.Path, DefaultBranch: destination.Branch, Branch: target.Branch, Worktree: target.Worktree, UpdatePolicy: intent.UpdatePolicy}, "", nil
+	return branchsync.TaskBranchSyncOptions{RepoPath: s.Repository.Path, DefaultBranch: destination.Branch, Branch: target.Branch, Worktree: target.Worktree, UpdatePolicy: intent.UpdatePolicy}, "", nil
 }
 
 func (s *Service) pollOperation(url string) phaseexec.Operation {
@@ -268,10 +270,10 @@ func (s *Service) presentationOperation() phaseexec.Operation {
 	}}
 }
 
-func (s *Service) checkpointOperation(opts gitmeta.TaskBranchSyncOptions) phaseexec.Operation {
+func (s *Service) checkpointOperation(opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "checkpoint branch synchronization", Prepare: func(*work.State) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			checkpoint, err := s.Git.InspectTaskBranchConflictCheckpoint(ctx, opts)
+			checkpoint, err := branchsync.InspectTaskBranchConflictCheckpoint(ctx, s.Git, opts)
 			if err != nil {
 				return phaseexec.Result{Err: fmt.Errorf("checkpoint conflict resolution for task %s: %w", s.Task.ID, err)}
 			}
@@ -281,7 +283,7 @@ func (s *Service) checkpointOperation(opts gitmeta.TaskBranchSyncOptions) phasee
 	}}
 }
 
-func (s *Service) mergeOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions) phaseexec.Operation {
+func (s *Service) mergeOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "synchronize open PR branch", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {
@@ -289,13 +291,13 @@ func (s *Service) mergeOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyn
 		}
 		checkpoint := sync.Checkpoint
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			observed, err := s.Git.BeginTaskBranchConflictResolution(ctx, opts)
+			observed, err := branchsync.BeginTaskBranchConflictResolution(ctx, s.Git, opts)
 			if err != nil {
 				cause := fmt.Errorf("prepare conflict resolution for task %s: %w", s.Task.ID, err)
 				return s.recoverFailure(ctx, ref, opts, checkpoint, nil, "", cause)
 			}
 			s.branchResult = &observed
-			if observed.Status == gitmeta.TaskBranchSyncConflicted {
+			if observed.Status == branchsync.TaskBranchSyncConflicted {
 				return phaseexec.Result{}
 			}
 			needsPush, err := s.nonConflictNeedsPush(ctx, opts, observed)
@@ -305,7 +307,7 @@ func (s *Service) mergeOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyn
 			if needsPush {
 				return phaseexec.Result{Update: LocalCommitChange(ref, observed.Head)}
 			}
-			remote, err := s.Git.InspectRemoteTaskBranchHead(ctx, opts)
+			remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -313,7 +315,7 @@ func (s *Service) mergeOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyn
 			if remote == observed.Head {
 				update = pushed(ref, observed.Head, true)
 			} else {
-				if err := s.Git.VerifyTaskBranchConflictRollback(ctx, opts, gitmeta.TaskBranchConflictCheckpoint(checkpoint)); err != nil {
+				if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, branchsync.TaskBranchConflictCheckpoint(checkpoint)); err != nil {
 					return phaseexec.Result{Err: err}
 				}
 				update = RollbackChange(ref, "Synchronization left the local and public checkpoint unchanged")
@@ -328,7 +330,7 @@ func (s *Service) mergeOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyn
 	}}
 }
 
-func (s *Service) commitOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions) phaseexec.Operation {
+func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "record resolved local merge", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {
@@ -337,7 +339,7 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSy
 		checkpoint := sync.Checkpoint
 		execution := sync.ConflictResolution.Execution
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			observed, err := s.Git.CommitTaskBranchConflictResolution(ctx, opts, s.branchResult.ConflictFiles)
+			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
 			if err != nil {
 				return s.recoverFailure(ctx, ref, opts, checkpoint, &execution, "", fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
 			}
@@ -346,7 +348,7 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSy
 	}}
 }
 
-func (s *Service) pushOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions) phaseexec.Operation {
+func (s *Service) pushOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "push synchronized PR branch", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {
@@ -362,14 +364,14 @@ func (s *Service) pushOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSync
 			execution = &observed
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			observed, err := s.Git.PushCommittedTaskBranchConflictResolution(ctx, opts)
+			observed, err := branchsync.PushCommittedTaskBranchConflictResolution(ctx, s.Git, opts)
 			if err != nil {
 				if execution != nil {
 					return s.recoverFailure(ctx, ref, opts, checkpoint, execution, head, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
 				}
 				return phaseexec.Result{Err: err}
 			}
-			remote, err := s.Git.InspectRemoteTaskBranchHead(ctx, opts)
+			remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -387,25 +389,25 @@ func (s *Service) pushOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSync
 	}}
 }
 
-func (s *Service) nonConflictNeedsPush(ctx context.Context, opts gitmeta.TaskBranchSyncOptions, result gitmeta.TaskBranchSyncResult) (bool, error) {
-	if opts.UpdatePolicy == gitmeta.TaskBranchUpdateConflictsOnly {
+func (s *Service) nonConflictNeedsPush(ctx context.Context, opts branchsync.TaskBranchSyncOptions, result branchsync.TaskBranchSyncResult) (bool, error) {
+	if opts.UpdatePolicy == branchsync.TaskBranchUpdateConflictsOnly {
 		return false, nil
 	}
-	if result.Status == gitmeta.TaskBranchSyncUpdated {
+	if result.Status == branchsync.TaskBranchSyncUpdated {
 		return true, nil
 	}
-	if result.Status != gitmeta.TaskBranchSyncAlreadyCurrent {
+	if result.Status != branchsync.TaskBranchSyncAlreadyCurrent {
 		return false, nil
 	}
-	remote, err := s.Git.InspectRemoteTaskBranchHead(ctx, opts)
+	remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
 	return remote != result.Head, err
 }
 
-func (s *Service) pushedOutcome(opts gitmeta.TaskBranchSyncOptions, observed gitmeta.TaskBranchSyncResult, resolved bool) (Open, error) {
+func (s *Service) pushedOutcome(opts branchsync.TaskBranchSyncOptions, observed branchsync.TaskBranchSyncResult, resolved bool) (Open, error) {
 	if !resolved {
 		return branchOutcome(opts, *s.branchResult)
 	}
-	if observed.Status == gitmeta.TaskBranchSyncUpdated {
+	if observed.Status == branchsync.TaskBranchSyncUpdated {
 		return Open{Updated: true, Reason: fmt.Sprintf("resolved merge conflicts with the configured agent, merged %s into %s, and pushed the branch", opts.DefaultBranch, opts.Branch)}, nil
 	}
 	outcome, err := branchOutcome(opts, observed)
@@ -415,15 +417,15 @@ func (s *Service) pushedOutcome(opts gitmeta.TaskBranchSyncOptions, observed git
 	return outcome, err
 }
 
-func branchOutcome(opts gitmeta.TaskBranchSyncOptions, result gitmeta.TaskBranchSyncResult) (Open, error) {
+func branchOutcome(opts branchsync.TaskBranchSyncOptions, result branchsync.TaskBranchSyncResult) (Open, error) {
 	switch result.Status {
-	case gitmeta.TaskBranchSyncAlreadyCurrent:
+	case branchsync.TaskBranchSyncAlreadyCurrent:
 		return Open{Reason: fmt.Sprintf("branch %s already includes %s", opts.Branch, opts.DefaultBranch)}, nil
-	case gitmeta.TaskBranchSyncPushed:
+	case branchsync.TaskBranchSyncPushed:
 		return Open{Updated: true, Reason: fmt.Sprintf("pushed %s because the local branch already includes %s but origin was behind", opts.Branch, opts.DefaultBranch)}, nil
-	case gitmeta.TaskBranchSyncUpdated:
+	case branchsync.TaskBranchSyncUpdated:
 		return Open{Updated: true, Reason: fmt.Sprintf("merged %s into %s and pushed the branch", opts.DefaultBranch, opts.Branch)}, nil
-	case gitmeta.TaskBranchSyncConflictFree:
+	case branchsync.TaskBranchSyncConflictFree:
 		return Open{Reason: fmt.Sprintf("branch %s would merge %s without conflicts; conflict-only batch sync left it unchanged", opts.Branch, opts.DefaultBranch)}, nil
 	default:
 		return Open{}, fmt.Errorf("unsupported branch sync status %q", result.Status)

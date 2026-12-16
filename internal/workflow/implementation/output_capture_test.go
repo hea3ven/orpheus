@@ -4,15 +4,15 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,13 +45,7 @@ func TestOutputCaptureRefusesUnsafeOrStaleEffortsBeforeGitOrPersistence(t *testi
 			}
 			writes, gitEffects := 0, 0
 			store := outputCaptureStore{load: func(string, string) (work.State, error) { return snapshot, nil }, save: func(work.State, work.StateVersion) (work.StateVersion, error) { writes++; return 0, nil }}
-			git := outputCaptureGit{capture: func(context.Context, gitmeta.RevisionCapture) (gitmeta.Revision, error) {
-				gitEffects++
-				return gitmeta.Revision{}, nil
-			}, verify: func(context.Context, string, gitmeta.Revision) error {
-				gitEffects++
-				return nil
-			}}
+			git := &outputCaptureGit{captures: &gitEffects}
 			service := implementation.Service{Paths: outputCapturePaths(t), Store: store, Git: git}
 
 			result, err := service.Capture(context.Background(), ref)
@@ -115,36 +109,7 @@ func TestOutputCaptureRetainsGitRecoveryAndOwnHandoffsWithoutPublication(t *test
 			return version, nil
 		},
 	}
-	var retained gitmeta.Revision
-	git := outputCaptureGit{
-		capture: func(_ context.Context, opts gitmeta.RevisionCapture) (gitmeta.Revision, error) {
-			captures++
-			assert.Equal(t, "/fixture/work", opts.Directory)
-			assert.Equal(t, "refs/heads/task-branch", opts.Input.Ref)
-			if repair {
-				assert.Equal(t, "R1", opts.Input.Commit)
-				assert.Equal(t, "fix: unchanged assessment\n\nRepair rationale", opts.Message)
-				return gitmeta.Revision{Commit: "R1", Tree: "T1", RetainedRef: opts.Ref + "/output", Reused: true}, nil
-			}
-			assert.Equal(t, "B", opts.Input.Commit)
-			assert.Equal(t, "feat: original intent\n\nFeature rationale", opts.Message)
-			if gitFailure != nil {
-				return gitmeta.Revision{}, gitFailure
-			}
-			if retained.Commit == "" {
-				commits++
-				retained = gitmeta.Revision{Commit: "R1", Tree: "T1", RetainedRef: opts.Ref + "/output"}
-			}
-			return retained, nil
-		},
-		verify: func(_ context.Context, dir string, revision gitmeta.Revision) error {
-			verifications++
-			assert.Equal(t, "/fixture/work", dir)
-			assert.Equal(t, retained.Commit, revision.Commit)
-			assert.Equal(t, retained.RetainedRef, revision.RetainedRef, "reuse must verify the original owner's retained ref")
-			return verifyFailure
-		},
-	}
+	git := &outputCaptureGit{t: t, head: baseCommit, refs: map[string]string{}, captures: &captures, verifications: &verifications, commits: &commits, gitFailure: &gitFailure, verifyFailure: &verifyFailure}
 	service := implementation.Service{Paths: outputCapturePaths(t), Store: store, Git: git}
 	_, err := service.Capture(context.Background(), ref)
 	require.ErrorIs(t, err, gitFailure)
@@ -165,7 +130,7 @@ func TestOutputCaptureRetainsGitRecoveryAndOwnHandoffsWithoutPublication(t *test
 	saveFailure = nil
 	result, err := service.Capture(context.Background(), ref)
 	require.NoError(t, err)
-	assert.Equal(t, work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "R1", Tree: "T1"}, RetainedRef: "refs/orpheus/revisions/7265706f/7461736b/0/1/output"}, result)
+	assert.Equal(t, work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: testutil.OutputCommit, Tree: testutil.OutputTree}, RetainedRef: "refs/orpheus/revisions/7265706f/7461736b/0/1/output"}, result)
 	assert.Equal(t, 1, commits, "a save failure leaves the same recoverable Git output")
 	assert.Equal(t, work.StateVersion(2), version)
 	captureCount := captures
@@ -186,6 +151,7 @@ func TestOutputCaptureRetainsGitRecoveryAndOwnHandoffsWithoutPublication(t *test
 	assert.Equal(t, work.OutputRef{Phase: 2}, latest)
 	assert.Equal(t, work.StateVersion(3), version)
 	assert.Equal(t, 1, commits)
+	assert.Equal(t, testutil.OutputCommit, git.refs["refs/orpheus/revisions/7265706f/7461736b/0/2/input"])
 	require.Len(t, snapshot.Workflows[0].Phases, 3, "capture/reuse must not invent review approval, consent, delivery or finalization")
 }
 
@@ -199,16 +165,72 @@ func (s outputCaptureStore) Save(value work.State, version work.StateVersion) (w
 	return s.save(value, version)
 }
 
+const baseCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
 type outputCaptureGit struct {
-	capture func(context.Context, gitmeta.RevisionCapture) (gitmeta.Revision, error)
-	verify  func(context.Context, string, gitmeta.Revision) error
+	t                                *testing.T
+	refs                             map[string]string
+	head, action                     string
+	captures, verifications, commits *int
+	gitFailure, verifyFailure        *error
 }
 
-func (g outputCaptureGit) CaptureRevision(ctx context.Context, opts gitmeta.RevisionCapture) (gitmeta.Revision, error) {
-	return g.capture(ctx, opts)
+func (g *outputCaptureGit) CheckRefFormat(context.Context, string, string) error {
+	*g.captures++
+	return nil
 }
-func (g outputCaptureGit) VerifyRetainedRevision(ctx context.Context, dir string, revision gitmeta.Revision) error {
-	return g.verify(ctx, dir, revision)
+
+func (g *outputCaptureGit) WorktreeRoot(_ context.Context, dir string) (string, error) {
+	assert.Equal(g.t, "/fixture/work", dir)
+	return dir, nil
+}
+
+func (g *outputCaptureGit) DirectRef(_ context.Context, dir, ref string) (string, error) {
+	if g.refs[ref] != "" && strings.HasSuffix(ref, "/output") {
+		*g.verifications++
+		return g.refs[ref], *g.verifyFailure
+	}
+	return g.refs[ref], nil
+}
+
+func (g *outputCaptureGit) CreateRef(_ context.Context, _, ref, commit string) error {
+	g.refs[ref] = commit
+	return nil
+}
+
+func (g *outputCaptureGit) CommitTree(_ context.Context, _, commit string) (string, error) {
+	if commit == baseCommit {
+		return strings.Repeat("c", 40), nil
+	}
+	return testutil.OutputTree, nil
+}
+
+func (g *outputCaptureGit) CheckoutIdentity(context.Context, string) (gitmeta.CheckoutIdentity, error) {
+	return gitmeta.CheckoutIdentity{Commit: g.head, Ref: "refs/heads/task-branch"}, nil
+}
+
+func (g *outputCaptureGit) CheckNoOperation(context.Context, string) error { return nil }
+func (g *outputCaptureGit) StageAll(context.Context, string) error         { return nil }
+func (g *outputCaptureGit) IndexTree(context.Context, string) (string, error) {
+	return testutil.OutputTree, nil
+}
+
+func (g *outputCaptureGit) CommitIndex(_ context.Context, dir, message, action string) error {
+	assert.Equal(g.t, "feat: original intent\n\nFeature rationale", message)
+	if *g.gitFailure != nil {
+		return *g.gitFailure
+	}
+	*g.commits++
+	g.head, g.action = testutil.OutputCommit, action
+	return nil
+}
+
+func (g *outputCaptureGit) CommitParents(context.Context, string, string) ([]string, error) {
+	return []string{baseCommit}, nil
+}
+
+func (g *outputCaptureGit) LatestReflogEntry(context.Context, string, string) (gitmeta.ReflogEntry, error) {
+	return gitmeta.ReflogEntry{Commit: g.head, Action: g.action}, nil
 }
 
 func captureTime(minute int) time.Time { return time.Date(2026, 1, 1, 0, minute, 0, 0, time.UTC) }
@@ -217,7 +239,7 @@ func captureNumber(n int) *int         { return &n }
 func outputCaptureSnapshot() work.State {
 	preparedAt := captureTime(0)
 	return work.State{RepositoryID: "repo", TaskID: "task", Version: 1, Workflows: []work.Workflow{{Phases: []work.Phase{
-		&work.PreparationPhase{Context: &work.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/checkpoint/task", Baseline: work.CodeIdentity{Commit: "B", Tree: "TB"}}, EstablishedAt: &preparedAt},
+		&work.PreparationPhase{Context: &work.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/checkpoint/task", Baseline: work.CodeIdentity{Commit: baseCommit, Tree: "TB"}}, EstablishedAt: &preparedAt},
 		&work.ImplementationPhase{Execution: work.AgentExecution{Profile: "implementer", Command: "pi", StartedAt: captureTime(1), Process: &work.ExitedProcess{At: captureTime(3), Code: captureNumber(0)}}, Completion: &work.Completion{CommitSubject: "feat: original intent", CommitBody: "Feature rationale", TechnicalExplanation: "Implementation notes", CompletedAt: captureTime(2)}},
 	}}}}
 }

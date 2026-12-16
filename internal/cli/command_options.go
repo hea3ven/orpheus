@@ -3,25 +3,23 @@ package cli
 import (
 	"cmp"
 	"context"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
-	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"io"
 	"log/slog"
-
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/doctor"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -56,8 +54,8 @@ type Dependencies struct {
 	Terminal        TerminalCapabilities
 	DoctorEffects   doctor.Effects
 	PRProvider      pullrequest.Provider
-	SyncGit         externalreview.Git
-	CleanupGit      finalization.ClosedTaskWorktreeGit
+	SyncGit         branchsync.Git
+	CleanupGit      tasktarget.CleanupGit
 	ReviewEffects   review.Effects
 	ReviewStatus    func(context.Context, string) (string, error)
 	FinalizationGit delivery.Git
@@ -65,7 +63,7 @@ type Dependencies struct {
 	// that implements delivery.DirectGit is reused before selecting the local adapter.
 	DirectPublicationGit delivery.DirectGit
 	TaskBackendFactory   taskmodel.BackendFactory
-	InspectGit           func(context.Context, string) (gitmeta.Inspection, error)
+	InspectGit           func(context.Context, string) (Inspection, error)
 	InspectLocalBeads    func(string, ...slog.Attr) (beads.LocalInspection, error)
 	InitializeBeads      func(string, string, ...slog.Attr) error
 	InitializeGig        func(string, string) error
@@ -112,12 +110,12 @@ func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	invocation.repositoryRemovalGit = cmp.Or(d.RepositoryRemovalGit, invocation.repositoryRemovalGit)
 	invocation.reviewEffects = d.ReviewEffects
 	invocation.reviewStatus = d.ReviewStatus
-	invocation.finalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, delivery.LocalGit{})
+	invocation.finalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, localCheckout{})
 	invocation.directPublicationGit = d.DirectPublicationGit
 	if invocation.directPublicationGit == nil {
 		direct, ok := invocation.finalizationGit.(delivery.DirectGit)
 		if !ok {
-			direct = delivery.LocalGit{}
+			direct = localCheckout{}
 		}
 		invocation.directPublicationGit = direct
 	}

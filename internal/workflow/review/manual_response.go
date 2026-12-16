@@ -1,16 +1,15 @@
 package review
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 const ManualInputKind = "manual_review"
@@ -20,9 +19,7 @@ const ManualInputKind = "manual_review"
 type Assessments struct {
 	Paths      state.Paths
 	Repository task.Repository
-	Git        interface {
-		VerifyRevision(context.Context, string, gitmeta.CheckoutIdentity, gitmeta.Revision) error
-	}
+	Git        revisions.Reader
 }
 
 func manualActions(phase *work.ReviewPhase, slot work.ReviewSlot) []DecisionAction {

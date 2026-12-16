@@ -2,13 +2,12 @@ package workflow
 
 import (
 	"context"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"testing"
-
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,6 +17,8 @@ func TestPublicationFlowReplacementRequiresValidIntentAndPreservesReviewedEviden
 	require.NoError(t, err)
 	snapshot.Workflows[0].Phases = snapshot.Workflows[0].Phases[:4]
 	p := snapshot.Workflows[0].Phases[3].(*work.PublicationPhase)
+	testutil.UseNativeOutput(&snapshot)
+	p.Input.Code.CodeIdentity = work.CodeIdentity{Commit: testutil.OutputCommit, Tree: testutil.OutputTree}
 	p.Consent, p.Delivery = nil, nil
 	snapshot.Workflows[0].Phases[2].(*work.ReviewPhase).Scope.Requirements = "Task intent\n\n\n\n"
 	controller, store, _ := interactionController(t, snapshot)

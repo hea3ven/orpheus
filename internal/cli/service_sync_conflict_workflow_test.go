@@ -6,7 +6,6 @@ import (
 	"context"
 	"testing"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,17 +16,11 @@ type disappearingConflictGit struct {
 	beginCalls int
 }
 
-func (g *disappearingConflictGit) BeginTaskBranchConflictResolution(
-	_ context.Context,
-	opts gitmeta.TaskBranchSyncOptions,
-) (gitmeta.TaskBranchSyncResult, error) {
-	if err := g.validate(opts); err != nil {
-		return gitmeta.TaskBranchSyncResult{}, err
-	}
+func (g *disappearingConflictGit) Contains(ctx context.Context, dir, tip, ancestor string) (bool, error) {
 	g.beginCalls++
 	g.conflicts = nil
 	g.behind = false
-	return g.result(opts, gitmeta.TaskBranchSyncAlreadyCurrent), nil
+	return g.memorySyncGit.Contains(ctx, dir, tip, ancestor)
 }
 
 func TestIntegrationWorkflowTaskSyncClearsConflictThatDisappearsAfterPreflight(t *testing.T) {

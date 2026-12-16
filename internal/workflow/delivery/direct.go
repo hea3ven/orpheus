@@ -4,48 +4,27 @@ import (
 	"context"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // DirectGit provides local synchronization and split integration
 // effects. It deliberately has no PR or task-branch delivery operation.
-type DirectGit interface {
-	InspectDirectIntegrationCheckpoints(context.Context, gitmeta.DirectIntegrationRequest) (gitmeta.DirectIntegrationCheckpoints, error)
-	DescribePublicChanges(context.Context, string, string, string) (string, error)
-	ResumeDirectTaskCheckout(context.Context, string, string) error
-	BeginLocalTaskBranchSync(context.Context, gitmeta.TaskBranchSyncOptions, string) (gitmeta.TaskBranchSyncResult, error)
-	CommitTaskBranchConflictResolution(context.Context, gitmeta.TaskBranchSyncOptions, []string) (gitmeta.TaskBranchSyncResult, error)
-	PrepareDirectIntegration(context.Context, gitmeta.DirectIntegrationRequest) (gitmeta.Revision, error)
-	PushDirectIntegration(context.Context, gitmeta.DirectIntegrationRequest, gitmeta.Revision) (gitmeta.Revision, error)
+
+func directSyncOptions(repo task.Repository, selected committedPublication) branchsync.TaskBranchSyncOptions {
+	return branchsync.TaskBranchSyncOptions{RepoPath: repo.Path, Worktree: selected.prepared.Directory, Branch: selected.prepared.TaskBranch, DefaultBranch: selected.destination.Branch}
 }
 
-func (LocalGit) BeginLocalTaskBranchSync(ctx context.Context, opts gitmeta.TaskBranchSyncOptions, destination string) (gitmeta.TaskBranchSyncResult, error) {
-	return gitmeta.BeginLocalTaskBranchSync(ctx, opts, destination)
-}
-func (LocalGit) CommitTaskBranchConflictResolution(ctx context.Context, opts gitmeta.TaskBranchSyncOptions, files []string) (gitmeta.TaskBranchSyncResult, error) {
-	return gitmeta.CommitTaskBranchConflictResolution(ctx, opts, files)
-}
-func (LocalGit) PrepareDirectIntegration(ctx context.Context, req gitmeta.DirectIntegrationRequest) (gitmeta.Revision, error) {
-	return gitmeta.PrepareDirectIntegration(ctx, req)
-}
-func (LocalGit) PushDirectIntegration(ctx context.Context, req gitmeta.DirectIntegrationRequest, result gitmeta.Revision) (gitmeta.Revision, error) {
-	return gitmeta.PushDirectIntegration(ctx, req, result)
-}
-
-func directSyncOptions(repo task.Repository, selected committedPublication) gitmeta.TaskBranchSyncOptions {
-	return gitmeta.TaskBranchSyncOptions{RepoPath: repo.Path, Worktree: selected.prepared.Directory, Branch: selected.prepared.TaskBranch, DefaultBranch: selected.destination.Branch}
-}
-
-func directIntegrationRequest(repo task.Repository, w *work.Workflow, p *work.PublicationPhase) gitmeta.DirectIntegrationRequest {
+func directIntegrationRequest(repo task.Repository, w *work.Workflow, p *work.PublicationPhase) DirectIntegrationRequest {
 	prepared := w.Context()
 	source := w.PublicSync(p).Result
-	return gitmeta.DirectIntegrationRequest{
+	return DirectIntegrationRequest{
 		Repository: repo, Directory: prepared.Directory, Branch: prepared.TaskBranch,
 		Destination: p.Destination.Branch, DestinationCommit: p.Destination.Commit,
-		Source: gitmeta.Revision{Commit: source.Commit, Tree: source.Tree},
+		Source: revisions.Record{Commit: source.Commit, Tree: source.Tree},
 	}
 }
 
@@ -60,7 +39,7 @@ func (s *Service) renewedDirectPlan(ctx context.Context, selected committedPubli
 	prepared := selected.workflow.PublicPreparation(p)
 	changes := prepared.Comparison.Changes + prepared.Operation.InputChanges
 	if input.Commit != prepared.Operation.Public.Commit {
-		diff, err := s.DirectGit.DescribePublicChanges(ctx, selected.prepared.Directory, prepared.Operation.Public.Commit, input.Commit)
+		diff, err := DescribePublicChanges(ctx, s.DirectGit, selected.prepared.Directory, prepared.Operation.Public.Commit, input.Commit)
 		if err != nil {
 			return nil, err
 		}
@@ -91,14 +70,14 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 	if prepared.PrivateRefsReleasedAt == nil {
 		return nil, nil
 	}
-	destination, err := s.Git.ObserveDestination(ctx, w.Context().Directory, w.FixedDestination().Branch)
+	destination, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, w.FixedDestination().Branch)
 	if err != nil {
 		return nil, err
 	}
 	if p.Integration != nil {
 		return s.refreshDirectIntegration(ctx, owner, w, p, destination)
 	}
-	current, err := s.Git.InspectPublicationCheckout(ctx, w.Context().Directory, w.Context().TaskBranch)
+	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -126,14 +105,6 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 	return appendPublication(owner, plan), nil
 }
 
-func (LocalGit) ResumeDirectTaskCheckout(ctx context.Context, dir, branch string) error {
-	return gitmeta.ResumeDirectTaskCheckout(ctx, dir, branch)
-}
-
-func (LocalGit) DescribePublicChanges(ctx context.Context, dir, from, to string) (string, error) {
-	return gitmeta.DescribePublicChanges(ctx, dir, from, to)
-}
-
 func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, destination work.Destination) (phaseexec.Change, error) {
 	integration := p.Integration
 	// Independently observed delivery wins over later local edits. It is not a
@@ -141,7 +112,7 @@ func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.Attem
 	if destination.Commit == integration.Result.Commit {
 		return nil, nil
 	}
-	checkpoints, err := s.DirectGit.InspectDirectIntegrationCheckpoints(ctx, directIntegrationRequest(s.Source.Repository, w, p))
+	checkpoints, err := InspectDirectIntegrationCheckpoints(ctx, s.DirectGit, directIntegrationRequest(s.Source.Repository, w, p))
 	if err != nil {
 		return nil, err
 	}
@@ -155,8 +126,4 @@ func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.Attem
 		p.Integration.InvalidatedAt = &at
 		return true, nil
 	}), nil
-}
-
-func (LocalGit) InspectDirectIntegrationCheckpoints(ctx context.Context, req gitmeta.DirectIntegrationRequest) (gitmeta.DirectIntegrationCheckpoints, error) {
-	return gitmeta.InspectDirectIntegrationCheckpoints(ctx, req)
 }

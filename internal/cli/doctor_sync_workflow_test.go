@@ -5,17 +5,17 @@ package cli_test
 import (
 	"context"
 	"errors"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
+	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workstate"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIntegrationWorkflowDoctorRecoversSyncConflictState(t *testing.T) {
@@ -36,7 +36,7 @@ func testDoctorCompletesPushedSyncConflict(t *testing.T) {
 	fixture.options.Dependencies.DoctorEffects.SyncGit = fixture.syncGit
 	store := taskstate.NewStore(fixture.paths)
 	runner := phaseexec.Runner{Store: workstate.NewStore(fixture.paths), Paths: fixture.paths, RepositoryID: "alpha", TaskID: id}
-	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(gitmeta.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, gitmeta.TaskBranchConflictCheckpoint{LocalHead: previous, RemoteHead: previous, MergeSource: fixture.checkout.initial}))
+	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, branchsync.TaskBranchConflictCheckpoint{LocalHead: previous, RemoteHead: previous, MergeSource: fixture.checkout.initial}))
 	require.NoError(t, err)
 	view, err := store.Load("alpha", id)
 	require.NoError(t, err)
@@ -85,10 +85,11 @@ func testDoctorRollsBackSyncConflict(t *testing.T) {
 	// The checkpoint and native conflicted merge exist, with no durable
 	// resolver start or local result. Doctor may roll back the native merge.
 	fixture.syncGit.mergeActive = true
+	fixture.syncGit.mergeSource = fixture.checkout.initial
 	fixture.options.Dependencies.DoctorEffects.SyncGit = fixture.syncGit
 	store := taskstate.NewStore(fixture.paths)
 	runner := phaseexec.Runner{Store: workstate.NewStore(fixture.paths), Paths: fixture.paths, RepositoryID: "alpha", TaskID: id}
-	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(gitmeta.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, gitmeta.TaskBranchConflictCheckpoint{LocalHead: taskHead, RemoteHead: taskHead, MergeSource: fixture.checkout.initial}))
+	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, branchsync.TaskBranchConflictCheckpoint{LocalHead: taskHead, RemoteHead: taskHead, MergeSource: fixture.checkout.initial}))
 	require.NoError(t, err)
 
 	before, err := store.Load("alpha", id)

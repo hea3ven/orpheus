@@ -114,8 +114,8 @@ type refusingReviewDestination struct {
 	observe func(dir, branch string) error
 }
 
-func (g refusingReviewDestination) ObserveDestination(_ context.Context, dir, branch string) (work.Destination, error) {
-	return work.Destination{}, g.observe(dir, branch)
+func (g refusingReviewDestination) ObserveRemoteBranch(_ context.Context, dir, branch string) (string, error) {
+	return "", g.observe(dir, branch)
 }
 
 func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAndTerminalAttempts(t *testing.T) {

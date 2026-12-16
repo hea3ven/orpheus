@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	orpheusgit "github.com/hea3ven/orpheus/internal/git"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,7 +20,7 @@ func TestIntegrationAdapterContractHasStagedChangesDistinguishesChangesFromGitFa
 	trackedPath := filepath.Join(repoPath, "tracked.txt")
 	commitTrackedFile(t, repoPath, "tracked.txt", "base\n")
 
-	got, err := orpheusgit.HasStagedChanges(context.Background(), repoPath)
+	got, err := (gitmeta.Commands{}).HasStagedChanges(context.Background(), repoPath)
 	if err != nil {
 		t.Fatalf("has staged changes before edit: %v", err)
 	}
@@ -33,7 +33,7 @@ func TestIntegrationAdapterContractHasStagedChangesDistinguishesChangesFromGitFa
 	}
 	runGit(t, repoPath, "add", "tracked.txt")
 
-	got, err = orpheusgit.HasStagedChanges(context.Background(), repoPath)
+	got, err = (gitmeta.Commands{}).HasStagedChanges(context.Background(), repoPath)
 	if err != nil {
 		t.Fatalf("has staged changes after edit: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestIntegrationAdapterContractHasStagedChangesDistinguishesChangesFromGitFa
 		t.Fatal("has staged changes after edit = false, want true")
 	}
 
-	got, err = orpheusgit.HasStagedChanges(context.Background(), testutil.CanonicalTempDir(t))
+	got, err = (gitmeta.Commands{}).HasStagedChanges(context.Background(), testutil.CanonicalTempDir(t))
 	if err == nil {
 		t.Fatal("has staged changes outside repository succeeded, want error")
 	}
@@ -68,7 +68,7 @@ func TestIntegrationAdapterContractCandidateGitOperationsInspectChangesAndCleanO
 		t.Fatalf("write untracked file: %v", err)
 	}
 
-	status, err := orpheusgit.CandidateStatus(context.Background(), repoPath)
+	status, err := (gitmeta.Commands{}).Status(context.Background(), repoPath)
 	if err != nil {
 		t.Fatalf("candidate status: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestIntegrationAdapterContractCandidateGitOperationsInspectChangesAndCleanO
 		t.Fatalf("candidate status = %q, want tracked entry and untracked directory", status)
 	}
 
-	untracked, err := orpheusgit.UntrackedFiles(context.Background(), repoPath)
+	untracked, err := (gitmeta.Commands{}).UntrackedFiles(context.Background(), repoPath)
 	if err != nil {
 		t.Fatalf("untracked files: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestIntegrationAdapterContractCandidateGitOperationsInspectChangesAndCleanO
 		t.Fatalf("untracked files = %#v, want nested/new.txt", untracked)
 	}
 
-	if err := orpheusgit.CleanUntrackedFiles(context.Background(), repoPath); err != nil {
+	if err := (gitmeta.Commands{}).CleanUntrackedFiles(context.Background(), repoPath); err != nil {
 		t.Fatalf("clean untracked files: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(repoPath, "nested", "new.txt")); !os.IsNotExist(err) {
@@ -112,11 +112,11 @@ func TestIntegrationAdapterContractDiffStatShowsCommittedTaskChangesWithoutCheck
 	commitTrackedFile(t, repoPath, "original.txt", "one\ntwo\n")
 	commitTrackedFile(t, repoPath, "repair.txt", "repair\n")
 	revision := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
-	status, err := orpheusgit.ShortStatus(ctx, repoPath)
+	status, err := (gitmeta.Commands{}).ShortStatus(ctx, repoPath)
 	require.NoError(t, err)
 	require.Empty(t, status)
 
-	stat, err := orpheusgit.DiffStat(ctx, repoPath, baseline, revision)
+	stat, err := (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, revision)
 
 	require.NoError(t, err)
 	for _, fact := range []string{"tracked.txt", "original.txt", "repair.txt", "3 files changed", "4 insertions(+)", "1 deletion(-)"} {
@@ -128,14 +128,14 @@ func TestIntegrationAdapterContractDiffStatShowsCommittedTaskChangesWithoutCheck
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "repair.txt"), []byte("unstaged outside scope\n"), 0o644))
 	beforeStatus := runGit(t, repoPath, "status", "--short")
 
-	retainedStat, err := orpheusgit.DiffStat(ctx, repoPath, baseline, revision)
+	retainedStat, err := (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, revision)
 	require.NoError(t, err)
 	assert.Equal(t, stat, retainedStat, "the comparison must ignore newer HEAD, index and working-tree changes")
 	assert.NotContains(t, retainedStat, "later.txt")
-	unchanged, err := orpheusgit.DiffStat(ctx, repoPath, baseline, baseline)
+	unchanged, err := (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, baseline)
 	require.NoError(t, err)
 	assert.Empty(t, unchanged)
-	_, err = orpheusgit.DiffStat(ctx, repoPath, baseline, "missing-revision")
+	_, err = (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, "missing-revision")
 	require.ErrorContains(t, err, "git diff --stat")
 	assert.Equal(t, beforeStatus, runGit(t, repoPath, "status", "--short"))
 	assert.Equal(t, "staged outside scope\n", runGit(t, repoPath, "show", ":original.txt"))

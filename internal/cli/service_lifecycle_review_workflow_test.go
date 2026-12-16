@@ -58,7 +58,7 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	must.NoError(err)
 	_, err = fixture.taskStore.ObserveProcess(continuation.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}, 0)
 	must.NoError(err)
-	capture := implementation.Service{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), Git: worktreeFixtureGit{repo: repo}}
+	capture := implementation.Service{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), Git: repo}
 	_, err = capture.Capture(context.Background(), continuation.Address)
 	must.NoError(err)
 	script := fixture.withReviewCommands()

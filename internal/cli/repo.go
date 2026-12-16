@@ -530,7 +530,7 @@ func configureRepoGitValues(
 	ctx context.Context,
 	wizard repoAddWizard,
 	repo *registry.Repo,
-	inspection gitmeta.Inspection,
+	inspection Inspection,
 	logger *slog.Logger,
 ) error {
 	remote, defaultBranch, err := confirmGitValues(wizard, inspection)
@@ -884,7 +884,7 @@ func newRepoBeadsDirCommand(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func confirmGitValues(wizard repoAddWizard, inspection gitmeta.Inspection) (string, string, error) {
+func confirmGitValues(wizard repoAddWizard, inspection Inspection) (string, string, error) {
 	if !wizard.interactive {
 		remote, defaultBranch, err := confirmedGitValuesFromInspection(inspection)
 		if err != nil {
@@ -917,7 +917,7 @@ func (w repoAddWizard) managedTaskPrefix(defaultPrefix string) (string, error) {
 	return w.promptValue("Task prefix", defaultPrefix, true)
 }
 
-func confirmedGitValuesFromInspection(inspection gitmeta.Inspection) (string, string, error) {
+func confirmedGitValuesFromInspection(inspection Inspection) (string, string, error) {
 	if inspection.RemoteErr != nil && !errors.Is(inspection.RemoteErr, gitmeta.ErrNoRemote) {
 		return "", "", fmt.Errorf("detect git remote: %w", inspection.RemoteErr)
 	}
@@ -933,7 +933,7 @@ func confirmedGitValuesFromInspection(inspection gitmeta.Inspection) (string, st
 	return strings.TrimSpace(inspection.RemoteCandidate), defaultBranch, nil
 }
 
-func emitGitInspectionWarnings(output io.Writer, inspection gitmeta.Inspection) {
+func emitGitInspectionWarnings(output io.Writer, inspection Inspection) {
 	if inspection.RemoteErr != nil {
 		if errors.Is(inspection.RemoteErr, gitmeta.ErrNoRemote) {
 			_, _ = fmt.Fprintln(output, "No Git remote detected; storing repo without a remote URL.")
@@ -942,7 +942,7 @@ func emitGitInspectionWarnings(output io.Writer, inspection gitmeta.Inspection) 
 		}
 	}
 
-	if inspection.DefaultBranchSource == gitmeta.DefaultBranchSourceCurrentBranch {
+	if inspection.DefaultBranchSource == DefaultBranchSourceCurrentBranch {
 		_, _ = fmt.Fprintf(
 			output,
 			"Git origin/HEAD not configured; using current branch %q as the default branch.\n",
@@ -957,7 +957,7 @@ type repoAddWizard struct {
 	interactive bool
 }
 
-func (w repoAddWizard) presentInspection(inspection gitmeta.Inspection) error {
+func (w repoAddWizard) presentInspection(inspection Inspection) error {
 	if _, err := fmt.Fprintln(w.output, "Detected Git repository values. Press Enter to accept a value, or type a replacement."); err != nil {
 		return err
 	}
@@ -982,7 +982,7 @@ func (w repoAddWizard) presentInspection(inspection gitmeta.Inspection) error {
 	return err
 }
 
-func (w repoAddWizard) presentRemoteInspection(inspection gitmeta.Inspection) error {
+func (w repoAddWizard) presentRemoteInspection(inspection Inspection) error {
 	if inspection.RemoteErr == nil {
 		_, err := fmt.Fprintf(w.output, "  git remote: %s (%s)\n", inspection.RemoteCandidate, inspection.RemoteCandidateName)
 		return err

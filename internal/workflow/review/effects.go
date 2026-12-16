@@ -8,6 +8,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // Effects supplies the external candidate and command operations of a pipeline.
@@ -25,7 +26,7 @@ type Effects struct {
 // by this review; a clean checkout alone is not admission evidence.
 type CommittedCandidate struct {
 	Identity gitmeta.CheckoutIdentity
-	Revision gitmeta.Revision
+	Revision revisions.Record
 }
 
 // CandidateCheck detects Git-visible violations without restoring anything.
@@ -63,10 +64,10 @@ func normalizePipelineRunOptions(opts PipelineRunOptions) PipelineRunOptions {
 		opts.Stderr = io.Discard
 	}
 	if opts.CandidateGit == nil {
-		opts.CandidateGit = LocalReviewCandidateGit{}
+		opts.CandidateGit = gitmeta.Commands{}
 	}
 	if opts.ReadStatus == nil {
-		opts.ReadStatus = gitmeta.ShortStatus
+		opts.ReadStatus = gitmeta.Commands{}.ShortStatus
 	}
 	if opts.Effects.CaptureCandidate == nil {
 		opts.Effects.CaptureCandidate = captureLocalCandidate
@@ -74,9 +75,10 @@ func normalizePipelineRunOptions(opts PipelineRunOptions) PipelineRunOptions {
 	return opts
 }
 
-// localCommittedCandidateGit is the default for native review checkout effects.
-var localCommittedCandidateGit = LocalReviewCandidateGit{}
+func captureLocalCandidate(ctx context.Context, workdir string, candidate CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (CandidateCheck, error) {
+	return CaptureCommittedCandidate(ctx, gitmeta.Commands{}, workdir, candidate)
+}
 
-func captureLocalCandidate(ctx context.Context, workdir string, candidate CommittedCandidate, logger *slog.Logger, _ ...slog.Attr) (CandidateCheck, error) {
-	return CaptureCommittedCandidate(ctx, workdir, candidate.Identity, candidate.Revision, logger)
+func restoreLocalCandidate(ctx context.Context, dir string, candidate CommittedCandidate) error {
+	return RestoreCommittedCandidate(ctx, gitmeta.Commands{}, dir, candidate)
 }

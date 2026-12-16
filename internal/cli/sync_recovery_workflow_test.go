@@ -12,13 +12,13 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,24 +101,31 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 		assert.Equal(t, destination, call.DefaultBranch)
 		assert.Equal(t, branch, call.Branch)
 		assert.Equal(t, worktree, call.Worktree)
-		assert.Equal(t, gitmeta.TaskBranchUpdateAlways, call.UpdatePolicy)
+		assert.Equal(t, branchsync.TaskBranchUpdateAlways, call.UpdatePolicy)
 	}
 }
 
 func TestIntegrationWorkflowTaskSyncLeavesConflictFreeBranchUnchanged(t *testing.T) {
 	f := newDeliveredSyncFixture(t)
 	f.syncGit.behind = true
-	head := f.checkout.head
+	// A conflict-free batch must retain an incoming task fast-forward
+	// without merging the default branch or pushing anything.
+	head := memoryObjectID("incoming task commit")
+	files := f.checkout.filesAt(f.checkout.head)
+	files["remote.txt"] = "remote update"
+	f.checkout.commits[head] = memoryCommit{parent: f.checkout.head, files: files}
+	f.pr.repo.originHeads[f.checkout.branch] = head
 
 	stdout, stderr := f.run("", "task", "sync")
 
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "conflict-only batch sync left it unchanged")
+	assert.Equal(t, "remote update", f.checkout.files["remote.txt"])
 	assert.Equal(t, head, f.checkout.head)
 	assert.Equal(t, head, f.remoteHead())
 	assert.Zero(t, f.syncGit.commits)
 	require.Len(t, f.syncGit.calls, 1)
-	assert.Equal(t, gitmeta.TaskBranchUpdateConflictsOnly, f.syncGit.calls[0].UpdatePolicy)
+	assert.Equal(t, branchsync.TaskBranchUpdateConflictsOnly, f.syncGit.calls[0].UpdatePolicy)
 	f.run("", "task", "run", f.taskID)
 	assert.NotEqual(t, head, f.checkout.head)
 	assert.Equal(t, f.checkout.head, f.remoteHead())
@@ -157,7 +164,7 @@ func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testin
 			stdout, stderr, err := f.runError("", "task", "run", f.taskID)
 
 			if failure == "unresolved files" {
-				require.ErrorContains(t, err, "unresolved conflict files")
+				require.ErrorContains(t, err, "unresolved merge conflicts remain: conflict.txt")
 			} else {
 				require.ErrorIs(t, err, cause)
 			}
@@ -178,7 +185,7 @@ func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testin
 			native := state.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).BranchSyncs[0]
 			require.NotNil(t, native.Rollback)
 			if failure == "unresolved files" {
-				assert.Contains(t, native.Rollback.Reason, "unresolved conflict files")
+				assert.Contains(t, native.Rollback.Reason, "unresolved merge conflicts remain: conflict.txt")
 			} else {
 				assert.Contains(t, native.Rollback.Reason, cause.Error())
 			}
@@ -322,12 +329,12 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					f.withWorktreeCleanup(repo)
 				} else {
 					id, checkout, direct = f.withCapturedDirectInput()
-					repo = direct.repo
+					repo = direct.memoryWorktreeRepo
 					f.run("a\n", "task", "run", id)
 				}
 				closes, pushes := 0, 0
 				if direct != nil {
-					direct.beforePush = func(gitmeta.DirectIntegrationRequest, gitmeta.Revision) { pushes++ }
+					direct.beforePush = func(string, string, string) { pushes++ }
 				}
 				backend := &publicationSourceFault{memoryTaskBackend: f.backend}
 				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }

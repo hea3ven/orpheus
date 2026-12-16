@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -35,7 +34,7 @@ func TestPreparationKeepsDirtyCheckoutGuardForIncompleteContinuationHistory(t *t
 			item := task.Task{ID: "op-continue", Status: task.StatusInProgress, Metadata: task.Metadata{task.MetadataBranch: "orpheus/op-continue", task.MetadataWorktree: repo.Path}}
 			history := taskstate.TaskState{RepoID: repo.ID, TaskID: item.ID, Runs: test.runs, BaselineCommit: "initial-commit", GitFacts: taskstate.GitFacts{Branch: "orpheus/op-continue", Worktree: repo.Path}, WorkDirectory: taskstate.WorkDirectory{Path: test.directory}}
 			service := Service{Paths: paths}
-			target := gitmeta.TaskWorktreeSetupResult{Branch: "orpheus/op-continue", WorktreePath: repo.Path}
+			target := tasktarget.Target{Branch: "orpheus/op-continue", Worktree: repo.Path}
 			assert.False(t, service.continuingRepoRootRun(history, item, target, tasktarget.TargetRepoRootTeam), "this history must not authorize dirty checkout reuse")
 		})
 	}

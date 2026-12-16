@@ -9,7 +9,6 @@ import (
 	"maps"
 	"path/filepath"
 
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,7 +34,7 @@ func (f *taskWorkflowFixture) withMemoryWorktreeRepo(root string, originMain map
 		worktrees: make(map[string]*memoryWorktree),
 	}
 	repo.addCheckout(root, "main", initial)
-	git := worktreeFixtureGit{repo: repo}
+	git := repo
 	d := &f.options.Dependencies
 	d.DispatchGit, d.OutputGit, d.AgentGit, d.ReviewCandidateGit = git, git, git, git
 	f.wireWorktreeReview(git)
@@ -99,14 +98,14 @@ func (r *memoryWorktreeRepo) CommonDir(ctx context.Context, dir string) (string,
 func (*memoryWorktreeRepo) CheckRefFormat(context.Context, string, string) error { return nil }
 
 func (r *memoryWorktreeRepo) RemoteURL(_ context.Context, dir, remote string) (string, error) {
-	if dir != r.root {
+	if dir != r.root && r.worktrees[dir] == nil {
 		return "", fmt.Errorf("unknown fixture repository at %q", dir)
 	}
 	return r.remotes[remote], nil
 }
 
 func (r *memoryWorktreeRepo) LocalBranchExists(_ context.Context, dir, branch string) (bool, error) {
-	if dir != r.root {
+	if dir != r.root && r.worktrees[dir] == nil {
 		return false, fmt.Errorf("unknown fixture repository at %q", dir)
 	}
 	return r.refs["refs/heads/"+branch] != "", nil
@@ -138,7 +137,7 @@ func (r *memoryWorktreeRepo) HeadCommit(_ context.Context, dir string) (string, 
 	return checkout.head, nil
 }
 
-func (r *memoryWorktreeRepo) FetchDefaultBranch(ctx context.Context, dir, branch string) error {
+func (r *memoryWorktreeRepo) FetchBranch(ctx context.Context, dir, branch string) error {
 	found, err := r.FetchTaskBranch(ctx, dir, branch)
 	if err != nil {
 		return err
@@ -173,6 +172,9 @@ func (r *memoryWorktreeRepo) VerifyRef(ctx context.Context, dir, ref string) err
 func (r *memoryWorktreeRepo) RefCommit(ctx context.Context, dir, ref string) (string, error) {
 	if _, err := r.WorktreeRoot(ctx, dir); err != nil {
 		return "", err
+	}
+	if _, ok := r.commits[ref]; ok {
+		return ref, nil
 	}
 	commit, ok := r.refs[ref]
 	if !ok {
@@ -248,18 +250,31 @@ func (r *memoryWorktreeRepo) CheckoutBranch(ctx context.Context, dir, branch str
 	return nil
 }
 
-func (r *memoryWorktreeRepo) observeDestination(_ context.Context, _ string, branch string) (work.Destination, error) {
+func (r *memoryWorktreeRepo) ObserveRemoteBranch(_ context.Context, _, branch string) (string, error) {
 	commit := r.originHeads[branch]
 	if commit == "" {
-		return work.Destination{}, fmt.Errorf("origin has no branch %q", branch)
+		return "", fmt.Errorf("origin has no branch %q", branch)
 	}
-	return work.Destination{Remote: "origin", Branch: branch, Commit: commit}, nil
+	return commit, nil
 }
 
-func (r *memoryWorktreeRepo) shortStatus(ctx context.Context, dir string) (string, error) {
+func (r *memoryWorktreeRepo) ShortStatus(ctx context.Context, dir string) (string, error) {
 	checkout, err := r.checkout(dir)
 	if err != nil {
 		return "", err
 	}
 	return checkout.shortStatus(ctx, dir)
+}
+
+func (r *memoryWorktreeRepo) Resolve(ctx context.Context, dir, ref string) (string, error) {
+	return r.RefCommit(ctx, dir, ref)
+}
+
+func (r *memoryWorktreeRepo) Contains(ctx context.Context, dir, tip, ancestor string) (bool, error) {
+	base, err := r.MergeBase(ctx, dir, tip, ancestor)
+	return base == ancestor, err
+}
+
+func (r *memoryWorktreeRepo) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
+	return r.DiffStat(ctx, dir, from, to)
 }

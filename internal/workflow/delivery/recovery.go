@@ -5,19 +5,19 @@ import (
 	"fmt"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-func recoveryRequest(w *work.Workflow, p *work.PublicationPhase, repo task.Repository) gitmeta.PublicCommitRequest {
+func recoveryRequest(w *work.Workflow, p *work.PublicationPhase, repo task.Repository) PublicCommitRequest {
 	if p.Integration != nil {
-		return gitmeta.PublicCommitRequest{Directory: repo.Path, Branch: p.Destination.Branch, Input: gitmeta.Revision{Commit: p.Destination.Commit}}
+		return PublicCommitRequest{Directory: repo.Path, Branch: p.Destination.Branch, Input: revisions.Record{Commit: p.Destination.Commit}}
 	}
 	if p.DirectSync != nil {
-		return gitmeta.PublicCommitRequest{Directory: w.Context().Directory, Branch: w.Context().TaskBranch, Input: gitmeta.Revision{Commit: p.DirectSync.Source.Commit}}
+		return PublicCommitRequest{Directory: w.Context().Directory, Branch: w.Context().TaskBranch, Input: revisions.Record{Commit: p.DirectSync.Source.Commit}}
 	}
 	return publicationRequest(w, p)
 }
@@ -45,38 +45,39 @@ func (s *Service) validateRecovery(ctx context.Context, w *work.Workflow, p *wor
 }
 
 // InspectRecovery discloses restoration without changing Git or work state.
-func (s *Service) InspectRecovery(ctx context.Context, current work.State, id phaseexec.InputID) (gitmeta.PublicationRecovery, error) {
+func (s *Service) InspectRecovery(ctx context.Context, current work.State, id phaseexec.InputID) (PublicationRecovery, error) {
 	if id.Kind != RecoveryInput {
-		return gitmeta.PublicationRecovery{}, phaseexec.ErrStaleInput
+		return PublicationRecovery{}, phaseexec.ErrStaleInput
 	}
 	if err := validateInput(current, id); err != nil {
-		return gitmeta.PublicationRecovery{}, err
+		return PublicationRecovery{}, err
 	}
 	w, p, err := publicationAt(&current, id.Owner)
 	if err != nil {
-		return gitmeta.PublicationRecovery{}, err
+		return PublicationRecovery{}, err
 	}
 	if err := s.validateRecovery(ctx, w, p); err != nil {
-		return gitmeta.PublicationRecovery{}, err
+		return PublicationRecovery{}, err
 	}
-	return s.Git.InspectPublicationRecovery(ctx, recoveryRequest(w, p, s.Source.Repository))
+	return InspectPublicationRecovery(ctx, s.Git, recoveryRequest(w, p, s.Source.Repository))
 }
+
 func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) phaseexec.Result {
 	if p.Integration != nil && w.Context().Directory == s.Source.Repository.Path {
-		if err := s.DirectGit.ResumeDirectTaskCheckout(ctx, w.Context().Directory, w.Context().TaskBranch); err != nil {
+		if err := ResumeDirectTaskCheckout(ctx, s.DirectGit, w.Context().Directory, w.Context().TaskBranch); err != nil {
 			return phaseexec.Result{Err: err}
 		}
 	}
-	current, err := s.Git.InspectPublicationCheckout(ctx, w.Context().Directory, w.Context().TaskBranch)
+	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	destination, err := s.Git.ObserveDestination(ctx, w.Context().Directory, w.FixedDestination().Branch)
+	destination, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, w.FixedDestination().Branch)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
 	if p.Integration != nil {
-		checkpoints, err := s.DirectGit.InspectDirectIntegrationCheckpoints(ctx, directIntegrationRequest(s.Source.Repository, w, p))
+		checkpoints, err := InspectDirectIntegrationCheckpoints(ctx, s.DirectGit, directIntegrationRequest(s.Source.Repository, w, p))
 		if err != nil {
 			return phaseexec.Result{Err: err}
 		}

@@ -32,7 +32,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			} else {
 				var direct *memoryDirectGit
 				taskID, checkout, direct = f.withCapturedDirectInput()
-				repo = direct.repo
+				repo = direct.memoryWorktreeRepo
 				f.run("a\n", "task", "run", taskID)
 			}
 			f.withWorktreeCleanup(repo)

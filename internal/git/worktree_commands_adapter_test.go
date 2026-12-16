@@ -23,7 +23,7 @@ func TestIntegrationAdapterContractAddWorktreeUsesExistingBranchWithoutChangingO
 	runGit(t, repo, "checkout", "main")
 	before := captureRepoRootCheckout(t, repo)
 	before["reflog"] = runGit(t, repo, "reflog", "HEAD")
-	commands := gitmeta.NativeWorktreeCommands{}
+	commands := gitmeta.Commands{}
 	dir := filepath.Join(testutil.CanonicalTempDir(t), "new parent", "task checkout")
 
 	require.NoError(t, commands.AddWorktree(t.Context(), repo, dir, branch))
@@ -47,7 +47,7 @@ func TestIntegrationAdapterContractAddWorktreeUsesExistingBranchWithoutChangingO
 
 func TestIntegrationAdapterContractWorktreeBranchCommandsCreateAndCheckoutAnExactTip(t *testing.T) {
 	repo := newGitRepo(t)
-	commands := gitmeta.NativeWorktreeCommands{}
+	commands := gitmeta.Commands{}
 	const branch = "feature/repo-root"
 	commitFile(t, repo, "baseline.txt", "task baseline\n", "advance baseline")
 	tip := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
@@ -71,7 +71,7 @@ func TestIntegrationAdapterContractWorktreeCommandsObserveLinkedAndForeignChecko
 	repo := newGitRepo(t)
 	linked := addTaskBranchWorktree(t, repo, "feature/linked")
 	foreign := newGitRepo(t)
-	commands := gitmeta.NativeWorktreeCommands{}
+	commands := gitmeta.Commands{}
 
 	for _, dir := range []string{repo, linked, foreign} {
 		nested := filepath.Join(dir, "nested", "subdir")
@@ -98,62 +98,20 @@ func TestIntegrationAdapterContractWorktreeCommandsObserveLinkedAndForeignChecko
 	require.NoError(t, err)
 	assert.Equal(t, strings.TrimSpace(before["head"]), head)
 	assert.Equal(t, before, captureRepoRootCheckout(t, linked))
-	prepared, err := gitmeta.HasPreparedTaskCheckout(t.Context(), gitmeta.PreparedCheckoutProbe{
-		RepoPath: repo, WorktreePath: linked, Branch: "feature/linked", BaselineRef: "refs/orpheus/baselines/missing/0",
-	})
-	require.NoError(t, err)
-	assert.True(t, prepared, "linked worktree of this repository on the task branch detects prepared checkout")
-	prepared, err = gitmeta.HasPreparedTaskCheckout(t.Context(), gitmeta.PreparedCheckoutProbe{
-		RepoPath: repo, WorktreePath: linked, Branch: "feature/other", BaselineRef: "refs/orpheus/baselines/missing/0",
-	})
-	require.NoError(t, err)
-	assert.False(t, prepared, "linked worktree on an unrelated branch is not a prepared checkout for this task")
+
+	const ref = "refs/orpheus/baselines/probe/0"
+	require.Error(t, commands.VerifyRef(t.Context(), repo, ref))
+	runGit(t, repo, "update-ref", ref, head)
+	require.NoError(t, commands.VerifyRef(t.Context(), linked, ref))
 
 	runGit(t, linked, "checkout", "--detach")
 	_, err = commands.CurrentBranch(t.Context(), linked)
 	assert.Error(t, err)
-
-	probeDir := testutil.CanonicalTempDir(t)
-	missingWorktree := filepath.Join(probeDir, "absent-worktree")
-	ordinaryFile := filepath.Join(probeDir, "ordinary-file")
-	require.NoError(t, os.WriteFile(ordinaryFile, []byte("not a worktree\n"), 0o644))
-	emptyDir := filepath.Join(probeDir, "empty-dir")
-	require.NoError(t, os.MkdirAll(emptyDir, 0o755))
-	runGit(t, foreign, "checkout", "-b", "feature/linked")
-
-	for _, tc := range []struct {
-		name string
-		path string
-	}{
-		{name: "missing path", path: missingWorktree},
-		{name: "ordinary file", path: ordinaryFile},
-		{name: "empty directory", path: emptyDir},
-		{name: "foreign repository on same branch", path: foreign},
-		{name: "detached linked worktree", path: linked},
-	} {
-		prepared, err = gitmeta.HasPreparedTaskCheckout(t.Context(), gitmeta.PreparedCheckoutProbe{
-			RepoPath: repo, WorktreePath: tc.path, Branch: "feature/linked", BaselineRef: "refs/orpheus/baselines/missing/0",
-		})
-		require.NoError(t, err, tc.name)
-		assert.False(t, prepared, tc.name)
-	}
-
-	prepared, err = gitmeta.HasPreparedTaskCheckout(t.Context(), gitmeta.PreparedCheckoutProbe{
-		RepoPath: repo, WorktreePath: missingWorktree, Branch: "main", BaselineRef: "refs/orpheus/baselines/missing/0",
-	})
-	require.NoError(t, err)
-	assert.True(t, prepared, "matching repo-root branch detects prepared checkout")
-	runGit(t, repo, "update-ref", "refs/orpheus/baselines/probe/0", strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD")))
-	prepared, err = gitmeta.HasPreparedTaskCheckout(t.Context(), gitmeta.PreparedCheckoutProbe{
-		RepoPath: repo, WorktreePath: missingWorktree, Branch: "feature/other", BaselineRef: "refs/orpheus/baselines/probe/0",
-	})
-	require.NoError(t, err)
-	assert.True(t, prepared, "retained baseline ref detects prepared checkout")
 }
 
 func TestIntegrationAdapterContractWorktreeFetchSeparatesMissingBranchFromUnavailableOrigin(t *testing.T) {
 	repo := newGitRepoWithLocalOrigin(t)
-	commands := gitmeta.NativeWorktreeCommands{}
+	commands := gitmeta.Commands{}
 	origin := strings.TrimSpace(runGit(t, repo, "remote", "get-url", "origin"))
 	url, err := commands.RemoteURL(t.Context(), repo, "origin")
 	require.NoError(t, err)
@@ -174,7 +132,7 @@ func TestIntegrationAdapterContractWorktreeFetchSeparatesMissingBranchFromUnavai
 	assert.False(t, present)
 
 	pushRemoteCommit(t, repo, "default.txt", "advanced default\n")
-	require.NoError(t, commands.FetchDefaultBranch(t.Context(), repo, "main"))
+	require.NoError(t, commands.FetchBranch(t.Context(), repo, "main"))
 	assert.Equal(t, runGit(t, origin, "rev-parse", "refs/heads/main"), runGit(t, repo, "rev-parse", "refs/remotes/origin/main"))
 	runGit(t, repo, "remote", "set-url", "origin", filepath.Join(repo, "unavailable.git"))
 	_, err = commands.FetchTaskBranch(t.Context(), repo, branch)

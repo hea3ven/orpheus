@@ -66,8 +66,8 @@ func (w *memoryWorktree) CommitSummaries(ctx context.Context, dir, from, to stri
 	return summaries, nil
 }
 
-func (g worktreeFixtureGit) RestoreCheckoutIdentity(_ context.Context, dir string, identity gitmeta.CheckoutIdentity) error {
-	checkout, err := g.repo.checkout(dir)
+func (g *memoryWorktreeRepo) RestoreCheckoutIdentity(_ context.Context, dir string, identity gitmeta.CheckoutIdentity) error {
+	checkout, err := g.checkout(dir)
 	if err != nil {
 		return err
 	}

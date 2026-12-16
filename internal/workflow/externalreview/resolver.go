@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions, url string) phaseexec.Operation {
+func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, url string) phaseexec.Operation {
 	return phaseexec.Operation{Name: "select branch conflict resolver", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {
@@ -53,7 +53,7 @@ func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts gitmeta.T
 	}}
 }
 
-func (s *Service) resolverOperation(ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions) phaseexec.Operation {
+func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "resolve PR branch conflicts", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {

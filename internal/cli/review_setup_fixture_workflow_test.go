@@ -3,17 +3,13 @@
 package cli_test
 
 import (
-	"context"
 	"io"
 	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,27 +47,8 @@ func (f *taskWorkflowFixture) captureImplementationBeforeReview(taskID string, r
 	return checkout
 }
 
-// reviewPublicationPreview supports reaching consent on the just-reviewed
-// checkout. Delivery, recovery, and changed input are outside this fixture.
-type reviewPublicationPreview struct {
-	delivery.Git
-	worktree worktreeFixtureGit
-}
-
-func publicationPreviewFor(repo *memoryWorktreeRepo) reviewPublicationPreview {
-	return reviewPublicationPreview{worktree: worktreeFixtureGit{repo: repo}}
-}
-
-func (g reviewPublicationPreview) ObservePublicationInput(ctx context.Context, req gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {
-	identity := gitmeta.CheckoutIdentity{Commit: req.Reviewed.Commit, Ref: "refs/heads/" + req.Branch}
-	if err := g.worktree.VerifyRevision(ctx, req.Directory, identity, req.Reviewed); err != nil {
-		return gitmeta.PublicationInputObservation{}, err
-	}
-	return gitmeta.PublicationInputObservation{Revision: req.Reviewed, Relationship: "reviewed"}, nil
-}
-
-func (g reviewPublicationPreview) ObserveDestination(ctx context.Context, dir, branch string) (work.Destination, error) {
-	return g.worktree.ObserveDestination(ctx, dir, branch)
+func publicationPreviewFor(repo *memoryWorktreeRepo) *worktreePublicationGit {
+	return &worktreePublicationGit{memoryWorktreeRepo: repo}
 }
 
 func (f *taskWorkflowFixture) run(input string, args ...string) (string, string) {

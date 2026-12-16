@@ -14,7 +14,7 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID := f.withOpenTask()
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: repo}}
+	git := &resetFixtureGit{memoryWorktreeRepo: repo}
 	f.options.Dependencies.DispatchGit = git
 	const env = "ORPHEUS_EXPERIMENT_REVIEW_SCOPE"
 	const invalidSelection = `invalid ORPHEUS_EXPERIMENT_REVIEW_SCOPE="invalid"`
@@ -53,7 +53,7 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	assert.Equal(t, head, checkout.head)
 	assert.Equal(t, files, checkout.files)
 	assert.Equal(t, refs, repo.refs)
-	assert.Empty(t, git.resolutions)
+	assert.Equal(t, []string{"main"}, git.resolutions, "only the initial setup should fetch")
 	assert.Empty(t, git.applies)
 
 	delete(f.options.Environment, env)

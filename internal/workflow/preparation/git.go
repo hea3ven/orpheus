@@ -1,48 +1,73 @@
-// Package preparation establishes the checkout and retained baseline selected by workflow.
 package preparation
 
 import (
 	"context"
+	"io/fs"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// Git prepares repository-root and worktree execution targets.
+type taskCheckoutCommands interface {
+	CanonicalPath(path string) (string, error)
+	WorktreeRoot(ctx context.Context, dir string) (string, error)
+	CheckRefFormat(ctx context.Context, dir, ref string) error
+	RemoteURL(ctx context.Context, dir, remote string) (string, error)
+	LocalBranchExists(ctx context.Context, dir, branch string) (bool, error)
+	CurrentBranch(ctx context.Context, dir string) (string, error)
+	HeadCommit(ctx context.Context, dir string) (string, error)
+	FetchBranch(ctx context.Context, dir, branch string) error
+	FetchTaskBranch(ctx context.Context, dir, branch string) (bool, error)
+	VerifyRef(ctx context.Context, dir, ref string) error
+	RefCommit(ctx context.Context, dir, ref string) (string, error)
+	CreateBranch(ctx context.Context, dir, branch, startRef string) error
+}
+
+// WorktreeCommands supplies the Git and path effects for preparing a linked checkout.
+type WorktreeCommands interface {
+	taskCheckoutCommands
+	CommonDir(ctx context.Context, dir string) (string, error)
+	PathMode(path string) (fs.FileMode, error)
+	AddWorktree(ctx context.Context, dir, path, branch string) error
+}
+
+// RepoRootCommands supplies the Git and path effects for preparing the registered checkout.
+type RepoRootCommands interface {
+	taskCheckoutCommands
+	CheckoutBranch(ctx context.Context, dir, branch string) error
+	revisions.Changes
+}
+
+type BaselineGit interface {
+	revisions.Refs
+	revisions.Objects
+	CheckoutIdentity(context.Context, string) (gitmeta.CheckoutIdentity, error)
+	CheckRefFormat(context.Context, string, string) error
+	WorktreeRoot(context.Context, string) (string, error)
+}
+
 type Git interface {
-	HasPreparedTaskCheckout(context.Context, gitmeta.PreparedCheckoutProbe) (bool, error)
-	PrepareBaseline(context.Context, string, string, string, *gitmeta.Revision) (gitmeta.Revision, error)
-	SetupRepoRootTaskBranch(context.Context, gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error)
-	SetupTaskWorktree(context.Context, gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error)
+	WorktreeCommands
+	RepoRootCommands
+	BaselineGit
 }
 
-// ResetGit separates authorized destructive cleanup from ordinary setup.
 type ResetGit interface {
-	InspectWorkflowReset(context.Context, gitmeta.WorkflowResetRequest) (string, error)
-	ResolveWorkflowReset(context.Context, gitmeta.WorkflowResetRequest) (gitmeta.Revision, error)
-	ApplyWorkflowReset(context.Context, gitmeta.WorkflowResetRequest) error
-}
-
-// LocalGit uses the native Git adapters.
-type LocalGit struct{}
-
-func (LocalGit) HasPreparedTaskCheckout(ctx context.Context, probe gitmeta.PreparedCheckoutProbe) (bool, error) {
-	return gitmeta.HasPreparedTaskCheckout(ctx, probe)
-}
-func (LocalGit) PrepareBaseline(ctx context.Context, dir, branch, ref string, recorded *gitmeta.Revision) (gitmeta.Revision, error) {
-	return gitmeta.PrepareBaseline(ctx, dir, branch, ref, recorded)
-}
-func (LocalGit) SetupRepoRootTaskBranch(ctx context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	return gitmeta.SetupRepoRootTaskBranch(ctx, opts)
-}
-func (LocalGit) SetupTaskWorktree(ctx context.Context, opts gitmeta.TaskWorktreeOptions) (gitmeta.TaskWorktreeSetupResult, error) {
-	return gitmeta.SetupTaskWorktree(ctx, opts)
-}
-func (LocalGit) InspectWorkflowReset(ctx context.Context, req gitmeta.WorkflowResetRequest) (string, error) {
-	return gitmeta.InspectWorkflowReset(ctx, req)
-}
-func (LocalGit) ResolveWorkflowReset(ctx context.Context, req gitmeta.WorkflowResetRequest) (gitmeta.Revision, error) {
-	return gitmeta.ResolveWorkflowReset(ctx, req)
-}
-func (LocalGit) ApplyWorkflowReset(ctx context.Context, req gitmeta.WorkflowResetRequest) error {
-	return gitmeta.ApplyWorkflowReset(ctx, req)
+	tasktarget.CleanupGit
+	revisions.Changes
+	BaselineGit
+	CanonicalPath(path string) (string, error)
+	AddWorktree(ctx context.Context, dir, path, branch string) error
+	FetchBranch(ctx context.Context, dir, branch string) error
+	VerifyRef(ctx context.Context, dir, ref string) error
+	RefCommit(ctx context.Context, dir, ref string) (string, error)
+	CheckoutDefaultBranchNoOverwriteIgnore(ctx context.Context, repoRoot, defaultBranch string) error
+	CheckoutTaskBranchNoOverwriteIgnore(ctx context.Context, repoRoot, branch string) error
+	CheckRepoRootIgnoredObstructions(ctx context.Context, repoPath, targetCommit string) error
+	CleanFiles(ctx context.Context, dir string) error
+	RemoveAll(path string) error
+	RemoveOwnedWorktreeRegistration(commonDir, worktreePath string) error
+	ResetHard(ctx context.Context, dir, commit string) error
+	ShortStatus(ctx context.Context, dir string) (string, error)
 }

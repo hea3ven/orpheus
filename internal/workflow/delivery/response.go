@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -18,7 +17,8 @@ type FlowAnswer struct {
 	Flow    publication.IntegrationFlow
 	PRDraft *bool
 }
-type RestoreAnswer struct{ Checkout gitmeta.PublicationRecovery }
+
+type RestoreAnswer struct{ Checkout PublicationRecovery }
 type ManualRepairAnswer struct{}
 
 func (PauseAnswer) deliveryAnswer()        {}
@@ -157,13 +157,13 @@ func (s *Service) restore(ctx context.Context, snapshot work.State, owner work.A
 		return phaseexec.Result{Err: err}
 	}
 	req := recoveryRequest(w, p, s.Source.Repository)
-	if err := s.Git.RestorePublicationInput(ctx, req, response.Checkout); err != nil {
+	if err := RestorePublicationInput(ctx, s.Git, req, response.Checkout); err != nil {
 		return phaseexec.Result{Err: err}
 	}
 	if p.DirectSync != nil || p.Integration != nil {
 		return s.repairedPublicHistory(ctx, owner, w, p)
 	}
-	public, err := s.Git.PackagePublicCommit(ctx, req)
+	public, err := PackagePublicCommit(ctx, s.Git, req)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}

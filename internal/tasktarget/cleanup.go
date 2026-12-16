@@ -1,10 +1,12 @@
-package git
+package tasktarget
 
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path/filepath"
-	"strings"
+
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 )
 
 // ClosedTaskWorktreeOutcome classifies a safe closed-task worktree inspection
@@ -18,11 +20,6 @@ const (
 	ClosedTaskWorktreeRemoved  ClosedTaskWorktreeOutcome = "removed"
 	ClosedTaskWorktreeFailed   ClosedTaskWorktreeOutcome = "failed"
 )
-
-// ClosedTaskWorktreeOptions identifies one deterministic task worktree.
-// It deliberately reuses TaskWorktreeOptions so Git derives the path rather
-// than trusting a caller-supplied directory.
-type ClosedTaskWorktreeOptions = TaskWorktreeOptions
 
 // ClosedTaskWorktreeInspection reports identity and lock safety only.
 // Git decides whether contents prevent removal when removal is attempted.
@@ -39,40 +36,18 @@ type ClosedTaskWorktreeRemoval struct {
 	Reason   string
 }
 
-// LocalClosedTaskWorktreeGit delegates closed-task cleanup to the local Git
-// executable.
-type LocalClosedTaskWorktreeGit struct{}
-
-// InspectClosedTaskWorktree validates registered-repository ownership,
-// deterministic identity, and lock state without checking cleanliness or mutating Git.
-func (LocalClosedTaskWorktreeGit) InspectClosedTaskWorktree(
-	ctx context.Context,
-	opts ClosedTaskWorktreeOptions,
-) ClosedTaskWorktreeInspection {
-	return InspectClosedTaskWorktree(ctx, opts)
-}
-
-// RemoveClosedTaskWorktree validates the same conditions immediately before
-// asking Git to remove the worktree without force.
-func (LocalClosedTaskWorktreeGit) RemoveClosedTaskWorktree(
-	ctx context.Context,
-	opts ClosedTaskWorktreeOptions,
-) ClosedTaskWorktreeRemoval {
-	return RemoveClosedTaskWorktree(ctx, opts)
-}
-
 // InspectClosedTaskWorktree validates a deterministic worktree before a
 // closed-task cleanup attempt. It never removes a path.
-func InspectClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeOptions) ClosedTaskWorktreeInspection {
+func InspectClosedTaskWorktree(ctx context.Context, git InspectionGit, opts TaskWorktreeOptions) ClosedTaskWorktreeInspection {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	plan, err := newTaskWorktreePlan(opts)
+	plan, err := ExpectedTaskWorktree(opts)
 	if err != nil {
 		return closedTaskWorktreeUnsafe("resolve deterministic worktree", "", err)
 	}
 
-	repoRoot, err := worktreeRoot(ctx, plan.RepoPath)
+	repoRoot, err := git.WorktreeRoot(ctx, plan.RepoPath)
 	if err != nil {
 		return closedTaskWorktreeUnsafe("inspect registered repository root", plan.WorktreePath, err)
 	}
@@ -83,22 +58,22 @@ func InspectClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeOptio
 			fmt.Errorf("registered path %q resolves to Git root %q", plan.RepoPath, repoRoot),
 		)
 	}
-	expectedCommonDir, err := gitCommonDir(ctx, repoRoot)
+	expectedCommonDir, err := git.CommonDir(ctx, repoRoot)
 	if err != nil {
 		return closedTaskWorktreeUnsafe("inspect registered repository ownership", plan.WorktreePath, err)
 	}
 
-	exists, err := deterministicPathExists(plan.WorktreePath)
+	exists, err := CheckPath(git, plan.WorktreePath)
 	if err != nil {
 		return closedTaskWorktreeUnsafe("inspect deterministic worktree path", plan.WorktreePath, err)
 	}
 	if !exists {
-		return absentClosedTaskWorktreeInspection(ctx, repoRoot, plan.WorktreePath)
+		return absentClosedTaskWorktreeInspection(ctx, git, repoRoot, plan.WorktreePath)
 	}
-	if err := validateExistingTaskWorktree(ctx, plan.WorktreePath, plan.Branch, expectedCommonDir); err != nil {
+	if err := CheckWorktree(ctx, git, plan.WorktreePath, plan.Branch, expectedCommonDir); err != nil {
 		return closedTaskWorktreeUnsafe("verify deterministic worktree identity", plan.WorktreePath, err)
 	}
-	locked, lockReason, err := closedTaskWorktreeLock(ctx, repoRoot, plan.WorktreePath)
+	locked, lockReason, err := WorktreeLock(ctx, git, repoRoot, plan.WorktreePath)
 	if err != nil {
 		return closedTaskWorktreeUnsafe("inspect deterministic worktree lock", plan.WorktreePath, err)
 	}
@@ -115,28 +90,28 @@ func InspectClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeOptio
 
 // RemoveClosedTaskWorktree asks Git to remove an eligible worktree without
 // force. It rechecks identity and lock safety, leaving content protection to Git.
-func RemoveClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeOptions) ClosedTaskWorktreeRemoval {
+func RemoveClosedTaskWorktree(ctx context.Context, git CleanupGit, opts TaskWorktreeOptions) ClosedTaskWorktreeRemoval {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	inspection := InspectClosedTaskWorktree(ctx, opts)
+	inspection := InspectClosedTaskWorktree(ctx, git, opts)
 	removal := ClosedTaskWorktreeRemoval(inspection)
 	if inspection.Outcome != ClosedTaskWorktreeEligible {
 		return removal
 	}
 
-	output, err := runGitContext(ctx, inspection.Worktree, "worktree", "remove", inspection.Worktree)
+	err := git.RemoveWorktree(ctx, inspection.Worktree, inspection.Worktree)
 	if err == nil {
 		removal.Outcome = ClosedTaskWorktreeRemoved
 		return removal
 	}
 	removal.Outcome = ClosedTaskWorktreeFailed
-	removal.Reason = fmt.Sprintf("remove deterministic worktree without force: %v%s", err, gitOutputSuffix(output))
+	removal.Reason = fmt.Sprintf("remove deterministic worktree without force: %v", err)
 	return removal
 }
 
-func absentClosedTaskWorktreeInspection(ctx context.Context, repoRoot string, worktreePath string) ClosedTaskWorktreeInspection {
-	registered, _, _, err := closedTaskWorktreeRegistration(ctx, repoRoot, worktreePath)
+func absentClosedTaskWorktreeInspection(ctx context.Context, git WorktreeLister, repoRoot string, worktreePath string) ClosedTaskWorktreeInspection {
+	registered, _, _, err := Registration(ctx, git, repoRoot, worktreePath)
 	if err != nil {
 		return closedTaskWorktreeUnsafe("inspect deterministic worktree registration", worktreePath, err)
 	}
@@ -150,8 +125,8 @@ func absentClosedTaskWorktreeInspection(ctx context.Context, repoRoot string, wo
 	return ClosedTaskWorktreeInspection{Outcome: ClosedTaskWorktreeAbsent, Worktree: worktreePath}
 }
 
-func closedTaskWorktreeLock(ctx context.Context, repoRoot string, worktreePath string) (bool, string, error) {
-	registered, locked, reason, err := closedTaskWorktreeRegistration(ctx, repoRoot, worktreePath)
+func WorktreeLock(ctx context.Context, git WorktreeLister, repoRoot string, worktreePath string) (bool, string, error) {
+	registered, locked, reason, err := Registration(ctx, git, repoRoot, worktreePath)
 	if err != nil {
 		return false, "", err
 	}
@@ -161,47 +136,29 @@ func closedTaskWorktreeLock(ctx context.Context, repoRoot string, worktreePath s
 	return locked, reason, nil
 }
 
-func closedTaskWorktreeRegistration(ctx context.Context, repoRoot string, worktreePath string) (bool, bool, string, error) {
-	output, err := runGitContext(ctx, repoRoot, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return false, false, "", fmt.Errorf("list registered worktrees: %w%s", err, gitOutputSuffix(output))
-	}
-	locked, reason, registered := closedTaskWorktreeLockFromPorcelain(output, worktreePath)
-	return registered, locked, reason, nil
+type WorktreeLister interface {
+	Worktrees(context.Context, string) ([]gitmeta.Worktree, error)
 }
 
-func closedTaskWorktreeLockFromPorcelain(output string, worktreePath string) (bool, string, bool) {
-	expectedPath := filepath.Clean(worktreePath)
-	var currentPath string
-	var lockReason string
-	locked := false
-	for _, field := range strings.Split(output, "\x00") {
-		if field == "" {
-			if currentPath != "" && filepath.Clean(currentPath) == expectedPath {
-				return locked, lockReason, true
-			}
-			currentPath = ""
-			lockReason = ""
-			locked = false
-			continue
-		}
-		if path, ok := strings.CutPrefix(field, "worktree "); ok {
-			currentPath = path
-			continue
-		}
-		if field == "locked" {
-			locked = true
-			continue
-		}
-		if reason, ok := strings.CutPrefix(field, "locked "); ok {
-			locked = true
-			lockReason = strings.TrimSpace(reason)
+type InspectionGit interface {
+	IdentityGit
+	WorktreeLister
+	PathMode(string) (fs.FileMode, error)
+}
+
+type CleanupGit interface {
+	InspectionGit
+	RemoveWorktree(context.Context, string, string) error
+}
+
+func Registration(ctx context.Context, git WorktreeLister, repoRoot, path string) (bool, bool, string, error) {
+	trees, err := git.Worktrees(ctx, repoRoot)
+	for _, tree := range trees {
+		if tree.Path == filepath.Clean(path) {
+			return true, tree.Locked, tree.LockReason, nil
 		}
 	}
-	if currentPath != "" && filepath.Clean(currentPath) == expectedPath {
-		return locked, lockReason, true
-	}
-	return false, "", false
+	return false, false, "", err
 }
 
 func closedTaskWorktreeUnsafe(operation string, worktree string, err error) ClosedTaskWorktreeInspection {

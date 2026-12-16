@@ -3,41 +3,62 @@ package finalization_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
-	"time"
 )
 
 type fakeClosedTaskWorktreeGit struct {
-	inspection gitmeta.ClosedTaskWorktreeInspection
-	removal    gitmeta.ClosedTaskWorktreeRemoval
+	inspection tasktarget.ClosedTaskWorktreeInspection
+	removal    tasktarget.ClosedTaskWorktreeRemoval
 	inspects   int
 	removes    int
 }
 
-func (g *fakeClosedTaskWorktreeGit) InspectClosedTaskWorktree(
-	context.Context,
-	gitmeta.ClosedTaskWorktreeOptions,
-) gitmeta.ClosedTaskWorktreeInspection {
+func (g *fakeClosedTaskWorktreeGit) WorktreeRoot(_ context.Context, dir string) (string, error) {
 	g.inspects++
-	return g.inspection
+	return dir, nil
 }
 
-func (g *fakeClosedTaskWorktreeGit) RemoveClosedTaskWorktree(
-	context.Context,
-	gitmeta.ClosedTaskWorktreeOptions,
-) gitmeta.ClosedTaskWorktreeRemoval {
+func (g *fakeClosedTaskWorktreeGit) CommonDir(context.Context, string) (string, error) {
+	return "/fixture/common", nil
+}
+
+func (g *fakeClosedTaskWorktreeGit) CurrentBranch(context.Context, string) (string, error) {
+	return "orpheus/op-1", nil
+}
+
+func (g *fakeClosedTaskWorktreeGit) PathMode(string) (fs.FileMode, error) {
+	if g.inspection.Outcome == tasktarget.ClosedTaskWorktreeAbsent {
+		return 0, fs.ErrNotExist
+	}
+	return fs.ModeDir, nil
+}
+
+func (g *fakeClosedTaskWorktreeGit) Worktrees(context.Context, string) ([]gitmeta.Worktree, error) {
+	if g.inspection.Outcome == tasktarget.ClosedTaskWorktreeAbsent {
+		return nil, nil
+	}
+	return []gitmeta.Worktree{{Path: g.inspection.Worktree}}, nil
+}
+
+func (g *fakeClosedTaskWorktreeGit) RemoveWorktree(context.Context, string, string) error {
 	g.removes++
-	return g.removal
+	if g.removal.Reason != "" {
+		return errors.New(g.removal.Reason)
+	}
+	return nil
 }
 
 type fakeWorktreeCleanupRecorder struct {
@@ -85,8 +106,8 @@ func TestClosedTaskWorktreeCleanupReportsPendingAndRepairsEligibleDedicatedWorkt
 	tests := []struct {
 		name       string
 		fix        bool
-		inspection gitmeta.ClosedTaskWorktreeInspection
-		removal    gitmeta.ClosedTaskWorktreeRemoval
+		inspection tasktarget.ClosedTaskWorktreeInspection
+		removal    tasktarget.ClosedTaskWorktreeRemoval
 		recordErr  error
 		want       finalization.WorktreeCleanupOutcome
 		wantReason string
@@ -95,14 +116,14 @@ func TestClosedTaskWorktreeCleanupReportsPendingAndRepairsEligibleDedicatedWorkt
 	}{
 		{
 			name:       "dry run reports cleanup pending",
-			inspection: gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree},
+			inspection: tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree},
 			want:       finalization.WorktreeCleanupPending,
 		},
 		{
 			name:       "fix removes eligible worktree and records audit",
 			fix:        true,
-			inspection: gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree},
-			removal:    gitmeta.ClosedTaskWorktreeRemoval{Outcome: gitmeta.ClosedTaskWorktreeRemoved, Worktree: worktree},
+			inspection: tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree},
+			removal:    tasktarget.ClosedTaskWorktreeRemoval{Outcome: tasktarget.ClosedTaskWorktreeRemoved, Worktree: worktree},
 			want:       finalization.WorktreeCleanupRemoved,
 			wantRemove: 1,
 			wantRecord: 1,
@@ -111,8 +132,8 @@ func TestClosedTaskWorktreeCleanupReportsPendingAndRepairsEligibleDedicatedWorkt
 		{
 			name:       "dirty worktree remains for operator",
 			fix:        true,
-			inspection: gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree},
-			removal:    gitmeta.ClosedTaskWorktreeRemoval{Outcome: gitmeta.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "contains modified or untracked files"},
+			inspection: tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree},
+			removal:    tasktarget.ClosedTaskWorktreeRemoval{Outcome: tasktarget.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "contains modified or untracked files"},
 			want:       finalization.WorktreeCleanupFailed,
 			wantReason: "contains modified or untracked files",
 			wantRemove: 1,
@@ -120,16 +141,16 @@ func TestClosedTaskWorktreeCleanupReportsPendingAndRepairsEligibleDedicatedWorkt
 		{
 			name:       "removal failure remains discoverable without an audit event",
 			fix:        true,
-			inspection: gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree},
-			removal:    gitmeta.ClosedTaskWorktreeRemoval{Outcome: gitmeta.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "worktree is locked"},
+			inspection: tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree},
+			removal:    tasktarget.ClosedTaskWorktreeRemoval{Outcome: tasktarget.ClosedTaskWorktreeFailed, Worktree: worktree, Reason: "worktree is locked"},
 			want:       finalization.WorktreeCleanupFailed,
 			wantRemove: 1,
 		},
 		{
 			name:       "audit recording failure remains visible after removal",
 			fix:        true,
-			inspection: gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeEligible, Worktree: worktree},
-			removal:    gitmeta.ClosedTaskWorktreeRemoval{Outcome: gitmeta.ClosedTaskWorktreeRemoved, Worktree: worktree},
+			inspection: tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree},
+			removal:    tasktarget.ClosedTaskWorktreeRemoval{Outcome: tasktarget.ClosedTaskWorktreeRemoved, Worktree: worktree},
 			recordErr:  errors.New("disk full"),
 			want:       finalization.WorktreeCleanupRemoved,
 			wantReason: "could not record local cleanup history: disk full",
@@ -139,7 +160,7 @@ func TestClosedTaskWorktreeCleanupReportsPendingAndRepairsEligibleDedicatedWorkt
 		{
 			name:       "already absent is idempotent",
 			fix:        true,
-			inspection: gitmeta.ClosedTaskWorktreeInspection{Outcome: gitmeta.ClosedTaskWorktreeAbsent, Worktree: worktree},
+			inspection: tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeAbsent, Worktree: worktree},
 			want:       finalization.WorktreeCleanupAlreadyAbsent,
 		},
 	}

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
@@ -42,7 +42,7 @@ func (s *Service) recoveryOperation(ref work.AttemptRef) phaseexec.Operation {
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		opts := gitmeta.TaskBranchSyncOptions{RepoPath: s.Repository.Path, Branch: operation.Branch, Worktree: operation.Worktree, DefaultBranch: destination.Branch}
+		opts := branchsync.TaskBranchSyncOptions{RepoPath: s.Repository.Path, Branch: operation.Branch, Worktree: operation.Worktree, DefaultBranch: destination.Branch}
 		checkpoint := sync.Checkpoint
 		local := ""
 		if sync.LocalCommit != nil {
@@ -67,7 +67,7 @@ func (s *Service) unresolved(reason string) error {
 	return fmt.Errorf("task %s has unresolved sync conflict recovery: %s", s.Task.ID, reason)
 }
 
-func (s *Service) recoverFailure(ctx context.Context, ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions, checkpoint work.BranchSyncCheckpoint, execution *work.AgentExecution, local string, cause error) phaseexec.Result {
+func (s *Service) recoverFailure(ctx context.Context, ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, checkpoint work.BranchSyncCheckpoint, execution *work.AgentExecution, local string, cause error) phaseexec.Result {
 	// Result/PID writes may have succeeded independently. In particular, a
 	// failed terminal save must not turn a still-supervised resolver into an
 	// abandoned checkout eligible for rollback.
@@ -114,8 +114,8 @@ func (s *Service) inspectResolver(execution *taskstate.AgentExecution) (phaseexe
 	return inspection, nil
 }
 
-func (s *Service) reconcileCheckpoint(ctx context.Context, ref work.AttemptRef, opts gitmeta.TaskBranchSyncOptions, checkpoint work.BranchSyncCheckpoint, execution *work.AgentExecution, local, reason string) phaseexec.Result {
-	remote, err := s.Git.InspectRemoteTaskBranchHead(ctx, opts)
+func (s *Service) reconcileCheckpoint(ctx context.Context, ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, checkpoint work.BranchSyncCheckpoint, execution *work.AgentExecution, local, reason string) phaseexec.Result {
+	remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
 	if err != nil {
 		return phaseexec.Result{Err: s.unresolved("remote inspection failed: " + err.Error())}
 	}
@@ -125,22 +125,22 @@ func (s *Service) reconcileCheckpoint(ctx context.Context, ref work.AttemptRef, 
 	if remote != checkpoint.RemoteHead {
 		return phaseexec.Result{Err: s.unresolved("remote task branch changed from the recorded checkpoint")}
 	}
-	native := gitmeta.TaskBranchConflictCheckpoint(checkpoint)
-	if err := s.Git.VerifyTaskBranchConflictRollback(ctx, opts, native); err == nil {
+	native := branchsync.TaskBranchConflictCheckpoint(checkpoint)
+	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, native); err == nil {
 		return phaseexec.Result{Update: RollbackChange(ref, reason)}
 	}
-	if err := s.Git.InspectTaskBranchConflictRollbackEligibility(ctx, opts, native, local); err != nil {
+	if err := branchsync.InspectTaskBranchConflictRollbackEligibility(ctx, s.Git, opts, native, local); err != nil {
 		return phaseexec.Result{Err: s.unresolved("local recovery state is incompatible: " + err.Error())}
 	}
 	if execution == nil && local != "" {
-		observed, err := s.Git.InspectTaskBranchConflictCheckpoint(ctx, opts)
+		observed, err := branchsync.InspectTaskBranchConflictCheckpoint(ctx, s.Git, opts)
 		if err != nil || observed.LocalHead != local {
 			return phaseexec.Result{Err: s.unresolved("completed local merge no longer matches its recorded head")}
 		}
-		if _, err := s.Git.PushCommittedTaskBranchConflictResolution(ctx, opts); err != nil {
+		if _, err := branchsync.PushCommittedTaskBranchConflictResolution(ctx, s.Git, opts); err != nil {
 			return phaseexec.Result{Err: err}
 		}
-		remote, err := s.Git.InspectRemoteTaskBranchHead(ctx, opts)
+		remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
 		if err != nil {
 			return phaseexec.Result{Err: err}
 		}
@@ -149,10 +149,10 @@ func (s *Service) reconcileCheckpoint(ctx context.Context, ref work.AttemptRef, 
 		}
 		return phaseexec.Result{Update: pushed(ref, remote, false)}
 	}
-	if err := s.Git.RollbackTaskBranchConflictResolution(ctx, opts, native); err != nil {
+	if err := branchsync.RollbackTaskBranchConflictResolution(ctx, s.Git, opts, native); err != nil {
 		return phaseexec.Result{Err: s.unresolved("safe rollback failed: " + err.Error())}
 	}
-	if err := s.Git.VerifyTaskBranchConflictRollback(ctx, opts, native); err != nil {
+	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, native); err != nil {
 		return phaseexec.Result{Err: s.unresolved("rollback could not be independently verified: " + err.Error())}
 	}
 	return phaseexec.Result{Update: RollbackChange(ref, reason)}

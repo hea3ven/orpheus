@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -32,11 +32,12 @@ func syncFixture(t *testing.T) (phaseexec.Runner, work.State) {
 	return runner, history
 }
 
-func syncOptions() gitmeta.TaskBranchSyncOptions {
-	return gitmeta.TaskBranchSyncOptions{Branch: "task-branch", Worktree: "/fixture/task", DefaultBranch: "main"}
+func syncOptions() branchsync.TaskBranchSyncOptions {
+	return branchsync.TaskBranchSyncOptions{Branch: "task-branch", Worktree: "/fixture/task", DefaultBranch: "main"}
 }
-func newCheckpoint() gitmeta.TaskBranchConflictCheckpoint {
-	return gitmeta.TaskBranchConflictCheckpoint{LocalHead: "S1", RemoteHead: "S1", MergeSource: "D3"}
+
+func newCheckpoint() branchsync.TaskBranchConflictCheckpoint {
+	return branchsync.TaskBranchConflictCheckpoint{LocalHead: "S1", RemoteHead: "S1", MergeSource: "D3"}
 }
 
 func TestSyncHistoryRetainsIndependentLocalAndRemoteBoundaries(t *testing.T) {

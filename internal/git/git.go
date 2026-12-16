@@ -1,4 +1,4 @@
-// Package git inspects local repositories and prepares deterministic task worktrees.
+// Package git executes semantic Git commands and interprets their results.
 package git
 
 import (
@@ -15,6 +15,9 @@ import (
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 )
+
+// Commands executes semantic Git commands using the context's diagnostics.
+type Commands struct{}
 
 type loggerContextKey struct{}
 type commandRunnerContextKey struct{}
@@ -108,22 +111,8 @@ var (
 	// ErrNoRemote indicates the repository has no configured Git remotes.
 	ErrNoRemote = errors.New("no git remotes configured")
 
-	// ErrNoDefaultBranch indicates no local default-branch candidate was found.
-	ErrNoDefaultBranch = errors.New("no git default branch candidate found")
-
 	// ErrMergeConflict indicates a default-branch merge into a task branch conflicts.
 	ErrMergeConflict = errors.New("task branch merge conflict")
-)
-
-// DefaultBranchSource describes the local metadata used to select a default branch candidate.
-type DefaultBranchSource string
-
-const (
-	// DefaultBranchSourceOriginHEAD means refs/remotes/origin/HEAD selected the branch.
-	DefaultBranchSourceOriginHEAD DefaultBranchSource = "origin/HEAD"
-
-	// DefaultBranchSourceCurrentBranch means the current local branch was used as a fallback.
-	DefaultBranchSourceCurrentBranch DefaultBranchSource = "current branch"
 )
 
 // Remote describes one configured Git remote URL.
@@ -132,90 +121,12 @@ type Remote struct {
 	URL  string
 }
 
-// Inspection is the result of local-only Git repository inspection.
-type Inspection struct {
-	Root string // Canonical absolute worktree root.
-
-	Remotes             []Remote
-	RemoteCandidate     string
-	RemoteCandidateName string
-	RemoteErr           error
-
-	DefaultBranchCandidate string
-	DefaultBranchSource    DefaultBranchSource
-	DefaultBranchErr       error
-	CurrentBranch          string
-}
-
-// Inspect discovers local Git repository metadata for a path inside a worktree.
-//
-// Inspect only reads local Git metadata. It does not fetch, contact remotes,
-// create branches, create worktrees, or mutate the repository.
-func Inspect(inputPath string) (Inspection, error) {
-	return InspectWithLogger(context.Background(), inputPath, nil)
-}
-
-// InspectWithLogger discovers local Git repository metadata and emits safe diagnostics.
-func InspectWithLogger(ctx context.Context, inputPath string, logger *slog.Logger) (Inspection, error) {
-	return InspectWithCommands(ctx, inputPath, nativeInspectionCommands{logger: logger})
-}
-
-// InspectionCommands reads Git facts without selecting registration defaults.
-type InspectionCommands interface {
-	// WorktreeRoot returns the canonical absolute root containing path.
-	WorktreeRoot(ctx context.Context, path string) (string, error)
-	Remotes(ctx context.Context, root string) ([]Remote, error)
-	CurrentBranch(ctx context.Context, root string) (string, error)
-	OriginHEADBranch(ctx context.Context, root string) (string, error)
-}
-
-// InspectWithCommands selects repository defaults from the supplied Git observations.
-func InspectWithCommands(ctx context.Context, inputPath string, commands InspectionCommands) (Inspection, error) {
-	root, err := commands.WorktreeRoot(ctx, inputPath)
-	if err != nil {
-		return Inspection{}, err
-	}
-
-	inspection := Inspection{Root: root}
-
-	remotes, err := commands.Remotes(ctx, root)
-	switch {
-	case err != nil:
-		inspection.RemoteErr = err
-	case len(remotes) == 0:
-		inspection.RemoteErr = ErrNoRemote
-	default:
-		inspection.Remotes = remotes
-		candidate := chooseRemoteCandidate(remotes)
-		inspection.RemoteCandidate = candidate.URL
-		inspection.RemoteCandidateName = candidate.Name
-	}
-
-	currentBranch, currentBranchErr := commands.CurrentBranch(ctx, root)
-	if currentBranchErr == nil {
-		inspection.CurrentBranch = currentBranch
-	}
-
-	originHEAD, originErr := commands.OriginHEADBranch(ctx, root)
-	branch, source, err := chooseDefaultBranch(currentBranch, currentBranchErr, originHEAD, originErr)
-	if err != nil {
-		inspection.DefaultBranchErr = err
-	} else {
-		inspection.DefaultBranchCandidate = branch
-		inspection.DefaultBranchSource = source
-	}
-
-	return inspection, nil
-}
-
-type nativeInspectionCommands struct{ logger *slog.Logger }
-
-func (c nativeInspectionCommands) WorktreeRoot(ctx context.Context, inputPath string) (string, error) {
+func (c Commands) RepositoryRoot(ctx context.Context, inputPath string) (string, error) {
 	if strings.TrimSpace(inputPath) == "" {
 		return "", fmt.Errorf("inspect git repository: %w: path is required", ErrNotRepository)
 	}
 
-	output, err := runGitContextLogger(ctx, c.logger, inputPath, "rev_parse_root", "rev-parse", "--show-toplevel")
+	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), inputPath, "rev_parse_root", "rev-parse", "--show-toplevel")
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return "", fmt.Errorf("inspect git repository at %q: run git rev-parse: %w", inputPath, err)
@@ -240,8 +151,8 @@ func (c nativeInspectionCommands) WorktreeRoot(ctx context.Context, inputPath st
 	return canonicalRoot, nil
 }
 
-func (c nativeInspectionCommands) Remotes(ctx context.Context, root string) ([]Remote, error) {
-	output, err := runGitContextLogger(ctx, c.logger, root, "list_remotes", "config", "--get-regexp", `^remote\..*\.url$`)
+func (c Commands) Remotes(ctx context.Context, root string) ([]Remote, error) {
+	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), root, "list_remotes", "config", "--get-regexp", `^remote\..*\.url$`)
 	if err != nil {
 		if strings.TrimSpace(output) == "" {
 			return nil, ErrNoRemote
@@ -290,32 +201,8 @@ func remoteNameFromConfigKey(key string) (string, bool) {
 	return name, true
 }
 
-func chooseRemoteCandidate(remotes []Remote) Remote {
-	for _, remote := range remotes {
-		if remote.Name == "origin" {
-			return remote
-		}
-	}
-	return remotes[0]
-}
-
-func chooseDefaultBranch(current string, currentErr error, originHEAD string, originErr error) (string, DefaultBranchSource, error) {
-	if originErr == nil && originHEAD != "" {
-		return originHEAD, DefaultBranchSourceOriginHEAD, nil
-	}
-
-	if currentErr == nil && current != "" {
-		return current, DefaultBranchSourceCurrentBranch, nil
-	}
-
-	if currentErr != nil {
-		return "", "", fmt.Errorf("%w: origin/HEAD is missing and current branch could not be read: %w", ErrNoDefaultBranch, currentErr)
-	}
-	return "", "", fmt.Errorf("%w: origin/HEAD is missing and current branch is empty", ErrNoDefaultBranch)
-}
-
-func (c nativeInspectionCommands) OriginHEADBranch(ctx context.Context, root string) (string, error) {
-	output, err := runGitContextLogger(ctx, c.logger, root, "origin_head", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+func (c Commands) OriginHEADBranch(ctx context.Context, root string) (string, error) {
+	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), root, "origin_head", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", fmt.Errorf("read origin/HEAD: %w", err)
 	}
@@ -333,29 +220,12 @@ func (c nativeInspectionCommands) OriginHEADBranch(ctx context.Context, root str
 	return branch, nil
 }
 
-func (c nativeInspectionCommands) CurrentBranch(ctx context.Context, root string) (string, error) {
-	output, err := runGitContextLogger(ctx, c.logger, root, "current_branch", "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
-		return "", fmt.Errorf("read current branch: %w", err)
-	}
-
-	branch := strings.TrimSpace(output)
-	if branch == "" {
-		return "", errors.New("read current branch: git returned an empty branch")
-	}
-	return branch, nil
-}
-
 func runGitContext(ctx context.Context, dir string, args ...string) (string, error) {
 	return runGitContextLogger(ctx, loggerFromContext(ctx), dir, gitOperationName(args), args...)
 }
 
 func runGitContextLogger(ctx context.Context, logger *slog.Logger, dir string, operation string, args ...string) (string, error) {
-	return runGitCommand(ctx, logger, dir, operation, "", args...)
-}
-
-func runGitCommand(ctx context.Context, logger *slog.Logger, dir string, operation string, input string, args ...string) (string, error) {
-	return runCommand(ctx, logger, operation, Command{Directory: dir, Args: append([]string(nil), args...), Input: input})
+	return runCommand(ctx, logger, operation, Command{Directory: dir, Args: args})
 }
 
 func runCommand(ctx context.Context, logger *slog.Logger, operation string, command Command) (string, error) {

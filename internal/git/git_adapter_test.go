@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	orpheusgit "github.com/hea3ven/orpheus/internal/git"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,10 +16,10 @@ import (
 
 func TestIntegrationAdapterContractInspectionCommandsReadNativeRepositoryFacts(t *testing.T) {
 	repo := newGitRepo(t)
-	commands := orpheusgit.NativeInspectionCommands{}
+	commands := gitmeta.Commands{}
 	ctx := t.Context()
 	_, err := commands.Remotes(ctx, repo)
-	require.ErrorIs(t, err, orpheusgit.ErrNoRemote)
+	require.ErrorIs(t, err, gitmeta.ErrNoRemote)
 	_, err = commands.OriginHEADBranch(ctx, repo)
 	require.Error(t, err)
 
@@ -31,12 +31,12 @@ func TestIntegrationAdapterContractInspectionCommandsReadNativeRepositoryFacts(t
 	nested := filepath.Join(repo, "nested", "dir")
 	require.NoError(t, os.MkdirAll(nested, 0o755))
 
-	root, err := commands.WorktreeRoot(ctx, nested)
+	root, err := commands.RepositoryRoot(ctx, nested)
 	require.NoError(t, err)
 	assert.Equal(t, repo, root)
 	remotes, err := commands.Remotes(ctx, repo)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []orpheusgit.Remote{{Name: "origin", URL: "git@example.com:org/repo.git"}, {Name: "upstream", URL: "https://example.com/upstream.git"}}, remotes)
+	assert.ElementsMatch(t, []gitmeta.Remote{{Name: "origin", URL: "git@example.com:org/repo.git"}, {Name: "upstream", URL: "https://example.com/upstream.git"}}, remotes)
 	branch, err := commands.OriginHEADBranch(ctx, repo)
 	require.NoError(t, err)
 	assert.Equal(t, "trunk", branch)
@@ -54,8 +54,8 @@ func TestIntegrationAdapterContractInspectionCommandsReadNativeRepositoryFacts(t
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "remotes", "origin", "HEAD"), []byte("not-a-ref\n"), 0o644))
 	_, err = commands.OriginHEADBranch(ctx, repo)
 	assert.Error(t, err)
-	_, err = commands.WorktreeRoot(ctx, testutil.CanonicalTempDir(t))
-	assert.ErrorIs(t, err, orpheusgit.ErrNotRepository)
+	_, err = commands.RepositoryRoot(ctx, testutil.CanonicalTempDir(t))
+	assert.ErrorIs(t, err, gitmeta.ErrNotRepository)
 }
 
 func newGitRepo(t *testing.T) string {

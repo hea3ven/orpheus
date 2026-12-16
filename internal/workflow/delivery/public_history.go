@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 type publicPreflight struct {
@@ -48,9 +48,9 @@ func publicOperation(owner work.AttemptRef) *work.PublicationOperation {
 	return &work.PublicationOperation{StartedAt: time.Now().UTC(), Ref: phaseexec.RevisionNamespace(owner) + "/public"}
 }
 
-func publicationRequest(w *work.Workflow, p *work.PublicationPhase) gitmeta.PublicCommitRequest {
+func publicationRequest(w *work.Workflow, p *work.PublicationPhase) PublicCommitRequest {
 	input := p.Input.Code
-	return gitmeta.PublicCommitRequest{Directory: w.Context().Directory, Branch: w.Context().TaskBranch, Parent: w.Context().Baseline.Commit, Ref: p.Operation.Ref, Message: w.Publication.CommitMessage(), Input: gitmeta.Revision{Commit: input.Commit, Tree: input.Tree, RetainedRef: input.RetainedRef}}
+	return PublicCommitRequest{Directory: w.Context().Directory, Branch: w.Context().TaskBranch, Parent: w.Context().Baseline.Commit, Ref: p.Operation.Ref, Message: w.Publication.CommitMessage(), Input: revisions.Record{Commit: input.Commit, Tree: input.Tree, RetainedRef: input.RetainedRef}}
 }
 
 func (s *Service) publicPreflight(owner work.AttemptRef, pr bool) phaseexec.Operation {
@@ -77,7 +77,7 @@ func (s *Service) publicPreflight(owner work.AttemptRef, pr bool) phaseexec.Oper
 				}
 			}
 			if p.Operation == nil {
-				if err := s.Git.RetainPublicationInput(ctx, req); err != nil {
+				if err := RetainPublicationInput(ctx, s.Git, req); err != nil {
 					return phaseexec.Result{Err: err}
 				}
 			}
@@ -99,7 +99,7 @@ func (s *Service) packagePublic(owner work.AttemptRef) phaseexec.Operation {
 		req := publicationRequest(w, p)
 		_, pr := p.Target.(*work.PullRequestTarget)
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			public, err := s.Git.PackagePublicCommit(ctx, req)
+			public, err := PackagePublicCommit(ctx, s.Git, req)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -119,9 +119,9 @@ func (s *Service) packagePublic(owner work.AttemptRef) phaseexec.Operation {
 func (s *Service) pushAndFindPR(owner work.AttemptRef) phaseexec.Operation {
 	return operation("push and reconcile public PR", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		req := publicationRequest(w, p)
-		public := gitmeta.Revision{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
+		public := revisions.Record{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if err := s.Git.PushPublicCommit(ctx, req, public); err != nil {
+			if err := PushPublicCommit(ctx, s.Git, req, public); err != nil {
 				return phaseexec.Result{Err: err}
 			}
 			if err := verifyPublishedOutput(ctx, s.Git, req.Directory, req.Branch, public); err != nil {
@@ -180,7 +180,7 @@ func (s *Service) observePRDelivery(owner work.AttemptRef) phaseexec.Operation {
 }
 
 func (s *Service) prDeliveryResult(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) phaseexec.Result {
-	public := gitmeta.Revision{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
+	public := revisions.Record{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
 	expected := pullrequest.PullRequestStatus{URL: s.prObservation.url, State: pullrequest.StateOpen, HeadBranch: w.Context().TaskBranch, BaseBranch: p.Destination.Branch, HeadCommit: public.Commit}
 	if err := s.ensurePublicationContent(ctx, s.Source.Repository.Path, s.preflight.content, expected, s.diagnostics(w)); err != nil {
 		return phaseexec.Result{Err: err}
@@ -202,8 +202,8 @@ func (s *Service) diagnostics(w *work.Workflow) pullrequest.DiagnosticContext {
 	return pullrequest.DiagnosticContext{RepoID: s.Source.Repository.ID, TaskID: s.Task.ID, Branch: w.Context().TaskBranch}
 }
 
-func verifyPublishedOutput(ctx context.Context, boundary Git, dir, branch string, output gitmeta.Revision) error {
-	actual, err := boundary.PublishedRevision(ctx, dir, branch)
+func verifyPublishedOutput(ctx context.Context, boundary Git, dir, branch string, output revisions.Record) error {
+	actual, err := PublishedRevision(ctx, boundary, dir, branch)
 	if err != nil {
 		return err
 	}

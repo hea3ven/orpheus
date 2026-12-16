@@ -21,7 +21,7 @@ Runtime integrations include `bd`, `git`, `gh`, configured agent executables, an
 1. CLI captures invocation dependencies and environment, resolves XDG paths, loads the registry, and selects a Beads or Gig adapter through source-neutral task contracts.
 2. `workflow.Controller.Advance` reconciles interrupted attached work. Publication and Finalization select their driver from the persisted phase and share one operation loop; earlier phases still use route dispatch.
 3. Preparation establishes a task branch and retained baseline in either the registered repository root or a dedicated worktree. Work-directory selection does not choose the publication flow.
-4. Implementation executes the selected agent. Its own completion handoff and observed successful child exit permit `ImplementationService` to capture an ordinary Git revision. Output is saved before review admission, even when hook leftovers subsequently prevent a clean checkout.
+4. Implementation executes the selected agent. Its own completion handoff and observed successful child exit permit `implementation.Service` to capture an ordinary Git revision. Output is saved before review admission, even when hook leftovers subsequently prevent a clean checkout.
 5. Review evaluates that retained output against captured requirements, baseline/delta endpoints, destination, and required review slots. Checks, reviewers, and manual steps are read-only. Repairs append Implementation and fresh Review phases within the same workflow.
 6. A passed review prepares a separate publication decision. Explicit consent identifies actual committed input, cumulative publication content, flow, destination, and PR draft/ready mode where applicable. Authorized publication packages public history in place and records observed delivery. `task run` persists External review and stops after PR delivery, or persists Finalization and continues after direct delivery.
 7. `task sync` reconciles External review and shares Finalization behavior with `task run`. Recorded PR merge or verified direct delivery permits source closure; cleanup retries independently. Status and workflow inspection project next actions from the recorded facts.
@@ -50,7 +50,7 @@ cmd/orpheus -> cli (composition, commands, terminal I/O)
 
 Production package imports are acyclic. `internal/work` has no project-package dependencies or I/O. `workstate` imports `work` and generic `state`, never workflow or CLI. `taskstate` consumes that persistence boundary rather than maintaining a second state format. Workflow and specialized executors do not import Cobra or CLI. Source-specific adapters are selected in composition, not imported by workflow, readiness, or status policy.
 
-The layering is pragmatic, not strict dependency inversion: application services use concrete Git request/result types behind consumer interfaces, and configuration/profile services use registry and state infrastructure. Status imports workflow for its shared continuation view. Role-specific agent preparation belongs to `agent.PreparedExecution`; workflow and review reserve its selected facts, while callers supply streams and observation callbacks. Process execution and usage capture share `agent.Execute`.
+The layering is pragmatic, not strict dependency inversion: application services define narrow command interfaces that use Git types such as `git.CheckoutIdentity`, and configuration/profile services use registry and state infrastructure. Status imports workflow for its shared continuation view. Role-specific agent preparation belongs to `agent.PreparedExecution`; workflow and review reserve its selected facts, while callers supply streams and observation callbacks. Process execution and usage capture share `agent.Execute`.
 
 ## Package Responsibilities
 
@@ -83,6 +83,7 @@ The parent directory is not a Go package; shared models and contracts remain in 
 ### `internal/cli`
 
 - Defines the Cobra command tree and operator-facing and agent-facing commands.
+- Interprets repository inspection results for registration, including remote and default-branch selection.
 - Composes invocation-scoped dependencies explicitly, captures environment and paths, selects adapters, and supplies execution streams and frontend callbacks.
 - Owns terminal tables, workflow phase/step headers, manual context, rolling output tails, input gates, watch behavior, help, and diagnostic/output separation. It renders semantic views and submits typed decisions; the controller selects lifecycle progression.
 
@@ -93,10 +94,9 @@ The parent directory is not a Go package; shared models and contracts remain in 
 
 ### `internal/git`
 
-- Adapts repository inspection, branches/worktrees, ordinary commits, retained refs, publication packaging, synchronization, integration, pushes, and cleanup.
-- Prepares the task branch before implementation in both directory modes. Captures output with normal hooks/signing and retains actual commit/tree identities for review and recovery.
-- Separates retained-object verification from checkout admission. Admission checks expected branch/commit and ordinary Git status, respecting repository configuration and ignored build output.
-- Performs destructive review/publication recovery only through explicitly authorized application paths. Native non-force worktree removal preserves unsafe or dirty operator work.
+- `git.Commands` implements consumer-defined interfaces. It constructs and runs Git commands, logs diagnostics, and interprets output, exit statuses, and errors. Callers receive facts such as checkout identity, reflog actions, and remote branch tips.
+- Preserves native safeguards: ordinary commits honor hooks and signing, creating a public branch requires that it not already exist on the remote, and worktree removal never uses force.
+- [Workflow packages](#internalworkflow) choose the command sequence and decide when recovery is authorized. For example, `workflow/review` and `workflow/delivery` require explicit confirmation before discarding checkout changes during recovery.
 
 ### `internal/logging`
 
@@ -128,7 +128,7 @@ The parent directory is not a Go package; shared models and contracts remain in 
 
 - Loads and validates ordered check, manual, and agent-review pipelines with a built-in manual fallback.
 - Executes steps and records actual results/findings through typed state ports. Semantic notifications and raw output ports leave terminal formatting in CLI.
-- Requires a clean checkout at the identified retained revision before and after steps. A mutation fails review and preserves the changed checkout; a durable recovery choice blocks further review, repair, or publication until explicitly handled.
+- Selects the revision to review and requires a clean checkout at that retained revision before and after steps. A mutation fails review and preserves the changed checkout; a durable recovery choice blocks further review, repair, or publication until explicitly handled.
 - Confirmed rollback restores the disclosed branch/commit and Git-visible changes, verifies success, and leaves the failed review as evidence. EOF, cancellation, and noninteractive input cannot authorize restoration.
 
 ### `internal/state`
@@ -156,7 +156,8 @@ The parent directory is not a Go package; shared models and contracts remain in 
 ### `internal/tasktarget` and `internal/taskbranch`
 
 - Task-target policy owns reusable execution-target identity, expected-target calculation, and reconciliation shared by workflow, agent, CLI, and status consumers.
-- Task-branch policy validates and renders branch templates. Established branch identity survives later template changes; Git owns actual branch preparation and inspection.
+- `tasktarget` inventories worktrees, checks ownership, and coordinates safe removal for closed tasks. `tasktarget.Disk` supplies ordinary filesystem operations separately from Git worktree administration.
+- `taskbranch` validates and renders branch templates. Established branch identity survives later template changes.
 
 ### `internal/work`
 
@@ -173,7 +174,11 @@ The parent directory is not a Go package; shared models and contracts remain in 
 ### `internal/workflow`
 
 - `Controller` owns task-run progression, options, phase reservation, review/repair budgets, typed responses, publication, and reset scheduling. `Inspect` is read-only; `Progress` is synchronous and separate from process streams.
-- Specialized dispatch, implementation-capture, review, delivery, and sync services coordinate effect/store ports. Review does not decide to publish, and delivery does not close the source.
+- `preparation` establishes or reuses the task branch and checkout in either directory mode, retains the baseline, and applies authorized resets against a recorded target.
+- `implementation` captures the resulting commit and tree. It checks commit parents and reflog evidence when reconciling an interrupted commit.
+- `revision` shares retention and history checks. Verifying a retained commit, tree, and ref does not admit a checkout: admission also checks the worktree root, expected branch and commit, and ordinary Git status.
+- `delivery` packages authorized publication input, integrates and pushes public commits, and reconciles interrupted delivery. Review does not decide to publish, and delivery does not close the source.
+- `branchsync` provides branch synchronization, conflict checkpoints, and rollback checks shared by External review, direct delivery, and `doctor`.
 - Sync reconciles PR outcomes and branch maintenance, executes delivery-qualified finalization, and retries source closure and local cleanup without repeating delivery.
 
 ## Durable Design Decisions

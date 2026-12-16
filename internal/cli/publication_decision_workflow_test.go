@@ -13,13 +13,13 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/cli"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -186,21 +186,27 @@ func TestIntegrationWorkflowPublicationFlowEditsAndInterruptedConsentNeverDelive
 	// released private revision refs are not reconstructed from historical SHAs.
 	stopped := errors.New("stop reset after branch move")
 	f.configureImplementer("restart", agent.Profile{Command: "unused-implementer"})
-	git := &resetFixtureGit{worktreeFixtureGit: worktreeFixtureGit{repo: pr.repo}, applyError: stopped}
+	git := &resetFixtureGit{memoryWorktreeRepo: pr.repo, cleanError: stopped}
 	f.options.Dependencies.DispatchGit = git
 	pr.repo.advanceOriginMain("Default branch after restart")
 	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, stopped)
 	require.Len(t, git.applies, 1)
-	assert.Contains(t, git.applies[0].RetainCommits, final.Finalization.Commit)
-	assert.NotContains(t, git.applies[0].RetainCommits, reviewed)
+	var retained []string
+	for ref, commit := range pr.repo.refs {
+		if strings.Contains(ref, "-history/") {
+			retained = append(retained, commit)
+		}
+	}
+	assert.Contains(t, retained, final.Finalization.Commit)
+	assert.NotContains(t, retained, reviewed)
 	assert.Equal(t, remoteHead, pr.repo.originHeads[branch])
 }
 
 func TestIntegrationWorkflowPublicationPromptRequiresFreshInputWithRedirectedOutput(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout, pr := f.withCapturedPRInput()
-	direct := &memoryDirectGit{repo: pr.repo}
+	direct := &memoryDirectGit{memoryWorktreeRepo: pr.repo}
 	f.options.Dependencies.DirectPublicationGit = direct
 	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
 	f.options.Dependencies.Terminal.OutputIsTerminal = func(io.Writer) bool { return false }
@@ -353,7 +359,7 @@ func TestIntegrationWorkflowPublicationOperatorInputRequiresExplicitPublish(t *t
 						options = []string{"--repo-root"}
 					}
 					id, checkout, pr := f.withCapturedPRInput(options...)
-					direct := &memoryDirectGit{repo: pr.repo}
+					direct := &memoryDirectGit{memoryWorktreeRepo: pr.repo}
 					f.options.Dependencies.DirectPublicationGit = direct
 					f.withWorktreeCleanup(pr.repo)
 					f.run("a\n", "task", "run", id)
@@ -456,7 +462,7 @@ func TestIntegrationWorkflowPublicationInputChangingBetweenConsentAndDeliveryNee
 		moved = f.commitOperatorChanges(checkout, "Operator change between consent and delivery")
 	}}
 	err := f.runWithWriters("a\np\n", io.Discard, writer, "task", "run", taskID)
-	require.ErrorIs(t, err, gitmeta.ErrCheckoutIdentityMismatch)
+	require.ErrorIs(t, err, revisions.ErrCheckoutIdentityMismatch)
 	require.NotEmpty(t, moved)
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
@@ -510,7 +516,7 @@ func TestIntegrationWorkflowInitialPublicationRefusesUnrelatedRemoteHistory(t *t
 				pr.repo.originHeads[checkout.branch] = "unexpected-remote"
 			} else {
 				g := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
-				g.beforePush = func(gitmeta.PublicCommitRequest) {
+				g.beforePush = func() {
 					pr.request = &pullrequest.CreateRequest{RepositoryPath: taskWorkflowRepoRoot, HeadBranch: checkout.branch, BaseBranch: "main", Title: "Unrelated PR", Body: "Not created by this operation"}
 					pr.state = pullrequest.StateOpen
 				}
@@ -630,22 +636,22 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				}
 				return nil
 			}))
-			git.beforePackage = func(req gitmeta.PublicCommitRequest) {
+			git.beforePackage = func() {
 				packages++
 				persisted, _ := f.loadFinalTask(id)
 				p := persisted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, p.Operation, "intent must be durable before branch rewriting")
 				assert.Nil(t, p.Operation.Public)
-				assert.Equal(t, req.Input.Commit, checkout.refs[req.Ref+"/input"])
+				assert.Equal(t, p.Input.Code.Commit, checkout.refs[p.Operation.Ref+"/input"])
 			}
-			git.beforePush = func(req gitmeta.PublicCommitRequest) {
+			git.beforePush = func() {
 				persisted, _ := f.loadFinalTask(id)
 				p := persisted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, p.Operation.Public, "public commit must be durable before push")
 				assert.Equal(t, checkout.head, p.Operation.Public.Commit)
 				assert.Nil(t, p.Delivery)
 				assert.Nil(t, p.PrivateRefsReleasedAt)
-				assert.Contains(t, checkout.refs, req.Ref+"/input")
+				assert.Contains(t, checkout.refs, p.Operation.Ref+"/input")
 			}
 			pr.beforeCreate = func() {
 				persisted, _ := f.loadFinalTask(id)
@@ -709,6 +715,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			f.backend.tasks[item.ID] = item
 			requiresRecovery := failure == "packaging" || failure == "public commit save"
 			if requiresRecovery {
+				checkout.write("notes.txt", "untracked during recovery\n")
 				pending := inspectTaskRunWorkflow(t, f, id)
 				require.NotNil(t, pending.Pending)
 				assert.Equal(t, "publication_recovery", pending.Pending.Kind)
@@ -719,7 +726,8 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				beforeHead, beforeContents := checkout.head, checkout.files["filters.conf"]
 				_, notice := f.run("m\n", "task", "run", id)
 				assert.Contains(t, notice, "Saved input: "+reviewed)
-				assert.Contains(t, notice, "Discard checkout and index changes")
+				assert.Contains(t, notice, "Tracked changes and these untracked paths will be discarded")
+				assert.Contains(t, notice, "?? notes.txt")
 				assert.Equal(t, beforeHead, checkout.head)
 				assert.Equal(t, beforeContents, checkout.files["filters.conf"])
 				f.run("r", "task", "run", id)
@@ -748,7 +756,9 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				cancel()
 				require.ErrorIs(t, err, context.Canceled)
 				f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+				assert.Equal(t, "untracked during recovery\n", checkout.files["notes.txt"], "only confirmed restoration may discard the file")
 				f.run("r\n", "task", "run", id)
+				assert.NotContains(t, checkout.files, "notes.txt")
 			} else {
 				f.run("", "task", "run", id)
 			}

@@ -24,6 +24,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	current, err := testutil.DeliveredPRWork("repo", "op-1", "/fixture/task", "orpheus/op-1", "https://example.test/pr/1")
 	require.NoError(t, err)
 	current.Workflows[0].Phases = current.Workflows[0].Phases[:3]
+	testutil.UseNativeOutput(&current)
 	current.Version = 8
 	reviewOwner := work.AttemptRef{RepositoryID: "repo", TaskID: "op-1", Phase: 2}
 	paths, err := state.NewPaths(filepath.Join(testutil.CanonicalTempDir(t), "config"), filepath.Join(testutil.CanonicalTempDir(t), "data"))
@@ -32,7 +33,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	require.NoError(t, err)
 	store := &initializationStore{data: original}
 	runner := phaseexec.Runner{Paths: paths, Store: store, RepositoryID: "repo", TaskID: "op-1"}
-	boundary := &initializationGit{}
+	boundary := &initializationGit{checkout: testutil.RetainedCheckout{Branch: "orpheus/op-1"}}
 	service := &delivery.Service{Paths: paths, Git: boundary, Source: task.RepositorySource{Repository: task.Repository{ID: "repo", DefaultBranch: "main"}}}
 
 	foreign := reviewOwner
@@ -75,7 +76,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndRetainsUnconsentedSe
 	assert.IsType(t, &work.PullRequestTarget{}, p.Target)
 	assert.Nil(t, p.Consent)
 	assert.Nil(t, p.Delivery)
-	assert.Equal(t, "fixture-output", p.Input.Code.Commit)
+	assert.Equal(t, testutil.OutputCommit, p.Input.Code.Commit)
 	assert.Equal(t, "main", p.Destination.Branch)
 	assert.Equal(t, "destination", p.Destination.Commit)
 	selected, err := service.Next(committed)
@@ -100,14 +101,32 @@ func publicationReservation(t *testing.T, phase *delivery.Service, current work.
 type initializationGit struct {
 	delivery.Git
 	observed int
+	checkout testutil.RetainedCheckout
 }
 
-func (g *initializationGit) ObservePublicationInput(_ context.Context, request gitmeta.PublicationInputRequest) (gitmeta.PublicationInputObservation, error) {
+func (g *initializationGit) DirectRef(ctx context.Context, dir, ref string) (string, error) {
 	g.observed++
-	return gitmeta.PublicationInputObservation{Revision: request.Reviewed, Relationship: "reviewed"}, nil
+	return g.checkout.DirectRef(ctx, dir, ref)
 }
-func (*initializationGit) ObserveDestination(context.Context, string, string) (work.Destination, error) {
-	return work.Destination{Remote: "origin", Branch: "main", Commit: "destination"}, nil
+
+func (g *initializationGit) WorktreeRoot(_ context.Context, dir string) (string, error) {
+	return dir, nil
+}
+
+func (g *initializationGit) CheckoutIdentity(ctx context.Context, dir string) (gitmeta.CheckoutIdentity, error) {
+	return g.checkout.CheckoutIdentity(ctx, dir)
+}
+
+func (g *initializationGit) HasWorkingTreeChanges(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func (g *initializationGit) CommitTree(context.Context, string, string) (string, error) {
+	return testutil.OutputTree, nil
+}
+
+func (g *initializationGit) ObserveRemoteBranch(context.Context, string, string) (string, error) {
+	return "destination", nil
 }
 
 type initializationStore struct {
@@ -120,6 +139,7 @@ func (s *initializationStore) Load(string, string) (work.State, error) {
 	s.reads++
 	return workstate.Decode(s.data)
 }
+
 func (s *initializationStore) Save(proposed work.State, expected work.StateVersion) (work.StateVersion, error) {
 	if s.failure != nil {
 		return 0, s.failure

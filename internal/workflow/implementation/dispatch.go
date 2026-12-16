@@ -5,13 +5,13 @@ import (
 	"log/slog"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 )
 
 // Dispatch selects implementation command resolution, reservation, and attached
@@ -35,7 +35,7 @@ type DispatchStartOptions struct {
 	TaskID         string
 	Source         task.RepositorySource
 	Task           task.Task
-	Setup          gitmeta.TaskWorktreeSetupResult
+	Setup          preparation.Setup
 	ReviewFollowUp *taskstate.ReviewFollowUp // Targets admitted by Review before entering Implementation.
 }
 
@@ -43,7 +43,7 @@ type DispatchStartOptions struct {
 type DispatchStartResult struct {
 	Repository   task.Repository
 	Task         task.Task
-	Setup        gitmeta.TaskWorktreeSetupResult
+	Setup        preparation.Setup
 	Prepared     agent.PreparedExecution
 	Attempt      taskstate.RunAttempt
 	ExecutionDir string

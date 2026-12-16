@@ -64,6 +64,7 @@ type ConsentRequest struct {
 	Flow        publication.IntegrationFlow
 	PRDraft     bool
 }
+
 type RecoveryRequest struct{ ID phaseexec.InputID }
 
 func (ConsentRequest) deliveryRequest()  {}
@@ -75,6 +76,7 @@ type PRDelivered struct {
 	PRURL       string
 	Task        task.Task
 }
+
 type DirectDelivered struct {
 	Publication work.AttemptRef
 	Task        task.Task
@@ -307,7 +309,7 @@ func (s *Service) releaseHistory(owner work.AttemptRef) phaseexec.Operation {
 			root.Phase = 0
 			revisions := phaseexec.RevisionNamespace(root)
 			revisions = revisions[:len(revisions)-1]
-			err := s.Git.ReleasePrivatePublicationRefs(ctx, w.Context().Directory, []string{revisions, phaseexec.PublicationInputNamespace(root) + "/"})
+			err := ReleasePrivatePublicationRefs(ctx, s.Git, w.Context().Directory, []string{revisions, phaseexec.PublicationInputNamespace(root) + "/"})
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}

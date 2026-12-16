@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -17,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // Service is scoped to one dispatch. Setup observations are transient; a fresh
@@ -31,13 +31,13 @@ type Service struct {
 	FollowUp   *taskstate.ReviewFollowUp
 	Logger     *slog.Logger
 	intent     *Intent
-	setup      *gitmeta.TaskWorktreeSetupResult
+	setup      *Setup
 	activated  bool
 }
 
 // Intent carries the admitted checkout choice, not a queued execution plan.
 type Intent struct {
-	Expected     gitmeta.TaskWorktreeSetupResult
+	Expected     tasktarget.Target
 	TargetKind   tasktarget.TargetKind
 	AllowDirty   bool
 	OwnedContext bool
@@ -45,7 +45,7 @@ type Intent struct {
 
 type Request struct{}
 type ContextEstablished struct {
-	Setup gitmeta.TaskWorktreeSetupResult
+	Setup Setup
 }
 
 // Next establishes or reconciles the selected checkout from persisted
@@ -83,32 +83,32 @@ func (s *Service) setupOperation(intent Intent) phaseexec.Operation {
 			workflowIndex = 0
 		}
 		ref := BaselineRef(s.Repository.ID, s.Task.ID, workflowIndex)
-		var recorded *gitmeta.Revision
+		var recorded *revisions.Record
 		if w := current.ActiveWorkflow(); w != nil && w.Context() != nil {
 			c := w.Context()
-			recorded = &gitmeta.Revision{Commit: c.Baseline.Commit, Tree: c.Baseline.Tree, RetainedRef: c.CheckpointRef}
+			recorded = &revisions.Record{Commit: c.Baseline.Commit, Tree: c.Baseline.Tree, RetainedRef: c.CheckpointRef}
 			ref = c.CheckpointRef
 		}
-		opts := gitmeta.TaskWorktreeOptions{RepoID: s.Repository.ID, RepoName: s.Repository.Name, RepoPath: s.Repository.Path, DefaultBranch: s.Repository.DefaultBranch, TaskID: s.Task.ID, Branch: intent.Expected.Branch, Paths: s.Paths, AllowDirty: intent.AllowDirty, OwnedContext: intent.OwnedContext}
+		opts := SetupOptions{TaskWorktreeOptions: tasktarget.TaskWorktreeOptions{RepoID: s.Repository.ID, RepoName: s.Repository.Name, RepoPath: s.Repository.Path, DefaultBranch: s.Repository.DefaultBranch, TaskID: s.Task.ID, Branch: intent.Expected.Branch, Paths: s.Paths}, AllowDirty: intent.AllowDirty, OwnedContext: intent.OwnedContext}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			git := s.Git
-			var setup gitmeta.TaskWorktreeSetupResult
+			var setup Setup
 			var err error
 			switch intent.TargetKind {
 			case tasktarget.TargetRepoRootTeam:
-				setup, err = git.SetupRepoRootTaskBranch(ctx, opts)
+				setup, err = SetupRepoRootTaskBranch(ctx, opts, git)
 			case tasktarget.TargetWorktreeTeam:
-				setup, err = git.SetupTaskWorktree(ctx, opts)
+				setup, err = SetupTaskWorktree(ctx, opts, git)
 			default:
 				err = fmt.Errorf("task %s has unsupported target %q", s.Task.ID, intent.TargetKind)
 			}
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			if setup.Branch != intent.Expected.Branch || pathutil.CleanPath(setup.WorktreePath, s.Paths.CanonicalPath) != pathutil.CleanPath(intent.Expected.WorktreePath, s.Paths.CanonicalPath) {
+			if setup.Branch != intent.Expected.Branch || pathutil.CleanPath(setup.WorktreePath, s.Paths.CanonicalPath) != pathutil.CleanPath(intent.Expected.Worktree, s.Paths.CanonicalPath) {
 				return phaseexec.Result{Err: errors.New("prepared Git target does not match the selected task context")}
 			}
-			baseline, err := git.PrepareBaseline(ctx, setup.WorktreePath, setup.Branch, ref, recorded)
+			baseline, err := PrepareBaseline(ctx, git, setup.WorktreePath, setup.Branch, ref, recorded)
 			if err != nil {
 				return phaseexec.Result{Err: fmt.Errorf("retain prepared task baseline: %w", err)}
 			}
@@ -153,7 +153,7 @@ func (s *Service) activationOperation() phaseexec.Operation {
 	}}
 }
 
-func setupContext(setup gitmeta.TaskWorktreeSetupResult) work.WorkContext {
+func setupContext(setup Setup) work.WorkContext {
 	return work.WorkContext{Directory: setup.WorktreePath, TaskBranch: setup.Branch, CheckpointRef: setup.CheckpointRef, Baseline: work.CodeIdentity{Commit: setup.StartingCommit, Tree: setup.StartingTree}}
 }
 

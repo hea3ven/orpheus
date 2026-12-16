@@ -5,9 +5,10 @@ import (
 	"errors"
 	"time"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 func (s *Service) nextDirect(current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
@@ -47,7 +48,7 @@ func (s *Service) nextDirect(current work.State, selected committedPublication) 
 func (s *Service) describePackageChanges(owner work.AttemptRef) phaseexec.Operation {
 	return operation("describe changed public output", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			diff, err := s.DirectGit.DescribePublicChanges(ctx, w.Context().Directory, p.Input.Code.Commit, p.Operation.Public.Commit)
+			diff, err := DescribePublicChanges(ctx, s.DirectGit, w.Context().Directory, p.Input.Code.Commit, p.Operation.Public.Commit)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -64,7 +65,7 @@ func (s *Service) beginDirectSync(owner work.AttemptRef) phaseexec.Operation {
 	// Observe the checkout before reserving the destructive merge intent.
 	return operation("inspect direct sync input", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			current, err := s.Git.InspectPublicationCheckout(ctx, w.Context().Directory, w.Context().TaskBranch)
+			current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -81,11 +82,11 @@ func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
 		selected := committedPublication{prepared: w.Context(), destination: &p.Destination}
 		opts := directSyncOptions(s.Source.Repository, selected)
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			synced, err := s.DirectGit.BeginLocalTaskBranchSync(ctx, opts, p.Destination.Commit)
+			synced, err := branchsync.BeginLocalTaskBranchSync(ctx, s.DirectGit, opts, p.Destination.Commit)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			if synced.Status == gitmeta.TaskBranchSyncConflicted {
+			if synced.Status == branchsync.TaskBranchSyncConflicted {
 				files := append([]string(nil), synced.ConflictFiles...)
 				var resolverErr error
 				if s.ConflictResolver == nil {
@@ -98,7 +99,7 @@ func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
 					return true, nil
 				})}
 			}
-			current, err := s.Git.InspectPublicationCheckout(ctx, opts.Worktree, opts.Branch)
+			current, err := InspectPublicationCheckout(ctx, s.Git, opts.Worktree, opts.Branch)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -129,7 +130,7 @@ func (s *Service) prepareIntegration(owner work.AttemptRef) phaseexec.Operation 
 		p.Integration = &work.DirectIntegration{StartedAt: time.Now().UTC()}
 		req := directIntegrationRequest(s.Source.Repository, w, p)
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			result, err := s.DirectGit.PrepareDirectIntegration(ctx, req)
+			result, err := PrepareDirectIntegration(ctx, s.DirectGit, req)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -148,9 +149,9 @@ func (s *Service) prepareIntegration(owner work.AttemptRef) phaseexec.Operation 
 func (s *Service) pushIntegration(owner work.AttemptRef) phaseexec.Operation {
 	return operation("push direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		req := directIntegrationRequest(s.Source.Repository, w, p)
-		result := gitmeta.Revision{Commit: p.Integration.Result.Commit, Tree: p.Integration.Result.Tree}
+		result := revisions.Record{Commit: p.Integration.Result.Commit, Tree: p.Integration.Result.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			delivered, err := s.DirectGit.PushDirectIntegration(ctx, req, result)
+			delivered, err := PushDirectIntegration(ctx, s.DirectGit, req, result)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}

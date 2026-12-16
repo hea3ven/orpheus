@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -68,7 +67,7 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 	}}, nil
 }
 
-func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup gitmeta.TaskWorktreeSetupResult) phaseDriver {
+func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup preparation.Setup) phaseDriver {
 	base := inv.base
 	runner := s.runner(base.RepoID(), base.TaskID())
 	dispatch := &implementation.Dispatch{
