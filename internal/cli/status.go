@@ -35,7 +35,7 @@ func newStatusCommand(opts *rootOptions) *cobra.Command {
 			return runStatus(command, opts, full, jsonOutput, noTruncate, sortValue)
 		},
 	}
-	cmd.Flags().BoolVar(&full, "full", false, "include closed and cancelled items and keep blocked items in epic trees")
+	cmd.Flags().BoolVar(&full, "full", false, "include all blocked, closed and cancelled items and keep epic trees intact")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write selected task summaries as JSON")
 	cmd.Flags().BoolVar(&noTruncate, "no-truncate", false, "preserve unbounded status table output")
 	cmd.Flags().StringVar(&sortValue, "sort", string(taskViewSortStatus), "order by status, created, or updated")
@@ -495,7 +495,7 @@ func statusDisplayTitleForLayout(taskItem taskmodel.Task, layout statusRenderLay
 
 // selectedTaskViewRows shares selection and ordering between text and JSON views.
 // Inventory callers use full after filtering; only the default action queue
-// separates blocked rows from epic trees. Date sorts retain their usual ordering.
+// separates explicitly blocked rows from epic trees when sorting by status.
 func selectedTaskViewRows(projection status.Projection, full bool, sortMode taskViewSort) []statusDisplayRow {
 	visibleGroups := visibleStatusGroups(projection.Groups, full)
 	if full || sortMode != taskViewSortStatus {
@@ -1423,6 +1423,15 @@ func visibleStatusGroups(groups []status.Group, full bool) []status.Group {
 		}
 		if !full && statusGroupHiddenByDefault(group.ID) {
 			continue
+		}
+		if !full && group.ID == status.GroupBlocked {
+			var explicit []status.Entry
+			for _, entry := range group.Entries {
+				if entry.Task.Status == taskmodel.StatusBlocked {
+					explicit = append(explicit, entry)
+				}
+			}
+			group.Entries = explicit
 		}
 		visible = append(visible, group)
 	}
