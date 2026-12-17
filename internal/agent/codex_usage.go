@@ -27,15 +27,16 @@ const (
 )
 
 type codexSessionHeader struct {
-	path           string
-	id             string
-	parentThreadID string
-	parentClaims   []codexParentLink
-	forkedFromID   string
-	cwd            string
-	model          string
-	startedAt      time.Time
-	subagent       bool
+	path                string
+	id                  string
+	parentThreadID      string
+	parentClaims        []codexParentLink
+	forkedFromID        string
+	historyStartOrdinal int
+	cwd                 string
+	model               string
+	startedAt           time.Time
+	subagent            bool
 }
 
 type codexParentLink struct {
@@ -444,8 +445,7 @@ func (c *UsageCollector) parseCodexObservation(
 	if err != nil {
 		return unknownCodexObservation("read_codex_session_failed: "+err.Error(), candidateCount)
 	}
-	subTurns, err := c.codexSubagentTurns(sessionsRoot, parsed.header, parsed.records, resumed, window, strict)
-	if err != nil {
+	if err := c.rollUpCodexSubagents(sessionsRoot, &parsed, resumed, window, strict); err != nil {
 		return unknownCodexObservation("read_codex_session_failed: "+err.Error(), candidateCount)
 	}
 	obs := harnessObservation{
@@ -457,10 +457,10 @@ func (c *UsageCollector) parseCodexObservation(
 		candidateCount: candidateCount,
 		candidates:     candidates,
 	}
-	turns := make([]apiTurnUsage, 0, len(parsed.turns)+len(subTurns))
-	turns = append(turns, parsed.turns...)
-	turns = append(turns, subTurns...)
-	if len(turns) == 0 {
+	if parsed.timingComplete {
+		obs.timing = parsed.timeline.measure()
+	}
+	if len(parsed.turns) == 0 {
 		obs.status = taskstate.UsageCaptureUnknown
 		if resumed {
 			obs.reason = "resumed_session_has_no_incremental_usage"
@@ -469,9 +469,9 @@ func (c *UsageCollector) parseCodexObservation(
 		}
 		return obs
 	}
-	usage := sumAPITurns(turns)
+	usage := sumAPITurns(parsed.turns)
 	obs.usage = &usage
-	obs.apiTurns = turns
+	obs.apiTurns = parsed.turns
 	obs.status = taskstate.UsageCaptureCaptured
 	obs.reason = matchedReason
 	return obs
@@ -482,54 +482,62 @@ type parsedCodexSubagent struct {
 	turns  []apiTurnUsage
 }
 
-func (c *UsageCollector) codexSubagentTurns(
+func (c *UsageCollector) rollUpCodexSubagents(
 	sessionsRoot string,
-	root codexSessionHeader,
-	rootRecords []codexRecordSig,
+	root *parsedCodexSession,
 	resumed bool,
 	window executionWindow,
 	requireLogs bool,
-) ([]apiTurnUsage, error) {
-	descendants, err := c.codexDescendantSubagents(sessionsRoot, root, window, requireLogs)
-	if err != nil || len(descendants) == 0 {
-		return nil, err
+) error {
+	descendants, err := c.codexDescendantSubagents(sessionsRoot, root.header, window, requireLogs)
+	if err != nil {
+		return err
 	}
-	recordsByID := map[string][]codexRecordSig{
-		root.id: rootRecords,
-	}
+	threads := map[string]parsedCodexSession{root.header.id: *root}
 	parsedSubs := make([]parsedCodexSubagent, 0, len(descendants))
 	for _, sub := range descendants {
-		parentRecords := recordsByID[sub.parentThreadID]
+		parentRecords := threads[sub.parentThreadID].records
 		if len(parentRecords) == 0 && sub.forkedFromID != "" {
-			parentRecords = recordsByID[sub.forkedFromID]
+			parentRecords = threads[sub.forkedFromID].records
 		}
 		subParsed, err := parseCodexSessionFile(sub.path, codexParseState{
 			resumed: resumed, subagent: true, window: window, strict: requireLogs,
 		}, parentRecords, c.codex.openLog)
 		if err != nil {
 			if !requireLogs && errors.Is(err, os.ErrNotExist) {
+				root.timingComplete = false
 				continue
 			}
-			return nil, err
+			return err
 		}
 		if sub.id != "" {
-			if _, exists := recordsByID[sub.id]; !exists {
-				recordsByID[sub.id] = subParsed.records
+			if _, exists := threads[sub.id]; !exists {
+				threads[sub.id] = subParsed
 			}
 		}
+		root.activeChildren = append(root.activeChildren, subParsed.activeChildren...)
+		root.timeline = append(root.timeline, subParsed.timeline...)
+		root.timingComplete = root.timingComplete && subParsed.timingComplete
 		parsedSubs = append(parsedSubs, parsedCodexSubagent{
 			header: sub,
 			turns:  subParsed.turns,
 		})
 	}
+	// A referenced child may already have disappeared before discovery.
+	// Do not publish a partial timeline, but keep the available usage.
+	for _, id := range root.activeChildren {
+		if len(threads[id].timeline) == 0 {
+			root.timingComplete = false
+			break
+		}
+	}
 	sort.Slice(parsedSubs, func(i, j int) bool {
 		return codexHeaderLess(parsedSubs[i].header, parsedSubs[j].header)
 	})
-	var turns []apiTurnUsage
 	for _, sub := range parsedSubs {
-		turns = append(turns, sub.turns...)
+		root.turns = append(root.turns, sub.turns...)
 	}
-	return turns, nil
+	return nil
 }
 
 func codexHeaderLess(a, b codexSessionHeader) bool {
@@ -748,10 +756,13 @@ const (
 func (c codexCounterSet) any() bool { return c != 0 }
 
 type parsedCodexSession struct {
-	header        codexSessionHeader
-	observedModel string
-	turns         []apiTurnUsage
-	records       []codexRecordSig
+	header         codexSessionHeader
+	observedModel  string
+	turns          []apiTurnUsage
+	records        []codexRecordSig
+	timeline       executionTimeline
+	timingComplete bool
+	activeChildren []string
 }
 
 // codexRecordSig captures the timestamp-independent identity and token payload
@@ -759,8 +770,9 @@ type parsedCodexSession struct {
 // parent history from child-owned turns without retaining raw JSON payloads.
 type codexRecordSig struct {
 	recordedAt   time.Time
+	timing       *codexTimingEvent
 	kind         string
-	sessionID    string
+	threadID     string
 	turnID       string
 	traceID      string
 	model        string
@@ -797,7 +809,7 @@ func codexSignatureForRecord(record codexLogRecord) codexRecordSig {
 	case "session_meta":
 		var meta map[string]any
 		if json.Unmarshal(record.Payload, &meta) == nil {
-			sig.sessionID = firstString(meta, "session_id", "id")
+			sig.threadID = codexThreadID(meta)
 		}
 	case "turn_context":
 		var turn struct {
@@ -810,7 +822,9 @@ func codexSignatureForRecord(record codexLogRecord) codexRecordSig {
 			sig.traceID = strings.TrimSpace(turn.TraceID)
 			sig.model = strings.TrimSpace(turn.Model)
 			sig.forkProof = sig.turnID != "" || sig.traceID != ""
+			sig.timing = codexTurnEvidence(sig.turnID)
 		}
+		return sig
 	case "event_msg":
 		var event struct {
 			Type string          `json:"type"`
@@ -828,6 +842,7 @@ func codexSignatureForRecord(record codexLogRecord) codexRecordSig {
 		sig.payloadHash = canonicalJSONHash(record.Payload)
 		sig.forkProof = true
 	}
+	sig.timing = decodeCodexTiming(sig.kind, record.Payload)
 	return sig
 }
 
@@ -855,7 +870,7 @@ func codexRecordSigMatches(child, parent codexRecordSig) bool {
 	}
 	switch child.kind {
 	case "session_meta":
-		return child.sessionID != "" && child.sessionID == parent.sessionID
+		return child.threadID != "" && child.threadID == parent.threadID
 	case "turn_context":
 		return child.turnID == parent.turnID &&
 			child.traceID == parent.traceID &&
@@ -881,6 +896,12 @@ func codexForkedReplayEnd(
 	parentSigs []codexRecordSig,
 ) int {
 	start := headerIdx + 1
+	// Paginated rollouts count the child header at ordinal zero. The
+	// inherited prefix can contain rewritten messages that no longer
+	// match the parent. A truncated prefix has no child-owned records.
+	if ordinal := childHeader.historyStartOrdinal; ordinal >= start {
+		return min(ordinal, len(childSigs))
+	}
 	if len(parentSigs) == 0 || start >= len(childSigs) {
 		return start
 	}
@@ -913,7 +934,7 @@ func codexForkedReplayEnd(
 		if found < 0 {
 			break
 		}
-		if cSig.forkProof || (cSig.kind == "session_meta" && cSig.sessionID != childHeader.id) {
+		if cSig.forkProof || (cSig.kind == "session_meta" && cSig.threadID != childHeader.id) {
 			forkConfirmed = true
 		}
 		pIdx = found + 1
@@ -1413,7 +1434,7 @@ func parseCodexSessionFile(
 	}
 
 	replayEnd := scanned.headerIdx + 1
-	if state.subagent && len(parentSigs) > 0 {
+	if state.subagent {
 		replayEnd = codexForkedReplayEnd(
 			scanned.header,
 			scanned.headerRecordedAt,
@@ -1433,9 +1454,11 @@ func parseCodexSessionFile(
 	for i := scanned.headerIdx + 1; i < replayEnd; i++ {
 		state.applyBaseline(scanned.sigs[i])
 	}
-	if err := state.applyRecords(scanned.sigs[replayEnd:]); err != nil {
+	owned := scanned.sigs[replayEnd:]
+	if err := state.applyRecords(owned); err != nil {
 		return parsedCodexSession{}, err
 	}
+	state.parsed.collectTiming(replayEnd, state.window)
 	if state.parsed.observedModel == "" {
 		state.parsed.observedModel = firstNonEmptyString(state.currentModel, state.parsed.header.model)
 	}
@@ -1451,13 +1474,13 @@ func codexEventInWindow(recordedAt time.Time, resumed, subagent bool, window exe
 	if (resumed || subagent) && !window.start.IsZero() && recordedAt.Before(window.start) {
 		return false
 	}
-	if !window.exitAt.IsZero() && recordedAt.After(window.exitAt) {
-		return false
-	}
-	if !window.upperBound.IsZero() && !recordedAt.Before(window.upperBound) {
-		return false
-	}
-	return true
+	return window.beforeCutoff(recordedAt)
+}
+
+// Codex shares session_id across a root and all its descendants. Only id
+// identifies a particular thread for parent links and fork replay matching.
+func codexThreadID(meta map[string]any) string {
+	return firstString(meta, "id", "session_id")
 }
 
 func decodeCodexSessionMeta(path string, record codexLogRecord) (codexSessionHeader, bool) {
@@ -1468,12 +1491,18 @@ func decodeCodexSessionMeta(path string, record codexLogRecord) (codexSessionHea
 	parentThreadID := codexSubagentParentThreadID(meta)
 	header := codexSessionHeader{
 		path:           path,
-		id:             firstString(meta, "session_id", "id"),
+		id:             codexThreadID(meta),
 		parentThreadID: parentThreadID,
 		forkedFromID:   firstString(meta, "forked_from_id"),
 		cwd:            firstString(meta, "cwd"),
 		model:          firstString(meta, "model", "model_slug"),
 		subagent:       isCodexSubagentMeta(meta) || parentThreadID != "",
+	}
+	if header.subagent && header.parentThreadID == "" {
+		header.parentThreadID = firstString(meta, "parent_thread_id")
+	}
+	if ordinal, ok := meta["subagent_history_start_ordinal"].(float64); ok && ordinal == float64(int(ordinal)) {
+		header.historyStartOrdinal = int(ordinal)
 	}
 	if value := firstString(meta, "timestamp"); value != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {

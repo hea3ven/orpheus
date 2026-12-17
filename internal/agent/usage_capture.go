@@ -148,7 +148,8 @@ func SupportedUsageHarness(harness string) bool {
 // NeedsTimingRecovery identifies missing measurements only for harnesses
 // whose logs can provide an execution breakdown.
 func NeedsTimingRecovery(execution taskstate.AgentExecution) bool {
-	return strings.EqualFold(strings.TrimSpace(execution.Harness), piHarness) && execution.Timing == nil
+	harness := strings.ToLower(strings.TrimSpace(execution.Harness))
+	return execution.Timing == nil && (harness == piHarness || harness == codexHarness)
 }
 
 // NeedsUsageRecovery reports whether a recorded execution has a recoverable
@@ -170,15 +171,13 @@ func NeedsUsageRecovery(execution taskstate.AgentExecution) bool {
 	if execution.UsageCapture.Status != taskstate.UsageCaptureCaptured {
 		return true
 	}
-	if execution.UsageCost == nil {
-		if harness == piHarness {
-			return true
-		}
-		if HasBillableUsage(*execution.Usage) {
-			return true
-		}
-	}
-	return false
+	return NeedsCostRecovery(execution)
+}
+
+// NeedsCostRecovery leaves measured zero API usage complete without a price.
+func NeedsCostRecovery(execution taskstate.AgentExecution) bool {
+	return execution.UsageCost == nil && execution.Usage != nil &&
+		(strings.EqualFold(strings.TrimSpace(execution.Harness), piHarness) || HasBillableUsage(*execution.Usage))
 }
 
 // UsageCaptureEnvironment returns environment values needed to find supported harness session logs.
@@ -321,6 +320,11 @@ func newExecutionWindow(opts UsageCaptureOptions) executionWindow {
 // Undated usage cannot be assigned across a resume or an execution cutoff.
 func (w executionWindow) unplacedUsage(at time.Time, resumed bool) bool {
 	return at.IsZero() && (resumed || !w.upperCutoff().IsZero())
+}
+
+func (w executionWindow) beforeCutoff(at time.Time) bool {
+	return (w.exitAt.IsZero() || !at.After(w.exitAt)) &&
+		(w.upperBound.IsZero() || at.Before(w.upperBound))
 }
 
 func (w executionWindow) upperCutoff() time.Time {

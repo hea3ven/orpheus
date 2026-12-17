@@ -12,6 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -94,6 +95,7 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		require.NotNil(t, got.Session)
 		require.NotNil(t, got.Usage)
 		require.NotNil(t, got.UsageCost)
+		assert.Nil(t, got.Timing, "token counts alone do not measure turns")
 		assert.Equal(t, "codex-multiturn", got.Session.ID)
 		assert.Equal(t, dest, got.Session.LogPath)
 		assert.Equal(t, "gpt-6-astra", got.Model)
@@ -400,6 +402,7 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 
 		require.NotNil(t, got.Session)
 		assert.Equal(t, "codex-no-tokens", got.Session.ID)
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 2500}, got.Timing)
 		assert.Nil(t, got.Usage)
 		assert.Nil(t, got.UsageCost)
 		assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
@@ -443,6 +446,9 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		assert.Equal(t, 14_000, attempt1.Usage.CachedInputTokens)
 		assert.Equal(t, 1_200, attempt1.Usage.OutputTokens)
 		assert.Equal(t, 26_200, attempt1.Usage.TotalTokens)
+		// 60s completed + 12s aborted, excluding the gap. The overlapping
+		// shell and MCP calls cover [9.750s, 25s), not the later log writes.
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 72000, ToolMillis: 15250}, attempt1.Timing)
 		require.NotNil(t, attempt1.UsageCost)
 
 		// Interrupted Attempt 1 (no ObservedExitAt, bounded by UpperBoundAt = 10:10): same 25k!
@@ -453,7 +459,9 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 			UpperBoundAt: time.Date(2026, 10, 1, 10, 10, 0, 0, time.UTC),
 			Env:          map[string]string{"CODEX_HOME": root},
 		}
-		assert.Equal(t, attempt1.Usage, collector.Capture(interrupted).Usage)
+		bounded := collector.Capture(interrupted)
+		assert.Equal(t, attempt1.Usage, bounded.Usage)
+		assert.Equal(t, attempt1.Timing, bounded.Timing)
 
 		// Resumed Attempt 2 (10:10 -> 10:15): only 10:11 turn (10:12 is duplicate, 10:25 is after exit)
 		resume := agent.UsageCaptureOptions{
@@ -477,11 +485,62 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		// 4k non-read @ $12.50 (50k) + 16k cached @ $1 (16k) + 800 out @ $50 (40k) = 106_000
 		require.NotNil(t, attempt2.UsageCost)
 		assert.Equal(t, int64(106_000), attempt2.UsageCost.AmountMicroUSD)
+		// The question spans [8s, 17s), but the edit works until 10s.
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 54000, ToolMillis: 7000}, attempt2.Timing)
 
-		// An undated turn cannot be assigned across the interruption boundary.
 		raw, err := os.ReadFile(dest)
 		require.NoError(t, err)
 		rollout := string(raw)
+		replace := func(field, replacement string) string { return strings.Replace(rollout, field, replacement, 1) }
+		// A delayed notification from the first execution does not own the
+		// child. A running receiver on the new turn does, even without a spawn.
+		const send = `"type":"CollabAgentToolCall","id":"send","tool":"send_input","status":"completed","sender_thread_id":"codex-resumed","receiver_thread_ids":["prior-child"],"agents_states":{"prior-child":"running"}`
+		sent := replace(`"type":"FileChange","id":"edit"`, send)
+		require.NoError(t, os.WriteFile(dest, []byte(sent), 0o600))
+		missing := collector.Capture(resume)
+		assert.Nil(t, missing.Timing)
+		assert.Equal(t, attempt2.Usage, missing.Usage)
+		assert.Equal(t, attempt2.UsageCost, missing.UsageCost)
+
+		// A completed state can describe old work and carry a final message.
+		idle := strings.Replace(sent, `"running"`, `{"completed":"done"}`, 1)
+		require.NoError(t, os.WriteFile(dest, []byte(idle), 0o600))
+		assert.Equal(t, attempt2.Timing, collector.Capture(resume).Timing)
+
+		const secondStart = `{"timestamp":"2026-10-01T10:01:50Z","type":"event_msg","payload":{"type":"task_started","turn_id":"second"}}`
+		const clientSearch = `{"timestamp":"2026-10-01T10:01:54Z","type":"response_item","payload":{"type":"tool_search_call","call_id":"find","execution":"client"}}
+{"timestamp":"2026-10-01T10:01:55Z","type":"response_item","payload":{"type":"tool_search_output","call_id":"find","execution":"client","tools":[]}}`
+		// Keep the second token increment, but only one record identifying
+		// its turn. The first turn's measured bounds cannot cover it.
+		withoutBounds := func(record string) string {
+			log := replace(secondStart, `{"timestamp":"2026-10-01T10:01:50Z",`+record+`}`)
+			return strings.Replace(log, `"type":"turn_aborted"`, `"type":"error"`, 1)
+		}
+		for _, tc := range []struct{ name, damaged string }{
+			{"invalid tool duration", replace(`"nanos":250000000`, `"nanos":-1`)},
+			{"unmeasured tool", replace(`"duration":{"secs":10,"nanos":0}`, `"status":"completed"`)},
+			{"unmatched output", replace(`"call_id":"shell","output"`, `"call_id":"other","output"`)},
+			{"unmeasured client search", replace(secondStart, secondStart+"\n"+clientSearch)},
+			{"missing active child", replace(secondStart, secondStart+`
+{"timestamp":"2026-10-01T10:01:52Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"second","item":{"type":"SubAgentActivity","kind":"completed","agent_thread_id":"missing"}}}`)},
+			{"abort without measured start", replace(secondStart, "")},
+			{"unbounded turn context", withoutBounds(`"type":"turn_context","payload":{"turn_id":"second","model":"gpt-6-astra"}`)},
+			{"unbounded assistant turn", withoutBounds(`"type":"event_msg","payload":{"type":"item_completed","turn_id":"second","item":{"type":"AgentMessage","id":"second-reply"}}`)},
+			{"unbounded response usage", withoutBounds(`"type":"token_usage_record","payload":{"turn_id":"second","response_id":"second-reply"}`)},
+			// The next launch closes an unfinished prior turn without timing it.
+			{"unfinished until resume", replace("10:02:02Z", "10:10:00Z")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.damaged), 0o600))
+				partial := collector.Capture(interrupted)
+				assert.Nil(t, partial.Timing)
+				assert.Equal(t, attempt1.Usage, partial.Usage)
+				assert.Equal(t, attempt1.UsageCost, partial.UsageCost)
+				assert.Equal(t, attempt2.Timing, collector.Capture(resume).Timing)
+			})
+		}
+
+		// An undated turn cannot be assigned across the interruption boundary.
 		undated := strings.Replace(rollout, "2026-10-01T10:02:00.000Z", "invalid", 1)
 		require.NoError(t, os.WriteFile(dest, []byte(undated), 0o600))
 		assert.Equal(t, taskstate.UsageCaptureCaptured, collector.Capture(interrupted).UsageCapture.Status)
@@ -631,6 +690,10 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 
 		require.NotNil(t, got.Usage)
 		assert.Equal(t, 10_500, got.Usage.TotalTokens)
+		// The second turn's command at [12.5s, 13.5s) precedes its start
+		// write at 15s. Even the first turn's 12.8s end write was late:
+		// both ten-second turns must fit in order, not overlap.
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 20000, ToolMillis: 1000}, got.Timing)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 		require.NotNil(t, got.UsageCost)
 	})
@@ -647,7 +710,6 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		child2Path := filepath.Join(dayDir, "rollout-sub-2.jsonl")
 		copySessionFixture(t, filepath.Join("codex", "parent_with_subagents.jsonl"), parentPath, workdir)
 		copySessionFixture(t, filepath.Join("codex", "subagent_child_attempt1.jsonl"), child1Path, workdir)
-		copySessionFixture(t, filepath.Join("codex", "subagent_grandchild_attempt1.jsonl"), grandchildPath, workdir)
 		copySessionFixture(t, filepath.Join("codex", "subagent_child_attempt2.jsonl"), child2Path, workdir)
 
 		// Unrelated subagent in the same directory and time window must NOT be rolled up.
@@ -660,16 +722,31 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 
 		collector := agent.NewUsageCollector()
 
-		// Fresh Attempt 1 (10:00 -> 10:05): parent + child1 (turn 1) + grandchild1a.
-		attempt1 := collector.Capture(agent.UsageCaptureOptions{
+		// The child names a successfully spawned grandchild before its log is available.
+		fresh := agent.UsageCaptureOptions{
 			Harness:        "codex",
 			Model:          "gpt-6.2-astra",
 			ExecutionDir:   workdir,
 			StartedAt:      time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC),
 			ObservedExitAt: time.Date(2026, 11, 20, 10, 5, 0, 0, time.UTC),
 			Env:            map[string]string{"CODEX_HOME": root},
-		})
+		}
+		partial := agent.CaptureUsage(fresh)
+		assert.Nil(t, partial.Timing)
+		require.NotNil(t, partial.Usage)
+		assert.Equal(t, 32_000, partial.Usage.TotalTokens)
+		require.NotNil(t, partial.UsageCost)
+		assert.Equal(t, int64(134_100), partial.UsageCost.AmountMicroUSD)
+
+		copySessionFixture(t, filepath.Join("codex", "subagent_grandchild_attempt1.jsonl"), grandchildPath, workdir)
+		attempt1 := collector.Capture(fresh)
 		require.NotNil(t, attempt1.Session)
+		// The child rewrites inherited instructions and records its own
+		// history boundary. The grandchild still relies on replay matching.
+		// The three turns cover [2s, 121s); the wait, MCP and command
+		// overlap across threads to cover [75s, 115s). The parent is still
+		// working during the child's operator wait at [72s, 82s).
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 119000, ToolMillis: 40000}, attempt1.Timing)
 		assert.Equal(t, "codex-parent-root", attempt1.Session.ID)
 		assert.Equal(t, parentPath, attempt1.Session.LogPath)
 		assert.Equal(t, "gpt-6.2-astra", attempt1.Model, "parent observed model must not be overwritten by lighter subagents")

@@ -78,8 +78,9 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		}
 		d := doctor.AssessObservedUsage(storedCodex, missingLog, false)
 		assert.Equal(t, doctor.OutcomeWouldRecover, d.Row.Outcome)
-		assert.Equal(t, "cost_only", d.Row.Gap)
+		assert.Equal(t, "cost_and_timing", d.Row.Gap)
 		require.NotNil(t, d.Supplement)
+		assert.Nil(t, d.Supplement.Timing)
 		require.NotNil(t, d.Supplement.UsageCost)
 		assert.Equal(t, int64(18_500), d.Supplement.UsageCost.AmountMicroUSD)
 	})

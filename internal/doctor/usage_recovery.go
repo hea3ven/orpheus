@@ -75,7 +75,7 @@ func diagnoseUnmergedObservation(
 	execution taskstate.AgentExecution,
 	observation taskstate.RecordRunUsageOptions,
 ) *UsageDiagnosis {
-	if agent.NeedsTimingRecovery(execution) && execution.UsageCost != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+	if agent.NeedsTimingRecovery(execution) && !agent.NeedsCostRecovery(execution) && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
 		return unknownUsage(execution, "session_timing_unavailable")
 	}
 	if execution.Usage == nil || execution.UsageCost != nil {
@@ -206,7 +206,7 @@ func usageDiagnosticGap(execution taskstate.AgentExecution) string {
 		return "usage_details_missing"
 	}
 	if agent.NeedsTimingRecovery(execution) {
-		if execution.UsageCost == nil {
+		if agent.NeedsCostRecovery(execution) {
 			return "cost_and_timing"
 		}
 		return "timing_only"
