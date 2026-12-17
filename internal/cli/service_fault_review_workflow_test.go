@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -106,8 +108,117 @@ func TestIntegrationWorkflowCheckNeedsDurableAdmissionReservationAndResult(t *te
 			assert.Equal(t, []string{"first"}, calls)
 			require.Len(t, p.Steps, 1)
 			assert.Nil(t, p.Steps[0].(*work.CheckStep).Result)
+
+			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+			script := f.withReviewCommands()
+			script.check("first", checkResult{code: 7})
+			f.run("p\n", "task", "run", id)
+
+			retried, item := f.loadFinalTask(id)
+			require.Len(t, retried.Reviews, 1)
+			assert.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, retried.Reviews[0].Status)
+			require.Len(t, retried.Reviews[0].Steps, 2)
+			assert.Equal(t, new(7), retried.Reviews[0].Steps[1].ExitCode)
+			assert.Equal(t, []string{"first"}, script.checkCalls)
+			assertTaskNotPublished(t, retried, item)
 		})
 	}
+}
+
+func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResultLoss(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, _ := f.withCapturedImplementation()
+	script := f.withReviewCommands()
+	f.configureReviewPipeline("inspect", []review.Step{
+		{Kind: review.KindCheck, Name: "lint", Command: script.check("lint", checkResult{code: 1})},
+		{Kind: review.KindCheck, Name: "tests", Command: script.check("tests", checkResult{}, checkResult{code: 7}, checkResult{})},
+		{Kind: review.KindManual, Name: "approval"},
+	})
+	writeErr := errors.New("check result write unavailable")
+	f.rejectWorkWrite(id, writeErr, func(w *work.Workflow) bool {
+		p, ok := w.LastPhase().(*work.ReviewPhase)
+		if !ok || len(p.Steps) == 0 {
+			return false
+		}
+		check, ok := p.Steps[len(p.Steps)-1].(*work.CheckStep)
+		return ok && check.Slot == 1 && check.Result != nil
+	})
+
+	_, _, err := f.runError("w\nAccepted lint exception.\n", "task", "run", id)
+	require.ErrorIs(t, err, writeErr)
+	assert.Equal(t, []string{"lint", "tests"}, script.checkCalls)
+	before, _ := f.loadFinalTask(id)
+	original := before.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	require.Len(t, original.Steps, 2)
+	assert.Nil(t, original.Steps[1].(*work.CheckStep).Result)
+	next := workflowJSONObject(t, readWorkflowInspection(t, f.workflowFixture, id)["next"])
+	assert.Equal(t, "resume_review", next["action"])
+	assert.Equal(t, "tests", next["step"])
+	assert.Contains(t, next["advice"], "original command has stopped")
+
+	// Cancel after checkout admission, before the next mutation lock can
+	// be acquired to reserve the retry.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	options := f.options
+	capture := options.Dependencies.ReviewEffects.CaptureCandidate
+	options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+		check, err := capture(ctx, dir, candidate, logger, attrs...)
+		require.NoError(t, err)
+		cancel()
+		return check, nil
+	}
+	command := cli.NewRootCommandWithOptions(options)
+	command.SetContext(ctx)
+	_, _, err = executeRootCommand(command, "task", "run", id)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"lint", "tests"}, script.checkCalls)
+	interrupted := loadLatestReview(t, f, id)
+	require.Len(t, interrupted.Steps, 2)
+	assert.Equal(t, work.StepInterrupted, interrupted.Steps[1].Outcome)
+	require.Equal(t, work.ReviewPending, interrupted.Outcome)
+
+	_, _, err = f.runError("", "task", "run", id)
+	require.ErrorIs(t, err, writeErr)
+	assert.Equal(t, []string{"lint", "tests", "tests"}, script.checkCalls)
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+	// Losing the mutation lock during result recording can also leave a
+	// separately saved bookkeeping error alongside the pending check.
+	again, _ := f.loadFinalTask(id)
+	failure := &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: "mutation lock unavailable"}
+	again.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).ExecutionFailure = failure
+	_, err = workstate.NewStore(f.paths).Save(*again.Work, again.Work.Version)
+	require.NoError(t, err)
+
+	_, stderr := f.run("", "task", "run", id)
+	assert.Contains(t, stderr, "retrying interrupted check \"tests\"")
+	assert.Equal(t, []string{"lint", "tests", "tests", "tests"}, script.checkCalls)
+	after, item := f.loadFinalTask(id)
+	require.Len(t, after.Runs, 1)
+	require.Len(t, after.Reviews, 1)
+	assert.Equal(t, taskstate.ReviewStatusWaitingForManual, after.Reviews[0].Status)
+	assertTaskNotPublished(t, after, item)
+	phase := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	assert.Equal(t, original.Scope, phase.Scope)
+	require.Len(t, phase.Steps, 5)
+	assert.Equal(t, original.Steps[0], phase.Steps[0])
+	require.Len(t, after.Reviews[0].Findings, 1)
+	assert.Equal(t, "Accepted lint exception.", after.Reviews[0].Findings[0].Waiver)
+	for _, number := range []string{"2", "3"} {
+		step := readReviewInspectionJSON(t, f.workflowFixture, id, "1", "--step", number)
+		assert.Equal(t, "interrupted", step["outcome"])
+		assert.Equal(t, true, step["superseded"])
+		assert.Equal(t, float64(2), step["requirement"])
+		assert.NotContains(t, step, "result")
+		assert.NotContains(t, step, "exit_code")
+	}
+	assert.Equal(t, failure, phase.Steps[2].(*work.CheckStep).Interruption)
+	assert.Equal(t, new(0), after.Reviews[0].Steps[3].ExitCode)
+
+	f.run("a\n", "task", "run", id)
+	delivered, _ := f.loadFinalTask(id)
+	assertPRDelivered(t, delivered)
 }
 
 type refusingReviewDestination struct {

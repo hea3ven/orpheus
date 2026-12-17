@@ -61,6 +61,8 @@ func (f taskReviewLifecycleFrontend) ReviewResumed(ctx workflow.ReviewAttemptCon
 	message := "Resuming review attempt %d after answered step %q.\n"
 	if len(ctx.Review.Steps) == 0 {
 		message = "Starting reserved review attempt %d at step %q.\n"
+	} else if ctx.Review.Steps[len(ctx.Review.Steps)-1].Outcome == work.StepInterrupted {
+		message = "Resuming review attempt %d: retrying interrupted check %q (outcome unknown).\n"
 	}
 	if ctx.Review.Status == taskstate.ReviewStatusWaitingForManual {
 		message = "Resuming review attempt %d at manual step %q.\n"

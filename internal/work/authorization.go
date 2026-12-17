@@ -161,6 +161,9 @@ func stepResultTime(step ReviewStep) time.Time {
 		if step != nil && step.StartFailure != nil {
 			at = step.StartFailure.At
 		}
+		if step != nil && step.Interruption != nil {
+			at = step.Interruption.At
+		}
 	case *AgentReviewStep:
 		if step != nil {
 			at = executionFinishTime(&step.Execution)

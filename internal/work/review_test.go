@@ -44,6 +44,21 @@ func TestReviewOutcomeRequiresTheWholeContractAndLatestOwnedEvidence(t *testing.
 	require.Equal(t, 1, *r.Steps[4].(*work.AgentReviewStep).Execution.Process.(*work.ExitedProcess).Code, "a retry must not erase the failed attempt")
 	require.Equal(t, "security-review", w.ReviewContracts[0].Slots[1].ConfigKey)
 
+	t.Run("an interrupted retry cannot rely on the earlier pass", func(t *testing.T) {
+		snapshot := reviewingState(t)
+		workflow := snapshot.ActiveWorkflow()
+		phase := workflow.LastPhase().(*work.ReviewPhase)
+		check := &work.CheckStep{Slot: 0, Interruption: &work.ReviewExecutionFailure{At: at(25), Reason: "result not recorded"}}
+		phase.Steps = append(phase.Steps, check)
+
+		outcome, err := workflow.ReviewOutcome(work.ReviewRef{Phase: 2})
+		require.NoError(t, err)
+		require.Equal(t, work.ReviewPending, outcome)
+		require.Error(t, snapshot.CheckActiveAttempt(attempt(t, 0, 2, indexPointer(3))))
+		check.Result = &work.CheckResult{ExitCode: exitValue(0), FinishedAt: at(26)}
+		require.ErrorContains(t, snapshot.Validate(), "interrupted check")
+	})
+
 	t.Run("Continue does not override a suffix reviewer", func(t *testing.T) {
 		snapshot := continuedCappedReviewState(t)
 		workflow := snapshot.ActiveWorkflow()

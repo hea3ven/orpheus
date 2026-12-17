@@ -63,6 +63,7 @@ type StepOutcome string
 
 const (
 	StepPending         StepOutcome = "pending"
+	StepInterrupted     StepOutcome = "interrupted"
 	StepFailed          StepOutcome = "failed"
 	StepChangesRequired StepOutcome = "changes_required"
 	StepPassed          StepOutcome = "passed"
@@ -70,6 +71,16 @@ const (
 	StepOverridden      StepOutcome = "overridden"
 	StepSkipped         StepOutcome = "skipped"
 )
+
+// PendingCheck returns the only check occurrence that can still receive a result.
+func (p *ReviewPhase) PendingCheck() *CheckStep {
+	if len(p.Steps) > 0 {
+		if check, ok := p.Steps[len(p.Steps)-1].(*CheckStep); ok && check.Pending() {
+			return check
+		}
+	}
+	return nil
+}
 
 // ReviewOutcome validates the occurrence and derives its requirements' last attempts.
 // A manual approval, successful prefix, or earlier successful retry cannot override
@@ -126,7 +137,14 @@ func (p *ReviewPhase) aggregateReview(required int, cutoff time.Time) ReviewOutc
 	for _, pair := range []struct {
 		step   StepOutcome
 		review ReviewOutcome
-	}{{StepFailed, ReviewFailed}, {StepChangesRequired, ReviewChangesRequired}, {StepPending, ReviewPending}, {StepWaived, ReviewPassedWithWaivers}, {StepOverridden, ReviewPassedWithWaivers}} {
+	}{
+		{StepFailed, ReviewFailed},
+		{StepChangesRequired, ReviewChangesRequired},
+		{StepPending, ReviewPending},
+		{StepInterrupted, ReviewPending},
+		{StepWaived, ReviewPassedWithWaivers},
+		{StepOverridden, ReviewPassedWithWaivers},
+	} {
 		for _, outcome := range outcomes {
 			if outcome == pair.step {
 				return pair.review
@@ -188,6 +206,9 @@ func stepOutcome(step ReviewStep, cutoff time.Time) StepOutcome {
 	case *CheckStep:
 		if step != nil && step.StartFailure != nil {
 			return StepFailed
+		}
+		if step != nil && step.Interruption != nil {
+			return StepInterrupted
 		}
 		if step == nil || step.Result == nil {
 			return StepPending
