@@ -58,6 +58,17 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens++
 	_, err = store.Save(loaded, loaded.Version)
 	require.ErrorContains(t, err, "cannot be rewritten")
+
+	// Recalculation must not grant write access to another execution or
+	// allow the owning session to be replaced along with its measurements.
+	ref := work.AttemptRef{RepositoryID: "repo", TaskID: "task", Workflow: 0, Phase: 1}
+	other := &loaded.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Execution
+	other.Cost.AmountMicroUSD++
+	require.ErrorContains(t, store.SaveRecalculatedUsage(loaded, ref), "captured cost")
+	other.Cost.AmountMicroUSD--
+	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Session.ID = "different-session"
+	require.Error(t, store.SaveRecalculatedUsage(loaded, ref))
+
 	loaded.Workflows[0].Experiments["agent_context"] = "control"
 	loaded.Workflows[0].Publication.CommitBody = "Mutated independently loaded content"
 	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Usage.TotalTokens = 99999

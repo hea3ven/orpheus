@@ -13,24 +13,26 @@ import (
 )
 
 func newDoctorCommand(opts *rootOptions) *cobra.Command {
-	var fix bool
+	var fix, recalculateUsage bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run local Orpheus diagnostics across registered repositories",
 		Long: "Run local Orpheus diagnostics across registered repositories.\n\n" +
 			"By default doctor reports diagnostics and proposed repairs without " +
 			"mutating local state. Use --fix to persist repairs that Orpheus can " +
-			"make safely.",
+			"make safely. Use --recalculate-usage to check only agent usage and " +
+			"costs, including previously captured measurements.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, args []string) error {
-			return runDoctor(command, opts, fix)
+			return runDoctor(command, opts, fix, recalculateUsage)
 		},
 	}
 	cmd.Flags().BoolVar(&fix, "fix", false, "persist safe high-confidence repairs")
+	cmd.Flags().BoolVar(&recalculateUsage, "recalculate-usage", false, "recalculate agent usage and costs from session logs (use --fix to persist)")
 	return cmd
 }
 
-func runDoctor(command *cobra.Command, opts *rootOptions, fix bool) error {
+func runDoctor(command *cobra.Command, opts *rootOptions, fix, recalculateUsage bool) error {
 	logger := opts.log().With(
 		slog.String("component", "cli"),
 		slog.String("operation", "doctor"),
@@ -51,31 +53,34 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix bool) error {
 	}
 
 	result, err := doctor.Run(doctor.Options{
-		Effects:        deps.doctorEffects,
-		CleanupGit:     deps.cleanupGit,
-		Probe:          deps.processProbe,
-		Paths:          deps.paths,
-		Registry:       reg,
-		Sources:        sources,
-		BackendFactory: deps.taskBackendFactory,
-		Fix:            fix,
-		Env:            deps.usageCaptureEnvironment(),
+		Effects:          deps.doctorEffects,
+		CleanupGit:       deps.cleanupGit,
+		Probe:            deps.processProbe,
+		Paths:            deps.paths,
+		Registry:         reg,
+		Sources:          sources,
+		BackendFactory:   deps.taskBackendFactory,
+		Fix:              fix,
+		RecalculateUsage: recalculateUsage,
+		Env:              deps.usageCaptureEnvironment(),
 	})
 	if err != nil {
 		return err
 	}
-	return renderDoctorResult(command.OutOrStdout(), result)
+	return renderDoctorResult(command.OutOrStdout(), result, recalculateUsage)
 }
 
-func renderDoctorResult(output io.Writer, result doctor.Result) error {
-	sections := []func(io.Writer, doctor.Result) error{
-		renderImplementationRunRecovery,
-		renderReviewerRecovery,
-		renderSyncConflictRecovery,
-		renderClosedTaskWorktreeCleanup,
-		renderAgentUsageTelemetry,
-		renderDoctorSummary,
+func renderDoctorResult(output io.Writer, result doctor.Result, usageOnly bool) error {
+	var sections []func(io.Writer, doctor.Result) error
+	if !usageOnly {
+		sections = append(sections,
+			renderImplementationRunRecovery,
+			renderReviewerRecovery,
+			renderSyncConflictRecovery,
+			renderClosedTaskWorktreeCleanup,
+		)
 	}
+	sections = append(sections, renderAgentUsageTelemetry, renderDoctorSummary)
 	for _, renderSection := range sections {
 		if err := renderSection(output, result); err != nil {
 			return err

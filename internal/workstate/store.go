@@ -162,6 +162,17 @@ func (s Store) read(repositoryID, taskID string, inspectHistory bool) (document,
 // Save validates against the last committed version. A standalone proposal
 // gets a single-write session; ongoing work uses the already owned session.
 func (s Store) Save(proposed work.State, expected work.StateVersion) (version work.StateVersion, err error) {
+	return s.save(proposed, expected, nil)
+}
+
+// SaveRecalculatedUsage allows only the addressed execution's measurements
+// to supersede recorded values. All other successor checks still apply.
+func (s Store) SaveRecalculatedUsage(proposed work.State, ref work.AttemptRef) error {
+	_, err := s.save(proposed, proposed.Version, &ref)
+	return err
+}
+
+func (s Store) save(proposed work.State, expected work.StateVersion, recalculate *work.AttemptRef) (version work.StateVersion, err error) {
 	if proposed.Version != expected {
 		return 0, fmt.Errorf("%w: proposed version %d, expected %d", ErrConflict, proposed.Version, expected)
 	}
@@ -184,7 +195,25 @@ func (s Store) Save(proposed work.State, expected work.StateVersion) (version wo
 		return 0, fmt.Errorf("%w: stored version %d, expected %d", ErrConflict, previous.State.Version, expected)
 	}
 	next := clone(proposed)
-	if err := next.ValidateSuccessor(&previous.State); err != nil {
+	baseline := previous.State
+	if recalculate != nil {
+		// Treat just the old measurements as missing for successor validation.
+		// Never edit the committed snapshot, even on a failed write.
+		baseline = clone(previous.State)
+		prior, err := baseline.Execution(*recalculate)
+		if err != nil {
+			return 0, err
+		}
+		measured, err := next.Execution(*recalculate)
+		if err != nil {
+			return 0, err
+		}
+		if measured.Usage == nil || measured.UsageCapture.Status != work.UsageCaptured {
+			return 0, errors.New("usage recalculation requires captured tokens")
+		}
+		prior.Usage, prior.Cost = nil, nil
+	}
+	if err := next.ValidateSuccessor(&baseline); err != nil {
 		return 0, fmt.Errorf("invalid workflow successor: %w", err)
 	}
 	next.Version++

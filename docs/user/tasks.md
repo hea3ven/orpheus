@@ -659,6 +659,58 @@ and its session log is no longer on disk, `orpheus doctor --fix` falls back to
 estimating API-equivalent cost from the stored usage breakdown at standard
 context rates.
 
+### Recalculate recorded usage
+
+After a change to log parsing, subagent accounting, or pricing, preview fresh
+measurements before replacing recorded values:
+
+```sh
+orpheus doctor --recalculate-usage
+orpheus doctor --recalculate-usage --fix
+```
+
+This mode checks only usage and costs across all registered repositories. It
+includes complete measurements, earlier workflows, and closed tasks with
+writable records. It uses the same session matching, resume boundaries, and
+subagent accounting as live capture. Missing, unreadable, ambiguous, or
+conflicting logs leave existing measurements intact. This includes missing
+logs for known subagents and invalid token counts within the execution window.
+For resumed runs or runs with an end time, Doctor also needs timestamps to
+assign usage to the correct execution. Doctor can recover earlier turns from
+a log that ends mid-write, but a complete final record that fails to decode
+prevents replacement, even without a trailing newline.
+
+Codex recalculation rejects duplicate rollouts and missing or conflicting
+parent links in spawn, fork, or replay metadata. For a resumed run, Doctor
+needs a reliable starting value for each cumulative counter it subtracts.
+A later complete snapshot before the resume can restore missing or disputed
+values. Doctor combines matching snapshots of the same total before pricing
+the turn once. A standalone last-turn report must supply at least two of
+input, output, and total tokens, even if a reported count is zero. It cannot
+resolve a baseline dispute.
+Doctor preserves recorded measurements if even a partial last-turn report
+could duplicate another, if the last turn contradicts the cumulative increase,
+or if a turn reports more cached tokens than input tokens.
+
+When a Codex count covers multiple turns, Doctor separates the last turn
+when reported. If the available counts cannot establish which model rates
+apply, whether a turn exceeded the long-context threshold, or whether
+an individual turn qualified for estimated cache writes, Doctor keeps
+the fresh token totals and reports an unknown cost. A positive aggregate
+write count can still leave another turn's writes unmeasured.
+
+Antigravity requires a root conversation entry in `conversation_summaries.db`
+even when the transcript path is recorded. Recalculation skips affected roots
+if parent links disagree or a linked transcript has no readable records.
+
+For sync-conflict resolution, recalculation searches only the recorded worktree
+when available.
+
+There is no fallback to stored tokens. If fresh tokens cannot be priced,
+`--fix` replaces the old estimate with unknown cost. Task stats and aggregate
+reports then use the new measurements. Run plain `doctor --fix` separately
+for other repairs.
+
 ## Recovery and cleanup
 
 ```sh

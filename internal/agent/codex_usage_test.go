@@ -3,6 +3,7 @@ package agent_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,54 @@ func copySessionFixture(t *testing.T, fixtureRelPath, destPath, workdir string) 
 	require.NoError(t, os.WriteFile(destPath, []byte(content), 0o600))
 }
 
+// An interrupted harness may leave an incomplete final JSON object.
+// A complete record with an incompatible timestamp is not an interrupted write.
+func checkFinalUsageRecord(t *testing.T, opts agent.UsageCaptureOptions, path, timestamp string, earlierTokens int) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	prefix, suffix, found := strings.Cut(string(raw), `"`+timestamp+`"`)
+	require.True(t, found)
+	require.True(t, strings.HasSuffix(suffix, "\n"))
+
+	unreadable := prefix + "123" + suffix
+	if opts.Harness == "antigravity" {
+		// Antigravity already rejects newline-terminated corrupt records.
+		unreadable = strings.TrimSuffix(unreadable, "\n")
+	}
+	require.NoError(t, os.WriteFile(path, []byte(unreadable), 0o600))
+	ordinary := agent.CaptureUsage(opts)
+	require.NotNil(t, ordinary.Usage)
+	assert.Equal(t, earlierTokens, ordinary.Usage.TotalTokens)
+
+	opts.ForRecalculation = true
+	rejected := agent.CaptureUsage(opts)
+	assert.Equal(t, taskstate.UsageCaptureUnknown, rejected.UsageCapture.Status)
+	assert.Nil(t, rejected.Usage)
+	assert.Nil(t, rejected.UsageCost)
+
+	require.NoError(t, os.WriteFile(path, []byte(prefix), 0o600))
+	interrupted := agent.CaptureUsage(opts)
+	require.NotNil(t, interrupted.Usage)
+	assert.Equal(t, earlierTokens, interrupted.Usage.TotalTokens)
+}
+
+func withoutIntermediateCodexCount(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	combined := regexp.MustCompile(`(?m)^.*T10:00:10\.000Z.*\n`).ReplaceAllString(string(raw), "")
+	require.NotEqual(t, string(raw), combined)
+	return combined
+}
+
+func withoutCodexLastTurn(t *testing.T, log string) string {
+	t.Helper()
+	cumulative := regexp.MustCompile(`,"last_token_usage":\{[^}]*\}`).ReplaceAllString(log, "")
+	require.NotContains(t, cumulative, "last_token_usage")
+	return cumulative
+}
+
 func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 	t.Run("multiturn aggregate above 272k prices each turn as short context with 30m cache writes", func(t *testing.T) {
 		root := testutil.CanonicalTempDir(t)
@@ -32,14 +81,15 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		dest := filepath.Join(root, "sessions", "2026", "10", "01", "rollout-multiturn.jsonl")
 		copySessionFixture(t, filepath.Join("codex", "fresh_standard_multiturn.jsonl"), dest, workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		opts := agent.UsageCaptureOptions{
 			Harness:        "codex",
 			Model:          "gpt-6-astra",
 			ExecutionDir:   workdir,
 			StartedAt:      time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
 			ObservedExitAt: time.Date(2026, 10, 1, 10, 1, 0, 0, time.UTC),
 			Env:            map[string]string{"CODEX_HOME": root},
-		})
+		}
+		got := agent.CaptureUsage(opts)
 
 		require.NotNil(t, got.Session)
 		require.NotNil(t, got.Usage)
@@ -57,6 +107,43 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
 		assert.Equal(t, int64(1_305_000), got.UsageCost.AmountMicroUSD)
 		assert.Contains(t, got.UsageCost.Notes, "30m cache-write rate")
+
+		combined := withoutIntermediateCodexCount(t, dest)
+		checkFinalUsageRecord(t, opts, dest, "2026-10-01T10:00:25.000Z", 151_000)
+
+		// With the intermediate count missing, the last turn still accounts
+		// for 200k input. The other 150k cannot trigger long-context rates.
+		opts.ForRecalculation = true
+		for _, tc := range []struct{ name, log string }{
+			{"known last turn", combined},
+			{"input derived from total and output", strings.Replace(combined, `"input_tokens":200000,`, "", 1)},
+			{"output derived from total and input", strings.Replace(combined, `"output_tokens":2000,`, "", 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				recalculated := agent.CaptureUsage(opts)
+				assert.Equal(t, got.Usage, recalculated.Usage)
+				assert.Equal(t, got.UsageCost, recalculated.UsageCost)
+			})
+		}
+
+		// Neither an ambiguous allocation nor a large sum across earlier
+		// turns proves that an individual turn exceeded the threshold.
+		last := regexp.MustCompile(`"last_token_usage":\{[^}]*\}`)
+		for _, tc := range []struct{ name, log string }{
+			{"no last turn", withoutCodexLastTurn(t, combined)},
+			{"unknown input split", last.ReplaceAllString(combined, `"last_token_usage":{"total_tokens":79000}`)},
+			{"300k input across earlier turns", last.ReplaceAllString(combined, `"last_token_usage":{"input_tokens":50000,"cached_input_tokens":40000,"output_tokens":500,"reasoning_output_tokens":100}`)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				unpriced := agent.CaptureUsage(opts)
+				assert.Equal(t, taskstate.UsageCaptureCaptured, unpriced.UsageCapture.Status)
+				assert.Equal(t, got.Usage, unpriced.Usage)
+				assert.Nil(t, unpriced.UsageCost)
+				assert.Equal(t, agent.UsageCostUnknownTurnBreakdown, unpriced.UsageCostUnknownReason)
+			})
+		}
 	})
 
 	t.Run("deduplicates repeated token_count snapshots", func(t *testing.T) {
@@ -65,11 +152,13 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		dest := filepath.Join(root, "sessions", "2026", "10", "01", "rollout-dup.jsonl")
 		copySessionFixture(t, filepath.Join("codex", "fresh_with_duplicate_counts.jsonl"), dest, workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		collector := agent.NewUsageCollector()
+		opts := agent.UsageCaptureOptions{
 			Harness: "codex", ExecutionDir: workdir,
 			StartedAt: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
 			Env:       map[string]string{"CODEX_HOME": root},
-		})
+		}
+		got := collector.Capture(opts)
 
 		require.NotNil(t, got.Usage)
 		assert.Equal(t, &taskstate.AgentUsage{
@@ -78,6 +167,56 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		// Non-read 6k @ $12.50 = 75k; cached 16k @ $1 = 16k; out 900 @ $50 = 45k => 136_000
 		require.NotNil(t, got.UsageCost)
 		assert.Equal(t, int64(136_000), got.UsageCost.AmountMicroUSD)
+
+		// Without cumulative counts these could be four distinct turns or
+		// two turns reported twice. Neither interpretation is safe to persist.
+		raw, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		lastOnly := regexp.MustCompile(`"total_token_usage":\{[^}]*\},`).ReplaceAllString(string(raw), "")
+		require.NotContains(t, lastOnly, "total_token_usage")
+		require.NoError(t, os.WriteFile(dest, []byte(lastOnly), 0o600))
+		assert.Equal(t, taskstate.UsageCaptureCaptured, collector.Capture(opts).UsageCapture.Status)
+		opts.ForRecalculation = true
+		partial, _, found := strings.Cut(lastOnly, `{"timestamp":"2026-10-01T10:00:21`)
+		require.True(t, found)
+		first, rest, found := strings.Cut(partial, "T10:00:11")
+		require.True(t, found)
+		partial = first + "T10:00:11" + strings.Replace(rest, `"reasoning_output_tokens":100,`, "", 1)
+		distinct := regexp.MustCompile(`(?m)^.*T10:00:(11|21)\.000Z.*$`).ReplaceAllString(lastOnly, "")
+		missingOutput := strings.Replace(distinct, `"output_tokens":400,`, "", 1)
+		const secondReport = `{"input_tokens":12000,"cached_input_tokens":10000,"output_tokens":400,"reasoning_output_tokens":100,"total_tokens":12400}`
+		require.Contains(t, distinct, secondReport)
+		for _, tc := range []struct{ name, log string }{
+			{"identical last-only reports", lastOnly},
+			{"repeat omits reasoning output", partial},
+			{"missing output and total", strings.Replace(missingOutput, `,"total_tokens":12400`, "", 1)},
+			{"only a zero output counter", strings.Replace(distinct, secondReport, `{"output_tokens":0}`, 1)},
+			{"explicit zero conflicts with measured input and output", strings.Replace(distinct, `"total_tokens":12400`, `"total_tokens":0`, 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				ambiguous := collector.Capture(opts)
+				assert.Equal(t, taskstate.UsageCaptureUnknown, ambiguous.UsageCapture.Status)
+				assert.Nil(t, ambiguous.Usage)
+				assert.Nil(t, ambiguous.UsageCost)
+			})
+		}
+
+		// Two of input, output and total determine the third.
+		for _, tc := range []struct{ name, log string }{
+			{"distinct last-only reports", distinct},
+			{"empty usage notification", distinct + "\n" + `{"timestamp":"2026-10-01T10:00:22Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{}}}}`},
+			{"derive output", missingOutput},
+			{"derive input", strings.Replace(distinct, `"input_tokens":12000,`, "", 1)},
+			{"derive total", strings.Replace(distinct, `,"total_tokens":12400`, "", 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				recalculated := collector.Capture(opts)
+				assert.Equal(t, got.Usage, recalculated.Usage)
+				assert.Equal(t, got.UsageCost, recalculated.UsageCost)
+			})
+		}
 	})
 
 	t.Run("applies long-context multiplier only to turns above 272k", func(t *testing.T) {
@@ -86,11 +225,12 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		dest := filepath.Join(root, "sessions", "2026", "10", "01", "rollout-long.jsonl")
 		copySessionFixture(t, filepath.Join("codex", "fresh_long_context_turn.jsonl"), dest, workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		opts := agent.UsageCaptureOptions{
 			Harness: "codex", ExecutionDir: workdir,
 			StartedAt: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
 			Env:       map[string]string{"CODEX_HOME": root},
-		})
+		}
+		got := agent.CaptureUsage(opts)
 
 		require.NotNil(t, got.Usage)
 		require.NotNil(t, got.UsageCost)
@@ -100,6 +240,14 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		// Total = 1_590_000 micro-USD
 		assert.Equal(t, int64(1_590_000), got.UsageCost.AmountMicroUSD)
 		assert.Contains(t, got.UsageCost.Notes, "Long-context")
+
+		// Here it is the known last turn itself that exceeds 272k.
+		combined := withoutIntermediateCodexCount(t, dest)
+		require.NoError(t, os.WriteFile(dest, []byte(combined), 0o600))
+		opts.ForRecalculation = true
+		recalculated := agent.CaptureUsage(opts)
+		assert.Equal(t, got.Usage, recalculated.Usage)
+		assert.Equal(t, got.UsageCost, recalculated.UsageCost)
 	})
 
 	t.Run("uses ordinary input rate below 1024-token cache minimum", func(t *testing.T) {
@@ -108,16 +256,80 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		dest := filepath.Join(root, "sessions", "2026", "10", "01", "rollout-short.jsonl")
 		copySessionFixture(t, filepath.Join("codex", "fresh_short_under_1024.jsonl"), dest, workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		opts := agent.UsageCaptureOptions{
 			Harness: "codex", ExecutionDir: workdir,
-			StartedAt: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
-			Env:       map[string]string{"CODEX_HOME": root},
-		})
+			StartedAt:      time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 10, 1, 10, 0, 10, 0, time.UTC),
+			Env:            map[string]string{"CODEX_HOME": root},
+		}
+		got := agent.CaptureUsage(opts)
 
 		require.NotNil(t, got.UsageCost)
 		// 800 @ $10 (8_000) + 200 @ $50 (10_000) = 18_000 micro-USD
 		assert.Equal(t, int64(18_000), got.UsageCost.AmountMicroUSD)
 		assert.NotContains(t, got.UsageCost.Notes, "30m cache-write rate")
+
+		// Two 800-input turns cost the same whether the intermediate
+		// notification is present or the last-turn counters establish the split.
+		opts.ForRecalculation = true
+		opts.ObservedExitAt = opts.StartedAt.Add(20 * time.Second)
+		separate := agent.CaptureUsage(opts)
+		require.NotNil(t, separate.UsageCost)
+		assert.Equal(t, int64(36_000), separate.UsageCost.AmountMicroUSD)
+		combined := withoutIntermediateCodexCount(t, dest)
+		require.NoError(t, os.WriteFile(dest, []byte(combined), 0o600))
+		assert.Equal(t, separate.UsageCost, agent.CaptureUsage(opts).UsageCost)
+
+		// Neither the sum alone nor a known third turn establishes whether
+		// either of the first two turns qualified for a cache-write surcharge.
+		twoTurns, _, found := strings.Cut(combined, `{"timestamp":"2026-10-01T10:00:25`)
+		require.True(t, found)
+		onlyThirdCount := regexp.MustCompile(`(?m)^.*T10:00:20\.000Z.*\n`).ReplaceAllString(combined, "")
+		opts.ObservedExitAt = time.Time{}
+
+		// The same cumulative writes can mean one measured turn plus one
+		// unmeasured turn, or two turns with measured writes.
+		withWrites := strings.NewReplacer(
+			`"input_tokens":1600`, `"input_tokens":4096,"cache_write_input_tokens":2048`,
+			`"total_tokens":2000`, `"total_tokens":4496`,
+			`"input_tokens":800`, `"input_tokens":2048,"cache_write_input_tokens":0`,
+			`"total_tokens":1000`, `"total_tokens":2248`,
+		).Replace(twoTurns)
+		unsplit := withoutCodexLastTurn(t, withWrites)
+		for _, tc := range []struct {
+			name, log string
+			cost      int64
+		}{
+			{"one unmeasured turn", withWrites, 71_200},
+			{"two measured turns", strings.Replace(withWrites, `"cache_write_input_tokens":0`, `"cache_write_input_tokens":1024`, 1), 66_080},
+			// Only 512 input tokens remain outside the measured writes.
+			{"no room for another surcharge", strings.Replace(unsplit, `"cache_write_input_tokens":2048`, `"cache_write_input_tokens":3584`, 1), 69_920},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				priced := agent.CaptureUsage(opts)
+				require.NotNil(t, priced.UsageCost)
+				assert.Equal(t, tc.cost, priced.UsageCost.AmountMicroUSD)
+			})
+		}
+
+		for _, tc := range []struct {
+			name, log string
+			total     int
+		}{
+			{"two unsplit turns", withoutCodexLastTurn(t, twoTurns), 2000},
+			{"unsplit positive cache writes", unsplit, 4496},
+			{"unsplit remainder", onlyThirdCount, 3000},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				unpriced := agent.CaptureUsage(opts)
+				require.NotNil(t, unpriced.Usage)
+				assert.Equal(t, tc.total, unpriced.Usage.TotalTokens)
+				assert.Nil(t, unpriced.UsageCost)
+				assert.Equal(t, agent.UsageCostUnknownTurnBreakdown, unpriced.UsageCostUnknownReason)
+			})
+		}
 	})
 
 	t.Run("prices multi-model turns with each turn_context model", func(t *testing.T) {
@@ -126,11 +338,12 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		dest := filepath.Join(root, "sessions", "2026", "11", "20", "rollout-multi-model.jsonl")
 		copySessionFixture(t, filepath.Join("codex", "fresh_multi_model_turns.jsonl"), dest, workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		opts := agent.UsageCaptureOptions{
 			Harness: "codex", ExecutionDir: workdir,
 			StartedAt: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC),
 			Env:       map[string]string{"CODEX_HOME": root},
-		})
+		}
+		got := agent.CaptureUsage(opts)
 
 		require.NotNil(t, got.UsageCost)
 		assert.Equal(t, "gpt-6.2-astra", got.Model)
@@ -146,6 +359,31 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		assert.Equal(t, "gpt-6-astra", got.UsageCost.PricingContributors[0].Model)
 		assert.Equal(t, "gpt-6.2-astra", got.UsageCost.PricingContributors[1].Model)
 		assert.Contains(t, got.UsageCost.Notes, "multiple turn models")
+
+		// An advancing count separates model contexts even without a last turn.
+		opts.ForRecalculation = true
+		raw, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		combined := withoutIntermediateCodexCount(t, dest)
+		require.NoError(t, os.WriteFile(dest, []byte(withoutCodexLastTurn(t, string(raw))), 0o600))
+		assert.Equal(t, got.UsageCost, agent.CaptureUsage(opts).UsageCost)
+
+		// Without the intermediate notification the model for the whole
+		// remainder isn't known. Don't price it all at the last model's rate.
+		for _, tc := range []struct{ name, log string }{
+			{"known last turn", combined},
+			{"no last turn", withoutCodexLastTurn(t, combined)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				unpriced := agent.CaptureUsage(opts)
+				assert.Equal(t, taskstate.UsageCaptureCaptured, unpriced.UsageCapture.Status)
+				require.NotNil(t, unpriced.Usage)
+				assert.Equal(t, 31_500, unpriced.Usage.TotalTokens)
+				assert.Nil(t, unpriced.UsageCost)
+				assert.Equal(t, agent.UsageCostUnknownTurnBreakdown, unpriced.UsageCostUnknownReason)
+			})
+		}
 	})
 
 	t.Run("leaves session with no token_count as unknown usage", func(t *testing.T) {
@@ -208,17 +446,17 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		require.NotNil(t, attempt1.UsageCost)
 
 		// Interrupted Attempt 1 (no ObservedExitAt, bounded by UpperBoundAt = 10:10): same 25k!
-		interrupted1 := collector.Capture(agent.UsageCaptureOptions{
+		interrupted := agent.UsageCaptureOptions{
 			Harness:      "codex",
 			ExecutionDir: workdir,
 			StartedAt:    time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
 			UpperBoundAt: time.Date(2026, 10, 1, 10, 10, 0, 0, time.UTC),
 			Env:          map[string]string{"CODEX_HOME": root},
-		})
-		assert.Equal(t, attempt1.Usage, interrupted1.Usage)
+		}
+		assert.Equal(t, attempt1.Usage, collector.Capture(interrupted).Usage)
 
 		// Resumed Attempt 2 (10:10 -> 10:15): only 10:11 turn (10:12 is duplicate, 10:25 is after exit)
-		attempt2 := collector.Capture(agent.UsageCaptureOptions{
+		resume := agent.UsageCaptureOptions{
 			Harness:        "codex",
 			ExecutionDir:   workdir,
 			StartedAt:      time.Date(2026, 10, 1, 10, 10, 0, 0, time.UTC),
@@ -228,7 +466,8 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 				Mode:          taskstate.AgentLaunchResumed,
 				SourceSession: attempt1.Session,
 			},
-		})
+		}
+		attempt2 := collector.Capture(resume)
 		require.NotNil(t, attempt2.Usage)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, attempt2.UsageCapture.Status)
 		assert.Equal(t, "matched_resumed_codex_session", attempt2.UsageCapture.Reason)
@@ -238,6 +477,143 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 		// 4k non-read @ $12.50 (50k) + 16k cached @ $1 (16k) + 800 out @ $50 (40k) = 106_000
 		require.NotNil(t, attempt2.UsageCost)
 		assert.Equal(t, int64(106_000), attempt2.UsageCost.AmountMicroUSD)
+
+		// An undated turn cannot be assigned across the interruption boundary.
+		raw, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		rollout := string(raw)
+		undated := strings.Replace(rollout, "2026-10-01T10:02:00.000Z", "invalid", 1)
+		require.NoError(t, os.WriteFile(dest, []byte(undated), 0o600))
+		assert.Equal(t, taskstate.UsageCaptureCaptured, collector.Capture(interrupted).UsageCapture.Status)
+		interrupted.ForRecalculation = true
+		unplaced := collector.Capture(interrupted)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, unplaced.UsageCapture.Status)
+		assert.Contains(t, unplaced.UsageCapture.Reason, "timestamp")
+		assert.Nil(t, unplaced.Usage)
+		assert.Nil(t, unplaced.UsageCost)
+
+		// A last-turn count cannot establish the cumulative counters needed
+		// by the next snapshot, even if its own usage is readable.
+		const snapshot = `"total_token_usage":{"input_tokens":25000,"cached_input_tokens":14000,"output_tokens":1200,"reasoning_output_tokens":300,"total_tokens":26200},`
+		const firstResumed = `"total_token_usage":{"input_tokens":45000,"cached_input_tokens":30000,"output_tokens":2000,"reasoning_output_tokens":500,"total_tokens":47000},`
+		require.Contains(t, rollout, snapshot)
+		require.Equal(t, 2, strings.Count(rollout, firstResumed))
+		repeatIndex := strings.LastIndex(rollout, firstResumed)
+		lastOnlyRepeat := rollout[:repeatIndex] + rollout[repeatIndex+len(firstResumed):]
+		damaged := strings.Replace(rollout, `"input_tokens":25000`, `"input_tokens":"invalid"`, 1)
+		require.NoError(t, os.WriteFile(dest, []byte(damaged), 0o600))
+		ordinary := collector.Capture(resume)
+		require.NotNil(t, ordinary.Usage)
+		assert.Equal(t, taskstate.UsageCaptureCaptured, ordinary.UsageCapture.Status)
+
+		const repeat = `{"timestamp":"2026-10-01T10:03:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":26200}}}}`
+		const resumeStart = `{"timestamp":"2026-10-01T10:10`
+		disputed := strings.Replace(repeat, `"total_tokens":26200`, `"total_tokens":26200,"cached_input_tokens":15000`, 1)
+		require.Contains(t, rollout, resumeStart)
+		baseline := regexp.MustCompile(`(?m)^.*T10:02:00\.000Z.*$`).FindString(rollout)
+		require.Contains(t, baseline, snapshot)
+		fallback := strings.Replace(baseline, snapshot, "", 1)
+		fullRepeat := strings.Replace(baseline, `"cached_input_tokens":14000`, `"cached_input_tokens":15000`, 1)
+		afterGap := strings.Replace(fallback, "T10:02:00", "T10:02:30", 1) + "\n" +
+			strings.Replace(fullRepeat, "T10:02:00", "T10:03:00", 1)
+		resume.ForRecalculation = true
+		for _, tc := range []struct{ name, log string }{
+			{"malformed snapshot", damaged},
+			{"total-only repeat after damage", strings.Replace(damaged, resumeStart, repeat+"\n"+resumeStart, 1)},
+			{"advancing total without details", strings.Replace(rollout, snapshot, `"total_token_usage":{"total_tokens":26200},`, 1)},
+			{"last turn without snapshot", strings.Replace(rollout, snapshot, "", 1)},
+			{"missing cached input alone", strings.Replace(rollout, `"cached_input_tokens":14000,`, "", 1)},
+			{"conflicting cached input at baseline", strings.Replace(rollout, resumeStart, disputed+"\n"+resumeStart, 1)},
+			{"conflicting baseline after last-only record", strings.Replace(rollout, resumeStart, afterGap+"\n"+resumeStart, 1)},
+			{"last turn then cumulative repeat during resume", strings.Replace(rollout, firstResumed, "", 1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				unreliable := collector.Capture(resume)
+				assert.Equal(t, taskstate.UsageCaptureUnknown, unreliable.UsageCapture.Status)
+				assert.Contains(t, unreliable.UsageCapture.Reason, "baseline")
+				assert.Nil(t, unreliable.Usage)
+				assert.Nil(t, unreliable.UsageCost)
+			})
+		}
+
+		// The complete 10:02 snapshot repairs damage at 10:01. A later
+		// total-only repeat of 26,200 must not discard those details.
+		recovered := strings.Replace(rollout, `"input_tokens":10000`, `"input_tokens":"invalid"`, 1)
+		require.NotEqual(t, rollout, recovered)
+		recovered = strings.Replace(recovered, resumeStart, repeat+"\n"+resumeStart, 1)
+
+		// The same conflict at 10:01 is superseded by the complete 10:02 snapshot.
+		const earlyRepeat = `{"timestamp":"2026-10-01T10:01:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":10500,"cached_input_tokens":5000}}}}`
+		const secondTurn = `{"timestamp":"2026-10-01T10:02`
+		require.Contains(t, rollout, secondTurn)
+
+		// The 10:12 repeat can complete the 10:11 snapshot, but must not
+		// add a second turn or price the input twice.
+		withoutCache := strings.Replace(rollout, `"cached_input_tokens":30000,`, "", 1)
+		const lastTurn = `"last_token_usage":{"input_tokens":20000,"cached_input_tokens":16000,"output_tokens":800,"reasoning_output_tokens":200,"total_tokens":20800}`
+		const halfTurn = `"last_token_usage":{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":400,"reasoning_output_tokens":100,"total_tokens":10400}`
+		require.Equal(t, 2, strings.Count(rollout, lastTurn))
+		multiTurn := strings.ReplaceAll(rollout, lastTurn, halfTurn)
+		for _, tc := range []struct{ name, log string }{
+			{"restored baseline with partial repeat", recovered},
+			{"complete snapshot after disputed baseline", strings.Replace(rollout, secondTurn, earlyRepeat+"\n"+secondTurn, 1)},
+			{"resumed snapshot without total", strings.Replace(rollout, `,"total_tokens":47000`, "", 1)},
+			{"resumed snapshot without cached input", withoutCache},
+			{"last turn accounts for part of the increment", multiTurn},
+			{"short single-model increment without last turn", withoutCodexLastTurn(t, rollout)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				recalculated := collector.Capture(resume)
+				assert.Equal(t, attempt2.Usage, recalculated.Usage)
+				assert.Equal(t, attempt2.UsageCost, recalculated.UsageCost)
+			})
+		}
+
+		// Repeating the baseline between model contexts doesn't assign any
+		// of the upcoming increase to either model.
+		const changeModel = `{"timestamp":"2026-10-01T10:10:35Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}`
+		const increase = `{"timestamp":"2026-10-01T10:11`
+		baselineRepeat := strings.Replace(baseline, "T10:02:00", "T10:10:06", 1)
+		interleaved := strings.Replace(multiTurn, increase, baselineRepeat+"\n"+changeModel+"\n"+increase, 1)
+		for _, tc := range []struct{ name, log string }{
+			{"model change across baseline repeat with last turn", interleaved},
+			{"model change across baseline repeat without last turn", withoutCodexLastTurn(t, interleaved)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				unpriced := collector.Capture(resume)
+				assert.Equal(t, taskstate.UsageCaptureCaptured, unpriced.UsageCapture.Status)
+				assert.Equal(t, attempt2.Usage, unpriced.Usage)
+				assert.Nil(t, unpriced.UsageCost)
+				assert.Equal(t, agent.UsageCostUnknownTurnBreakdown, unpriced.UsageCostUnknownReason)
+			})
+		}
+
+		// The two cumulative counts can agree and still imply an impossible
+		// delta or leave too many cached tokens for the earlier turns.
+		badSplit := strings.ReplaceAll(multiTurn, `"cached_input_tokens":8000`, `"cached_input_tokens":5000`)
+		for _, tc := range []struct{ name, log string }{
+			{"cached delta exceeds input", strings.ReplaceAll(rollout, `"cached_input_tokens":30000`, `"cached_input_tokens":35000`)},
+			{"cumulative snapshot then last-only repeat", lastOnlyRepeat},
+			{"repeat after exit", strings.Replace(withoutCache, "T10:12:00", "T10:16:00", 1)},
+			{"conflicting cached input", strings.Replace(rollout, `"cached_input_tokens":30000`, `"cached_input_tokens":29000`, 1)},
+			{"last turn exceeds cached delta", strings.ReplaceAll(rollout, `"cached_input_tokens":30000`, `"cached_input_tokens":29000`)},
+			{"repeat changes last turn only", strings.Replace(rollout, `"cached_input_tokens":16000`, `"cached_input_tokens":15000`, 1)},
+			{"last turn leaves more cached tokens than remaining input", badSplit},
+			{"same conflict with inferred input", strings.ReplaceAll(badSplit, `"input_tokens":10000,"cached_input_tokens":5000`, `"cached_input_tokens":5000`)},
+			{"inferred output exceeds the increment", strings.ReplaceAll(multiTurn, `"output_tokens":400,"reasoning_output_tokens":100,"total_tokens":10400`, `"total_tokens":11000`)},
+			{"no feasible input even with unknown output", strings.ReplaceAll(badSplit, `"input_tokens":10000,"cached_input_tokens":5000,"output_tokens":400,`, `"cached_input_tokens":5000,`)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(dest, []byte(tc.log), 0o600))
+				unreliable := collector.Capture(resume)
+				assert.Equal(t, taskstate.UsageCaptureUnknown, unreliable.UsageCapture.Status)
+				assert.Nil(t, unreliable.Usage)
+				assert.Nil(t, unreliable.UsageCost)
+			})
+		}
 	})
 
 	t.Run("tolerates truncated trailing JSON line from interrupted run", func(t *testing.T) {

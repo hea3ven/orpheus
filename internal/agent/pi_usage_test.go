@@ -94,20 +94,22 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 		dest := filepath.Join(root, "project", "2026-12-03T10-00-01-000Z_pi-multi-model.jsonl")
 		copySessionFixture(t, filepath.Join("pi", "fresh_multi_model.jsonl"), dest, workdir)
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		opts := agent.UsageCaptureOptions{
 			Harness:        "pi",
 			ExecutionDir:   workdir,
 			SessionName:    "(op-3) Multi",
 			StartedAt:      time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
 			ObservedExitAt: time.Date(2026, 12, 3, 10, 1, 0, 0, time.UTC),
 			Env:            map[string]string{"PI_CODING_AGENT_SESSION_DIR": root},
-		})
+		}
+		got := agent.CaptureUsage(opts)
 
 		require.NotNil(t, got.Usage)
 		require.NotNil(t, got.UsageCost)
 		assert.Equal(t, "openai-codex/gpt-6.2-sol", got.Model)
 		assert.Equal(t, 1350, got.Usage.TotalTokens)
 		assert.Equal(t, int64(2360), got.UsageCost.AmountMicroUSD)
+		checkFinalUsageRecord(t, opts, dest, "2026-12-03T10:00:25.000Z", 450)
 	})
 
 	t.Run("slices fresh, interrupted, and resumed windows from one shared Pi log", func(t *testing.T) {

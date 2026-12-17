@@ -134,6 +134,81 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Contains(statsOut, "combined")
 }
 
+func TestIntegrationWorkflowDoctorRecalculatesCompleteUsageOnClosedTask(t *testing.T) {
+	t.Parallel()
+	f := newCommandWorkflow(t)
+	repo := registerWorkflowRepo(t, f, "alpha", "Alpha", "op")
+	const id = "op-closed"
+	withWorkflowSources(t, f, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{
+		taskWFTask(id, "Closed", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-07T10:30:00Z")),
+	}}})
+	start := workflowTime("2026-07-07T10:00:00Z")
+	snapshot := readerDeliveredHistory(t, "alpha", id, repo, "main", start)
+	w := &snapshot.Workflows[0]
+	at := start.Add(30 * time.Minute)
+	w.LastPhase().(*workmodel.ExternalReviewPhase).Outcome = &workmodel.PROutcome{State: workmodel.PRMerged, ObservedAt: at}
+	w.Phases = append(w.Phases, &workmodel.FinalizationPhase{ClosureIntentAt: &at, Closure: &workmodel.TaskClosure{At: at, Reason: taskstate.CloseReasonPRMerged}})
+	run := &w.Phases[1].(*workmodel.ImplementationPhase).Execution
+	review := &w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
+	for name, execution := range map[string]*workmodel.AgentExecution{"run": run, "review": review} {
+		execution.Session = &workmodel.Session{ID: name, LogPath: "/fixture/sessions/" + name + ".jsonl"}
+		execution.ObservedModel = "gpt-5"
+		execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "original", CapturedAt: &at}
+		execution.Usage = &workmodel.Usage{InputTokens: 10, TotalTokens: 10}
+		execution.Cost = &workmodel.UsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42, Source: "obsolete"}
+	}
+	saveReaderHistory(t, f, snapshot)
+	store := workfixture.NewStore(f.paths)
+	before, err := store.Load("alpha", id)
+	require.NoError(t, err)
+	rejectDoctorCapture(t, f)
+	f.mustExecute("doctor", "--fix")
+
+	f.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		return *left == *right, nil
+	}
+	withDoctorCapture(t, f, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		if opts.StartedAt.Equal(start) {
+			require.Equal(t, run.Session.LogPath, opts.SessionPath)
+			return doctorCapturedUsage("codex", "run", 120)
+		}
+		require.Equal(t, review.Session.LogPath, opts.SessionPath)
+		observed := doctorCapturedUsage("codex", "review", 230)
+		observed.UsageCost, observed.UsageCostUnknownReason = nil, agent.UsageCostUnknownPricingMetadataMissing
+		return observed
+	})
+	preview, _ := f.mustExecute("doctor", "--recalculate-usage")
+	assert.Contains(t, preview, "would_recover")
+	assert.Contains(t, preview, "120")
+	assert.Contains(t, preview, "$0.000099")
+	assert.Contains(t, preview, "230")
+	assert.Contains(t, preview, agent.UsageCostUnknownPricingMetadataMissing)
+	assert.NotContains(t, preview, "$0.000042")
+	afterPreview, err := store.Load("alpha", id)
+	require.NoError(t, err)
+	assert.Equal(t, before, afterPreview)
+
+	fixed, _ := f.mustExecute("doctor", "--recalculate-usage", "--fix")
+	assert.Contains(t, fixed, "recovered")
+	after, err := store.Load("alpha", id)
+	require.NoError(t, err)
+	assert.Equal(t, 120, after.Runs[0].Execution.Usage.TotalTokens)
+	assert.Equal(t, int64(99), after.Runs[0].Execution.UsageCost.AmountMicroUSD)
+	assert.Equal(t, "capture fixture", after.Runs[0].Execution.UsageCost.Pricing.Source)
+	assert.Equal(t, 230, after.Reviews[0].Steps[0].Execution.Usage.TotalTokens)
+	assert.Nil(t, after.Reviews[0].Steps[0].Execution.UsageCost)
+	assert.Equal(t, before.Runs[0].Execution.Session, after.Runs[0].Execution.Session)
+	assert.Equal(t, before.Runs[0].Execution.UsageCapture, after.Runs[0].Execution.UsageCapture)
+	assert.Equal(t, before.Work.Workflows[0].Phases[3:], after.Work.Workflows[0].Phases[3:])
+
+	stats, _ := f.mustExecute("task", "stats", id)
+	assert.Contains(t, stats, "total=120")
+	assert.Contains(t, stats, "total=230")
+	assert.Contains(t, stats, "unknown: cost was not recorded")
+	aggregate, _ := f.mustExecute("task", "stats", "--group", "day", "--view", "consumption")
+	assert.Regexp(t, `(?m)^2026-07-07\s+1\s+2\s+350\s+350\s+1/1\s+\$0\.000099\s+\S+\s+0/1$`, aggregate)
+}
+
 func TestIntegrationWorkflowDoctorBoundsInterruptedSharedSessionWithUpperBoundAt(t *testing.T) {
 	t.Parallel()
 	fixture := newCommandWorkflow(t)
@@ -281,6 +356,12 @@ func TestIntegrationWorkflowDoctorFallsBackToStoredCodexCostEstimationWhenLogAbs
 		}
 	})
 
+	recalculated, _ := fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
+	is.Contains(recalculated, "no_matching_codex_session")
+	unchanged, err := store.Load("alpha", "op-stored-cost")
+	must.NoError(err)
+	is.Equal(before, unchanged, "recalculation must not estimate from stored tokens without a matching log")
+
 	stdout, stderr := fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
 	is.Contains(stdout, "recovered")
@@ -369,6 +450,20 @@ func TestIntegrationWorkflowDoctorUsesPreparedDirectoryWhenSourceMetadataIsMissi
 	is.Contains(stdout, "would_recover")
 	is.Contains(stdout, "repo-root-session")
 	is.NotContains(stdout, "wrong-repo-session")
+
+	// After reset, attempt 1 in the new checkout must not take ownership of
+	// the old log. The capture seam above requires the original directory.
+	history, err := store.Workflows.Load("alpha", "op-legacy")
+	must.NoError(err)
+	current := testutil.ReviewableWork("alpha", "op-legacy", workflowDirectory(t), "main").Workflows[0]
+	current.Phases[1].(*workmodel.ImplementationPhase).Execution.Harness = "raw"
+	history.Workflows = append(history.Workflows, current)
+	saveReaderHistory(t, fixture, history)
+	fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
+	updated, err := store.Load("alpha", "op-legacy")
+	must.NoError(err)
+	is.Equal(42, updated.Runs[0].Execution.Usage.TotalTokens)
+	is.Equal(current, updated.Work.Workflows[1])
 }
 
 func TestIntegrationWorkflowDoctorPreviewsAndPersistsMeasuredPiZero(t *testing.T) {
@@ -985,7 +1080,7 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 	is.Regexp(`(?m)^sync-conflict-resolution\s+2\s+10m0s\s+345\s+270\s+40\s+75\s+9\s+\$0\.001818\s+0\s+0$`, statsOut)
 }
 
-func TestIntegrationWorkflowDoctorDoesNotMutateHistoricalDirectSyncOnAmbiguity(t *testing.T) {
+func TestIntegrationWorkflowDoctorRecalculatesHistoricalDirectSyncOnlyWithMatchingTokens(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	repoDir := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
 	const taskID = "op-direct-sync-usage"
@@ -1031,6 +1126,33 @@ func TestIntegrationWorkflowDoctorDoesNotMutateHistoricalDirectSyncOnAmbiguity(t
 	loaded, err := store.Load("alpha", taskID)
 	require.NoError(t, err)
 	assert.Equal(t, before.Work.Workflows[0].Phases, loaded.Work.Workflows[0].Phases, "ambiguity must not mutate historical direct-sync state")
+
+	measured := doctorCapturedUsage("pi", "direct", 180)
+	supplyDoctorUsage(t, fixture, "pi", repoDir, measured)
+	fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
+	updated, err := store.Load("alpha", taskID)
+	require.NoError(t, err)
+	resolver := updated.Work.Workflows[0].Phases[3].(*workmodel.PublicationPhase).DirectSync.Execution
+	assert.Equal(t, int64(180), resolver.Usage.TotalTokens)
+	assert.Equal(t, int64(1240), resolver.Cost.AmountMicroUSD)
+	assert.Equal(t, "direct", resolver.Session.ID)
+
+	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		return *left == *right, nil
+	}
+	for reason, observation := range map[string]taskstate.RecordRunUsageOptions{
+		"multiple_matching_pi_sessions":                    {UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureAmbiguous, Reason: "multiple_matching_pi_sessions", CandidateCount: 2}},
+		"read_pi_session_failed":                           {UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "read_pi_session_failed"}},
+		"missing_total":                                    {Session: measured.Session, UsageCost: piReportedCost(777), UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "missing_total"}},
+		"session_recovery_conflicts_with_recorded_session": doctorCapturedUsage("pi", "other", 999),
+	} {
+		supplyDoctorUsage(t, fixture, "pi", repoDir, observation)
+		output, _ := fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
+		assert.Contains(t, output, reason)
+		unchanged, err := store.Load("alpha", taskID)
+		require.NoError(t, err)
+		assert.Equal(t, updated, unchanged, reason)
+	}
 }
 
 func TestIntegrationWorkflowDoctorUsesRecordedSyncExecutionDirectory(t *testing.T) {
@@ -1038,18 +1160,20 @@ func TestIntegrationWorkflowDoctorUsesRecordedSyncExecutionDirectory(t *testing.
 		name          string
 		harness       string
 		logInWorktree bool
+		recalculate   bool
 	}{
+		{name: "Codex recalculation rejects repository root log", harness: "codex", recalculate: true},
 		{name: "Codex prefers recorded directory over source metadata", harness: "codex", logInWorktree: true},
 		{name: "Pi recovers from recorded directory", harness: "pi", logInWorktree: true},
 		{name: "Pi rejects repository root log", harness: "pi"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testDoctorSyncExecutionDirectory(t, tc.harness, tc.logInWorktree)
+			testDoctorSyncExecutionDirectory(t, tc.harness, tc.logInWorktree, tc.recalculate)
 		})
 	}
 }
 
-func testDoctorSyncExecutionDirectory(t *testing.T, harness string, logInWorktree bool) {
+func testDoctorSyncExecutionDirectory(t *testing.T, harness string, logInWorktree, recalculate bool) {
 	t.Helper()
 	fixture := newCommandWorkflow(t)
 	is := assert.New(t)
@@ -1068,6 +1192,14 @@ func testDoctorSyncExecutionDirectory(t *testing.T, harness string, logInWorktre
 	w.Phases[1].(*workmodel.ImplementationPhase).Execution.Harness = "raw"
 	w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution.Harness = "raw"
 	w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs = []workmodel.BranchSync{{StartedAt: startedAt, Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "fixture-output", RemoteHead: "fixture-output", MergeSource: "destination-head"}, ConflictResolution: &workmodel.ConflictResolution{Files: []string{"conflict.txt"}, Execution: workmodel.AgentExecution{Profile: "sync-resolver", Harness: harness, Command: harness, SessionName: "sync-conflict-op-sync-priority", StartedAt: startedAt, Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: startedAt.Add(5 * time.Minute)}}}, LocalCommit: &workmodel.BranchSyncCommit{Head: "sync-output", ObservedAt: startedAt.Add(5 * time.Minute)}, Push: &workmodel.BranchSyncPush{ObservedAt: startedAt.Add(6 * time.Minute)}}}
+	args := []string{"doctor", "--fix"}
+	if recalculate {
+		args = append(args, "--recalculate-usage")
+		resolver := &w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs[0].ConflictResolution.Execution
+		resolver.Usage = &workmodel.Usage{TotalTokens: 17}
+		resolver.Cost = &workmodel.UsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42}
+		resolver.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured}
+	}
 	saveReaderHistory(t, fixture, snapshot)
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{ownershipAuthoringRepo().Path: {tasks: []taskmodel.Task{{ID: "op-sync-priority", IssueType: taskmodel.IssueTypeTask, Status: taskmodel.StatusInProgress, Metadata: taskmodel.Metadata{taskmodel.MetadataWorktree: targetWorktree}}}}})
 
@@ -1087,7 +1219,7 @@ func testDoctorSyncExecutionDirectory(t *testing.T, harness string, logInWorktre
 		}}
 	})
 
-	stdout, stderr := fixture.mustExecute("doctor", "--fix")
+	stdout, stderr := fixture.mustExecute(args...)
 	is.Empty(stderr)
 	is.Contains(stdout, "sync-conflict-resolution")
 	is.NotContains(stdout, "wrong-root-session")
@@ -1102,11 +1234,14 @@ func testDoctorSyncExecutionDirectory(t *testing.T, harness string, logInWorktre
 	must.NotNil(execution)
 	is.Equal(eventWorktree, syncEvent.Worktree)
 	if !logInWorktree {
-		is.Contains(stdout, "no_matching_pi_session")
+		is.Contains(stdout, "no_matching_"+harness+"_session")
 		is.NotContains(stdout, "recovered")
 		is.Nil(execution.Session)
-		is.Nil(execution.Usage)
-		is.Nil(execution.UsageCost)
+		is.Equal(w.Phases[4], loaded.Work.Workflows[0].Phases[4], "a miss must preserve the resolver and its measurements")
+		if recalculate {
+			ordinary, _ := fixture.mustExecute("doctor")
+			is.Contains(ordinary, "wrong-root-session", "ordinary Codex recovery still tries the repository root")
+		}
 		return
 	}
 	is.Contains(stdout, "recorded-worktree-session")
@@ -1867,6 +2002,28 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 	cleanOut, cleanErr := fixture.mustExecute("doctor")
 	is.Empty(cleanErr)
 	is.Contains(cleanOut, "No supported agent usage telemetry issues found.")
+
+	// Forced capture must revisit the complete shared sessions using the same
+	// exit times, resume boundaries and contributor accounting checked above.
+	recalculated, _ := fixture.mustExecute("doctor", "--recalculate-usage")
+	is.Contains(recalculated, "29900")
+	is.Contains(recalculated, "$0.067600")
+	is.Contains(recalculated, "26800")
+	is.Contains(recalculated, "$0.033800")
+
+	// A missing linked transcript must not replace the recorded rollup with
+	// a parent-only result, even when the root session still matches.
+	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		must.True(opts.ForRecalculation)
+		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{
+			Status: taskstate.UsageCaptureUnknown, Reason: "read_" + opts.Harness + "_session_failed: missing child transcript",
+		}}
+	})
+	unresolved, _ := fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
+	is.Contains(unresolved, "read_antigravity_session_failed: missing child transcript")
+	afterMissing, err := store.Load("alpha", "op-agy-sub")
+	must.NoError(err)
+	is.Equal(agyLoaded, afterMissing)
 
 	// task stats displays persisted rolled-up totals and mixed-model pricing contributors.
 	codexStats, codexStatsErr := fixture.mustExecute("task", "stats", "op-codex-sub")

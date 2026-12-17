@@ -51,7 +51,7 @@ func (c *UsageCollector) capturePi(opts UsageCaptureOptions) harnessObservation 
 	case 0:
 		return unknownPiObservation("no_matching_pi_session", 0)
 	case 1:
-		return observationFromPiSession(candidates[0], false)
+		return observationFromPiSession(candidates[0], false, opts.ForRecalculation)
 	default:
 		return harnessObservation{
 			status:         taskstate.UsageCaptureAmbiguous,
@@ -96,7 +96,7 @@ func (c *UsageCollector) capturePiDirect(
 		}
 		return obs
 	}
-	return observationFromPiSession(parsed, resumed)
+	return observationFromPiSession(parsed, resumed, opts.ForRecalculation)
 }
 
 func (c *UsageCollector) matchingPiSessions(
@@ -222,18 +222,19 @@ func piSessionRoot(env map[string]string) (string, error) {
 }
 
 type piSessionCandidate struct {
-	path        string
-	id          string
-	name        string
-	cwd         string
-	model       string
-	startedAt   time.Time
-	totals      piUsageTotals
-	recordErr   error
-	unsafeUsage bool
-	headerSeen  bool
-	messageSeen bool
-	hasParent   bool
+	path           string
+	id             string
+	name           string
+	cwd            string
+	model          string
+	startedAt      time.Time
+	totals         piUsageTotals
+	recordErr      error
+	unreadableTail bool
+	unsafeUsage    bool
+	headerSeen     bool
+	messageSeen    bool
+	hasParent      bool
 }
 
 type piUsageTotals struct {
@@ -318,7 +319,9 @@ func readPiSession(path string, window executionWindow, headerOnly bool, open fu
 		}
 		var record piLogRecord
 		if err := json.Unmarshal(line, &record); err != nil {
-			// Defer error so a truncated trailing line (killed process) is tolerated.
+			// Ordinary capture tolerates any final decode failure. Recalculation
+			// can only ignore an interrupted write.
+			session.unreadableTail = !truncatedJSONRecord(line)
 			pendingBad = fmt.Errorf("decode session entry: %w", err)
 			continue
 		}
@@ -563,8 +566,8 @@ func (totals piUsageTotals) unknownTokenReason(noUsage string) string {
 	return noUsage
 }
 
-func observationFromPiSession(session piSessionCandidate, resumed bool) harnessObservation {
-	if session.recordErr != nil || session.unsafeUsage {
+func observationFromPiSession(session piSessionCandidate, resumed, strict bool) harnessObservation {
+	if session.recordErr != nil || session.unsafeUsage || (strict && session.unreadableTail) {
 		return unknownPiObservation("pi_session_usage_window_unsafe", 1)
 	}
 	obs := harnessObservation{

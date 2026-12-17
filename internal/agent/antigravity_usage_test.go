@@ -378,7 +378,7 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 		workdir := testutil.CanonicalTempDir(t)
 		dest := installAntigravityFixture(t, root, workdir, "agy-multiturn", "fresh_standard_multiturn.jsonl")
 
-		got := agent.NewUsageCollector().Capture(agent.UsageCaptureOptions{
+		opts := agent.UsageCaptureOptions{
 			Harness:        "antigravity",
 			Model:          "gemini-4-neon",
 			ExecutionDir:   workdir,
@@ -386,7 +386,8 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 			StartedAt:      time.Date(2026, 12, 5, 10, 0, 0, 500_000_000, time.UTC),
 			ObservedExitAt: time.Date(2026, 12, 5, 10, 1, 0, 0, time.UTC),
 			Env:            map[string]string{"ANTIGRAVITY_CLI_DIR": root},
-		})
+		}
+		got := agent.CaptureUsage(opts)
 
 		require.NotNil(t, got.Session)
 		assert.Equal(t, "agy-multiturn", got.Session.ID)
@@ -403,6 +404,7 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 		require.NotNil(t, got.UsageCost.Pricing)
 		assert.Equal(t, "google", got.UsageCost.Pricing.Provider)
 		assert.Equal(t, "gemini-4-neon", got.UsageCost.Pricing.Model)
+		checkFinalUsageRecord(t, opts, dest, "2026-12-05T10:00:10Z", 10_500)
 	})
 
 	t.Run("includes CHECKPOINT compaction tokens inheriting prior model", func(t *testing.T) {
@@ -466,7 +468,7 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 		assert.Equal(t, attempt1.UsageCost.AmountMicroUSD, interrupted1.UsageCost.AmountMicroUSD)
 
 		// Resumed Attempt 2 (10:10:00.400Z -> 10:15:00Z): includes 10:10:00Z step 4 + 10:11:00Z CHECKPOINT, excludes 10:25:00Z.
-		attempt2 := collector.Capture(agent.UsageCaptureOptions{
+		resume := agent.UsageCaptureOptions{
 			Harness:        "antigravity",
 			ExecutionDir:   workdir,
 			StartedAt:      time.Date(2026, 12, 5, 10, 10, 0, 400_000_000, time.UTC),
@@ -476,7 +478,8 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 				Mode:          taskstate.AgentLaunchResumed,
 				SourceSession: attempt1.Session,
 			},
-		})
+		}
+		attempt2 := collector.Capture(resume)
 		require.NotNil(t, attempt2.Usage)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, attempt2.UsageCapture.Status)
 		assert.Equal(t, "matched_resumed_antigravity_session", attempt2.UsageCapture.Reason)
@@ -485,6 +488,19 @@ func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
 		}, attempt2.Usage)
 		require.NotNil(t, attempt2.UsageCost)
 		assert.Equal(t, int64(37_200), attempt2.UsageCost.AmountMicroUSD)
+
+		// A checkpoint without a timestamp cannot be assigned to either run.
+		raw, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		undated := bytes.Replace(raw, []byte(`"created_at":"2026-12-05T10:11:00Z",`), nil, 1)
+		require.NoError(t, os.WriteFile(dest, undated, 0o600))
+		assert.Equal(t, taskstate.UsageCaptureCaptured, collector.Capture(resume).UsageCapture.Status)
+		resume.ForRecalculation = true
+		unplaced := collector.Capture(resume)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, unplaced.UsageCapture.Status)
+		assert.Contains(t, unplaced.UsageCapture.Reason, "timestamp")
+		assert.Nil(t, unplaced.Usage)
+		assert.Nil(t, unplaced.UsageCost)
 	})
 
 	t.Run("tolerates unterminated truncated tail and rejects newline-terminated malformed final record", func(t *testing.T) {

@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -40,6 +44,9 @@ type UsageCaptureOptions struct {
 	TaskID       string
 	Attempt      int
 	Launch       *taskstate.AgentLaunch
+	// ForRecalculation requires stronger evidence than initial capture before
+	// replacing recorded usage, including consistent subagent attribution.
+	ForRecalculation bool
 }
 
 // UsageCollector correlates executions with harness session logs and caches
@@ -276,6 +283,13 @@ func cwdMatchesAny(cwd string, dirs []string) bool {
 	return false
 }
 
+// Only an incomplete JSON value suggests an interrupted write. A complete
+// value that failed to decode into the harness schema is still unreadable.
+func truncatedJSONRecord(line []byte) bool {
+	var raw json.RawMessage
+	return errors.Is(json.NewDecoder(bytes.NewReader(line)).Decode(&raw), io.ErrUnexpectedEOF)
+}
+
 // executionWindow defines the time interval attributed to one execution.
 // exitAt is inclusive when observed; upperBound is exclusive when set.
 type executionWindow struct {
@@ -290,6 +304,11 @@ func newExecutionWindow(opts UsageCaptureOptions) executionWindow {
 		exitAt:     opts.ObservedExitAt,
 		upperBound: opts.UpperBoundAt,
 	}
+}
+
+// Undated usage cannot be assigned across a resume or an execution cutoff.
+func (w executionWindow) unplacedUsage(at time.Time, resumed bool) bool {
+	return at.IsZero() && (resumed || !w.upperCutoff().IsZero())
 }
 
 func (w executionWindow) upperCutoff() time.Time {
