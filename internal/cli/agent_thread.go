@@ -82,7 +82,7 @@ func withThreadWriter(cmd *cobra.Command, opts *rootOptions, reviewerOnly bool, 
 	if err != nil {
 		return err
 	}
-	return deps.withAgentMutation(cmd.Context(), func(deps *invocationDependencies) error {
+	return deps.withAgentMutation(cmd, func(deps *invocationDependencies) error {
 		resolver := activeAgentContextResolver(deps, taskCtx, deps.taskStateStore)
 		var owner work.AttemptRef
 		checkout := deps.environmentValue("ORPHEUS_WORKTREE")

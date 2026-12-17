@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -137,6 +138,28 @@ func (f *workflowFixture) withRegisteredRepos(repos ...registry.Repo) {
 
 func aRegisteredRepo(id string) registry.Repo {
 	return registry.Repo{ID: id, Name: id, Path: "/fixture/repos/" + id, DefaultBranch: "main", BeadsMode: registry.BeadsModeLocal, BeadsPrefix: id}
+}
+
+// executeContended advances lock timeouts on a virtual clock.
+func (f *workflowFixture) executeContended(args ...string) (stdout, stderr string, err error) {
+	f.t.Helper()
+	synctest.Test(f.t, func(t *testing.T) {
+		stdout, stderr, err = f.execute(args...)
+	})
+	return stdout, stderr, err
+}
+
+func (f *workflowFixture) assertMutationLockHeld() {
+	f.t.Helper()
+	synctest.Test(f.t, func(t *testing.T) {
+		err := state.WithGlobalMutationLock(f.paths, "competing mutation", func() error {
+			t.Fatal("command did not hold the global lock")
+			return nil
+		})
+		var locked *state.LockAcquisitionError
+		require.ErrorAs(t, err, &locked)
+		require.ErrorIs(t, err, fs.ErrExist)
+	})
 }
 
 // holdMutationLock synchronizes a competing invocation without sleeps or subprocesses.

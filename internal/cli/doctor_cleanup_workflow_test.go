@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/hea3ven/orpheus/internal/cli"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -78,6 +81,20 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	assert.Equal(t, lockedBefore, lockedAfter)
 	before, err := store.Load("alpha", tasks[0].ID)
 	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		holdMutationLock(t, paths)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		command := cli.NewRootCommandWithOptions(*opts)
+		command.SetContext(ctx)
+		start := time.Now()
+		time.AfterFunc(time.Millisecond, cancel)
+		_, _, err := executeRootCommand(command, "doctor", "--fix")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, time.Millisecond, time.Since(start), "cancellation must interrupt the cleanup lock wait")
+		assert.Empty(t, git.attempted)
+	})
 
 	output, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)

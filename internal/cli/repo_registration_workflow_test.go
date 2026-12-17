@@ -402,16 +402,17 @@ func TestIntegrationWorkflowRepoAddRejectsDuplicateLocalBeadsPrefix(t *testing.T
 func TestIntegrationWorkflowRepoAddHoldsMutationLockDuringInitializationAndReleasesIt(t *testing.T) {
 	repo := aGitRepository("alpha")
 	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
-	var contention error
+	initialized := false
 	fixture.initialize = func(string, string) error {
-		contention = state.WithGlobalMutationLock(fixture.paths, "competing registration", func() error { return nil })
+		fixture.assertMutationLockHeld()
+		initialized = true
 		return nil
 	}
 
 	_, stderr, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
 
 	require.NoError(t, err, "stderr: %s", stderr)
-	assert.ErrorIs(t, contention, os.ErrExist)
+	assert.True(t, initialized)
 	assert.NoError(t, state.WithGlobalMutationLock(fixture.paths, "next registration", func() error { return nil }))
 }
 
@@ -420,7 +421,7 @@ func TestIntegrationWorkflowRepoAddHeldMutationLockPreventsInitializationAndRegi
 	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
 	holdMutationLock(t, fixture.paths)
 
-	stdout, _, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
+	stdout, _, err := fixture.executeContended("repo", "add", "--task-source", "beads", repo.path)
 
 	var lockErr *state.LockAcquisitionError
 	require.ErrorAs(t, err, &lockErr)

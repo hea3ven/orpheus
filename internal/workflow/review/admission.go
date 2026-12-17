@@ -246,15 +246,15 @@ func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
 			destination, err := revisions.ObserveDestination(ctx, s.Git, s.configured.Target.Worktree, destinationBranch)
 			if err != nil {
-				return phaseexec.Result{Err: err}
+				return phaseexec.BeforeEffect(nil, err)
 			}
 			if intent.Mode != AdmissionReplacePausedCheck {
 				if err := s.reportSelection(); err != nil {
-					return phaseexec.Result{Err: err}
+					return phaseexec.BeforeEffect(nil, err)
 				}
 			}
 			options.Scope.Destination = &destination
-			return phaseexec.Result{Update: ReserveChange(options)}
+			return phaseexec.BeforeEffect(ReserveChange(options), nil)
 		}}, nil
 	}}
 }

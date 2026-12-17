@@ -204,7 +204,7 @@ func runAgentDone(
 	}
 
 	var completed agent.CompleteResult
-	err = deps.withAgentMutation(command.Context(), func(owned *invocationDependencies) error {
+	err = deps.withAgentMutation(command, func(owned *invocationDependencies) error {
 		service := newAgentCompletionService(owned, taskCtx)
 		var err error
 		completed, err = service.Complete(command.Context(), completion)

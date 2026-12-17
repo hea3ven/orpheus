@@ -33,12 +33,12 @@ func TestChildPIDPersistenceAndImmediateCompletionPreserveBothFacts(t *testing.T
 	})
 	must.NoError(err)
 	store := taskstate.NewStore(fixture.paths)
-	parent, err := store.Workflows.Acquire(t.Context(), "alpha", "op-main", false)
+	parent, err := store.Workflows.Acquire(t.Context(), "alpha", "op-main", "task run")
 	must.NoError(err)
 	resolver := fixture.resolver(taskItem, mainEnv("op-main", fixture.repoPath), fixture.repoPath)
 	child := make(chan error, 1)
 	go func() {
-		child <- store.WithOwnership(t.Context(), "alpha", "op-main", true, func(owned taskstate.Store) error {
+		child <- store.WithOwnership(t.Context(), "alpha", "op-main", "agent done", func(owned taskstate.Store) error {
 			resolver.RunStore = owned
 			completion := agent.CompletionService{
 				Resolver: resolver,

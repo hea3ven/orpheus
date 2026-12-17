@@ -66,11 +66,16 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 		}
 		files := append([]string(nil), s.branchResult.ConflictFiles...)
 		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
-			_, err := s.Checkpoint(context.WithoutCancel(ctx), branchChange(ref, func(sync *work.BranchSync) error {
+			_, err := s.Checkpoint(ctx, branchChange(ref, func(sync *work.BranchSync) error {
 				sync.ConflictResolution = &work.ConflictResolution{Files: files, Execution: execution}
 				return nil
 			}))
 			if err != nil {
+				if errors.Is(err, ctx.Err()) {
+					// No resolver started. The existing sync checkpoint guards
+					// the conflicted merge for recovery on the next invocation.
+					return phaseexec.BeforeEffect(nil, err)
+				}
 				return s.recoverFailure(ctx, ref, opts, checkpoint, nil, "", err)
 			}
 			result := s.resolver.Execute(ctx, s.resolver.Execution)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -37,7 +38,9 @@ func TestManualInterruptionReportsUnavailableFinalVerification(t *testing.T) {
 	var outcome PipelineOutcome
 	var finishErr error
 	require.NoError(t, state.WithGlobalMutationLock(paths, "independent mutation", func() error {
-		outcome, finishErr = phase.FinishError(current, context.Canceled)
+		synctest.Test(t, func(t *testing.T) {
+			outcome, finishErr = phase.FinishError(current, context.Canceled)
+		})
 		return nil
 	}))
 
