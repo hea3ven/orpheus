@@ -28,6 +28,9 @@ const (
 	// UsageCostUnknownPricingMetadataMissing means Orpheus has no rate row for the model/date.
 	UsageCostUnknownPricingMetadataMissing = "pricing_metadata_missing"
 
+	// UsageCostUnknownTurnBreakdown means cumulative usage cannot be priced per turn.
+	UsageCostUnknownTurnBreakdown = "turn_usage_breakdown_unknown"
+
 	// UsageCostUnknownBillableUsageMissing means no billable token classes were recorded.
 	UsageCostUnknownBillableUsageMissing = "billable_usage_not_recorded"
 
@@ -105,6 +108,11 @@ type apiTurnUsage struct {
 	// fromSubagent prevents empty subagent turn models from falling back to the
 	// parent execution's model.
 	fromSubagent bool
+	// A cumulative increment may cover several turns even when the log
+	// records only one context. Count explicit contexts for cache eligibility.
+	incompleteBreakdown bool
+	maySpanTurns        bool
+	turnContexts        int
 }
 
 type usagePrice struct {
@@ -314,9 +322,11 @@ func estimateTurnsCost(
 		if !ok {
 			return nil, UsageCostUnknownPricingMetadataMissing
 		}
-		contributors = appendDistinctUsagePrice(contributors, price)
-
 		turnNum, estimatedCW, longCtx, totalInput := turnCostNumerator(price, turn, allowLongContext)
+		if turn.incompleteBreakdown || (turn.maySpanTurns && longCtx) || turn.canHideCacheWriteEstimate(price) {
+			return nil, UsageCostUnknownTurnBreakdown
+		}
+		contributors = appendDistinctUsagePrice(contributors, price)
 		numerator += turnNum
 		if estimatedCW {
 			usedCacheWriteEst = true
@@ -514,6 +524,24 @@ func joinDistinctNonEmpty(values []string, sep string) string {
 	return strings.Join(distinct, sep)
 }
 
+func (price usagePrice) cacheWriteMinimum() int {
+	if price.minCacheableInputTokens > 0 {
+		return price.minCacheableInputTokens
+	}
+	return minCacheableInputTokens
+}
+
+// In an unsplit Codex increment, measured writes can all belong to one
+// turn. The remaining input (including reads) could qualify another turn
+// for estimated writes, but only non-read tokens would incur a surcharge.
+func (turn apiTurnUsage) canHideCacheWriteEstimate(price usagePrice) bool {
+	if turn.turnContexts < 2 || !price.hasCacheWriteSurcharge {
+		return false
+	}
+	remaining := turn.inputTokens - turn.cacheWriteInputTokens
+	return remaining >= price.cacheWriteMinimum() && remaining > turn.cachedInputTokens
+}
+
 func turnCostNumerator(price usagePrice, turn apiTurnUsage, allowLongContext bool) (numerator int64, estimatedCacheWrite bool, longContext bool, totalInput int) {
 	var cachedReads, nonReadInput int
 	if turn.additiveInput {
@@ -533,10 +561,6 @@ func turnCostNumerator(price usagePrice, turn apiTurnUsage, allowLongContext boo
 		output = reasoning
 	}
 
-	minCacheable := price.minCacheableInputTokens
-	if minCacheable <= 0 {
-		minCacheable = minCacheableInputTokens
-	}
 	var ordinaryInput, cacheWrites int
 	if price.hasCacheWriteSurcharge && nonReadInput > 0 {
 		switch {
@@ -545,7 +569,7 @@ func turnCostNumerator(price usagePrice, turn apiTurnUsage, allowLongContext boo
 			// placeholder; only positive counts represent measured writes.
 			cacheWrites = min(turn.cacheWriteInputTokens, nonReadInput)
 			ordinaryInput = nonReadInput - cacheWrites
-		case totalInput >= minCacheable:
+		case totalInput >= price.cacheWriteMinimum():
 			cacheWrites = nonReadInput
 			estimatedCacheWrite = true
 		default:

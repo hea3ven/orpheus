@@ -47,6 +47,7 @@ func (opts Options) withDefaults() Options {
 }
 
 type usageReader struct {
+	recalculate bool
 	environment map[string]string
 	capture     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 	sameSession func(*taskstate.AgentSession, *taskstate.AgentSession) (bool, error)

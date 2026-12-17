@@ -3,6 +3,7 @@ package taskstate
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/work"
@@ -130,14 +131,31 @@ func ObservedExecution(view AgentExecution) (work.AgentExecution, error) {
 	return execution, nil
 }
 
+// ReplaceExecutionUsage records a fresh measurement, including an unknown
+// cost when the captured tokens cannot be priced.
+func (s Store) ReplaceExecutionUsage(ref work.AttemptRef, opts RecordRunUsageOptions) error {
+	snapshot, err := s.Workflows.Load(ref.RepositoryID, ref.TaskID)
+	if err != nil {
+		return err
+	}
+	execution, err := snapshot.Execution(ref)
+	if err != nil {
+		return err
+	}
+	before := *execution
+	execution.Usage, execution.Cost = nil, nil
+	ApplyObservedUsage(execution, opts, s.nowUTC())
+	if reflect.DeepEqual(before, *execution) {
+		return nil
+	}
+	return s.Workflows.SaveRecalculatedUsage(snapshot, ref)
+}
+
 // RecordExecutionUsage supplements the exact historical owner with actual native
 // observations. Successor validation protects already known immutable evidence.
 func (s Store) RecordExecutionUsage(ref work.AttemptRef, opts RecordRunUsageOptions) error {
 	_, err := s.updateWorkflow(ref.RepositoryID, ref.TaskID, func(snapshot *work.State) (bool, error) {
-		if ref.Workflow < 0 || ref.Workflow >= len(snapshot.Workflows) {
-			return false, errors.New("usage has no owning workflow")
-		}
-		execution, err := snapshot.Workflows[ref.Workflow].Execution(work.ExecutionRef{Phase: ref.Phase, Step: ref.Step, BranchSync: ref.BranchSync})
+		execution, err := snapshot.Execution(ref)
 		if err != nil {
 			return false, err
 		}

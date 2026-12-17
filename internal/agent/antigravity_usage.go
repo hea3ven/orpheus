@@ -34,12 +34,13 @@ type antigravitySummaryRow struct {
 }
 
 type antigravitySummaryIndex struct {
-	rows       []antigravitySummaryRow
-	byID       map[string]antigravitySummaryRow
-	parentByID map[string]string
-	childrenBy map[string][]string
-	found      bool
-	err        error
+	rows             []antigravitySummaryRow
+	byID             map[string]antigravitySummaryRow
+	parentByID       map[string]string
+	childrenBy       map[string][]string
+	conflictByParent map[string]string
+	found            bool
+	err              error
 }
 
 type antigravityTranscriptHeader struct {
@@ -122,7 +123,7 @@ func (c *UsageCollector) captureAntigravity(opts UsageCaptureOptions) harnessObs
 	case 0:
 		return unknownAntigravityObservation("no_matching_antigravity_session", 0)
 	case 1:
-		return c.parseAntigravityObservation(root, candidates[0].id, candidates[0].logPath, false, window, "matched_antigravity_session", 1, nil)
+		return c.parseAntigravityObservation(root, candidates[0], window, opts.ForRecalculation)
 	default:
 		return harnessObservation{
 			status:         taskstate.UsageCaptureAmbiguous,
@@ -140,7 +141,9 @@ func (c *UsageCollector) captureAntigravityDirect(
 	window executionWindow,
 ) harnessObservation {
 	resumed := opts.isResumed()
-	parsed, err := parseAntigravityTranscript(sessionPath, resumed, false, window, c.antigravity.openLog)
+	parsed, err := parseAntigravityTranscript(sessionPath, antigravityParseState{
+		resumed: resumed, window: window, strict: opts.ForRecalculation,
+	}, c.antigravity.openLog)
 	if err != nil {
 		return directAntigravityFailure(opts, "read_antigravity_session_failed: "+err.Error(), 0)
 	}
@@ -168,7 +171,7 @@ func (c *UsageCollector) captureAntigravityDirect(
 		return directAntigravityFailure(opts, mismatchReason, 1)
 	}
 
-	subTurns, err := c.antigravitySubagentTurns(root, convID, resumed, window)
+	subTurns, err := c.antigravitySubagentTurns(root, convID, resumed, window, opts.ForRecalculation)
 	if err != nil {
 		return directAntigravityFailure(opts, "read_antigravity_session_failed: "+err.Error(), 1)
 	}
@@ -182,23 +185,21 @@ func (c *UsageCollector) captureAntigravityDirect(
 
 func (c *UsageCollector) parseAntigravityObservation(
 	root string,
-	convID string,
-	path string,
-	resumed bool,
+	match antigravitySessionCandidate,
 	window executionWindow,
-	matchedReason string,
-	candidateCount int,
-	candidates []taskstate.UsageCaptureCandidate,
+	strict bool,
 ) harnessObservation {
-	parsed, err := parseAntigravityTranscript(path, resumed, false, window, c.antigravity.openLog)
+	parsed, err := parseAntigravityTranscript(match.logPath, antigravityParseState{
+		window: window, strict: strict,
+	}, c.antigravity.openLog)
 	if err != nil {
-		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), candidateCount)
+		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), 1)
 	}
-	subTurns, err := c.antigravitySubagentTurns(root, convID, resumed, window)
+	subTurns, err := c.antigravitySubagentTurns(root, match.id, false, window, strict)
 	if err != nil {
-		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), candidateCount)
+		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), 1)
 	}
-	return observationFromAntigravityTranscript(convID, path, parsed, subTurns, resumed, matchedReason, candidateCount, candidates)
+	return observationFromAntigravityTranscript(match.id, match.logPath, parsed, subTurns, false, "matched_antigravity_session", 1, nil)
 }
 
 func observationFromAntigravityTranscript(
@@ -280,30 +281,32 @@ func (c *UsageCollector) antigravitySubagentTurns(
 	rootConvID string,
 	resumed bool,
 	window executionWindow,
+	requireLogs bool,
 ) ([]apiTurnUsage, error) {
 	if strings.TrimSpace(root) == "" || strings.TrimSpace(rootConvID) == "" {
 		return nil, nil
 	}
-	idx := c.antigravity.index(root)
-	if idx.err != nil {
-		return nil, idx.err
-	}
-	if !idx.found {
-		return nil, nil
-	}
-	descendants := antigravityDescendantIDs(idx, rootConvID)
-	if len(descendants) == 0 {
-		return nil, nil
+	descendants, err := c.antigravity.index(root).descendantIDs(rootConvID, requireLogs)
+	if err != nil || len(descendants) == 0 {
+		return nil, err
 	}
 	var rollups []antigravitySubagentRollup
 	for _, childID := range descendants {
 		childPath := antigravityTranscriptPath(root, childID)
-		parsed, err := parseAntigravityTranscript(childPath, resumed, true, window, c.antigravity.openLog)
+		parsed, err := parseAntigravityTranscript(childPath, antigravityParseState{
+			resumed: resumed, subagent: true, window: window, strict: requireLogs,
+		}, c.antigravity.openLog)
 		if err != nil {
+			if requireLogs {
+				return nil, fmt.Errorf("subagent %q: %w", childID, err)
+			}
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			return nil, err
+		}
+		if requireLogs && !parsed.hasRecords {
+			return nil, fmt.Errorf("no readable transcript records for subagent %q", childID)
 		}
 		if len(parsed.turns) == 0 {
 			continue
@@ -323,9 +326,19 @@ func (c *UsageCollector) antigravitySubagentTurns(
 	return turns, nil
 }
 
-func antigravityDescendantIDs(idx antigravitySummaryIndex, rootID string) []string {
-	if len(idx.childrenBy) == 0 || rootID == "" {
-		return nil
+func (idx antigravitySummaryIndex) descendantIDs(rootID string, requireLogs bool) ([]string, error) {
+	if idx.err != nil {
+		return nil, idx.err
+	}
+	if !idx.found {
+		if requireLogs {
+			return nil, fmt.Errorf("missing %s for subagent attribution", antigravitySummariesDBFile)
+		}
+		return nil, nil
+	}
+	// A rebuilt index can omit older roots while their transcripts remain.
+	if _, indexed := idx.byID[rootID]; requireLogs && !indexed {
+		return nil, fmt.Errorf("conversation %q missing from %s", rootID, antigravitySummariesDBFile)
 	}
 	visited := map[string]bool{rootID: true}
 	queue := []string{rootID}
@@ -333,6 +346,9 @@ func antigravityDescendantIDs(idx antigravitySummaryIndex, rootID string) []stri
 	for len(queue) > 0 {
 		parentID := queue[0]
 		queue = queue[1:]
+		if childID, conflict := idx.conflictByParent[parentID]; requireLogs && conflict {
+			return nil, fmt.Errorf("conflicting parents for subagent %q", childID)
+		}
 		for _, childID := range idx.childrenBy[parentID] {
 			if visited[childID] {
 				continue
@@ -342,7 +358,7 @@ func antigravityDescendantIDs(idx antigravitySummaryIndex, rootID string) []stri
 			queue = append(queue, childID)
 		}
 	}
-	return descendants
+	return descendants, nil
 }
 
 func sortAntigravitySubagentRollups(rollups []antigravitySubagentRollup) {
@@ -591,9 +607,10 @@ func loadAntigravitySummaryIndex(root string) antigravitySummaryIndex {
 	defer func() { _ = db.Close() }()
 
 	idx := antigravitySummaryIndex{
-		byID:       make(map[string]antigravitySummaryRow),
-		parentByID: make(map[string]string),
-		found:      true,
+		byID:             make(map[string]antigravitySummaryRow),
+		parentByID:       make(map[string]string),
+		conflictByParent: make(map[string]string),
+		found:            true,
 	}
 	if err := loadAntigravitySummaryRows(db, &idx); err != nil {
 		return antigravitySummaryIndex{err: err}
@@ -623,9 +640,7 @@ func loadAntigravitySummaryRows(db *sql.DB, idx *antigravitySummaryIndex) error 
 			continue
 		}
 		trimmedParent := strings.TrimSpace(parentID)
-		if isValidAntigravityConversationID(trimmedParent) && trimmedParent != id {
-			idx.parentByID[id] = trimmedParent
-		}
+		idx.recordParent(id, trimmedParent)
 		row := antigravitySummaryRow{
 			conversationID: id,
 			workspaceDirs:  parseAntigravityWorkspaceURIs(rawURIs),
@@ -657,12 +672,7 @@ func loadAntigravityConversationParents(db *sql.DB, idx *antigravitySummaryIndex
 		if err := rows.Scan(&rawChildID, &rawParentID); err != nil {
 			return err
 		}
-		childID := strings.TrimSpace(rawChildID)
-		parentID := strings.TrimSpace(rawParentID)
-		if !isValidAntigravityConversationID(childID) || !isValidAntigravityConversationID(parentID) || childID == parentID {
-			continue
-		}
-		idx.parentByID[childID] = parentID
+		idx.recordParent(strings.TrimSpace(rawChildID), strings.TrimSpace(rawParentID))
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -674,6 +684,19 @@ func loadAntigravityConversationParents(db *sql.DB, idx *antigravitySummaryIndex
 		}
 	}
 	return nil
+}
+
+// Ordinary capture prefers conversation_parents, loaded last. Mark both
+// branches so recalculation rejects any root that reaches either parent.
+func (idx *antigravitySummaryIndex) recordParent(childID, parentID string) {
+	if !isValidAntigravityConversationID(childID) || !isValidAntigravityConversationID(parentID) || childID == parentID {
+		return
+	}
+	if previous := idx.parentByID[childID]; previous != "" && previous != parentID {
+		idx.conflictByParent[previous] = childID
+		idx.conflictByParent[parentID] = childID
+	}
+	idx.parentByID[childID] = parentID
 }
 
 func buildAntigravityChildrenIndex(parentByID map[string]string) map[string][]string {
@@ -740,6 +763,7 @@ type antigravityTranscriptRecord struct {
 }
 
 type parsedAntigravityTranscript struct {
+	hasRecords    bool
 	header        antigravityTranscriptHeader
 	observedModel string
 	firstTurnAt   time.Time
@@ -747,6 +771,7 @@ type parsedAntigravityTranscript struct {
 }
 
 type antigravityParseState struct {
+	strict          bool
 	resumed         bool
 	subagent        bool
 	window          executionWindow
@@ -757,6 +782,10 @@ type antigravityParseState struct {
 }
 
 func (s *antigravityParseState) apply(record antigravityTranscriptRecord) error {
+	// A readable child can have all its turns outside this execution window.
+	if strings.TrimSpace(record.Type) != "" {
+		s.parsed.hasRecords = true
+	}
 	if !s.headerSeen && (record.StepIndex == nil || *record.StepIndex == 0) && record.Type == "USER_INPUT" {
 		header, err := decodeAntigravityTranscriptHeader(record)
 		if err != nil {
@@ -779,17 +808,36 @@ func (s *antigravityParseState) apply(record antigravityTranscriptRecord) error 
 	}
 
 	recordedAt, _ := time.Parse(time.RFC3339Nano, strings.TrimSpace(record.CreatedAt))
+	if s.strict && s.window.unplacedUsage(recordedAt, s.resumed) {
+		for _, raw := range []json.RawMessage{record.InputTokens, record.CacheReadTokens, record.OutputTokens} {
+			if count, valid := parseAntigravityTokenCount(raw); !valid || count != 0 {
+				return fmt.Errorf("missing or invalid usage timestamp in %s", record.Type)
+			}
+		}
+		return nil
+	}
 	if !antigravityRecordInWindow(recordedAt, s.resumed, s.window) {
 		return nil
 	}
+	return s.applyTurn(record, recordedAt)
+}
 
+func (s *antigravityParseState) applyTurn(record antigravityTranscriptRecord, recordedAt time.Time) error {
 	turnModel := firstNonEmptyString(record.Model, s.currentModel)
 	if turnModel != "" {
 		s.lastWindowModel = turnModel
 	}
 
-	input, cacheRead, output, ok := decodeAntigravityStepTokens(record)
-	if !ok {
+	input, inputOK := parseAntigravityTokenCount(record.InputTokens)
+	cacheRead, cacheOK := parseAntigravityTokenCount(record.CacheReadTokens)
+	output, outputOK := parseAntigravityTokenCount(record.OutputTokens)
+	if !inputOK || !cacheOK || !outputOK {
+		if s.strict {
+			return fmt.Errorf("invalid token count in %s at %s", record.Type, recordedAt)
+		}
+		return nil
+	}
+	if input == 0 && cacheRead == 0 && output == 0 {
 		return nil
 	}
 	if !recordedAt.IsZero() && (s.parsed.firstTurnAt.IsZero() || recordedAt.Before(s.parsed.firstTurnAt)) {
@@ -812,9 +860,7 @@ func (s *antigravityParseState) apply(record antigravityTranscriptRecord) error 
 
 func parseAntigravityTranscript(
 	path string,
-	resumed bool,
-	subagent bool,
-	window executionWindow,
+	state antigravityParseState,
 	open func(string) (io.ReadCloser, error),
 ) (parsedAntigravityTranscript, error) {
 	file, err := open(path)
@@ -823,7 +869,6 @@ func parseAntigravityTranscript(
 	}
 	defer func() { _ = file.Close() }()
 
-	state := antigravityParseState{resumed: resumed, subagent: subagent, window: window}
 	var truncatedErr error
 
 	reader := bufio.NewReaderSize(file, 64*1024)
@@ -837,9 +882,9 @@ func parseAntigravityTranscript(
 			var record antigravityTranscriptRecord
 			if err := json.Unmarshal(line, &record); err != nil {
 				decodeErr := fmt.Errorf("decode antigravity transcript record: %w", err)
-				// A newline-terminated malformed line is a complete corrupt record;
-				// only an unterminated final fragment at EOF (truncated on kill) is tolerated.
-				if bytes.HasSuffix(rawLine, []byte{'\n'}) {
+				// Recalculation needs evidence of an interrupted write: a missing
+				// newline alone doesn't make a schema error safe to ignore.
+				if bytes.HasSuffix(rawLine, []byte{'\n'}) || (state.strict && !truncatedJSONRecord(line)) {
 					return parsedAntigravityTranscript{}, decodeErr
 				}
 				truncatedErr = decodeErr
@@ -851,7 +896,7 @@ func parseAntigravityTranscript(
 			break
 		}
 	}
-	if !subagent && !state.headerSeen {
+	if !state.subagent && !state.headerSeen {
 		if truncatedErr != nil {
 			return parsedAntigravityTranscript{}, truncatedErr
 		}
@@ -893,45 +938,18 @@ func antigravityWindowBound(bound, recordedAt time.Time) time.Time {
 	return bound
 }
 
-func decodeAntigravityStepTokens(record antigravityTranscriptRecord) (input, cacheRead, output int, ok bool) {
-	var hasField bool
-	for _, field := range []struct {
-		raw    json.RawMessage
-		target *int
-	}{
-		{record.InputTokens, &input},
-		{record.CacheReadTokens, &cacheRead},
-		{record.OutputTokens, &output},
-	} {
-		value, present, valid := parseAntigravityTokenCount(field.raw)
-		if !valid {
-			return 0, 0, 0, false
-		}
-		if present {
-			*field.target = value
-			hasField = true
-		}
-	}
-	if !hasField || (input == 0 && cacheRead == 0 && output == 0) {
-		return 0, 0, 0, false
-	}
-	return input, cacheRead, output, true
-}
-
-func parseAntigravityTokenCount(raw json.RawMessage) (value int, present bool, valid bool) {
+// Omitted or null counters contribute zero; malformed counters are not zero.
+func parseAntigravityTokenCount(raw json.RawMessage) (int, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return 0, false, true
+		return 0, true
 	}
 	var number json.Number
 	if err := json.Unmarshal(trimmed, &number); err != nil {
-		return 0, false, false
+		return 0, false
 	}
 	count, err := strconv.Atoi(number.String())
-	if err != nil || count < 0 {
-		return 0, false, false
-	}
-	return count, true, true
+	return count, err == nil && count >= 0
 }
 
 func decodeAntigravityTranscriptHeader(record antigravityTranscriptRecord) (antigravityTranscriptHeader, error) {

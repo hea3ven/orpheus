@@ -7,11 +7,37 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 )
 
-// UsageDiagnosis separates what the operator sees from the missing facts safe
-// to persist on --fix.
+// UsageDiagnosis separates what the operator sees from the facts safe to
+// persist on --fix. Recalculation replaces both measurements as a pair.
 type UsageDiagnosis struct {
 	Row        Row
 	Supplement *taskstate.RecordRunUsageOptions
+}
+
+// Recalculation requires fresh token evidence. Never estimate from stored
+// tokens or attach partial facts from an unsuccessful capture.
+func assessRecalculation(
+	execution taskstate.AgentExecution,
+	observation taskstate.RecordRunUsageOptions,
+	sessionAgrees bool,
+) *UsageDiagnosis {
+	if observation.UsageCapture.Status != taskstate.UsageCaptureCaptured || observation.Usage == nil {
+		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
+	}
+	if !sessionAgrees {
+		return unknownUsage(execution, "session_recovery_conflicts_with_recorded_session")
+	}
+
+	// Keep recorded session identity, observed model and capture provenance,
+	// but supply neither measurement to the ordinary missing-fact merge.
+	execution.Usage, execution.UsageCost = nil, nil
+	merged, supplement, _ := mergeMissingFacts(execution, observation)
+	merged.UsageCapture = observation.UsageCapture
+	diagnosis := recoverableUsage(execution, merged, supplement)
+	if supplement.UsageCost == nil {
+		diagnosis.Row.Reason = capturedCostUnknownReason(execution, observation)
+	}
+	return diagnosis
 }
 
 // AssessObservedUsage interprets a shared UsageCollector observation against a

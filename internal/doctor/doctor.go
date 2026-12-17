@@ -37,16 +37,17 @@ const (
 
 // Options describes one doctor diagnostics run.
 type Options struct {
-	Logger         *slog.Logger
-	Effects        Effects
-	Paths          state.Paths
-	Registry       registry.Registry
-	Sources        []task.RepositorySource
-	BackendFactory task.BackendFactory
-	Fix            bool
-	Env            map[string]string
-	Probe          phaseexec.ProcessProbe
-	CleanupGit     tasktarget.CleanupGit
+	Logger           *slog.Logger
+	Effects          Effects
+	Paths            state.Paths
+	Registry         registry.Registry
+	Sources          []task.RepositorySource
+	BackendFactory   task.BackendFactory
+	Fix              bool
+	RecalculateUsage bool
+	Env              map[string]string
+	Probe            phaseexec.ProcessProbe
+	CleanupGit       tasktarget.CleanupGit
 }
 
 // Result summarizes one doctor diagnostics run.
@@ -144,7 +145,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		env = agent.UsageCaptureEnvironment()
 	}
 
-	usage := usageReader{environment: env, capture: opts.Effects.CaptureUsage, sameSession: opts.Effects.SameSession}
+	usage := usageReader{
+		environment: env, capture: opts.Effects.CaptureUsage, sameSession: opts.Effects.SameSession,
+		recalculate: opts.RecalculateUsage,
+	}
 	var result Result
 	var sources map[string]task.RepositorySource
 	if opts.BackendFactory != nil {
@@ -156,20 +160,15 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			return Result{}, fmt.Errorf("doctor repo %s: %w", repo.ID, err)
 		}
 		source, sourceOK := sources[repo.ID]
-		var backend task.Getter
-		var backendErr error
-		if sourceOK {
-			var readBackend task.ReadBackend
-			readBackend, backendErr = opts.BackendFactory(source)
-			if backendErr == nil {
-				backend = readBackend
-			}
-		}
+		backend, backendErr := opts.openBackend(source, sourceOK)
 		for _, taskID := range taskIDs {
 			diagnose := func(store taskstate.Store) error {
 				taskState, err := loadDoctorTask(store, repo.ID, taskID, backend)
 				if err != nil || taskState.Historical {
 					return err
+				}
+				if opts.RecalculateUsage {
+					return diagnoseTaskUsage(&result, opts.Paths, store, usage, repo, taskState, opts.Fix)
 				}
 				if err := diagnoseClosedTaskWorktree(ctx, &result, opts, store, source, sourceOK, backend, backendErr, taskState); err != nil {
 					return fmt.Errorf("worktree cleanup: %w", err)
@@ -187,6 +186,17 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+func (opts Options) openBackend(source task.RepositorySource, registered bool) (task.Getter, error) {
+	if !registered {
+		return nil, nil
+	}
+	backend, err := opts.BackendFactory(source)
+	if err != nil {
+		return nil, err
+	}
+	return backend, nil
 }
 
 func loadDoctorTask(store taskstate.Store, repoID, taskID string, backend task.Getter) (taskstate.TaskState, error) {
@@ -371,6 +381,18 @@ func diagnoseTask(
 	if err != nil {
 		return fmt.Errorf("reload task state after recovery diagnostics: %w", err)
 	}
+	return diagnoseTaskUsage(result, paths, store, usage, repo, taskState, fix)
+}
+
+func diagnoseTaskUsage(
+	result *Result,
+	paths state.Paths,
+	store taskstate.Store,
+	usage usageReader,
+	repo registry.Repo,
+	taskState taskstate.TaskState,
+	fix bool,
+) error {
 	executionDirs := taskExecutionDirs(paths, repo, taskState)
 	if err := diagnoseImplementationExecutions(result, store, usage, repo, taskState, executionDirs, fix); err != nil {
 		return err
@@ -629,7 +651,7 @@ func diagnoseImplementationExecutions(
 			attempt:       run.Attempt,
 			step:          "-",
 			execution:     run.Execution,
-			executionDirs: executionDirs,
+			executionDirs: usage.executionDirs(taskState, run.Execution, executionDirs),
 			upperBoundAt:  nextSharedSessionStart(taskState.Runs, index, usage.sameSession),
 		}
 		if err := appendDiagnosticRow(result, store, usage, ref, fix); err != nil {
@@ -692,7 +714,7 @@ func diagnoseReviewExecutions(
 				attempt:       reviewAttempt.Attempt,
 				step:          step.Name,
 				execution:     *step.Execution,
-				executionDirs: executionDirs,
+				executionDirs: usage.executionDirs(taskState, *step.Execution, executionDirs),
 			}
 			if err := appendDiagnosticRow(result, store, usage, ref, fix); err != nil {
 				return err
@@ -712,7 +734,13 @@ func diagnoseSyncConflictExecutions(
 	fix bool,
 ) error {
 	for _, event := range taskState.Events {
-		if !isTerminalSyncConflictEvent(event) || event.Execution == nil {
+		// Started and terminal events project the same execution. Recalculation
+		// also includes unfinished resolvers, so select only start events.
+		include := isTerminalSyncConflictEvent(event)
+		if usage.recalculate {
+			include = event.Type == taskstate.EventSyncConflictStarted
+		}
+		if !include || event.Execution == nil {
 			continue
 		}
 		ref := executionRef{
@@ -722,7 +750,7 @@ func diagnoseSyncConflictExecutions(
 			attempt:            event.Attempt,
 			step:               "-",
 			execution:          *event.Execution,
-			executionDirGroups: syncConflictExecutionDirGroups(paths, repo, taskState, event),
+			executionDirGroups: usage.syncConflictExecutionDirGroups(paths, repo, taskState, event),
 		}
 		if err := appendDiagnosticRow(result, store, usage, ref, fix); err != nil {
 			return err
@@ -744,8 +772,13 @@ func appendDiagnosticRow(
 	}
 	row := diagnosis.Row
 	row.RepoID, row.TaskID, row.Activity, row.Attempt, row.Step = ref.repoID, ref.taskID, ref.activity, ref.attempt, ref.step
+	record := store.RecordExecutionUsage
+	if usage.recalculate {
+		row.Gap = "recalculate_usage"
+		record = store.ReplaceExecutionUsage
+	}
 	if fix && diagnosis.Supplement != nil {
-		if err := store.RecordExecutionUsage(ref.execution.Address, *diagnosis.Supplement); err != nil {
+		if err := record(ref.execution.Address, *diagnosis.Supplement); err != nil {
 			return fmt.Errorf("doctor recover %s usage for %s/%s: %w", ref.activity, ref.repoID, ref.taskID, err)
 		}
 		if row.Outcome == OutcomeWouldRecover {
@@ -758,7 +791,11 @@ func appendDiagnosticRow(
 
 func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
 	execution := ref.execution
-	if !agent.NeedsUsageRecovery(execution) {
+	if usage.recalculate {
+		if _, failed := execution.Process.(*work.StartFailedProcess); failed || !agent.SupportedUsageHarness(execution.Harness) {
+			return nil
+		}
+	} else if !agent.NeedsUsageRecovery(execution) {
 		return nil
 	}
 	if len(executionDirGroups(ref)) == 0 {
@@ -769,7 +806,13 @@ func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
 	}
 	observation := captureUsageWithDirectoryPriority(usage, ref)
 	agrees := usage.agreesWithStoredSession(execution.Session, observation.Session)
-	return AssessObservedUsage(execution, observation, agrees)
+	if !usage.recalculate {
+		return AssessObservedUsage(execution, observation, agrees)
+	}
+	if agrees && execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed {
+		agrees = usage.agreesWithStoredSession(execution.Launch.SourceSession, observation.Session)
+	}
+	return assessRecalculation(execution, observation, agrees)
 }
 
 func (usage usageReader) agreesWithStoredSession(stored, matched *taskstate.AgentSession) bool {
@@ -787,6 +830,17 @@ func (usage usageReader) agreesWithStoredSession(stored, matched *taskstate.Agen
 	return err == nil && same
 }
 
+// A reset can move the task. Re-read each log against its owning workflow's
+// prepared directory rather than the current checkout.
+func (usage usageReader) executionDirs(task taskstate.TaskState, execution taskstate.AgentExecution, fallback []string) []string {
+	if usage.recalculate {
+		if owner := task.Work.Workflows[execution.Address.Workflow].Context(); owner != nil {
+			return []string{owner.Directory}
+		}
+	}
+	return fallback
+}
+
 func taskExecutionDirs(paths state.Paths, repo registry.Repo, taskState taskstate.TaskState) []string {
 	dirs := make([]string, 0, 2)
 	if facts, ok := taskstate.GitFactsFor(paths, taskState); ok {
@@ -798,14 +852,14 @@ func taskExecutionDirs(paths state.Paths, repo registry.Repo, taskState taskstat
 	return dirs
 }
 
-func syncConflictExecutionDirGroups(
+func (usage usageReader) syncConflictExecutionDirGroups(
 	paths state.Paths,
 	repo registry.Repo,
 	taskState taskstate.TaskState,
 	event taskstate.Event,
 ) [][]string {
 	primary := appendTaskExecutionDir(nil, event.Worktree)
-	if len(primary) > 0 && event.Execution != nil && strings.TrimSpace(event.Execution.Harness) == "pi" {
+	if len(primary) > 0 && (usage.recalculate || strings.TrimSpace(event.Execution.Harness) == "pi") {
 		return [][]string{primary}
 	}
 	fallbacks := make([]string, 0, 2)
@@ -896,18 +950,19 @@ func captureUsageWithDirectoryPriority(
 			continue
 		}
 		usageOpts := usage.capture(agent.UsageCaptureOptions{
-			Harness:        ref.execution.Harness,
-			Model:          ref.execution.Model,
-			Command:        ref.execution.Command,
-			Args:           ref.execution.Args,
-			ExecutionDirs:  dirs,
-			SessionName:    ref.execution.SessionName,
-			SessionPath:    sessionPath,
-			StartedAt:      ref.execution.StartedAt,
-			ObservedExitAt: exitAt,
-			UpperBoundAt:   ref.upperBoundAt,
-			Env:            usage.environment,
-			Launch:         ref.execution.Launch,
+			Harness:          ref.execution.Harness,
+			Model:            ref.execution.Model,
+			Command:          ref.execution.Command,
+			Args:             ref.execution.Args,
+			ExecutionDirs:    dirs,
+			SessionName:      ref.execution.SessionName,
+			SessionPath:      sessionPath,
+			ForRecalculation: usage.recalculate,
+			StartedAt:        ref.execution.StartedAt,
+			ObservedExitAt:   exitAt,
+			UpperBoundAt:     ref.upperBoundAt,
+			Env:              usage.environment,
+			Launch:           ref.execution.Launch,
 		})
 		if usageCaptureHasCandidate(usageOpts) {
 			return usageOpts

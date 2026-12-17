@@ -114,6 +114,14 @@ func (w *Workflow) resolveOutput(ref OutputRef) (*CodeOutput, time.Time, error) 
 	}
 }
 
+// Execution resolves an exact owner, including executions in earlier workflows.
+func (s *State) Execution(ref AttemptRef) (*AgentExecution, error) {
+	if ref.RepositoryID != s.RepositoryID || ref.TaskID != s.TaskID || ref.Workflow < 0 || ref.Workflow >= len(s.Workflows) {
+		return nil, fmt.Errorf("execution has no owning workflow")
+	}
+	return s.Workflows[ref.Workflow].Execution(ExecutionRef{Phase: ref.Phase, Step: ref.Step, BranchSync: ref.BranchSync})
+}
+
 // Execution resolves the process at its owning effort, not by a generated ID.
 func (w *Workflow) Execution(ref ExecutionRef) (*AgentExecution, error) {
 	if ref.Step != nil && ref.BranchSync != nil {
