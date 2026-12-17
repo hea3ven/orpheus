@@ -109,7 +109,7 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 
 			checkout.write(file, "operator revision\n")
 			checkout.stageWorkingFiles()
-			require.NoError(t, checkout.CommitIndex(t.Context(), dir, "operator revision", "commit"))
+			require.NoError(t, checkout.commitIndex("operator revision", "commit"))
 			laterHead := checkout.head
 			require.NotEqual(t, baseline, laterHead)
 			checkout.write("draft.txt", "staged operator draft")
@@ -494,7 +494,7 @@ func TestIntegrationWorkflowTaskRunHeldMutationLockPreventsSetup(t *testing.T) {
 	before, item := fixture.loadFinalTask(taskID)
 	holdMutationLock(t, fixture.paths)
 
-	stdout, stderr, err := fixture.execute("task", "run", taskID)
+	stdout, stderr, err := fixture.executeContended("task", "run", taskID)
 
 	assert.ErrorIs(t, err, os.ErrExist)
 	assert.ErrorContains(t, err, "failed to acquire lock")

@@ -42,11 +42,12 @@ func TestIntegrationAdapterContractConflictCommandsPreserveMergeContentsAndSepar
 	runGit(t, worktree, "add", "conflict.txt")
 	require.NoError(t, os.WriteFile(conflictPath, []byte("resolved\n"), 0o644))
 
-	remaining, err := commands.CommitResolution(ctx, worktree, files)
+	head, remaining, err := commands.CommitResolution(ctx, worktree, branch, files)
 	require.NoError(t, err)
 	require.Empty(t, remaining)
 	assert.False(t, commands.MergeActive(ctx, worktree))
 	committed := strings.TrimSpace(runGit(t, worktree, "rev-parse", "HEAD"))
+	assert.Equal(t, committed, head)
 	assert.Equal(t, local+" "+source, strings.TrimSpace(runGit(t, worktree, "show", "-s", "--format=%P", "HEAD")))
 	assert.Empty(t, runGit(t, worktree, "ls-tree", committed, "--", "removed.txt"), "merge commit must preserve the deletion")
 	assert.Equal(t, "resolved\n", runGit(t, worktree, "show", committed+":conflict.txt"))

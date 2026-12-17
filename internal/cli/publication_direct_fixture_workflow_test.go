@@ -50,30 +50,32 @@ func (g *memoryDirectGit) CheckMerge(context.Context, string, string) error {
 	panic("unexpected conflicts-only probe")
 }
 
-func (g *memoryDirectGit) Merge(_ context.Context, dir, _, _ string) error {
+func (g *memoryDirectGit) Merge(_ context.Context, dir, _ string, _ gitmeta.CheckoutIdentity) (string, error) {
 	if g.conflictFile != "" {
-		return gitmeta.ErrMergeConflict
+		return "", gitmeta.ErrMergeConflict
 	}
 	if g.syncEdit == nil {
-		return errors.New("fixture has no synchronized result for diverging public history")
+		return "", errors.New("fixture has no synchronized result for diverging public history")
 	}
 	w := g.worktrees[dir]
 	g.syncEdit(w)
 	g.syncEdit = nil
-	return commitDirectSync(w)
+	err := commitDirectSync(w)
+	return w.head, err
 }
 
 func (g *memoryDirectGit) UnmergedFiles(context.Context, string) ([]string, error) {
 	return []string{g.conflictFile}, nil
 }
 
-func (g *memoryDirectGit) CommitResolution(_ context.Context, dir string, files []string) ([]string, error) {
+func (g *memoryDirectGit) CommitResolution(_ context.Context, dir, _ string, files []string) (string, []string, error) {
 	w := g.worktrees[dir]
 	if len(files) != 1 || files[0] != g.conflictFile || w.files[g.conflictFile] == "" {
-		return nil, errors.New("fixture conflict was not resolved")
+		return "", nil, errors.New("fixture conflict was not resolved")
 	}
 	g.conflictFile = ""
-	return nil, commitDirectSync(w)
+	err := commitDirectSync(w)
+	return w.head, nil, err
 }
 
 func commitDirectSync(w *memoryWorktree) error {
@@ -89,7 +91,7 @@ func (g *memoryDirectGit) CheckoutTrackingBranch(ctx context.Context, dir, branc
 	return g.CheckoutBranch(ctx, dir, branch)
 }
 
-func (g *memoryDirectGit) FastForward(ctx context.Context, dir, commit string) error {
+func (g *memoryDirectGit) FastForward(ctx context.Context, dir, _, commit string) error {
 	w := g.worktrees[dir]
 	ok, err := g.Contains(ctx, dir, commit, w.head)
 	if err != nil || !ok {
@@ -98,15 +100,15 @@ func (g *memoryDirectGit) FastForward(ctx context.Context, dir, commit string) e
 	return w.resetTo(w.branch, commit)
 }
 
-func (g *memoryDirectGit) PushExactCommit(_ context.Context, dir, branch, commit string) error {
+func (g *memoryDirectGit) PushExactCommit(ctx context.Context, dir, branch, commit string) (string, error) {
 	if g.beforePush != nil {
 		g.beforePush(dir, branch, commit)
 	}
 	if g.pushError != nil {
-		return g.pushError
+		return g.originHeads[branch], g.pushError
 	}
 	g.originHeads[branch] = commit
-	return g.lostPushError
+	return g.ObserveRemoteBranch(ctx, dir, branch)
 }
 
 func (g *memoryDirectGit) ObserveRemoteBranch(ctx context.Context, dir, branch string) (string, error) {

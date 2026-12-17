@@ -88,7 +88,7 @@ func fastForwardDirectDestination(ctx context.Context, git DirectGit, req Direct
 		return revisions.Record{}, err
 	}
 	if head != source.Commit {
-		if err := git.FastForward(ctx, dir, source.Commit); err != nil {
+		if err := git.FastForward(ctx, dir, req.Destination, source.Commit); err != nil {
 			return revisions.Record{}, fmt.Errorf("fast-forward integration destination %q: %w", req.Destination, err)
 		}
 	}
@@ -143,15 +143,18 @@ func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegra
 	if err := verifyDirectPushCheckouts(ctx, git, req, result); err != nil {
 		return revisions.Record{}, err
 	}
-	pushErr := git.PushExactCommit(ctx, dir, req.Destination, result.Commit)
-	actual, err := PublishedRevision(ctx, git, dir, req.Destination)
+	remote, pushErr := git.PushExactCommit(ctx, dir, req.Destination, result.Commit)
+	if remote == "" && pushErr != nil {
+		return revisions.Record{}, pushErr
+	}
+	tree, err := git.CommitTree(ctx, dir, remote)
 	if err != nil {
 		return revisions.Record{}, errors.Join(pushErr, err)
 	}
-	if actual.Commit != result.Commit || actual.Tree != result.Tree {
+	if remote != result.Commit || tree != result.Tree {
 		return revisions.Record{}, errors.Join(pushErr, errors.New("destination delivery does not match recorded integration; reconcile before retry"))
 	}
-	return actual, nil
+	return revisions.Record{Commit: remote, Tree: tree}, nil
 }
 
 func verifyDirectPushCheckouts(ctx context.Context, git DirectGit, req DirectIntegrationRequest, result revisions.Record) error {

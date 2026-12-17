@@ -22,34 +22,36 @@ import (
 )
 
 func TestIntegrationWorkflowTaskRunReleasesMutationLockDuringAgentAndReacquiresForFinish(t *testing.T) {
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.withAgentExitingWithoutCompletion(1)
-	fixture.agent.beforeStart = func() {
-		_, _, err := fixture.execute("task", "edit", taskID, "--title", "too early")
-		var busy *state.LockAcquisitionError
-		require.ErrorAs(t, err, &busy)
-		running, _ := fixture.loadFinalTask(taskID)
-		require.Len(t, running.Runs, 1)
-		assert.Positive(t, running.Runs[0].Execution.SupervisorPID)
-		assert.Zero(t, running.Runs[0].Execution.ChildPID)
-	}
-	fixture.agent.afterStart = func() error {
-		holdMutationLock(t, fixture.paths)
-		return nil
-	}
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID := fixture.withOpenTask()
+		fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		fixture.withAgentExitingWithoutCompletion(1)
+		fixture.agent.beforeStart = func() {
+			_, _, err := fixture.execute("task", "edit", taskID, "--title", "too early")
+			var busy *state.LockAcquisitionError
+			require.ErrorAs(t, err, &busy)
+			running, _ := fixture.loadFinalTask(taskID)
+			require.Len(t, running.Runs, 1)
+			assert.Positive(t, running.Runs[0].Execution.SupervisorPID)
+			assert.Zero(t, running.Runs[0].Execution.ChildPID)
+		}
+		fixture.agent.afterStart = func() error {
+			holdMutationLock(t, fixture.paths)
+			return nil
+		}
 
-	_, stderr, err := fixture.execute("task", "run", taskID)
+		_, stderr, err := fixture.execute("task", "run", taskID)
 
-	assert.ErrorIs(t, err, os.ErrExist)
-	assert.ErrorContains(t, err, "record phase result")
-	assert.Contains(t, stderr, "-- STEP: implement (agent) --")
-	final, _ := fixture.loadFinalTask(taskID)
-	require.Len(t, final.Runs, 1)
-	assert.Equal(t, taskstate.RunStatusRunning, final.Runs[0].Status)
-	assert.Equal(t, 4242, final.Runs[0].Execution.ChildPID)
-	assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted)
+		assert.ErrorIs(t, err, os.ErrExist)
+		assert.ErrorContains(t, err, "record phase result")
+		assert.Contains(t, stderr, "-- STEP: implement (agent) --")
+		final, _ := fixture.loadFinalTask(taskID)
+		require.Len(t, final.Runs, 1)
+		assert.Equal(t, taskstate.RunStatusRunning, final.Runs[0].Status)
+		assert.Equal(t, 4242, final.Runs[0].Execution.ChildPID)
+		assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted)
+	})
 }
 
 func TestIntegrationWorkflowTaskRunRecordsCanceledChildExitAfterSlowConfigChange(t *testing.T) {
@@ -67,11 +69,11 @@ func TestIntegrationWorkflowTaskRunRecordsCanceledChildExitAfterSlowConfigChange
 		f.agent.afterStart = func() error {
 			// Hold a competing session across exit, beyond the agent command
 			// retry window. Virtual time advances only when the supervisor waits.
-			owner, err := f.taskStore.Workflows.Acquire(t.Context(), "alpha", id, false)
+			owner, err := f.taskStore.Workflows.Acquire(t.Context(), "alpha", id, "task config")
 			require.NoError(t, err)
 			current, err := owner.Load("alpha", id)
 			require.NoError(t, err)
-			time.AfterFunc(2*time.Second, func() {
+			time.AfterFunc(4*time.Second, func() {
 				current.ActiveWorkflow().Config.Implementer = "recorder"
 				_, err := owner.Save(current, current.Version)
 				edited <- errors.Join(err, owner.Close())

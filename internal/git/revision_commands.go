@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"time"
 )
 
 // ReflogEntry identifies a ref's latest commit and the action Git recorded
@@ -30,13 +32,60 @@ func (Commands) IndexTree(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(output), nil
 }
 
-func (Commands) CommitIndex(ctx context.Context, dir, message, reflogAction string) error {
-	output, err := runCommand(ctx, loggerFromContext(ctx), "capture_revision", Command{
+// CommitIndex returns the verified checkpoint even when the commit process
+// failed after updating the branch. Callers must still report that error.
+func (c Commands) CommitIndex(ctx context.Context, dir string, input CheckoutIdentity, message, reflogAction string) (string, error) {
+	output, commitErr := runCommand(ctx, loggerFromContext(ctx), "capture_revision", Command{
 		Directory: dir, Args: []string{"commit", "--file=-"}, Input: message,
 		Environment: map[string]string{"GIT_REFLOG_ACTION": reflogAction},
 	})
+	if commitErr != nil {
+		commitErr = fmt.Errorf("%w%s", commitErr, gitOutputSuffix(output))
+	}
+
+	// Cancellation may race with the ref update.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	head, err := c.CheckoutIdentity(cleanup, dir)
+	branch := strings.TrimPrefix(input.Ref, "refs/heads/")
 	if err != nil {
-		return fmt.Errorf("%w%s", err, gitOutputSuffix(output))
+		if commitErr == nil {
+			logCommit(ctx, dir, "checkpoint", branch, "")
+		}
+		return "", errors.Join(commitErr, err)
+	}
+	if head.Ref != input.Ref || head.Commit == input.Commit {
+		return "", errors.Join(commitErr, errors.New("revision commit did not establish the expected branch output"))
+	}
+	err = VerifyCheckpoint(cleanup, c, dir, input, head.Commit, reflogAction)
+	if commitErr == nil || err == nil {
+		logCommit(ctx, dir, "checkpoint", branch, head.Commit)
+	}
+	if err != nil {
+		return "", errors.Join(commitErr, err)
+	}
+	return head.Commit, commitErr
+}
+
+// VerifyCheckpoint identifies a single ordinary commit by its parent and
+// reflog action, both on initial capture and after an interrupted command.
+func VerifyCheckpoint(ctx context.Context, commands interface {
+	CommitParents(context.Context, string, string) ([]string, error)
+	LatestReflogEntry(context.Context, string, string) (ReflogEntry, error)
+}, dir string, input CheckoutIdentity, head, action string) error {
+	parents, err := commands.CommitParents(ctx, dir, head)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(parents, []string{input.Commit}) {
+		return errors.New("unresolved revision capture: HEAD is not one ordinary commit on its recorded input")
+	}
+	entry, err := commands.LatestReflogEntry(ctx, dir, input.Ref)
+	if err != nil {
+		return err
+	}
+	if entry.Commit != head || entry.Action != action {
+		return errors.New("unresolved revision capture: branch reflog does not identify this effort; inspect Git history before retry")
 	}
 	return nil
 }

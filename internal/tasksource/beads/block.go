@@ -46,6 +46,9 @@ func (b TaskBackend) setBlocked(ctx context.Context, id string, blocked bool) er
 	}
 	args := append([]string{"update", id, "--status", string(status)}, metadataArgs...)
 	_, err = b.runWriteWithAttrs(ctx, "change blocking", []slog.Attr{slog.String("task_id", id)}, args...)
+	if err == nil {
+		b.mutations().Status(ctx, current, status)
+	}
 	return err
 }
 

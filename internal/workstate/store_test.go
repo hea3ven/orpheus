@@ -15,7 +15,7 @@ import (
 
 func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) {
 	disk, _ := newStore(t)
-	store, err := disk.Acquire(t.Context(), "repo", "task", false)
+	store, err := disk.Acquire(t.Context(), "repo", "task", "update workflow")
 	require.NoError(t, err)
 	defer func() { require.NoError(t, store.Close()) }()
 	original := retainedHistory(t)

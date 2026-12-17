@@ -35,7 +35,7 @@ func TestIntegrationAdapterContractWorktreesPreservePathsLocksAndMissingRegistra
 	}, trees)
 
 	common := filepath.Join(repo, ".git")
-	require.ErrorContains(t, commands.RemoveOwnedWorktreeRegistration(common, locked), "locked")
+	require.ErrorContains(t, commands.RemoveOwnedWorktreeRegistration(t.Context(), common, locked), "locked")
 	for _, partial := range []bool{false, true} {
 		dir := addTaskBranchWorktree(t, repo, fmt.Sprintf("partial-%t", partial))
 		if partial {
@@ -43,7 +43,7 @@ func TestIntegrationAdapterContractWorktreesPreservePathsLocksAndMissingRegistra
 		} else {
 			require.NoError(t, os.RemoveAll(dir))
 		}
-		require.NoError(t, commands.RemoveOwnedWorktreeRegistration(common, dir))
+		require.NoError(t, commands.RemoveOwnedWorktreeRegistration(t.Context(), common, dir))
 		if partial {
 			assert.DirExists(t, dir, "removing administration does not remove files")
 		}

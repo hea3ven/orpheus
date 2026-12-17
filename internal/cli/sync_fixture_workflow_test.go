@@ -114,29 +114,31 @@ func (g *memorySyncGit) CheckMerge(context.Context, string, string) error {
 	return nil
 }
 
-func (g *memorySyncGit) Merge(_ context.Context, _, branch, _ string) error {
+func (g *memorySyncGit) Merge(_ context.Context, _, branch string, _ gitmeta.CheckoutIdentity) (string, error) {
 	if len(g.conflicts) > 0 {
 		g.mergeActive = true
 		g.mergeSource = g.originHeads[branch]
-		return gitmeta.ErrMergeConflict
+		return "", gitmeta.ErrMergeConflict
 	}
 	g.behind = false
-	return g.commit(branch)
+	err := g.commit(branch)
+	return g.checkout.head, err
 }
 
 func (g *memorySyncGit) UnmergedFiles(context.Context, string) ([]string, error) {
 	return slices.Clone(g.conflicts), nil
 }
 
-func (g *memorySyncGit) CommitResolution(_ context.Context, dir string, files []string) ([]string, error) {
+func (g *memorySyncGit) CommitResolution(_ context.Context, dir, _ string, files []string) (string, []string, error) {
 	if dir != g.checkout.dir || !g.mergeActive || !slices.Equal(files, g.conflicts) {
-		return nil, errors.New("unexpected merge or conflict paths")
+		return "", nil, errors.New("unexpected merge or conflict paths")
 	}
 	if !g.resolved {
-		return slices.Clone(g.conflicts), nil
+		return "", slices.Clone(g.conflicts), nil
 	}
 	g.mergeActive, g.behind = false, false
-	return nil, g.commit(g.calls[len(g.calls)-1].DefaultBranch)
+	err := g.commit(g.calls[len(g.calls)-1].DefaultBranch)
+	return g.checkout.head, nil, err
 }
 
 func (g *memorySyncGit) PushTaskBranch(_ context.Context, dir, branch string) error {

@@ -132,7 +132,7 @@ func (b *memoryBackend) acquireProcessLock(path string, wait bool) (func() error
 		released := b.locks[path]
 		b.mu.Unlock()
 		if !wait {
-			return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrExist}
+			return nil, errLockBusy
 		}
 		<-released
 		b.mu.Lock()

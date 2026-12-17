@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +15,8 @@ import (
 const (
 	globalMutationLockDir  = "locks"
 	globalMutationLockFile = "mutation.lock"
+	lockWaitLimit          = 3 * time.Second
+	lockRetryInterval      = 10 * time.Millisecond
 )
 
 // LockAcquisitionError reports a failed lock acquisition.
@@ -36,16 +37,17 @@ func (e *LockAcquisitionError) Error() string {
 		operation = "mutation"
 	}
 
-	if e.Path == "" {
-		if e.Err == nil {
-			return fmt.Sprintf("failed to acquire lock for %s", operation)
-		}
-		return fmt.Sprintf("failed to acquire lock for %s: %v", operation, e.Err)
+	message := "failed to acquire lock for " + operation
+	if e.Path != "" {
+		message += ": " + e.Path
 	}
-	if e.Err == nil {
-		return fmt.Sprintf("failed to acquire lock for %s: %s", operation, e.Path)
+	if errors.Is(e.Err, errLockBusy) {
+		return fmt.Sprintf("%s: timed out after %s; check for a competing command before retrying", message, lockWaitLimit)
 	}
-	return fmt.Sprintf("failed to acquire lock for %s: %s: %v", operation, e.Path, e.Err)
+	if e.Err != nil {
+		message += ": " + e.Err.Error()
+	}
+	return message
 }
 
 // Unwrap returns the underlying acquisition error.
@@ -82,7 +84,7 @@ func WithGlobalMutationLockLogger(
 
 	lockPath := globalMutationLockPathCandidate(paths)
 	span := logging.Start(ctx, logger, "global mutation lock", lockAttrs(operation, lockPath, attrs...)...)
-	lock, err := paths.acquireGlobalMutationLock(operation)
+	lock, err := paths.acquireGlobalMutationLock(ctx, operation)
 	if err != nil {
 		span.FinishError(ctx, err)
 		return err
@@ -108,28 +110,39 @@ func WithGlobalMutationLockLogger(
 }
 
 // AcquireProcessLock takes exclusive ownership until release or process exit.
-// Retry only acquisition, never a mutation that might have already run.
-func (p Paths) AcquireProcessLock(ctx context.Context, rel string, retry bool) (func() error, error) {
+func (p Paths) AcquireProcessLock(ctx context.Context, rel, operation string) (func() error, error) {
 	path, err := p.DataPath(rel)
 	if err != nil {
 		return nil, err
 	}
-	for attempt := 1; ; attempt++ {
+	return acquireWithRetry(ctx, operation, path, func() (func() error, error) {
+		return p.backend.acquireProcessLock(path, false)
+	})
+}
+
+// Only acquisition can be retried. Neither the mutation nor release runs here.
+func acquireWithRetry(ctx context.Context, operation, path string, try func() (func() error, error)) (func() error, error) {
+	deadline := time.Now().Add(lockWaitLimit)
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		release, err := p.backend.acquireProcessLock(path, false)
+		release, err := try()
 		if err == nil {
 			return release, nil
 		}
-		if !retry || attempt >= 100 || !errors.Is(err, os.ErrExist) {
-			return nil, &LockAcquisitionError{Operation: "task mutation", Path: path, Err: err}
+		remaining := time.Until(deadline)
+		if errors.Is(err, errLockBusy) && remaining > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(min(lockRetryInterval, remaining)):
+			}
+			if time.Now().Before(deadline) {
+				continue
+			}
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
+		return nil, &LockAcquisitionError{Operation: operation, Path: path, Err: err}
 	}
 }
 
@@ -158,7 +171,7 @@ func lockAttrs(operation string, path string, attrs ...slog.Attr) []slog.Attr {
 	return lockAttrs
 }
 
-func (p Paths) acquireGlobalMutationLock(operation string) (*mutationLock, error) {
+func (p Paths) acquireGlobalMutationLock(ctx context.Context, operation string) (*mutationLock, error) {
 	lockPath, err := p.DataPath(filepath.Join(globalMutationLockDir, globalMutationLockFile))
 	if err != nil {
 		return nil, &LockAcquisitionError{
@@ -167,13 +180,11 @@ func (p Paths) acquireGlobalMutationLock(operation string) (*mutationLock, error
 			Err:       err,
 		}
 	}
-	release, err := p.backend.acquireLock(lockPath, directoryMode, fileMode)
+	release, err := acquireWithRetry(ctx, operation, lockPath, func() (func() error, error) {
+		return p.backend.acquireLock(lockPath, directoryMode, fileMode)
+	})
 	if err != nil {
-		return nil, &LockAcquisitionError{
-			Operation: operation,
-			Path:      lockPath,
-			Err:       err,
-		}
+		return nil, err
 	}
 
 	return &mutationLock{path: lockPath, releaseFn: release}, nil

@@ -10,6 +10,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Only a conflicting exclusive create or flock signals contention. Errors
+// preparing the lock directory or opening a task file must not be retried.
+var errLockBusy = fmt.Errorf("lock held: %w", os.ErrExist)
+
 type backend interface {
 	canonicalPath(path string) (string, error)
 	checkTree(path string) error
@@ -66,6 +70,9 @@ func (osBackend) acquireLock(path string, dirMode, lockMode os.FileMode) (func()
 	}
 
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, lockMode)
+	if errors.Is(err, os.ErrExist) {
+		return nil, errLockBusy
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -104,8 +111,8 @@ func (osBackend) acquireProcessLock(path string, wait bool) (func() error, error
 	}
 	if err != nil {
 		_ = file.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, os.ErrExist
+		if !wait && errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, errLockBusy
 		}
 		return nil, err
 	}

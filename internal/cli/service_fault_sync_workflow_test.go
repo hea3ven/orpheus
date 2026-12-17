@@ -11,6 +11,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -47,7 +48,7 @@ func (g *observedSyncConflictGit) recordedSync() *work.BranchSync {
 	return &view.Work.Workflows[ref.Workflow].Phases[ref.Phase].(*work.ExternalReviewPhase).BranchSyncs[*ref.BranchSync]
 }
 
-func (g *observedSyncConflictGit) Merge(ctx context.Context, dir, branch, ref string) error {
+func (g *observedSyncConflictGit) Merge(ctx context.Context, dir, branch string, before gitmeta.CheckoutIdentity) (string, error) {
 	observed := g.recordedSync()
 	require.Equal(g.t, g.checkout.head, observed.Checkpoint.LocalHead)
 	require.Equal(g.t, g.originHeads[g.checkout.branch], observed.Checkpoint.RemoteHead)
@@ -55,10 +56,10 @@ func (g *observedSyncConflictGit) Merge(ctx context.Context, dir, branch, ref st
 	require.Nil(g.t, observed.ConflictResolution)
 	require.Nil(g.t, observed.LocalCommit)
 	g.begins++
-	return g.memorySyncGit.Merge(ctx, dir, branch, ref)
+	return g.memorySyncGit.Merge(ctx, dir, branch, before)
 }
 
-func (g *observedSyncConflictGit) CommitResolution(ctx context.Context, dir string, files []string) ([]string, error) {
+func (g *observedSyncConflictGit) CommitResolution(ctx context.Context, dir, branch string, files []string) (string, []string, error) {
 	observed := g.recordedSync()
 	require.NotNil(g.t, observed.ConflictResolution)
 	native, ok := observed.ConflictResolution.Execution.Process.(*work.ExitedProcess)
@@ -67,7 +68,7 @@ func (g *observedSyncConflictGit) CommitResolution(ctx context.Context, dir stri
 	require.Nil(g.t, observed.LocalCommit)
 	require.Nil(g.t, observed.Push)
 	g.commits++
-	return g.memorySyncGit.CommitResolution(ctx, dir, files)
+	return g.memorySyncGit.CommitResolution(ctx, dir, branch, files)
 }
 
 func (g *observedSyncConflictGit) PushTaskBranch(ctx context.Context, dir, branch string) error {

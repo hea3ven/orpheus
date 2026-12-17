@@ -164,7 +164,7 @@ func TestIntegrationWorkflowTaskBlockingAcrossSourcesPreservesExecutionsAndWorkf
 	require.Len(t, repo.worktrees, 2, "retries reuse the same dedicated checkout")
 
 	holdMutationLock(t, fixture.paths)
-	_, _, err = fixture.execute("task", "block", "be-prerequisite")
+	_, _, err = fixture.executeContended("task", "block", "be-prerequisite")
 	require.Error(t, err)
 	assert.Equal(t, taskmodel.StatusOpen, beta.tasks["be-prerequisite"].Status, "lock contention prevents source mutation")
 }
@@ -220,7 +220,7 @@ func assertConcurrentEpicBlockCannotOvertakeActivation(t *testing.T, fixture *ta
 	require.NoError(t, err)
 	resume := pauseCommandAtParentRead(t, fixture, beta, child.Relations.ParentID, "task", "start", child.ID)
 
-	_, _, err = fixture.execute("task", "block", child.Relations.ParentID)
+	_, _, err = fixture.executeContended("task", "block", child.Relations.ParentID)
 	var locked *state.LockAcquisitionError
 	require.ErrorAs(t, err, &locked, "epic activation must hold the shared lock while inspecting its parent")
 	parentAfter, err := beta.Get(t.Context(), child.Relations.ParentID)

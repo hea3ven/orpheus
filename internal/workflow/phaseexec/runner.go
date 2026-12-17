@@ -41,8 +41,8 @@ func (r Runner) lock(ctx context.Context, name string, f func() error) error {
 // It returns only committed state. A failed save discards the edited state
 // without reloading; a preparation or update error attempts to reload it for
 // recovery. If no committed state is available, the returned state is empty.
-// Callers must not reuse the input or its aliases. ReleaseForEffect reloads
-// independent checkpoints before recording the result, even without an update.
+// Callers must not reuse the input or its aliases. After an effect the runner
+// reloads independent checkpoints even if there is no further update.
 func (r Runner) Execute(ctx context.Context, current work.State, op Operation) (work.State, error) {
 	var prepared Prepared
 	var observed Result
@@ -81,8 +81,16 @@ func (r Runner) Execute(ctx context.Context, current work.State, op Operation) (
 	if prepared.Run != nil {
 		observed = prepared.Run(ctx)
 	}
-	// Observed exits and recovery facts survive cancellation of their effect.
-	recordErr := r.lock(context.WithoutCancel(ctx), op.Name, func() error {
+	if observed.beforeEffect {
+		// Failed admission has no observation or independent writes to reload.
+		if observed.Err != nil {
+			return current, observed.Err
+		}
+	} else {
+		// Observed exits and recovery facts survive cancellation of their effect.
+		ctx = context.WithoutCancel(ctx)
+	}
+	recordErr := r.lock(ctx, op.Name, func() error {
 		latest, err := r.Store.Load(r.RepositoryID, r.TaskID)
 		if err != nil {
 			return err

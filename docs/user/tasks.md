@@ -91,6 +91,16 @@ Finish active workflows and stop older Orpheus processes before upgrading.
 Leave historical workflow files in place for inspection. This upgrade does not
 change task-source data, checkouts, or Git branches.
 
+When another command holds a task or shared mutation lock, Orpheus waits
+up to three seconds for that lock. If it becomes available, the command
+continues. Otherwise the error names the operation and lock path. Check for
+another running command and inspect any work already done before retrying.
+Orpheus retries lock acquisition only, not the work itself. Do not delete
+lock files to force a retry.
+
+A supervisor returning from an attached agent waits without a timeout to
+regain task ownership so it can record the result, even after cancellation.
+
 ## Remove a repository
 
 ```sh

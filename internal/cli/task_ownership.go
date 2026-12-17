@@ -22,24 +22,24 @@ func withTaskMutation(cmd *cobra.Command, opts *rootOptions, id string, mutate f
 	if err != nil {
 		return err
 	}
-	return deps.withOwnership(cmd.Context(), target.Resolved.Source.Repository.ID, target.Resolved.TaskID, false, func(owned *invocationDependencies) error {
+	return deps.withOwnership(cmd, target.Resolved.Source.Repository.ID, target.Resolved.TaskID, func(owned *invocationDependencies) error {
 		return mutate(owned, target)
 	})
 }
 
-func (d *invocationDependencies) withAgentMutation(ctx context.Context, mutate func(*invocationDependencies) error) error {
+func (d *invocationDependencies) withAgentMutation(cmd *cobra.Command, mutate func(*invocationDependencies) error) error {
 	resolver := agent.ActiveContextResolver{Env: d.environment}
 	repoID, taskID, err := resolver.TaskIdentity()
 	if err != nil {
 		return err
 	}
-	return d.withOwnership(ctx, repoID, taskID, true, mutate)
+	return d.withOwnership(cmd, repoID, taskID, mutate)
 }
 
 // Only the scoped copy can use the session, including for progress views.
 // Batch discovery and other invocations continue to read committed files.
-func (d *invocationDependencies) withOwnership(ctx context.Context, repoID, taskID string, retry bool, mutate func(*invocationDependencies) error) error {
-	return d.taskStateStore.WithOwnership(ctx, repoID, taskID, retry, func(store taskstate.Store) error {
+func (d *invocationDependencies) withOwnership(cmd *cobra.Command, repoID, taskID string, mutate func(*invocationDependencies) error) error {
+	return d.taskStateStore.WithOwnership(cmd.Context(), repoID, taskID, cmd.CommandPath(), func(store taskstate.Store) error {
 		owned := *d
 		owned.taskStateStore = store
 		owned.agentLauncher = taskLauncher{launcher: d.agentLauncher, session: store.Workflows}

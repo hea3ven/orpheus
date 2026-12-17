@@ -70,17 +70,17 @@ func (g *integrationFacts) HeadCommit(context.Context, string) (string, error) {
 	return g.refs[g.ref], nil
 }
 
-func (g *integrationFacts) FastForward(_ context.Context, _, commit string) error {
+func (g *integrationFacts) FastForward(_ context.Context, _, _, commit string) error {
 	g.forwards++
 	g.refs[g.ref] = commit
 	return nil
 }
 
-func (g *integrationFacts) PushExactCommit(_ context.Context, _, branch, commit string) error {
+func (g *integrationFacts) PushExactCommit(_ context.Context, _, branch, commit string) (string, error) {
 	g.pushes++
 	g.pushedBranch = branch
 	g.remote = commit
-	return nil
+	return g.remote, nil
 }
 
 const (

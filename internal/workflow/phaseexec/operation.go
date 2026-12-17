@@ -39,8 +39,15 @@ type Prepared struct {
 }
 
 type Result struct {
-	Update Change
-	Err    error
+	Update       Change
+	Err          error
+	beforeEffect bool
+}
+
+// BeforeEffect proposes a reservation that still requires a live command.
+// On failure there must be no effects or independent checkpoints to record.
+func BeforeEffect(intent Change, err error) Result {
+	return Result{Update: intent, Err: err, beforeEffect: true}
 }
 
 // ErrStaleInput refuses responses to replaced owners or changed state.

@@ -15,7 +15,12 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/tasksource"
 )
+
+func (b TaskBackend) mutations() tasksource.Mutations {
+	return tasksource.Mutations{Logger: b.logger, Component: "beads", RepoID: b.repoID}
+}
 
 // crossTypeBlockingDependencyType recognizes existing Orpheus blocking edges.
 // New relationships use Beads' native blocks type, including across issue types.
@@ -294,6 +299,7 @@ func (b TaskBackend) Create(ctx context.Context, opts task.CreateOptions) (task.
 	if strings.TrimSpace(created.ID) == "" {
 		return task.Task{}, fmt.Errorf("create Beads task in %q: bd create response did not include task id%s", b.dir, formattedOutput(result))
 	}
+	b.mutations().Created(ctx, created, createOpts.ParentID, createOpts.BlockingIDs)
 	return created, nil
 }
 
@@ -319,13 +325,15 @@ func (b TaskBackend) MarkInProgress(ctx context.Context, id string, branch strin
 	if err := validateMarkInProgressState(current, branch, worktree); err != nil {
 		return fmt.Errorf("mark Beads task %q in progress in %q: %w", id, b.dir, err)
 	}
-	if current.Status == task.StatusInProgress {
-		if markInProgressMetadataMatches(current.OrpheusMetadata(), branch, worktree) {
-			return nil
-		}
-		return b.writeMarkInProgress(ctx, id, branch, worktree, false)
+	if current.Status == task.StatusInProgress && markInProgressMetadataMatches(current.OrpheusMetadata(), branch, worktree) {
+		return nil
 	}
-	return b.writeMarkInProgress(ctx, id, branch, worktree, true)
+	if err := b.writeMarkInProgress(ctx, id, branch, worktree, current.Status != task.StatusInProgress); err != nil {
+		return err
+	}
+	b.mutations().Dispatch(ctx, current, current.OrpheusMetadata(), branch, worktree)
+	b.mutations().Status(ctx, current, task.StatusInProgress)
+	return nil
 }
 
 func (b TaskBackend) writeMarkInProgress(ctx context.Context, id, branch, worktree string, setStatus bool) error {
@@ -381,6 +389,7 @@ func (b TaskBackend) StartEpic(ctx context.Context, id string) error {
 		}
 		return err
 	}
+	b.mutations().Status(ctx, current, task.StatusInProgress)
 	return nil
 }
 
@@ -410,6 +419,7 @@ func (b TaskBackend) SetPRURL(ctx context.Context, id string, prURL string) erro
 		}
 		return err
 	}
+	b.mutations().PullRequest(ctx, task.Task{ID: id, IssueType: task.IssueTypeTask})
 	return nil
 }
 
@@ -439,6 +449,7 @@ func (b TaskBackend) Close(ctx context.Context, id string) error {
 		}
 		return err
 	}
+	b.mutations().Status(ctx, current, task.StatusClosed)
 	return nil
 }
 
@@ -464,6 +475,9 @@ func (b TaskBackend) Cancel(ctx context.Context, id, reason string) error {
 	}
 	// Unfinished prerequisites do not prevent retirement, and the edges remain.
 	_, err = b.runWrite(ctx, "cancel task", "close", id, "--force", "--reason", closeReason)
+	if err == nil {
+		b.mutations().Status(ctx, current, task.StatusCancelled)
+	}
 	return err
 }
 
@@ -503,13 +517,13 @@ func (b TaskBackend) Update(ctx context.Context, opts task.UpdateOptions) (task.
 		if _, err := b.runWrite(ctx, "update cross-repository dependencies", "update", id, "--set-metadata", task.MetadataCrossRepositoryBlocks+"="+metadata[task.MetadataCrossRepositoryBlocks]); err != nil {
 			return task.Task{}, err
 		}
+		b.mutations().CrossRepositoryDependencies(ctx, current, updateOpts)
 	}
 	updateOpts.RemoveBlockingIDs = task.LocalBlockingIDs(updateOpts.RemoveBlockingIDs, remoteIDs)
-	if err := b.updateContentFields(ctx, id, updateOpts); err != nil {
+	if err := b.updateContentFields(ctx, current, updateOpts); err != nil {
 		return task.Task{}, err
 	}
-
-	if err := b.updateParent(ctx, id, updateOpts); err != nil {
+	if err := b.updateParent(ctx, current, updateOpts); err != nil {
 		return task.Task{}, err
 	}
 
@@ -521,7 +535,7 @@ func (b TaskBackend) Update(ctx context.Context, opts task.UpdateOptions) (task.
 	// Limit it to blocking edges that were present when this update began so a
 	// retry-safe absent removal cannot delete an unrelated relationship.
 	removeIDs := existingBlockingDependencyIDs(current, updateOpts.RemoveBlockingIDs)
-	if err := b.removeBlockingDependencies(ctx, id, removeIDs); err != nil {
+	if err := b.removeBlockingDependencies(ctx, current, removeIDs); err != nil {
 		return task.Task{}, err
 	}
 
@@ -533,7 +547,8 @@ func (b TaskBackend) Update(ctx context.Context, opts task.UpdateOptions) (task.
 	return updated, nil
 }
 
-func (b TaskBackend) updateContentFields(ctx context.Context, id string, opts task.UpdateOptions) error {
+func (b TaskBackend) updateContentFields(ctx context.Context, current task.Task, opts task.UpdateOptions) error {
+	id := current.ID
 	// Priority-only edits still require a native field update.
 	hasContentFields := opts.Title != nil || opts.Description != nil || opts.Design != nil ||
 		opts.AcceptanceCriteria != nil || opts.ExternalRef != nil || opts.Priority != nil
@@ -574,10 +589,12 @@ func (b TaskBackend) updateContentFields(ctx context.Context, id string, opts ta
 		}
 		return err
 	}
+	b.mutations().Content(ctx, current, opts)
 	return nil
 }
 
-func (b TaskBackend) updateParent(ctx context.Context, id string, opts task.UpdateOptions) error {
+func (b TaskBackend) updateParent(ctx context.Context, current task.Task, opts task.UpdateOptions) error {
+	id := current.ID
 	if opts.ParentID == nil {
 		return nil
 	}
@@ -601,6 +618,7 @@ func (b TaskBackend) updateParent(ctx context.Context, id string, opts task.Upda
 		}
 		return err
 	}
+	b.mutations().Parent(ctx, current, opts.ParentID)
 	return nil
 }
 
@@ -642,6 +660,7 @@ func (b TaskBackend) addBlockingDependencies(ctx context.Context, current task.T
 			}
 			return err
 		}
+		b.mutations().Dependency(ctx, current, depID, true)
 	}
 	return nil
 }
@@ -665,7 +684,8 @@ func existingBlockingDependencyIDs(current task.Task, requested []string) []stri
 	return filtered
 }
 
-func (b TaskBackend) removeBlockingDependencies(ctx context.Context, id string, depIDs []string) error {
+func (b TaskBackend) removeBlockingDependencies(ctx context.Context, current task.Task, depIDs []string) error {
+	id := current.ID
 	for _, depID := range depIDs {
 		result, err := b.runWriteWithAttrs(
 			ctx,
@@ -685,6 +705,7 @@ func (b TaskBackend) removeBlockingDependencies(ctx context.Context, id string, 
 			}
 			return err
 		}
+		b.mutations().Dependency(ctx, current, depID, false)
 	}
 	return nil
 }

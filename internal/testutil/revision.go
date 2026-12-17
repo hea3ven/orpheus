@@ -61,6 +61,6 @@ func (g *RevisionCommands) LatestReflogEntry(context.Context, string, string) (g
 	return g.Entry, nil
 }
 
-func (*RevisionCommands) CommitIndex(context.Context, string, string, string) error {
+func (*RevisionCommands) CommitIndex(context.Context, string, gitmeta.CheckoutIdentity, string, string) (string, error) {
 	panic("unexpected index commit")
 }

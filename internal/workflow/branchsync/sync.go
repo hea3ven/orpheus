@@ -268,7 +268,7 @@ func CommitTaskBranchConflictResolution(ctx context.Context, git ResolutionGit, 
 	if err := validateTaskBranchSyncCheckout(ctx, git, plan); err != nil {
 		return TaskBranchSyncResult{}, err
 	}
-	unresolved, err := git.CommitResolution(ctx, plan.Worktree, conflictFiles)
+	head, unresolved, err := git.CommitResolution(ctx, plan.Worktree, plan.Branch, conflictFiles)
 	if err != nil {
 		return TaskBranchSyncResult{}, err
 	}
@@ -276,10 +276,6 @@ func CommitTaskBranchConflictResolution(ctx context.Context, git ResolutionGit, 
 		result.Status = TaskBranchSyncConflicted
 		result.ConflictFiles = unresolved
 		return result, fmt.Errorf("complete conflict resolution for task branch %q: unresolved merge conflicts remain: %s", plan.Branch, strings.Join(unresolved, ", "))
-	}
-	head, err := git.HeadCommit(ctx, plan.Worktree)
-	if err != nil {
-		return TaskBranchSyncResult{}, err
 	}
 	result.Status, result.Head = TaskBranchSyncUpdated, head
 	return result, nil
@@ -374,7 +370,9 @@ func beginFetchedTaskBranchConflictResolution(ctx context.Context, git MergeGit,
 			return TaskBranchSyncResult{}, err
 		}
 	}
-	if err := git.Merge(ctx, plan.Worktree, plan.DefaultBranch, remoteRef); err != nil {
+	before := gitmeta.CheckoutIdentity{Ref: "refs/heads/" + plan.Branch, Commit: previousHead}
+	head, err := git.Merge(ctx, plan.Worktree, plan.DefaultBranch, before)
+	if err != nil {
 		if errors.Is(err, gitmeta.ErrMergeConflict) {
 			conflictFiles, filesErr := git.UnmergedFiles(ctx, plan.Worktree)
 			if filesErr != nil {
@@ -388,10 +386,6 @@ func beginFetchedTaskBranchConflictResolution(ctx context.Context, git MergeGit,
 		return TaskBranchSyncResult{}, err
 	}
 	if err := revision.RequireClean(ctx, git, plan.Worktree, "task sync branch update"); err != nil {
-		return TaskBranchSyncResult{}, err
-	}
-	head, err := git.HeadCommit(ctx, plan.Worktree)
-	if err != nil {
 		return TaskBranchSyncResult{}, err
 	}
 	result.Status = TaskBranchSyncUpdated

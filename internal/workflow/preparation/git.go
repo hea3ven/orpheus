@@ -66,8 +66,8 @@ type ResetGit interface {
 	CheckoutTaskBranchNoOverwriteIgnore(ctx context.Context, repoRoot, branch string) error
 	CheckRepoRootIgnoredObstructions(ctx context.Context, repoPath, targetCommit string) error
 	CleanFiles(ctx context.Context, dir string) error
-	RemoveAll(path string) error
-	RemoveOwnedWorktreeRegistration(commonDir, worktreePath string) error
+	RemovePartialWorktree(ctx context.Context, repoRoot, worktreePath string) error
+	RemoveOwnedWorktreeRegistration(ctx context.Context, commonDir, worktreePath string) error
 	ResetHard(ctx context.Context, dir, commit string) error
 	ShortStatus(ctx context.Context, dir string) (string, error)
 }

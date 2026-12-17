@@ -62,7 +62,7 @@ func TestIntegrationAdapterContractConflictCompletionRefusesUnsafeContentsWithou
 			beforeStatus := runGit(t, worktree, "status", "--porcelain=v1")
 			beforeIndex := runGit(t, worktree, "diff", "--cached", "--binary")
 
-			remaining, err := (gitmeta.Commands{}).CommitResolution(t.Context(), worktree, files)
+			_, remaining, err := (gitmeta.Commands{}).CommitResolution(t.Context(), worktree, branch, files)
 			assert.Equal(t, beforeLocal, runGit(t, worktree, "rev-parse", "HEAD"))
 			assert.Equal(t, beforeRemote, runGit(t, origin, "rev-parse", "refs/heads/"+branch))
 			assert.Equal(t, beforeStatus, runGit(t, worktree, "status", "--porcelain=v1"), "refusal must preserve which changes are staged")

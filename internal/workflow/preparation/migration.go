@@ -264,11 +264,11 @@ func reconcileInterruptedWorktreeRemovalToRepoRoot(ctx context.Context, git Rese
 		return err
 	}
 	if removePartialDir {
-		if err := git.RemoveAll(plan.sourceDir); err != nil {
+		if err := git.RemovePartialWorktree(ctx, plan.repoPath, plan.sourceDir); err != nil {
 			return fmt.Errorf("remove partially deleted reset worktree %q: %w", plan.sourceDir, err)
 		}
 	}
-	if err := git.RemoveOwnedWorktreeRegistration(plan.commonDir, plan.sourceDir); err != nil {
+	if err := git.RemoveOwnedWorktreeRegistration(ctx, plan.commonDir, plan.sourceDir); err != nil {
 		return err
 	}
 	after, err := inspectWorktreeRegistration(ctx, git, plan.repoPath, plan.sourceDir)
@@ -398,11 +398,11 @@ func reconcileInterruptedWorktreeAdd(ctx context.Context, git ResetGit, plan wor
 		return err
 	}
 	if removePartialDir {
-		if err := git.RemoveAll(plan.targetDir); err != nil {
+		if err := git.RemovePartialWorktree(ctx, plan.repoPath, plan.targetDir); err != nil {
 			return fmt.Errorf("remove partially created reset worktree %q: %w", plan.targetDir, err)
 		}
 	}
-	if err := git.RemoveOwnedWorktreeRegistration(plan.commonDir, plan.targetDir); err != nil {
+	if err := git.RemoveOwnedWorktreeRegistration(ctx, plan.commonDir, plan.targetDir); err != nil {
 		return err
 	}
 	if err := git.AddWorktree(ctx, plan.repoPath, plan.targetDir, req.Branch); err != nil {

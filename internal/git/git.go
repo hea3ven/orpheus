@@ -229,6 +229,11 @@ func runGitContextLogger(ctx context.Context, logger *slog.Logger, dir string, o
 }
 
 func runCommand(ctx context.Context, logger *slog.Logger, operation string, command Command) (string, error) {
+	result, err := runCommandResult(ctx, logger, operation, command)
+	return combineCommandOutput(result), err
+}
+
+func runCommandResult(ctx context.Context, logger *slog.Logger, operation string, command Command) (CommandResult, error) {
 	span := logging.Start(ctx, logger, "git command",
 		slog.String("component", "git"),
 		slog.String("operation", operation),
@@ -239,14 +244,13 @@ func runCommand(ctx context.Context, logger *slog.Logger, operation string, comm
 		runner = systemCommandRunner{}
 	}
 	result, err := runner.Run(ctx, command)
-	output := combineCommandOutput(result)
 	finishAttrs := gitExitAttrs(err)
-	if err != nil && expectedGitAbsence(operation, output, err) {
+	if err != nil && expectedGitAbsence(operation, combineCommandOutput(result), err) {
 		span.Finish(ctx, logging.StatusExpectedAbsence, finishAttrs...)
 	} else {
 		span.FinishError(ctx, err, finishAttrs...)
 	}
-	return output, err
+	return result, err
 }
 
 // NewCommandRunner constructs the concrete Git process adapter. A nil environment

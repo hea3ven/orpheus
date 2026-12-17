@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -34,6 +37,7 @@ const (
 
 // Options describes one doctor diagnostics run.
 type Options struct {
+	Logger           *slog.Logger
 	Effects          Effects
 	Paths            state.Paths
 	Registry         registry.Registry
@@ -133,7 +137,7 @@ type executionRef struct {
 }
 
 // Run executes doctor diagnostics across registered repositories and local task state.
-func Run(opts Options) (Result, error) {
+func Run(ctx context.Context, opts Options) (Result, error) {
 	opts = opts.withDefaults()
 	store := taskstate.NewStore(opts.Paths)
 	env := opts.Env
@@ -166,13 +170,13 @@ func Run(opts Options) (Result, error) {
 				if opts.RecalculateUsage {
 					return diagnoseTaskUsage(&result, opts.Paths, store, usage, repo, taskState, opts.Fix)
 				}
-				if err := diagnoseClosedTaskWorktree(&result, opts, store, source, sourceOK, backend, backendErr, taskState); err != nil {
+				if err := diagnoseClosedTaskWorktree(ctx, &result, opts, store, source, sourceOK, backend, backendErr, taskState); err != nil {
 					return fmt.Errorf("worktree cleanup: %w", err)
 				}
-				return diagnoseTask(&result, opts.Paths, store, usage, repo, taskState, opts.Fix, opts.Probe, opts.Effects.SyncGit)
+				return diagnoseTask(ctx, &result, opts, store, usage, repo, taskState)
 			}
 			if opts.Fix {
-				err = store.WithOwnership(context.Background(), repo.ID, taskID, false, diagnose)
+				err = store.WithOwnership(ctx, repo.ID, taskID, "doctor --fix", diagnose)
 			} else {
 				err = diagnose(store)
 			}
@@ -220,6 +224,7 @@ func doctorSourcesByRepoID(sources []task.RepositorySource) map[string]task.Repo
 }
 
 func diagnoseClosedTaskWorktree(
+	ctx context.Context,
 	result *Result,
 	opts Options,
 	store taskstate.Store,
@@ -253,7 +258,7 @@ func diagnoseClosedTaskWorktree(
 	}
 	var cleanup finalization.WorktreeCleanupResult
 	if opts.Fix {
-		err := state.WithGlobalMutationLock(opts.Paths, "doctor closed-task worktree cleanup", func() error {
+		err := state.WithGlobalMutationLockLogger(ctx, opts.Paths, "doctor closed-task worktree cleanup", opts.Logger, func() error {
 			confirmed, err := backend.Get(context.Background(), taskState.TaskID)
 			if err != nil {
 				return fmt.Errorf("confirm task source closure before cleanup: %w", err)
@@ -263,7 +268,8 @@ func diagnoseClosedTaskWorktree(
 				return nil
 			}
 			cleanupOpts.Task = confirmed
-			cleanup = finalization.CleanClosedTaskWorktree(context.Background(), cleanupOpts)
+			ctx := gitmeta.ContextWithLogger(context.Background(), logging.ForTask(opts.Logger, source.Repository.ID, taskState.TaskID))
+			cleanup = finalization.CleanClosedTaskWorktree(ctx, cleanupOpts)
 			return nil
 		})
 		if err != nil {
@@ -338,25 +344,24 @@ func recordedWorktree(paths state.Paths, taskState taskstate.TaskState) string {
 }
 
 func diagnoseTask(
+	ctx context.Context,
 	result *Result,
-	paths state.Paths,
+	opts Options,
 	store taskstate.Store,
 	usage usageReader,
 	repo registry.Repo,
 	taskState taskstate.TaskState,
-	fix bool,
-	probe phaseexec.ProcessProbe,
-	git branchsync.RecoveryGit,
 ) error {
-	runner := phaseexec.Runner{Store: store.Workflows, Paths: paths, RepositoryID: repo.ID, TaskID: taskState.TaskID}
-	if err := diagnoseImplementationRunRecovery(result, runner, taskState, fix, probe); err != nil {
+	paths, fix, probe, git := opts.Paths, opts.Fix, opts.Probe, opts.Effects.SyncGit
+	runner := phaseexec.Runner{Store: store.Workflows, Paths: paths, RepositoryID: repo.ID, TaskID: taskState.TaskID, Logger: opts.Logger}
+	if err := diagnoseImplementationRunRecovery(ctx, result, runner, taskState, fix, probe); err != nil {
 		return err
 	}
-	if err := diagnoseReviewRecovery(result, runner, taskState, fix, probe); err != nil {
+	if err := diagnoseReviewRecovery(ctx, result, runner, taskState, fix, probe); err != nil {
 		return err
 	}
 	if fix {
-		if err := state.WithGlobalMutationLock(paths, "doctor sync recovery", func() error {
+		if err := state.WithGlobalMutationLockLogger(ctx, paths, "doctor sync recovery", opts.Logger, func() error {
 			current, err := store.Load(repo.ID, taskState.TaskID)
 			if err != nil {
 				return fmt.Errorf("reload task state for locked sync recovery: %w", err)
@@ -399,6 +404,7 @@ func diagnoseTaskUsage(
 }
 
 func diagnoseImplementationRunRecovery(
+	ctx context.Context,
 	result *Result,
 	runner phaseexec.Runner,
 	taskState taskstate.TaskState,
@@ -415,7 +421,7 @@ func diagnoseImplementationRunRecovery(
 	}
 	outcome := string(inspection.Condition)
 	if fix && inspection.Condition == phaseexec.AttachedExecutionRecoverable {
-		reconciled, err := implementation.ReconcileRun(context.Background(), runner, run.Attempt, "doctor_fix", probe)
+		reconciled, err := implementation.ReconcileRun(ctx, runner, run.Attempt, "doctor_fix", probe)
 		switch {
 		case err != nil:
 			outcome = "interruption_failed"
@@ -434,6 +440,7 @@ func diagnoseImplementationRunRecovery(
 }
 
 func diagnoseReviewRecovery(
+	ctx context.Context,
 	result *Result,
 	runner phaseexec.Runner,
 	taskState taskstate.TaskState,
@@ -447,7 +454,7 @@ func diagnoseReviewRecovery(
 	inspection := phaseexec.InspectAttachedExecution(execution.Execution, probe)
 	outcome := string(inspection.Condition)
 	if fix && inspection.Condition == phaseexec.AttachedExecutionRecoverable {
-		reconciled, err := review.ReconcileExecution(context.Background(), runner, execution.Attempt, "doctor_fix", probe)
+		reconciled, err := review.ReconcileExecution(ctx, runner, execution.Attempt, "doctor_fix", probe)
 		switch {
 		case err != nil:
 			outcome = "interruption_failed"
@@ -604,7 +611,8 @@ func rollbackSyncConflictRecovery(
 		diagnosis.outcome, diagnosis.reason = "locally_incompatible", err.Error()
 		return diagnosis
 	}
-	if err := branchsync.RollbackTaskBranchConflictResolution(context.Background(), git, diagnosis.syncOpts, diagnosis.checkpoint); err != nil {
+	ctx := gitmeta.ContextWithLogger(context.Background(), logging.ForTask(runner.Logger, runner.RepositoryID, runner.TaskID))
+	if err := branchsync.RollbackTaskBranchConflictResolution(ctx, git, diagnosis.syncOpts, diagnosis.checkpoint); err != nil {
 		diagnosis.outcome, diagnosis.reason = "rollback_failed", err.Error()
 		return diagnosis
 	}

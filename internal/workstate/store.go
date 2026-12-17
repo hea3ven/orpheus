@@ -37,12 +37,12 @@ func NewStore(paths state.Paths) Store { return Store{paths: paths} }
 
 // Acquire locks the task even if it has no workflow. A session is for one
 // synchronous owner; all copies must stop using it before Close.
-func (s Store) Acquire(ctx context.Context, repositoryID, taskID string, retry bool) (Store, error) {
+func (s Store) Acquire(ctx context.Context, repositoryID, taskID, operation string) (Store, error) {
 	if _, err := relativePath(repositoryID, taskID); err != nil {
 		return Store{}, err
 	}
 	owner := &session{repositoryID: repositoryID, taskID: taskID}
-	release, err := s.paths.AcquireProcessLock(ctx, owner.lockPath(), retry)
+	release, err := s.paths.AcquireProcessLock(ctx, owner.lockPath(), operation)
 	if err != nil {
 		return Store{}, err
 	}
@@ -181,7 +181,7 @@ func (s Store) save(proposed work.State, expected work.StateVersion, recalculate
 	}
 	owner := s
 	if s.session == nil {
-		owner, err = s.Acquire(context.Background(), proposed.RepositoryID, proposed.TaskID, false)
+		owner, err = s.Acquire(context.Background(), proposed.RepositoryID, proposed.TaskID, "save workflow")
 		if err != nil {
 			return 0, err
 		}
