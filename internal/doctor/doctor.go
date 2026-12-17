@@ -360,17 +360,7 @@ func diagnoseTask(
 	if err := diagnoseReviewRecovery(ctx, result, runner, taskState, fix, probe); err != nil {
 		return err
 	}
-	if fix {
-		if err := state.WithGlobalMutationLockLogger(ctx, paths, "doctor sync recovery", opts.Logger, func() error {
-			current, err := store.Load(repo.ID, taskState.TaskID)
-			if err != nil {
-				return fmt.Errorf("reload task state for locked sync recovery: %w", err)
-			}
-			return diagnoseSyncConflictRecovery(result, runner, repo, current, fix, probe, git)
-		}); err != nil {
-			return err
-		}
-	} else if err := diagnoseSyncConflictRecovery(result, runner, repo, taskState, fix, probe, git); err != nil {
+	if err := diagnoseSyncConflictRecovery(ctx, result, runner, repo, taskState, fix, probe, git); err != nil {
 		return err
 	}
 	// Recovery mutates lifecycle facts. Reload before telemetry diagnostics so
@@ -481,6 +471,7 @@ type syncConflictRecoveryDiagnosis struct {
 }
 
 func diagnoseSyncConflictRecovery(
+	ctx context.Context,
 	result *Result,
 	runner phaseexec.Runner,
 	repo registry.Repo,
@@ -495,7 +486,24 @@ func diagnoseSyncConflictRecovery(
 	}
 	diagnosis := classifySyncConflictRecovery(repo, taskState, *operation, probe, git)
 	if fix {
-		diagnosis = repairSyncConflictRecovery(runner, *operation, diagnosis, git)
+		switch diagnosis.outcome {
+		case "pushed":
+			diagnosis = finishPushedSyncConflictRecovery(runner, *operation, diagnosis)
+		case "rollbackable":
+			rollback := func() error {
+				diagnosis = rollbackSyncConflictRecovery(runner, *operation, diagnosis, git)
+				return nil
+			}
+			var err error
+			if operation.Worktree == repo.Path {
+				err = state.WithGlobalMutationLockLogger(ctx, runner.Paths, "doctor sync rollback", runner.Logger, rollback)
+			} else {
+				err = rollback()
+			}
+			if err != nil {
+				return err
+			}
+		}
 	}
 	result.SyncConflictRows = append(result.SyncConflictRows, SyncConflictRow{
 		RepoID: repo.ID, TaskID: taskState.TaskID, Outcome: diagnosis.outcome, Reason: diagnosis.reason,
@@ -572,28 +580,12 @@ func classifyRecoverableSyncConflict(
 	return diagnosis
 }
 
-func repairSyncConflictRecovery(
-	runner phaseexec.Runner,
-	operation taskstate.SyncConflictOperation,
-	diagnosis syncConflictRecoveryDiagnosis,
-	git branchsync.RecoveryGit,
-) syncConflictRecoveryDiagnosis {
-	switch diagnosis.outcome {
-	case "pushed":
-		return finishPushedSyncConflictRecovery(runner, operation, diagnosis)
-	case "rollbackable":
-		return rollbackSyncConflictRecovery(runner, operation, diagnosis, git)
-	default:
-		return diagnosis
-	}
-}
-
 func finishPushedSyncConflictRecovery(
 	runner phaseexec.Runner,
 	operation taskstate.SyncConflictOperation,
 	diagnosis syncConflictRecoveryDiagnosis,
 ) syncConflictRecoveryDiagnosis {
-	_, err := runner.CommitHeld(context.Background(), externalreview.PushChange(operation.Address, diagnosis.remoteHead))
+	_, err := runner.Commit(context.Background(), externalreview.PushChange(operation.Address, diagnosis.remoteHead))
 	if err != nil {
 		diagnosis.outcome, diagnosis.reason = "state_transition_failed", err.Error()
 	}
@@ -616,7 +608,7 @@ func rollbackSyncConflictRecovery(
 		diagnosis.outcome, diagnosis.reason = "rollback_failed", err.Error()
 		return diagnosis
 	}
-	if _, err := runner.CommitHeld(context.Background(), externalreview.RollbackChange(operation.Address, diagnosis.reason)); err != nil {
+	if _, err := runner.Commit(context.Background(), externalreview.RollbackChange(operation.Address, diagnosis.reason)); err != nil {
 		diagnosis.outcome, diagnosis.reason = "rollback_failed", "rollback succeeded but state recording failed"
 		return diagnosis
 	}

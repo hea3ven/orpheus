@@ -61,7 +61,7 @@ func (s *Service) runResolver(owner work.AttemptRef) phaseexec.Operation {
 			return phaseexec.Prepared{}, err
 		}
 		p.DirectSync.Execution = &observed
-		return phaseexec.Prepared{Changed: true, Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Changed: true, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
 			result := launch.Execute(ctx, execution)
 			if result.Started && result.Exit == nil {
 				return phaseexec.Result{Err: errors.Join(result.Err, errors.New("direct resolver has no safe observed exit; publication remains unresolved"))}

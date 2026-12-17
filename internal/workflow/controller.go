@@ -219,25 +219,7 @@ func (s Controller) autoStartTask(ctx context.Context, runner phaseexec.Runner, 
 	default:
 		return work.State{}, s.validateInitialEligibility(ctx, base, "task run")
 	}
-	selections, err := s.captureExperiments()
-	if err != nil {
-		return work.State{}, err
-	}
-	return runner.Commit(ctx, func(snapshot *work.State) (bool, error) {
-		if len(snapshot.Workflows) != 0 {
-			return false, nil
-		}
-		if base.Task.Status == task.StatusOpen {
-			if err := s.recheckInitialParent(ctx, base, "task run"); err != nil {
-				return false, err
-			}
-		}
-		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{
-			Config:      cfg,
-			Experiments: selections,
-		})
-		return true, nil
-	})
+	return s.startWorkflow(ctx, runner, base, current, cfg, "task run")
 }
 
 func closedTaskCanAdvance(current work.State, repoPath string) bool {

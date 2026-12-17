@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -67,7 +66,7 @@ func (s *Service) refreshPublicationChange(ctx context.Context, owner work.Attem
 	if p.Delivery != nil {
 		return nil, nil
 	}
-	if err := s.verifyPublicationOwnership(ctx, s.Source, s.Task, s.Backend, w); err != nil {
+	if err := s.verifyPublicationOwnership(ctx, w); err != nil {
 		return nil, err
 	}
 
@@ -93,13 +92,13 @@ func (s *Service) refreshPublicationChange(ctx context.Context, owner work.Attem
 	return appendPublication(owner, &plan), nil
 }
 
-func (s *Service) verifyPublicationOwnership(ctx context.Context, source task.RepositorySource, item task.Task, backend task.Lister, w *work.Workflow) error {
+func (s *Service) verifyPublicationOwnership(ctx context.Context, w *work.Workflow) error {
 	prepared := w.Context()
-	metadata := item.OrpheusMetadata()
+	metadata := s.Task.OrpheusMetadata()
 	if !metadata.HasBranch || !metadata.HasWorktree || metadata.Branch != prepared.TaskBranch || metadata.Worktree != prepared.Directory {
 		return errors.New("task-source execution target differs from publication ownership")
 	}
-	if err := tasktarget.CheckBranchOwnership(ctx, backend, item.ID, prepared.TaskBranch); err != nil {
+	if err := tasktarget.CheckBranchOwnership(ctx, s.Backend, s.Task.ID, prepared.TaskBranch); err != nil {
 		return err
 	}
 	p, publishing := w.LastPhase().(*work.PublicationPhase)
@@ -107,17 +106,21 @@ func (s *Service) verifyPublicationOwnership(ctx context.Context, source task.Re
 	if publishing {
 		_, direct = p.Target.(*work.DirectMergeTarget)
 	}
-	if direct || prepared.Directory == source.Repository.Path {
-		return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, backend, source.Repository, item.ID, tasktarget.Target{Branch: prepared.TaskBranch, Worktree: source.Repository.Path})
+	if direct || prepared.Directory == s.Source.Repository.Path {
+		return s.checkRootAvailable(ctx, prepared.TaskBranch)
 	}
 	return nil
+}
+
+func (s *Service) checkRootAvailable(ctx context.Context, branch string) error {
+	repo := s.Source.Repository
+	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, s.Backend, repo, s.Task.ID, tasktarget.Target{Branch: branch, Worktree: repo.Path})
 }
 
 func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.State, owner work.AttemptRef) error {
 	w := &snapshot.Workflows[owner.Workflow]
 	p := w.Phases[owner.Phase].(*work.PublicationPhase)
-	backend := s.Backend
-	if err := s.verifyPublicationOwnership(ctx, s.Source, s.Task, backend, w); err != nil {
+	if err := s.verifyPublicationOwnership(ctx, w); err != nil {
 		return err
 	}
 	if p.PreparedFrom != nil {

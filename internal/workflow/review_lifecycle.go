@@ -195,8 +195,7 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 	}, nil
 }
 
-// RecordReviewChildPID persists a newly started reviewer's
-// direct PID under the same mutation protection used for implementation runs.
+// RecordReviewChildPID persists the reviewer's PID before yielding task ownership.
 func (s Controller) RecordReviewChildPID(ref work.AttemptRef, pid int) error {
 	return review.RecordChildPID(s.runner(ref.RepositoryID, ref.TaskID), ref, pid)
 }

@@ -58,17 +58,20 @@ func (s *Service) Respond(current work.State, id phaseexec.InputID, answer Answe
 	default:
 		return phaseexec.Operation{}, errors.New("response does not match pending publication interaction")
 	}
-	return operation("respond to publication interaction", id.Owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
+	_, pause := answer.(PauseAnswer)
+	op := operation("respond to publication interaction", id.Owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
 		if err := validateInput(*snapshot, id); err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		if _, pause := answer.(PauseAnswer); pause {
+		if pause {
 			return phaseexec.Prepared{}, nil
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			return s.applyAnswer(ctx, *snapshot, id, answer)
 		}}, nil
-	}), nil
+	})
+	op.SharedMutation = !pause && current.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Integration != nil
+	return op, nil
 }
 
 func (s *Service) applyAnswer(ctx context.Context, snapshot work.State, id phaseexec.InputID, answer Answer) phaseexec.Result {

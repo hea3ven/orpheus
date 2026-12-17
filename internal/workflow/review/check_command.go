@@ -31,7 +31,7 @@ func (c *checkCommand) operation() phaseexec.Operation {
 		owner := c.opts.Attempt.Address
 		index := len(current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps) - 1
 		owner.Step = &index
-		return phaseexec.Prepared{Changed: changed, Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Changed: changed, Run: func(ctx context.Context) phaseexec.Result {
 			return c.run(ctx, owner)
 		}}, nil
 	}}

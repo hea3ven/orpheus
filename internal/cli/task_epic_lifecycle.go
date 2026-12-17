@@ -138,14 +138,14 @@ func runTaskEpicLifecycle(command *cobra.Command, deps *invocationDependencies, 
 	}
 	service := workflow.EpicLifecycleService{Relationships: &task.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source task.RepositorySource) (task.Getter, error) { return deps.taskBackendFactory(source) }}, Dependencies: &task.DependencyReader{Sources: taskCtx.Sources, Factory: func(source task.RepositorySource) (task.Getter, error) { return deps.taskBackendFactory(source) }}}
 	var result workflow.EpicLifecycleResult
+	transition := service.Close
 	if start {
-		err = state.WithGlobalMutationLockLogger(command.Context(), deps.paths, operation, deps.logger, func() error {
-			result, err = service.Start(command.Context(), lifecycleBackend, resolvedCtx.Resolved.TaskID)
-			return err
-		})
-	} else {
-		result, err = service.Close(command.Context(), lifecycleBackend, resolvedCtx.Resolved.TaskID)
+		transition = service.Start
 	}
+	err = state.WithGlobalMutationLockLogger(command.Context(), deps.paths, operation, deps.logger, func() error {
+		result, err = transition(command.Context(), lifecycleBackend, resolvedCtx.Resolved.TaskID)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", operation, resolvedCtx.Resolved.TaskID, epicLifecycleGuidance(err, resolvedCtx.Resolved.TaskID))
 	}

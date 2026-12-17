@@ -329,10 +329,10 @@ may reopen native blocked dependents after cancellation, but Orpheus still block
 work on a cancelled prerequisite as long as the dependency remains.
 
 Managed storage is for Orpheus to mutate. Direct external writes bypass its
-protection and are unsupported unless you accept responsibility. The mutation lock
-covers participating writers, not every entry point yet. Avoid simultaneous
-uncoordinated edits. A lock also cannot undo completed SDK calls after an error or
-crash. Lists and task details assembled across calls are not a single snapshot.
+protection and are unsupported unless you accept responsibility. Independent tasks
+can record progress while other commands change shared repository resources.
+Avoid simultaneous uncoordinated edits. A lock cannot undo completed SDK calls
+after an error or crash. Lists and task details assembled across calls are not a single snapshot.
 
 If creation reports a created ID with an error, inspect that task and repair its
 dependencies with `task edit`. Do not repeat `task create`. Failed edits may have

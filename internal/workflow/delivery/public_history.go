@@ -16,6 +16,7 @@ import (
 type publicPreflight struct {
 	owner   work.AttemptRef
 	content PullRequestContent
+	pushed  bool
 }
 
 type prObservation struct {
@@ -36,8 +37,11 @@ func (s *Service) nextPR(current work.State, selected committedPublication) (pha
 	if needsPackageComparison(p) {
 		return phaseexec.Run[Request, Outcome](s.describePackageChanges(owner)), nil
 	}
+	if !s.preflight.pushed {
+		return phaseexec.Run[Request, Outcome](s.pushPublicBranch(owner)), nil
+	}
 	if s.prObservation == nil {
-		return phaseexec.Run[Request, Outcome](s.pushAndFindPR(owner)), nil
+		return phaseexec.Run[Request, Outcome](s.findPR(owner)), nil
 	}
 	if s.prObservation.url == "" {
 		return phaseexec.Run[Request, Outcome](s.createPR(owner)), nil
@@ -136,14 +140,25 @@ func (s *Service) describePackageChanges(owner work.AttemptRef) phaseexec.Operat
 	})
 }
 
-func (s *Service) pushAndFindPR(owner work.AttemptRef) phaseexec.Operation {
-	return operation("push and reconcile public PR", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+func (s *Service) pushPublicBranch(owner work.AttemptRef) phaseexec.Operation {
+	return sharedOperation("push and track public branch", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		req := publicationRequest(w, p)
 		public := revisions.Record{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if err := PushPublicCommit(ctx, s.Git, req, public); err != nil {
 				return phaseexec.Result{Err: err}
 			}
+			s.preflight.pushed = true
+			return phaseexec.Result{}
+		}}, nil
+	})
+}
+
+func (s *Service) findPR(owner work.AttemptRef) phaseexec.Operation {
+	return operation("reconcile public PR", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+		req := publicationRequest(w, p)
+		public := revisions.Record{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if err := verifyPublishedOutput(ctx, s.Git, req.Directory, req.Branch, public); err != nil {
 				return phaseexec.Result{Err: err}
 			}

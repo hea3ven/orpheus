@@ -8,7 +8,6 @@ import (
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
@@ -70,8 +69,8 @@ func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.S
 	runner := s.runner(base.RepoID(), base.TaskID())
 	return phaseDriver{execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
 		return phase.Execute(ctx, current, op, runner.Execute)
-	}, next: func(_ context.Context, snapshot work.State) (phaseSelection, error) {
-		selected, err := phase.Next(snapshot)
+	}, next: func(ctx context.Context, snapshot work.State) (phaseSelection, error) {
+		selected, err := phase.Next(ctx, snapshot)
 		if err != nil {
 			return phaseSelection{}, err
 		}
@@ -259,35 +258,30 @@ func (s Controller) respondDelivery(ctx context.Context, id InteractionID, respo
 
 // InspectPublicationRecovery keeps the current read-only frontend entry point.
 func (s Controller) InspectPublicationRecovery(ctx context.Context, id InteractionID) (delivery.PublicationRecovery, error) {
-	var result delivery.PublicationRecovery
-	err := state.WithGlobalMutationLockLogger(ctx, s.Paths, "inspect publication recovery", s.Logger, func() error {
-		base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
-		if err != nil {
-			return err
-		}
-		if base.RepoID() != id.Owner.RepositoryID {
-			return phaseexec.ErrStaleInput
-		}
-		backend, err := s.BackendFactory(base.Source)
-		if err != nil {
-			return err
-		}
-		runner := s.runner(base.RepoID(), base.TaskID())
-		current, err := runner.Load(ctx)
-		if err != nil {
-			return err
-		}
-		view, err := interactionView(base.Task, current)
-		if err != nil {
-			return err
-		}
-		if err := validateInteractionID(view.Pending, id); err != nil {
-			return err
-		}
-		result, err = s.deliveryPhase(base, backend, runner).InspectRecovery(ctx, current, phaseexec.InputID{Owner: id.Owner, Version: id.Version, Kind: string(id.Kind)})
-		return err
-	})
-	return result, err
+	base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
+	if err != nil {
+		return delivery.PublicationRecovery{}, err
+	}
+	if base.RepoID() != id.Owner.RepositoryID {
+		return delivery.PublicationRecovery{}, phaseexec.ErrStaleInput
+	}
+	backend, err := s.BackendFactory(base.Source)
+	if err != nil {
+		return delivery.PublicationRecovery{}, err
+	}
+	runner := s.runner(base.RepoID(), base.TaskID())
+	current, err := runner.Load(ctx)
+	if err != nil {
+		return delivery.PublicationRecovery{}, err
+	}
+	view, err := interactionView(base.Task, current)
+	if err != nil {
+		return delivery.PublicationRecovery{}, err
+	}
+	if err := validateInteractionID(view.Pending, id); err != nil {
+		return delivery.PublicationRecovery{}, err
+	}
+	return s.deliveryPhase(base, backend, runner).InspectRecovery(ctx, current, phaseexec.InputID{Owner: id.Owner, Version: id.Version, Kind: string(id.Kind)})
 }
 
 func applyObservedPRState(prState pullrequest.State) func(*View) {

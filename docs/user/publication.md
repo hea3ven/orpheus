@@ -304,7 +304,7 @@ incorporates the integration destination into the public task branch (`always`
 policy), even when Git can merge it cleanly. Batch `orpheus task sync` uses the
 `conflicts_only` policy, leaving a branch unchanged when it would merge cleanly
 and updating it only when conflict repair is required. Conflict resolution
-releases the mutation lock while the attached resolver agent runs. Sync records
+holds no shared mutation lock while the attached resolver agent runs. Sync records
 its own result. It does not repeat task review or mark the synchronized commit
 as reviewed.
 

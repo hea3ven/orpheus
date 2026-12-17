@@ -29,7 +29,11 @@ type SetupOptions struct {
 	// OwnedContext permits reuse of a recorded task branch without refreshing it.
 	// The caller must establish matching task and directory ownership.
 	OwnedContext bool
+	// A task-only attempt must not recreate shared Git registrations.
+	reuseOnly bool
 }
+
+var errWorktreeMissing = errors.New("dedicated checkout requires creation")
 
 // Setup is the backend-neutral result of preparing a task execution target.
 type Setup struct {
@@ -146,6 +150,9 @@ func SetupTaskWorktree(ctx context.Context, opts SetupOptions, commands Worktree
 	pathExists, err := tasktarget.CheckPath(commands, plan.WorktreePath)
 	if err != nil {
 		return Setup{}, fmt.Errorf("prepare task worktree %s: %w", plan.TaskID, err)
+	}
+	if opts.reuseOnly && !pathExists {
+		return Setup{}, errWorktreeMissing
 	}
 	if branchExists && !opts.OwnedContext {
 		remoteRef, err := tasktarget.FetchDefaultBranchRef(ctx, commands, repoRoot, plan.DefaultBranch)

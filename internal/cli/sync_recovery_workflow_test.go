@@ -53,6 +53,39 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	assert.NotEqual(t, head, f.remoteHead())
 	assert.Equal(t, 1, f.syncGit.commits)
 	f.syncGit.pushError = nil
+	release := holdMutationLock(t, f.paths)
+	_, _, err = f.executeContended("task", "run", id)
+	var busy *state.LockAcquisitionError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, originalRemote, f.remoteHead(), "retrying a push requires shared protection")
+	release()
+
+	lost := errors.New("lost clean push receipt")
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+		snapshot, err := workstate.Decode(data)
+		if err != nil {
+			return err
+		}
+		if snapshot.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase).BranchSyncs[0].Push != nil {
+			return lost
+		}
+		return nil
+	}))
+	_, _, err = f.runError("", "task", "run", id)
+	require.ErrorIs(t, err, lost)
+	require.Equal(t, head, f.remoteHead())
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+	release = holdMutationLock(t, f.paths)
+	_, _, err = f.executeContended("task", "run", id)
+	require.ErrorAs(t, err, &busy, "starting the next branch sync needs shared protection")
+	confirmed, _ := f.loadFinalTask(id)
+	syncs := confirmed.Work.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase).BranchSyncs
+	require.Len(t, syncs, 1)
+	require.NotNil(t, syncs[0].Push, "remote confirmation alone must settle a clean merge")
+	assert.Equal(t, head, syncs[0].LocalCommit.Head)
+	release()
+
 	stdout, stderr = f.run("", "task", "run", f.taskID)
 	assert.Contains(t, stderr, "EXTERNAL REVIEW")
 	assert.Contains(t, stdout, "already includes "+destination)
@@ -260,6 +293,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 				item.Status = taskmodel.StatusClosed
 				f.backend.tasks[f.taskID] = item
 				f.pr.statusError = errors.New("provider must not be polled for closed task")
+				holdMutationLock(t, f.paths)
 			}
 
 			stdout, stderr, err := f.runError("", "task", "run", f.taskID)
@@ -332,12 +366,16 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 				closes, pushes := 0, 0
 				if direct != nil {
-					direct.beforePush = func(string, string, string) { pushes++ }
+					direct.beforePush = func(string, string, string) {
+						f.assertMutationLockHeld()
+						pushes++
+					}
 				}
 				backend := &publicationSourceFault{memoryTaskBackend: f.backend}
 				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
 				injected := errors.New("injected finalization failure")
 				backend.beforeClose = func() {
+					f.assertMutationLockHeld()
 					prev, err := backend.memoryTaskBackend.Get(t.Context(), id)
 					require.NoError(t, err)
 					assert.NotEqual(t, taskmodel.StatusClosed, prev.Status, "closure must reconcile prior source success")
@@ -447,6 +485,18 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 				backend.closeError, backend.afterCloseError, backend.closedReadError = nil, nil, nil
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+				if failure == "ambiguous close" {
+					release := holdMutationLock(t, f.paths)
+					_, _, err = f.executeContended("task", "run", id)
+					var busy *state.LockAcquisitionError
+					require.ErrorAs(t, err, &busy)
+					confirmed, _ := f.loadFinalTask(id)
+					require.NotNil(t, taskstate.FinalizationFacts(confirmed).ClosedAt, "recover source closure before waiting for cleanup")
+					assert.Contains(t, repo.worktrees, checkout.dir)
+					assert.Equal(t, 1, closes)
+					release()
+				}
 
 				f.run("", "task", "sync")
 

@@ -92,7 +92,7 @@ func NewPipelineExecution(opts PipelineRunOptions) *PipelineExecution {
 	return &PipelineExecution{opts: normalizePipelineRunOptions(opts)}
 }
 
-// Attach asks the frontend for the typed answer outside the mutation lock.
+// Attach asks the frontend for the typed answer while retaining task ownership.
 func (s *PipelineExecution) Attach(current work.State, request PipelineRequest) (phaseexec.Operation, error) {
 	id, answer := pipelineInteraction(s.opts, request)
 	return s.Respond(current, id, answer)

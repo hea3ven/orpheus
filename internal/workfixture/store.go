@@ -30,7 +30,7 @@ func NewStoreWithClock(paths state.Paths, now func() time.Time) Store {
 }
 
 func (s Store) commit(repoID, taskID string, change phaseexec.Change) (taskstate.TaskState, error) {
-	current, err := (phaseexec.Runner{Paths: s.paths, Store: workstate.NewStore(s.paths), RepositoryID: repoID, TaskID: taskID}).CommitHeld(context.Background(), change)
+	current, err := (phaseexec.Runner{Paths: s.paths, Store: workstate.NewStore(s.paths), RepositoryID: repoID, TaskID: taskID}).Commit(context.Background(), change)
 	if err != nil {
 		return taskstate.TaskState{}, err
 	}

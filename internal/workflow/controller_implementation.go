@@ -54,8 +54,8 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 		FollowUp:   followUp,
 		Logger:     s.Logger,
 	}
-	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
-		selected, err := phase.Next(current)
+	return phaseDriver{next: func(ctx context.Context, current work.State) (phaseSelection, error) {
+		selected, err := phase.Next(ctx, current)
 		if err != nil {
 			return phaseSelection{}, err
 		}

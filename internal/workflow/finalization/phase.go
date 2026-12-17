@@ -102,7 +102,7 @@ func Pending(snapshot work.State, repoPath string) bool {
 
 // Next selects intent, source closure, or cleanup from the committed state.
 func (s *Service) Next(current work.State) (phaseexec.Operation, error) {
-	_, final, _ := selected(&current)
+	w, final, _ := selected(&current)
 	if final == nil || final.ClosureIntentAt == nil {
 		return recordClosureIntent(), nil
 	}
@@ -115,7 +115,9 @@ func (s *Service) Next(current work.State) (phaseexec.Operation, error) {
 	if final.Closure == nil {
 		return s.closeOperation(), nil
 	}
-	return s.cleanupOperation(), nil
+	op := s.cleanupOperation()
+	op.SharedMutation = w.Context().Directory != s.Repository.Path
+	return op, nil
 }
 
 // Execute returns a terminal outcome once cleanup has been observed. A failed
@@ -151,7 +153,10 @@ func selected(current *work.State) (*work.Workflow, *work.FinalizationPhase, err
 }
 
 func (s *Service) closeOperation() phaseexec.Operation {
-	return phaseexec.Operation{Name: "close delivered task source", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+	// A retry admitted with a closed source only needs to confirm the
+	// receipt. Only the shared operation may issue Close.
+	allowClose := s.Task.Status != task.StatusClosed
+	return phaseexec.Operation{Name: "close delivered task source", SharedMutation: allowClose, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		w, final, err := selected(current)
 		if err != nil {
 			return phaseexec.Prepared{}, err
@@ -166,18 +171,18 @@ func (s *Service) closeOperation() phaseexec.Operation {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			// Reconcile authoritative status after an ambiguous Close response or
 			// failed receipt. Never blindly repeat the source mutation.
-			current, err := s.Backend.Get(ctx, s.Task.ID)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			if current.Status != task.StatusClosed {
-				if err := s.Backend.Close(ctx, s.Task.ID); err != nil {
-					return phaseexec.Result{Err: err}
-				}
-			}
 			observed, err := s.Backend.Get(ctx, s.Task.ID)
 			if err != nil {
 				return phaseexec.Result{Err: err}
+			}
+			if allowClose && observed.Status != task.StatusClosed {
+				if err := s.Backend.Close(ctx, s.Task.ID); err != nil {
+					return phaseexec.Result{Err: err}
+				}
+				observed, err = s.Backend.Get(ctx, s.Task.ID)
+				if err != nil {
+					return phaseexec.Result{Err: err}
+				}
 			}
 			if observed.Status != task.StatusClosed {
 				return phaseexec.Result{Err: errors.New("task-source closure was not independently observed")}

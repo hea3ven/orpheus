@@ -20,7 +20,7 @@ type CompletionRecorder struct {
 
 func (r CompletionRecorder) CompleteImplementation(owner work.AttemptRef, opts taskstate.CompleteRunOptions) (taskstate.RunAttempt, error) {
 	runner := phaseexec.Runner{Store: r.Store, Paths: r.Paths, RepositoryID: owner.RepositoryID, TaskID: owner.TaskID}
-	current, err := runner.CommitHeld(context.Background(), CompletionChange(owner, opts, time.Now().UTC()))
+	current, err := runner.Commit(context.Background(), CompletionChange(owner, opts, time.Now().UTC()))
 	if err != nil {
 		return taskstate.RunAttempt{}, err
 	}
@@ -37,6 +37,6 @@ func (r CompletionRecorder) CompleteImplementation(owner work.AttemptRef, opts t
 
 // RecordChildPID is the mandatory synchronous attached-launch checkpoint.
 func RecordChildPID(runner phaseexec.Runner, owner work.AttemptRef, pid int) error {
-	_, err := runner.CommitHeld(context.Background(), ChildPIDChange(owner, pid))
+	_, err := runner.Commit(context.Background(), ChildPIDChange(owner, pid))
 	return err
 }

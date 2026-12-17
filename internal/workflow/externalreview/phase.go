@@ -271,7 +271,7 @@ func (s *Service) presentationOperation() phaseexec.Operation {
 }
 
 func (s *Service) checkpointOperation(opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
-	return phaseexec.Operation{Name: "checkpoint branch synchronization", Prepare: func(*work.State) (phaseexec.Prepared, error) {
+	return phaseexec.Operation{Name: "checkpoint branch synchronization", SharedMutation: true, Prepare: func(*work.State) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			checkpoint, err := branchsync.InspectTaskBranchConflictCheckpoint(ctx, s.Git, opts)
 			if err != nil {
@@ -284,7 +284,7 @@ func (s *Service) checkpointOperation(opts branchsync.TaskBranchSyncOptions) pha
 }
 
 func (s *Service) mergeOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
-	return phaseexec.Operation{Name: "synchronize open PR branch", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+	return phaseexec.Operation{Name: "synchronize open PR branch", SharedMutation: true, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {
 			return phaseexec.Prepared{}, err
@@ -294,7 +294,7 @@ func (s *Service) mergeOperation(ref work.AttemptRef, opts branchsync.TaskBranch
 			observed, err := branchsync.BeginTaskBranchConflictResolution(ctx, s.Git, opts)
 			if err != nil {
 				cause := fmt.Errorf("prepare conflict resolution for task %s: %w", s.Task.ID, err)
-				return s.recoverFailure(ctx, ref, opts, checkpoint, nil, "", cause)
+				return s.recoverFailure(ctx, syncRecovery{ref: ref, opts: opts, checkpoint: checkpoint, sharedHeld: true}, cause)
 			}
 			s.branchResult = &observed
 			if observed.Status == branchsync.TaskBranchSyncConflicted {
@@ -336,12 +336,11 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		checkpoint := sync.Checkpoint
-		execution := sync.ConflictResolution.Execution
+		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint, resolver: true}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
 			if err != nil {
-				return s.recoverFailure(ctx, ref, opts, checkpoint, &execution, "", fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
+				return s.recoverFailure(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
 			}
 			return phaseexec.Result{Update: LocalCommitChange(ref, observed.Head)}
 		}}, nil
@@ -349,7 +348,7 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 }
 
 func (s *Service) pushOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
-	return phaseexec.Operation{Name: "push synchronized PR branch", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+	return phaseexec.Operation{Name: "push synchronized PR branch", SharedMutation: true, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
 		if err != nil {
 			return phaseexec.Prepared{}, err
@@ -357,17 +356,15 @@ func (s *Service) pushOperation(ref work.AttemptRef, opts branchsync.TaskBranchS
 		if sync.LocalCommit == nil {
 			return phaseexec.Prepared{}, errors.New("branch push requires its recorded local merge")
 		}
-		head, checkpoint := sync.LocalCommit.Head, sync.Checkpoint
-		var execution *work.AgentExecution
-		if sync.ConflictResolution != nil {
-			observed := sync.ConflictResolution.Execution
-			execution = &observed
+		recovery := syncRecovery{
+			ref: ref, opts: opts, checkpoint: sync.Checkpoint, local: sync.LocalCommit.Head,
+			resolver: sync.ConflictResolution != nil, sharedHeld: true,
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			observed, err := branchsync.PushCommittedTaskBranchConflictResolution(ctx, s.Git, opts)
 			if err != nil {
-				if execution != nil {
-					return s.recoverFailure(ctx, ref, opts, checkpoint, execution, head, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
+				if recovery.resolver {
+					return s.recoverFailure(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
 				}
 				return phaseexec.Result{Err: err}
 			}
@@ -375,14 +372,14 @@ func (s *Service) pushOperation(ref work.AttemptRef, opts branchsync.TaskBranchS
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			expected := head
-			if execution != nil {
+			expected := recovery.local
+			if recovery.resolver {
 				expected = observed.Head
 			}
 			if remote != expected {
 				return phaseexec.Result{Err: fmt.Errorf("remote head %s does not match local head %s", remote, expected)}
 			}
-			outcome, outcomeErr := s.pushedOutcome(opts, observed, execution != nil)
+			outcome, outcomeErr := s.pushedOutcome(opts, observed, recovery.resolver)
 			s.outcome = &outcome
 			return phaseexec.Result{Update: pushed(ref, remote, false), Err: outcomeErr}
 		}}, nil

@@ -153,13 +153,13 @@ native automatic reopening rather than implementing a persistent manual hold.
 
 ## Managed writers and partial operations
 
-[Task ownership](workflow-state.md) serializes mutations of one task.
-The separate global mutation lock coordinates participating shared-resource writers. Lock coverage
-is incomplete; some entry points do not participate. Expanding that coverage is
-separate work, not an adapter transaction guarantee. Direct external writes are
-unsupported unless the operator accepts responsibility. Concurrent uncoordinated
-metadata updates can overwrite each other. Reads assembled from multiple SDK
-calls are not transactional snapshots.
+[Task ownership](workflow-state.md#shared-mutations) serializes mutations of
+one task. Creating or editing relationships also takes shared protection
+across graph validation and the source write, coordinating with epic closure.
+Only the child or consumer is edited; the parent and dependencies are read-only.
+Content-only edits need no shared lock. Direct external writes are unsupported
+unless the operator accepts responsibility. Concurrent uncoordinated metadata
+updates can overwrite each other. Reads across SDK calls are not snapshots.
 
 Creation plus dependencies, edits, and dispatch involve multiple SDK calls.
 Locks do not roll back completed calls after a later failure or process exit.

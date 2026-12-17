@@ -215,9 +215,10 @@ func (s Controller) scheduleReset(ctx context.Context, base ReviewContext, confi
 	if !ok {
 		return false, errors.New("state adapter does not support workflow reset")
 	}
-	err = state.WithGlobalMutationLockLogger(ctx, s.Paths, "schedule workflow reset", s.Logger, func() error {
-		return store.ScheduleReset(base.RepoID(), base.TaskID(), config, selections)
-	})
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	err = store.ScheduleReset(base.RepoID(), base.TaskID(), config, selections)
 	return err == nil, err
 }
 

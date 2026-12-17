@@ -41,7 +41,7 @@ func TestReviewerChildPIDPreservesIndependentThreadWrite(t *testing.T) {
 	writer := recorder
 	writer.Store = child
 	var thread string
-	_, err = writer.CommitHeld(t.Context(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Immediate\n\nMultiline comment", &thread))
+	_, err = writer.Commit(t.Context(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Immediate\n\nMultiline comment", &thread))
 	require.NoError(t, err)
 	require.NoError(t, child.Close())
 	require.NoError(t, parent.Resume())

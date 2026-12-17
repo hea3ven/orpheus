@@ -12,7 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// Continue selects the effective admission mode under the mutation lock.
+// Continue selects the effective admission mode under task ownership.
 // A replacement leaves the paused review's contract unchanged.
 func Continue(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, selected func(AdmissionMode)) phaseexec.Operation {
 	return phaseexec.Operation{Name: "capture forward review requirements", Prepare: func(current *work.State) (phaseexec.Prepared, error) {

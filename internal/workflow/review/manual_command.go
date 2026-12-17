@@ -31,7 +31,7 @@ func (c *manualCommand) operation(opts PipelineRunOptions, step Step, env []stri
 				launch.Args[i] = scope.Baseline.Commit
 			}
 		}
-		return phaseexec.Prepared{Changed: true, Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
 			runOpts := opts
 			runOpts.Context = ctx
 			var runErr error

@@ -147,6 +147,10 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 
 			repo.advanceOriginMain("even newer default branch")
 			git.cleanError = nil
+			// A reopened task may only be reactivated after establishment is durable.
+			reopened := f.backend.tasks[taskID]
+			reopened.Status = task.StatusOpen
+			f.backend.tasks[taskID] = reopened
 			fault = errors.New("establishment write failed")
 			f.rejectWorkWrite(taskID, fault, func(w *work.Workflow) bool { return w.ResetRequestedAt == nil && w.Context() != nil })
 			_, _, err = f.execute("task", "run", taskID)
@@ -155,11 +159,8 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Equal(t, checkout.filesAt(advanced), checkout.files)
 			assert.Equal(t, partialView, readWorkflowInspection(t, f.workflowFixture, taskID))
 			assert.Len(t, f.agent.launches, 1)
+			assert.Equal(t, task.StatusOpen, f.backend.tasks[taskID].Status)
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-			// A task reopened at its source must be reactivated after reset.
-			reopened := f.backend.tasks[taskID]
-			reopened.Status = task.StatusOpen
-			f.backend.tasks[taskID] = reopened
 			f.backend.markError = errors.New("activation unavailable")
 			_, _, err = f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, f.backend.markError)
@@ -218,6 +219,7 @@ func TestIntegrationWorkflowTaskResetRefusesLiveOrUnverifiableExecutionAndReconc
 			checkout := f.seedUnresolvedImplementation(taskID, repo, false, nil)
 			before := checkout.head
 			f.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) { return liveness, nil }
+			holdMutationLock(t, f.paths)
 			stdout, _, err := f.executeWithInput("y\n", "task", "reset", taskID)
 			final, _ := f.loadFinalTask(taskID)
 			if liveness == agentexec.ProcessAbsent {
@@ -528,11 +530,38 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		assert.Equal(t, "main", rootCheckout.branch)
 
 		// Advance origin/main again; retry must use persisted ResetTarget, check out branch in repo root, and update metadata.
-		repo.advanceOriginMain("ignored newer tip")
+		newer := repo.advanceOriginMain("ignored newer tip")
 		git.partialMigrationError = nil
+
+		// Prepare a dedicated publisher whose public commit can fast-forward main.
+		publisher := f.createOpenTask("Competing direct publisher")
+		f.options.Dependencies.DirectPublicationGit = &memoryDirectGit{memoryWorktreeRepo: repo}
+		f.agent.outcomes = []semanticAgentOutcome{{
+			completion: &completion,
+			editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) {
+				w.write("publish.txt", "incoming\n")
+			}),
+		}}
+		f.captureImplementationBeforeReview(publisher, repo, "--integration-flow=direct-merge")
+
+		var publishErr error
+		require.NoError(t, state.AfterNextMemoryMutationUnlock(f.paths, func() {
+			// A waiting publisher may proceed the moment migration releases the root.
+			saved, _ := f.loadFinalTask(taskID)
+			require.Nil(t, saved.Work.ActiveWorkflow().ResetRequestedAt)
+			require.Equal(t, branch, rootCheckout.branch)
+			_, _, publishErr = f.runError("a\n", "task", "run", publisher)
+		}))
 		f.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}
+		f.agent.beforeStart = func() {
+			assert.Equal(t, branch, rootCheckout.branch)
+			assert.Equal(t, advanced, rootCheckout.head)
+		}
 		_, stderr, err := f.execute("task", "run", taskID)
 		require.NoError(t, err, stderr)
+		require.ErrorContains(t, publishErr, taskID+" owning repo-root metadata")
+		assert.Equal(t, newer, repo.originHeads["main"])
+		assert.NotContains(t, rootCheckout.files, "publish.txt")
 
 		final, updatedTask := f.loadFinalTask(taskID)
 		assert.Equal(t, taskWorkflowRepoRoot, updatedTask.OrpheusMetadata().Worktree)
@@ -541,9 +570,9 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		assert.Equal(t, advanced, rootCheckout.head)
 		assert.Equal(t, advanced, final.BaselineCommit)
 		assert.Nil(t, repo.worktrees[wtDir])
-		assert.Len(t, git.resolutions, 3, "initial setup, obstructed resolution and saved target; retry never re-fetches")
-		require.Len(t, f.agent.launches, 2)
-		assert.Equal(t, taskWorkflowRepoRoot, f.agent.launches[1].dir)
+		assert.Len(t, git.resolutions, 4, "initial setup, obstructed resolution, saved target and publisher setup; retry never re-fetches")
+		require.Len(t, f.agent.launches, 3)
+		assert.Equal(t, taskWorkflowRepoRoot, f.agent.launches[2].dir)
 		require.Len(t, final.Runs, 2)
 		assert.Equal(t, "custom-impl", final.Runs[1].Execution.Profile)
 	})

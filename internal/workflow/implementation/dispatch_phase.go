@@ -121,7 +121,7 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
 			var result agent.ExecutionResult
 			if s.BeforeRun != nil {
 				result.Err = s.BeforeRun()

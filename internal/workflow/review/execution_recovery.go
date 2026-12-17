@@ -13,7 +13,8 @@ import (
 
 const reconcileReviewLockOperation = "reconcile review execution"
 
-// Execution identifies a running agent-review step for attached process recovery.
+// Execution identifies the sole recoverable boundary: a running
+// agent-review step in the latest running review attempt.
 type Execution struct {
 	Attempt   int
 	StepName  string
@@ -131,7 +132,7 @@ func InterruptionChange(owner work.AttemptRef, reason, trigger string) phaseexec
 	}
 }
 
-// ReconcileExecution revalidates the latest review under mutation protection.
+// ReconcileExecution revalidates the latest review under task ownership.
 // Its runner returns committed recovery observations directly to Next.
 func ReconcileExecution(ctx context.Context, runner phaseexec.Runner, expectedAttempt int, trigger string, probe phaseexec.ProcessProbe) (phaseexec.AttachedExecutionInspection, error) {
 	phase := ExecutionRecovery{ExpectedAttempt: expectedAttempt, Trigger: trigger, Probe: probe}

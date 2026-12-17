@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -20,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestManualInterruptionReportsUnavailableFinalVerification(t *testing.T) {
+func TestManualInterruptionVerifiesCheckoutDespiteSharedContention(t *testing.T) {
 	manual := Step{Kind: KindManual, Name: "inspect"}
 	pipeline := Pipeline{Name: "quality", Steps: []Step{manual}}
 	paths, _, attempt := pipelineReceiptFixture(t, pipeline)
@@ -30,27 +29,25 @@ func TestManualInterruptionReportsUnavailableFinalVerification(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	phase := NewPipelineExecution(PipelineRunOptions{Context: ctx, Runner: runner, Attempt: attempt})
-	phase.active = &pipelineStep{step: manual, check: func() error {
-		t.Fatal("checkout must not be inspected without the mutation lock")
-		return nil
-	}}
+	violation := errors.New("manual review changed checkout")
+	phase.active = &pipelineStep{step: manual, check: func() error { return violation }}
 
 	var outcome PipelineOutcome
 	var finishErr error
 	require.NoError(t, state.WithGlobalMutationLock(paths, "independent mutation", func() error {
-		synctest.Test(t, func(t *testing.T) {
-			outcome, finishErr = phase.FinishError(current, context.Canceled)
-		})
+		outcome, finishErr = phase.FinishError(current, context.Canceled)
 		return nil
 	}))
 
 	require.ErrorIs(t, finishErr, context.Canceled)
-	var lockErr *state.LockAcquisitionError
-	require.ErrorAs(t, finishErr, &lockErr)
+	require.ErrorIs(t, finishErr, violation)
 	assert.Empty(t, outcome.Status, "a failed safety check is not a normal manual pause")
 	saved, err := runner.Load(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, current, saved, "failed verification cannot answer or alter the pending assessment")
+	review := saved.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	require.NotNil(t, review.CheckoutRecovery)
+	assert.Equal(t, violation.Error(), review.CheckoutRecovery.Reason)
+	assert.Nil(t, review.Steps[0].(*work.ManualReviewStep).Decision)
 }
 
 // An independent checkpoint losing its snapshot must not prevent checkout
@@ -77,7 +74,7 @@ func TestReviewVerifiesCheckoutAfterRejectedProcessCheckpoint(t *testing.T) {
 			pipelineExecution.active = &pipelineStep{step: step, check: func() error { return violation }}
 			op := phaseexec.Operation{Name: "observe reviewer exit", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 				changed, err := StepChange(attempt.Attempt, StepObservation{Address: attempt.Address, Kind: step.Kind, Name: step.Name, Execution: &execution})(current)
-				return phaseexec.Prepared{Changed: changed, Scope: phaseexec.ReleaseForEffect, Run: func(context.Context) phaseexec.Result {
+				return phaseexec.Prepared{Changed: changed, ReloadAfterEffect: true, Run: func(context.Context) phaseexec.Result {
 					owner := attempt.Address
 					owner.Step = new(int)
 					result := agent.ExecutionResult{Started: true, Exit: &agentexec.ProcessExit{PID: 99, At: attempt.StartedAt.Add(time.Second)},

@@ -73,7 +73,7 @@ const RecoveryInput = "publication_recovery"
 func (s *Service) StartAfter(review work.AttemptRef) { s.entry = &review }
 
 // Next selects an operation, a typed decision, or recorded delivery.
-func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) Next(ctx context.Context, current work.State) (phaseexec.Selection[Request, Outcome], error) {
 	w := lastWorkflow(&current)
 	if s.entry != nil && !s.entered(current, w) {
 		return phaseexec.Run[Request, Outcome](s.reserve(*s.entry)), nil
@@ -107,7 +107,7 @@ func (s *Service) Next(current work.State) (phaseexec.Selection[Request, Outcome
 		case *work.PullRequestTarget:
 			return s.nextPR(current, selected)
 		case *work.DirectMergeTarget:
-			return s.nextDirect(current, selected)
+			return s.nextDirect(ctx, current, selected)
 		default:
 			return phaseexec.Selection[Request, Outcome]{}, errors.New("unsupported publication target")
 		}
@@ -206,7 +206,15 @@ func publicationAt(current *work.State, owner work.AttemptRef) (*work.Workflow, 
 	return w, p, nil
 }
 
-// operation freezes phase inputs under mutation protection. Each effect returns
+// Shared delivery operations mutate the integration checkout, destination
+// tracking refs or repository-wide Git configuration.
+func sharedOperation(name string, owner work.AttemptRef, prepare func(*work.State, *work.Workflow, *work.PublicationPhase) (phaseexec.Prepared, error)) phaseexec.Operation {
+	op := operation(name, owner, prepare)
+	op.SharedMutation = true
+	return op
+}
+
+// operation freezes phase inputs under task ownership. Each effect returns
 // just its own observation update, never a replacement for the old snapshot.
 func operation(name string, owner work.AttemptRef, prepare func(*work.State, *work.Workflow, *work.PublicationPhase) (phaseexec.Prepared, error)) phaseexec.Operation {
 	return phaseexec.Operation{Name: name, Prepare: func(current *work.State) (phaseexec.Prepared, error) {

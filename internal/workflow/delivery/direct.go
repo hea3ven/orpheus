@@ -83,12 +83,12 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 	if prepared.PrivateRefsReleasedAt == nil {
 		return nil, nil
 	}
+	if p.Integration != nil {
+		return s.refreshDirectIntegration(ctx, owner, w, p)
+	}
 	destination, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, w.FixedDestination().Branch)
 	if err != nil {
 		return nil, err
-	}
-	if p.Integration != nil {
-		return s.refreshDirectIntegration(ctx, owner, w, p, destination)
 	}
 	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 	if err != nil {
@@ -116,14 +116,23 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 	return appendPublication(owner, plan), nil
 }
 
-func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, destination work.Destination) (phaseexec.Change, error) {
+func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Change, error) {
 	integration := p.Integration
+	req := directIntegrationRequest(s.Source.Repository, w, p)
+	destination, err := revisions.ObserveDestination(ctx, s.DirectGit, req.Repository.Path, req.Destination)
+	if err != nil {
+		return nil, err
+	}
 	// Independently observed delivery wins over later local edits. It is not a
 	// grant to push changed input, and the original exact result is reconciled.
 	if destination.Commit == integration.Result.Commit {
-		return nil, nil
+		result := revisions.Record{Commit: integration.Result.Commit, Tree: integration.Result.Tree}
+		if err := VerifyDirectIntegration(ctx, s.DirectGit, req.Repository.Path, req.DestinationCommit, req.Source, result); err != nil {
+			return nil, err
+		}
+		return directDelivery(owner), nil
 	}
-	checkpoints, err := InspectDirectIntegrationCheckpoints(ctx, s.DirectGit, directIntegrationRequest(s.Source.Repository, w, p))
+	checkpoints, err := InspectDirectIntegrationCheckpoints(ctx, s.DirectGit, req)
 	if err != nil {
 		return nil, err
 	}

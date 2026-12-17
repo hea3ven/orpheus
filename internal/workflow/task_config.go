@@ -113,24 +113,29 @@ func (s Controller) StartTask(ctx context.Context, opts StartTaskOptions) (Start
 		return StartTaskResult{}, err
 	}
 
-	selections, err := s.captureExperiments()
-	if err != nil {
-		return StartTaskResult{}, err
-	}
-	_, err = runner.Commit(ctx, func(snapshot *work.State) (bool, error) {
-		if snapshot.ActiveWorkflow() != nil {
-			return false, alreadyStartedError(base.TaskID())
-		}
-		if err := s.recheckInitialParent(ctx, base, "task start"); err != nil {
-			return false, err
-		}
-		snapshot.Workflows = append(snapshot.Workflows, work.Workflow{Config: cfg, Experiments: selections})
-		return true, nil
-	})
+	_, err = s.startWorkflow(ctx, runner, base, current, cfg, "task start")
 	if err != nil {
 		return StartTaskResult{}, err
 	}
 	return StartTaskResult{TaskID: base.TaskID(), Config: cfg}, nil
+}
+
+func (s Controller) startWorkflow(ctx context.Context, runner phaseexec.Runner, base ReviewContext, current work.State, cfg work.WorkflowConfig, operation string) (work.State, error) {
+	selections, err := s.captureExperiments()
+	if err != nil {
+		return work.State{}, err
+	}
+	return runner.Execute(ctx, current, phaseexec.Operation{
+		Name:           operation,
+		SharedMutation: base.Task.Status == task.StatusOpen && strings.TrimSpace(base.Task.Relations.ParentID) != "",
+		Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+			if err := s.recheckInitialParent(ctx, base, operation); err != nil {
+				return phaseexec.Prepared{}, err
+			}
+			snapshot.Workflows = append(snapshot.Workflows, work.Workflow{Config: cfg, Experiments: selections})
+			return phaseexec.Prepared{Changed: true}, nil
+		},
+	})
 }
 
 func (s Controller) validateStartConfig(repo task.Repository, taskID string, opts StartTaskOptions) (work.WorkflowConfig, error) {
