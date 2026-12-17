@@ -20,10 +20,11 @@ const (
 	executionResumeStep
 	executionResumeDecision
 	executionContinue
+	executionRetryCheck
 )
 
 // ExecutionRequest selects exactly one execution alternative. Its zero value is
-// invalid; use FreshExecution or ResumeExecution to construct a request.
+// invalid; use FreshExecution, ResumeExecution or ContinueExecution.
 // Resume requests bind the waiting interaction to its attempt, pipeline and step.
 type ExecutionRequest struct {
 	owner    work.AttemptRef
@@ -65,14 +66,18 @@ func ResumeExecution(pipeline Pipeline, paused taskstate.ReviewAttempt) (Executi
 	return request, nil
 }
 
-// ContinueExecution resumes after an externally answered step without rerunning
-// that assessment or manufacturing another attempt.
+// ContinueExecution retries an interrupted check or advances past an answered
+// step without manufacturing another review attempt.
 func ContinueExecution(pipeline Pipeline, attempt taskstate.ReviewAttempt) (ExecutionRequest, error) {
 	if attempt.Status != taskstate.ReviewStatusRunning || len(attempt.Steps) == 0 {
-		return ExecutionRequest{}, fmt.Errorf("%w: no completed step to continue", ErrInvalidExecution)
+		return ExecutionRequest{}, fmt.Errorf("%w: no recorded step to continue", ErrInvalidExecution)
 	}
 	last := attempt.Steps[len(attempt.Steps)-1]
-	request := ExecutionRequest{owner: last.Address, kind: executionContinue, attempt: attempt.Attempt, pipeline: attempt.Pipeline, step: last.Name}
+	kind := executionContinue
+	if last.Outcome == work.StepInterrupted {
+		kind = executionRetryCheck
+	}
+	request := ExecutionRequest{owner: last.Address, kind: kind, attempt: attempt.Attempt, pipeline: attempt.Pipeline, step: last.Name}
 	if err := request.ValidateResume(pipeline, attempt); err != nil {
 		return ExecutionRequest{}, err
 	}
@@ -81,7 +86,7 @@ func ContinueExecution(pipeline Pipeline, attempt taskstate.ReviewAttempt) (Exec
 
 // Resumed reports whether the request continues a paused review.
 func (r ExecutionRequest) Resumed() bool {
-	return r.kind == executionResumeStep || r.kind == executionResumeDecision || r.kind == executionContinue
+	return r.kind == executionResumeStep || r.kind == executionResumeDecision || r.kind == executionContinue || r.kind == executionRetryCheck
 }
 
 // ResumesAutomatedDecision reports whether to present existing automated findings.
@@ -95,7 +100,7 @@ func (r ExecutionRequest) ValidateResume(pipeline Pipeline, paused taskstate.Rev
 		return fmt.Errorf("%w: expected a resume request", ErrInvalidExecution)
 	}
 	want := taskstate.ReviewStatusWaitingForManual
-	if r.kind == executionContinue {
+	if r.kind == executionContinue || r.kind == executionRetryCheck {
 		want = taskstate.ReviewStatusRunning
 	}
 	if r.ResumesAutomatedDecision() {
@@ -109,18 +114,10 @@ func (r ExecutionRequest) ValidateResume(pipeline Pipeline, paused taskstate.Rev
 
 // ValidateRunning checks the request against an attempt after startup or resume.
 func (r ExecutionRequest) ValidateRunning(pipeline Pipeline, attempt taskstate.ReviewAttempt) error {
-	allowed := attempt.Status == taskstate.ReviewStatusRunning
 	if r.Resumed() {
-		waiting := taskstate.ReviewStatusWaitingForManual
-		if r.kind == executionContinue {
-			waiting = taskstate.ReviewStatusRunning
-		}
-		if r.ResumesAutomatedDecision() {
-			waiting = taskstate.ReviewStatusWaitingForAutomatedDecision
-		}
-		allowed = attempt.Status == waiting
+		return r.ValidateResume(pipeline, attempt)
 	}
-	if !allowed {
+	if attempt.Status != taskstate.ReviewStatusRunning {
 		return fmt.Errorf("%w: attempt %d is not executable at its recorded boundary", ErrInvalidExecution, attempt.Attempt)
 	}
 	return r.validateTarget(pipeline, attempt)
@@ -142,7 +139,7 @@ func (r ExecutionRequest) validateTarget(pipeline Pipeline, attempt taskstate.Re
 			return fmt.Errorf("%w: fresh execution requires a new attempt at step one", ErrInvalidExecution)
 		}
 		return nil
-	case executionResumeStep, executionResumeDecision, executionContinue:
+	case executionResumeStep, executionResumeDecision, executionContinue, executionRetryCheck:
 		if len(attempt.Steps) == 0 || !r.owner.Equal(attempt.Steps[len(attempt.Steps)-1].Address) || r.owner.Step == nil || *r.owner.Step != len(attempt.Steps)-1 || r.owner.RepositoryID != attempt.Address.RepositoryID || r.owner.TaskID != attempt.Address.TaskID || r.owner.Workflow != attempt.Address.Workflow || r.owner.Phase != attempt.Address.Phase || r.owner.BranchSync != nil {
 			return fmt.Errorf("%w: resumed ownership address changed", ErrInvalidExecution)
 		}
@@ -172,6 +169,12 @@ func (r ExecutionRequest) validateTarget(pipeline Pipeline, attempt taskstate.Re
 	}
 	if step.Kind != KindCheck {
 		return fmt.Errorf("%w: pending step %q is not a check", ErrInvalidExecution, step.Name)
+	}
+	if r.kind == executionRetryCheck {
+		if last.Outcome != work.StepInterrupted {
+			return fmt.Errorf("%w: check %q is not interrupted", ErrInvalidExecution, step.Name)
+		}
+		return nil
 	}
 	if len(automatedBlockersForStep(attempt, step.Name)) == 0 {
 		return fmt.Errorf("%w: pending step %q has no active blockers", ErrInvalidExecution, step.Name)

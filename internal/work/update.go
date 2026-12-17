@@ -241,7 +241,6 @@ func (g *changeGuard) review(before, after *ReviewPhase) {
 	g.same(before.Scope, after.Scope, "review scope")
 	g.same(before.StartedAt, after.StartedAt, "review entry time")
 	g.assigned(before.AdmissionFailure, after.AdmissionFailure, "read-only admission failure")
-	g.assigned(before.ExecutionFailure, after.ExecutionFailure, "review execution failure")
 	if before.CheckoutRecovery != nil {
 		if after.CheckoutRecovery == nil {
 			g.same(before.CheckoutRecovery, after.CheckoutRecovery, "checkout recovery")
@@ -259,6 +258,15 @@ func (g *changeGuard) review(before, after *ReviewPhase) {
 		g.errors = append(g.errors, fmt.Errorf("review attempts are append-only"))
 		return
 	}
+	// A bookkeeping error recorded while a check was pending can move to
+	// that occurrence on recovery, but must not be lost or rewritten.
+	failure := after.ExecutionFailure
+	if before.ExecutionFailure != nil && failure == nil && before.PendingCheck() != nil {
+		if check, ok := after.Steps[len(before.Steps)-1].(*CheckStep); ok {
+			failure = check.Interruption
+		}
+	}
+	g.assigned(before.ExecutionFailure, failure, "review execution failure")
 	for i, step := range before.Steps {
 		g.step(step, after.Steps[i], i == len(before.Steps)-1)
 	}
@@ -282,9 +290,11 @@ func (g *changeGuard) step(before, after ReviewStep, active bool) {
 		next := after.(*CheckStep)
 		g.same(before.Command, next.Command, "check command")
 		if active {
+			g.assigned(before.Interruption, next.Interruption, "check interruption")
 			g.assigned(before.StartFailure, next.StartFailure, "check start failure")
 			g.assigned(before.Result, next.Result, "check result")
 		} else {
+			g.same(before.Interruption, next.Interruption, "historical check interruption")
 			g.same(before.StartFailure, next.StartFailure, "historical check start failure")
 			g.same(before.Result, next.Result, "historical check result")
 			g.same(len(before.Findings), len(next.Findings), "historical check findings")

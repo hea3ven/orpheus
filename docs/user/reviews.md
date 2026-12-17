@@ -89,6 +89,14 @@ leave the decision unanswered. The next `task run` resumes that assessment
 without rerunning completed steps. A configured manual command runs after
 confirmation and may rerun on resume; a failed rerun stops review.
 
+If Orpheus stops before saving a check result, **make sure the original
+command has stopped** before running `orpheus task run <task-id>` again.
+Orpheus does not track or stop orphaned check commands. It records the
+interrupted occurrence with an unknown outcome and retries that check on
+the reviewed revision, in the same attempt. Completed steps and decisions
+are retained. Use `orpheus task show review <task-id> <attempt>` to inspect
+both occurrences.
+
 Review steps are read-only. Before and after each step, Orpheus requires the
 recorded commit and task branch, with no staged, unstaged, or non-ignored
 untracked changes. It uses ordinary Git status, not raw file or index snapshots.

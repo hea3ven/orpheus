@@ -152,7 +152,12 @@ func (v *validator) checkStep(step *CheckStep, tail bool) {
 		v.check(false, "check step is nil")
 		return
 	}
-	v.check(step.Result != nil || step.StartFailure != nil || tail, "pending check must belong to the last review attempt in the last phase")
+	v.check(!step.Pending() || tail, "pending check must belong to the last review attempt in the last phase")
+	if interruption := step.Interruption; interruption != nil {
+		v.check(step.Result == nil && step.StartFailure == nil, "interrupted check cannot claim a command result or start failure")
+		v.text(interruption.Reason, "check interruption reason")
+		v.check(!interruption.At.IsZero(), "check interruption requires observation time")
+	}
 	if failure := step.StartFailure; failure != nil {
 		v.check(step.Result == nil, "check start failure cannot also claim an exit")
 		v.text(failure.Reason, "check start failure reason")

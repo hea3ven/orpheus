@@ -103,7 +103,7 @@ func reviewDecisionActor(current *work.State, actor work.AttemptRef, target work
 				return errors.New("a live reviewer owns this boundary")
 			}
 		case *work.CheckStep:
-			if step.Result == nil && step.StartFailure == nil {
+			if step.Pending() {
 				return errors.New("a pending check owns this boundary")
 			}
 		}

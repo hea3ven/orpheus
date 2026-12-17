@@ -306,6 +306,14 @@ func (s *Phase) recordFailure(ctx context.Context, current work.State, cause err
 	if phaseexec.IsSaveError(cause) || current.RepositoryID == "" {
 		return cause
 	}
+	if s.attempt.Execution.kind == executionRetryCheck {
+		phase := current.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		// Until a retry is reserved, a lock error or cancellation leaves the
+		// same interruption to resume. Checkout failures still end review.
+		if len(phase.Steps) == len(s.attempt.Review.Steps) && phase.AdmissionFailure == nil && phase.CheckoutRecovery == nil {
+			return cause
+		}
+	}
 	owner := s.attempt.Review.Address
 	switch {
 	case errors.Is(cause, ErrInteractionRequired), errors.Is(cause, ErrPresentationUnavailable):

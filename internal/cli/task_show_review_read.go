@@ -184,7 +184,11 @@ func (s reviewReadSource) attemptDetail(identity reviewReadIdentity, state tasks
 		if requirement.Outcome == work.StepSkipped {
 			continue
 		}
-		if requirement.Step == 0 || steps[requirement.Step-1].Outcome == work.StepPending {
+		outcome := work.StepPending
+		if requirement.Step != 0 {
+			outcome = steps[requirement.Step-1].Outcome
+		}
+		if outcome == work.StepPending || outcome == work.StepInterrupted {
 			view.PendingRequirements = append(view.PendingRequirements, requirement.ID)
 		}
 	}

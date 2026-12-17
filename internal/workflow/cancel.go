@@ -259,7 +259,7 @@ func cancellationReviewExecution(step work.ReviewStep, aborted bool, probe phase
 	case *work.AgentReviewStep:
 		return cancellationExecution("review", &step.Execution, probe)
 	case *work.CheckStep:
-		if step.Result == nil && step.StartFailure == nil {
+		if step.Pending() {
 			return errors.New("review check execution is unverifiable")
 		}
 	case *work.ManualReviewStep:

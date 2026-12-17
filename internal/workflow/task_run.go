@@ -233,9 +233,12 @@ func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) 
 		route.Advice = "Autonomous follow-up limit reached; run task run to open the manual review assessment."
 	case review.ReviewContinue:
 		route.Action, route.Step = TaskRunActionResumeReview, latest.Step
-		if latest.Status == taskstate.ReviewStatusWaitingForAutomatedDecision && len(latest.Steps) > 0 {
+		if len(latest.Steps) > 0 {
 			step := latest.Steps[len(latest.Steps)-1]
-			if step.Kind == taskstate.ReviewStepKindCheck && step.ExitCode != nil && *step.ExitCode != 0 {
+			switch {
+			case step.Kind == taskstate.ReviewStepKindCheck && (step.Outcome == work.StepPending || step.Outcome == work.StepInterrupted):
+				route.Advice = "Check outcome unknown. Make sure the original command has stopped before using task run to retry the check."
+			case latest.Status == taskstate.ReviewStatusWaitingForAutomatedDecision && step.Kind == taskstate.ReviewStepKindCheck && step.ExitCode != nil && *step.ExitCode != 0:
 				route.Advice = "The pending decision applies only on the reviewed commit. If the task branch has a different commit, task run selects a fresh review and asks for dispositions of prior blockers instead."
 			}
 		}

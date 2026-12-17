@@ -116,6 +116,10 @@ workflows; numbered reads default to the current workflow. A requirement's
 `scope` contains captured requirements, full-task `baseline` and reviewed
 `revision`, optional repair `delta_from`, and reviewed `destination`.
 
+An interrupted check has `outcome: "interrupted"` and no `exit_code` or
+process `result`. Its requirement stays pending until another occurrence
+provides a result. The step detail records the interruption under `failure`.
+
 A reviewer verdict is separate from process result and checkout verification.
 `execution.model` is the selected model; `observed_model` is session evidence.
 The exit records `finished_at`; interruption and start failure record

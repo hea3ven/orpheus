@@ -192,7 +192,7 @@ func activeEffort(phase Phase, step, branchSync *int) bool {
 		case *AgentReviewStep:
 			return attempt != nil && running(&attempt.Execution)
 		case *CheckStep:
-			return attempt != nil && attempt.Result == nil && attempt.StartFailure == nil
+			return attempt != nil && attempt.Pending()
 		case *ManualReviewStep:
 			return attempt != nil && attempt.Decision == nil && !manualCommandFailed(attempt.CommandResult)
 		}

@@ -13,8 +13,7 @@ import (
 
 const reconcileReviewLockOperation = "reconcile review execution"
 
-// Execution identifies the sole recoverable boundary: a running
-// agent-review step in the latest running review attempt.
+// Execution identifies a running agent-review step for attached process recovery.
 type Execution struct {
 	Attempt   int
 	StepName  string

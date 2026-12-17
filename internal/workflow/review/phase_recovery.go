@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -32,9 +33,28 @@ func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelecti
 		}
 		s.opts.Recovered(latest, inspection)
 		return finish(Stopped{}), true, nil
-	default:
-		return PhaseSelection{}, false, nil
 	}
+	// Only a new task-run controller reconciles a missing result. A check
+	// reserved by this invocation must never be replayed on a write error.
+	if current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).PendingCheck() != nil {
+		return run(interruptPendingCheck()), true, nil
+	}
+	return PhaseSelection{}, false, nil
+}
+
+func interruptPendingCheck() phaseexec.Operation {
+	return phaseexec.Operation{Name: "recover interrupted review check", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		phase := current.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		check := phase.PendingCheck()
+		// If result recording lost the mutation lock, the error path may
+		// have saved the bookkeeping failure separately from the command.
+		check.Interruption = phase.ExecutionFailure
+		phase.ExecutionFailure = nil
+		if check.Interruption == nil {
+			check.Interruption = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: "No check result or start failure was recorded."}
+		}
+		return phaseexec.Prepared{Changed: true}, nil
+	}}
 }
 
 type phaseFailure struct {
