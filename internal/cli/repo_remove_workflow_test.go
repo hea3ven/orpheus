@@ -36,16 +36,6 @@ type repositoryRemovalGit struct {
 	discoveries   int
 }
 
-func (g *repositoryRemovalGit) assertLockHeld() {
-	g.fixture.t.Helper()
-	err := state.WithGlobalMutationLock(g.fixture.paths, "competing mutation", func() error {
-		g.fixture.t.Fatal("repository removal did not hold global lock")
-		return nil
-	})
-	var lockError *state.LockAcquisitionError
-	require.ErrorAs(g.fixture.t, err, &lockError)
-}
-
 func (g *repositoryRemovalGit) ReadDir(string) ([]fs.DirEntry, error) { return nil, nil }
 func (g *repositoryRemovalGit) PathMode(path string) (fs.FileMode, error) {
 	id := filepath.Base(path)
@@ -59,7 +49,7 @@ func (g *repositoryRemovalGit) PathMode(path string) (fs.FileMode, error) {
 }
 
 func (g *repositoryRemovalGit) Worktrees(context.Context, string) ([]gitmeta.Worktree, error) {
-	g.assertLockHeld()
+	g.fixture.assertMutationLockHeld()
 	g.discoveries++
 	if g.discoverError != nil {
 		return nil, g.discoverError
@@ -77,7 +67,7 @@ func (g *repositoryRemovalGit) Worktrees(context.Context, string) ([]gitmeta.Wor
 }
 
 func (g *repositoryRemovalGit) RemoveWorktree(_ context.Context, _, path string) error {
-	g.assertLockHeld()
+	g.fixture.assertMutationLockHeld()
 	id := filepath.Base(path)
 	if reason := g.fail[id]; reason != "" {
 		return errors.New(reason)
@@ -110,7 +100,7 @@ func newRepositoryRemovalFixture(t *testing.T, repo registry.Repo) (*workflowFix
 		"a-open": tasktarget.ClosedTaskWorktreeEligible, "a-closed": tasktarget.ClosedTaskWorktreeEligible, "a-orphan": tasktarget.ClosedTaskWorktreeEligible,
 	}, unsafe: make(map[string]string), fail: make(map[string]string)}
 	f.options.Dependencies.TaskBackendFactory = func(source task.RepositorySource) (task.ReadBackend, error) {
-		g.assertLockHeld()
+		f.assertMutationLockHeld()
 		if source.Repository.ID == repo.ID {
 			if repo.StorageMode() == "local" {
 				assert.Equal(t, repo.Path, source.BackendDir)
@@ -239,11 +229,13 @@ func TestIntegrationWorkflowRepositoryRemovalRefusesBeforeCleanupAndReleasesLock
 			token := repo.ID
 			failure := errors.New("source or discovery unavailable")
 			var release func()
+			execute := f.execute
 			switch scenario {
 			case "unknown":
 				token = "missing"
 			case "locked":
 				release = holdMutationLock(t, f.paths)
+				execute = f.executeContended
 			case "references":
 				backend.tasks["a-open"] = task.Task{ID: "a-open", Relations: task.RelationSummary{Complete: true, DependencyIDs: []string{"beta-work"}}}
 			case "read failure":
@@ -253,7 +245,7 @@ func TestIntegrationWorkflowRepositoryRemovalRefusesBeforeCleanupAndReleasesLock
 			case "unsafe":
 				g.unsafe["a-orphan"] = "foreign worktree"
 			}
-			stdout, _, err := f.execute("repo", "remove", token)
+			stdout, _, err := execute("repo", "remove", token)
 			require.Error(t, err)
 			assert.Empty(t, stdout)
 			assert.Empty(t, g.removed)

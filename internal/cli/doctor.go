@@ -50,7 +50,7 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix bool) error {
 		return err
 	}
 
-	result, err := doctor.Run(doctor.Options{
+	result, err := doctor.Run(command.Context(), doctor.Options{
 		Logger:         deps.logger,
 		Effects:        deps.doctorEffects,
 		CleanupGit:     deps.cleanupGit,

@@ -229,41 +229,99 @@ func TestWithGlobalMutationLockReleasesAfterCallback(t *testing.T) {
 	}
 }
 
-func TestWithGlobalMutationLockFailsFastOnContention(t *testing.T) {
+func TestGlobalMutationLockTimesOutWithoutDisturbingOwner(t *testing.T) {
 	paths := newTestPaths(t)
-	lockPath, err := paths.DataPath(filepath.Join("locks", "mutation.lock"))
-	if err != nil {
-		t.Fatalf("global mutation lock path: %v", err)
-	}
+	lockPath, err := paths.DataPath("locks/mutation.lock")
+	require.NoError(t, err)
 
-	err = WithGlobalMutationLock(paths, "outer mutation", func() error {
-		err := WithGlobalMutationLock(paths, "inner mutation", func() error {
-			t.Fatal("contended mutation callback ran")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := WithGlobalMutationLock(paths, "outer mutation", func() error {
+			assert.Zero(t, time.Since(start), "uncontended acquisition must not wait")
+			err := WithGlobalMutationLock(paths, "inner mutation", func() error {
+				t.Fatal("contended mutation callback ran")
+				return nil
+			})
+			var acquisitionErr *LockAcquisitionError
+			require.ErrorAs(t, err, &acquisitionErr)
+			assert.ErrorIs(t, err, os.ErrExist)
+			assert.Equal(t, lockPath, acquisitionErr.Path)
+			assert.ErrorContains(t, err, "failed to acquire lock for inner mutation: "+lockPath)
+			assert.ErrorContains(t, err, "timed out after 3s")
+			assert.Equal(t, 3*time.Second, time.Since(start))
+			_, err = os.Stat(lockPath)
+			return err
+		})
+		require.NoError(t, err)
+	})
+}
+
+func TestLockWaitRejectsAvailabilityAtExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		release, err := acquireWithRetry(t.Context(), "task edit", "task.lock", func() (func() error, error) {
+			if time.Since(start) < 3*time.Second {
+				return nil, errLockBusy
+			}
+			return func() error { return nil }, nil
+		})
+
+		require.ErrorIs(t, err, os.ErrExist)
+		assert.Nil(t, release)
+		assert.Equal(t, 3*time.Second, time.Since(start))
+	})
+}
+
+type failingReleaseBackend struct{ backend }
+
+func (b failingReleaseBackend) acquireLock(path string, dirMode, lockMode os.FileMode) (func() error, error) {
+	release, err := b.backend.acquireLock(path, dirMode, lockMode)
+	if err != nil {
+		return nil, err
+	}
+	return func() error { return errors.Join(release(), errLockBusy) }, nil
+}
+
+func TestGlobalMutationLockRetriesOnlyAcquisition(t *testing.T) {
+	paths := newTestPaths(t)
+	owner, err := paths.acquireGlobalMutationLock(t.Context(), "competing mutation")
+	require.NoError(t, err)
+	paths.backend = failingReleaseBackend{paths.backend}
+	mutationErr := errors.New("mutation failed")
+
+	synctest.Test(t, func(t *testing.T) {
+		released := make(chan error, 1)
+		time.AfterFunc(2*time.Second, func() { released <- owner.release() })
+		calls := 0
+		err := WithGlobalMutationLock(paths, "waiting mutation", func() error {
+			calls++
+			require.Equal(t, 1, calls, "a release error must not replay the mutation")
+			return mutationErr
+		})
+		require.ErrorIs(t, err, mutationErr)
+		require.ErrorIs(t, err, errLockBusy)
+		require.NoError(t, <-released)
+		assert.Equal(t, 1, calls)
+	})
+}
+
+func TestGlobalMutationLockDoesNotWaitOnDirectoryFailure(t *testing.T) {
+	paths := newTestPaths(t)
+	require.NoError(t, paths.WriteDataYAML("locks", "not a directory"))
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := WithGlobalMutationLock(paths, "test mutation", func() error {
+			t.Fatal("mutation ran without a lock")
 			return nil
 		})
-		if err == nil {
-			t.Fatal("contended lock acquisition succeeded, want error")
-		}
-		var acquisitionErr *LockAcquisitionError
-		if !errors.As(err, &acquisitionErr) {
-			t.Fatalf("error type = %T, want *LockAcquisitionError", err)
-		}
-		if acquisitionErr.Path != lockPath {
-			t.Fatalf("lock path = %q, want %q", acquisitionErr.Path, lockPath)
-		}
-		if !strings.Contains(err.Error(), "failed to acquire lock for inner mutation: "+lockPath) {
-			t.Fatalf("error is not actionable: %v", err)
-		}
-		return nil
+		require.ErrorContains(t, err, "create lock directory")
+		assert.Zero(t, time.Since(start))
 	})
-	if err != nil {
-		t.Fatalf("outer lock: %v", err)
-	}
 }
 
 func TestProcessLockIsExclusivePerPathAndContentionIsCancellable(t *testing.T) {
 	paths := newTestPaths(t)
-	release, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", false)
+	release, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", "task run")
 	require.NoError(t, err)
 
 	synctest.Test(t, func(t *testing.T) {
@@ -271,18 +329,20 @@ func TestProcessLockIsExclusivePerPathAndContentionIsCancellable(t *testing.T) {
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 		defer cancel()
-		_, err := paths.AcquireProcessLock(ctx, "tasks/one.lock", true)
+		_, err := paths.AcquireProcessLock(ctx, "tasks/one.lock", "task edit")
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.Equal(t, time.Millisecond, time.Since(start), "the deadline must interrupt the retry wait")
-	})
 
-	_, err = paths.AcquireProcessLock(t.Context(), "tasks/one.lock", false)
-	require.ErrorIs(t, err, os.ErrExist)
-	other, err := paths.AcquireProcessLock(t.Context(), "tasks/two.lock", false)
+		start = time.Now()
+		_, err = paths.AcquireProcessLock(t.Context(), "tasks/one.lock", "task edit")
+		require.ErrorIs(t, err, os.ErrExist)
+		assert.Equal(t, 3*time.Second, time.Since(start))
+	})
+	other, err := paths.AcquireProcessLock(t.Context(), "tasks/two.lock", "task edit")
 	require.NoError(t, err)
 	require.NoError(t, other())
 	require.NoError(t, release())
-	next, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", false)
+	next, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", "task edit")
 	require.NoError(t, err)
 	require.NoError(t, next())
 }

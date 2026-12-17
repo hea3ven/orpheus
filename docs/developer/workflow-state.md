@@ -18,9 +18,16 @@ progress, recovery, or checkpoints inside it.
   it. Never unlink the file: another process may already have it open.
   Different tasks have independent locks. Acquire shared mutation protection
   inside task ownership where needed for repository or cross-task effects.
-  Neither lock makes a series of external operations transactional.
+  Ordinary acquisition of either lock retries only contention for up to
+  three seconds, interruptible by the operation context. Never retry a
+  callback or release. Neither lock makes external operations transactional.
 
 ## Attached execution
+
+A proposed review or conflict resolver reservation is still cancellable.
+When returning from an unlocked operation, use `phaseexec.BeforeEffect` for
+a reservation, not for observed exits or recovery facts that must survive
+cancellation.
 
 Reserve the execution with the supervisor PID before launch. The shared
 mutation lock can be released for an effect without yielding task ownership.
@@ -28,10 +35,9 @@ Only after the synchronous child PID write succeeds does the launcher
 drop the session and release ownership for the wait. PID failure keeps
 ownership through termination and reaping.
 
-Agent completion, thread writes and verdicts acquire their own sessions,
-retrying brief contention without replaying mutations. Edit and config
-can also operate during the wait. Process-liveness checks still prevent
-progression or cancellation of live or unverifiable executions.
+Agent completion, thread writes and verdicts acquire their own sessions.
+Edit and config can also operate during the wait. Process-liveness checks
+still prevent progression or cancellation of live or unverifiable executions.
 
 The returning supervisor waits without a timeout for a competing owner
 to release the task, even after cancellation. It reads the new committed

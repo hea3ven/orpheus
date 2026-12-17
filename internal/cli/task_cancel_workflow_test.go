@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
@@ -19,32 +21,38 @@ import (
 )
 
 func TestIntegrationWorkflowTaskOwnershipBeforeWorkflowCreation(t *testing.T) {
-	f := newCommandWorkflow(t)
-	first := anOpenTask("op-first")
-	other := ownershipAuthoringTask("op-other", "Other", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
-	backend := newOwnershipAuthoringBackend(first, other)
-	setupOwnershipAuthoringWorkflow(t, f, ownershipAuthoringRepo(), backend)
-	session, err := workstate.NewStore(f.paths).Acquire(t.Context(), "alpha", first.ID, false)
-	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		f := newCommandWorkflow(t)
+		first := anOpenTask("op-first")
+		other := ownershipAuthoringTask("op-other", "Other", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+		backend := newOwnershipAuthoringBackend(first, other)
+		setupOwnershipAuthoringWorkflow(t, f, ownershipAuthoringRepo(), backend)
+		session, err := workstate.NewStore(f.paths).Acquire(t.Context(), "alpha", first.ID, "competing task edit")
+		require.NoError(t, err)
 
-	for _, args := range [][]string{
-		{"edit", first.ID, "--title", "conflicting edit"}, {"cancel", first.ID},
-		{"start", first.ID}, {"close", first.ID}, {"run", first.ID}, {"config", first.ID, "--agent", "a"},
-		{"reset", first.ID}, {"block", first.ID}, {"unblock", first.ID},
-	} {
-		_, _, err := f.execute(append([]string{"task"}, args...)...)
-		var busy *state.LockAcquisitionError
-		require.ErrorAs(t, err, &busy, "%v", args)
-	}
-	assert.Empty(t, backend.getCalls, "contenders must not inspect mutable task state")
-	assert.Equal(t, first, backend.tasks[first.ID])
-	f.mustExecute("task", "edit", other.ID, "--title", "independent")
-	assert.Equal(t, "independent", backend.tasks[other.ID].Title)
-	shown, _ := f.mustExecute("task", "show", first.ID)
-	assert.Contains(t, shown, first.Title)
-	require.NoError(t, session.Close())
-	f.mustExecute("task", "cancel", first.ID)
-	assert.Equal(t, taskmodel.StatusCancelled, backend.tasks[first.ID].Status)
+		for _, args := range [][]string{
+			{"edit", first.ID, "--title", "conflicting edit"}, {"cancel", first.ID},
+			{"start", first.ID}, {"close", first.ID}, {"run", first.ID}, {"config", first.ID, "--agent", "a"},
+			{"reset", first.ID}, {"block", first.ID}, {"unblock", first.ID},
+		} {
+			_, _, err := f.execute(append([]string{"task"}, args...)...)
+			var busy *state.LockAcquisitionError
+			require.ErrorAs(t, err, &busy, "%v", args)
+			assert.Contains(t, busy.Operation, "task "+args[0])
+			assert.Equal(t, f.dataRoot+"/locks/tasks/alpha/op-first.lock", busy.Path)
+		}
+		assert.Empty(t, backend.getCalls, "contenders must not inspect mutable task state")
+		assert.Equal(t, first, backend.tasks[first.ID])
+		f.mustExecute("task", "edit", other.ID, "--title", "independent")
+		assert.Equal(t, "independent", backend.tasks[other.ID].Title)
+		shown, _ := f.mustExecute("task", "show", first.ID)
+		assert.Contains(t, shown, first.Title)
+		closed := make(chan error, 1)
+		time.AfterFunc(2*time.Second, func() { closed <- session.Close() })
+		f.mustExecute("task", "cancel", first.ID)
+		require.NoError(t, <-closed)
+		assert.Equal(t, taskmodel.StatusCancelled, backend.tasks[first.ID].Status)
+	})
 }
 
 func TestIntegrationWorkflowTaskCancelUpdatesQueuesWithoutSatisfyingDependency(t *testing.T) {

@@ -3,12 +3,16 @@
 package cli_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"maps"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -108,7 +112,7 @@ func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *test
 	}})
 	before, _ := f.loadFinalTask(taskID)
 
-	err := f.runWithWriters("", io.Discard, interruptedSelectionOutput{}, "task", "run", taskID)
+	err := f.runWithWriters("", io.Discard, selectionOutput(func() error { return io.ErrClosedPipe }), "task", "run", taskID)
 
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	interrupted, item := f.loadFinalTask(taskID)
@@ -116,6 +120,27 @@ func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *test
 	assertTaskNotPublished(t, interrupted, item)
 	assert.Empty(t, script.checkCalls)
 	assert.Equal(t, selected, checkout.head)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cmd := cli.NewRootCommandWithOptions(f.options)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(selectionOutput(func() error {
+			// The destination was read, but the review is not reserved yet.
+			holdMutationLock(t, f.paths)
+			time.AfterFunc(time.Millisecond, cancel)
+			return nil
+		}))
+		cmd.SetArgs([]string{"task", "run", taskID})
+		start := time.Now()
+		err := cmd.ExecuteContext(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, time.Millisecond, time.Since(start))
+		after, _ := f.loadFinalTask(taskID)
+		assert.Equal(t, before, after, "canceling admission must not reserve a review")
+		assert.Empty(t, script.checkCalls)
+	})
 
 	stdout, stderr := f.run("", "task", "run", taskID)
 
@@ -126,11 +151,13 @@ func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *test
 	assert.Equal(t, []string{"check"}, script.checkCalls)
 }
 
-type interruptedSelectionOutput struct{}
+type selectionOutput func() error
 
-func (interruptedSelectionOutput) Write(p []byte) (int, error) {
+func (onSelection selectionOutput) Write(p []byte) (int, error) {
 	if strings.Contains(string(p), "Selected review commit:") {
-		return 0, io.ErrClosedPipe
+		if err := onSelection(); err != nil {
+			return 0, err
+		}
 	}
 	return len(p), nil
 }

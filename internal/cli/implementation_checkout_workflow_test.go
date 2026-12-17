@@ -494,7 +494,7 @@ func TestIntegrationWorkflowTaskRunHeldMutationLockPreventsSetup(t *testing.T) {
 	before, item := fixture.loadFinalTask(taskID)
 	holdMutationLock(t, fixture.paths)
 
-	stdout, stderr, err := fixture.execute("task", "run", taskID)
+	stdout, stderr, err := fixture.executeContended("task", "run", taskID)
 
 	assert.ErrorIs(t, err, os.ErrExist)
 	assert.ErrorContains(t, err, "failed to acquire lock")

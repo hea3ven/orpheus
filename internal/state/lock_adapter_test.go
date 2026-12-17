@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/state"
@@ -50,11 +51,13 @@ func TestIntegrationAdapterContractProcessLockSurvivesContentionButNotOwnerDeath
 	_, err = io.ReadFull(output, ready)
 	require.NoError(t, err)
 	require.Equal(t, "ready", string(ready))
-	_, err = paths.AcquireProcessLock(ctx, lock, false)
-	require.ErrorIs(t, err, os.ErrExist)
+	synctest.Test(t, func(t *testing.T) {
+		_, err := paths.AcquireProcessLock(t.Context(), lock, "competing edit")
+		require.ErrorIs(t, err, os.ErrExist)
+	})
 	require.NoError(t, cmd.Process.Kill())
 	require.Error(t, cmd.Wait())
-	release, err := paths.AcquireProcessLock(ctx, lock, false)
+	release, err := paths.AcquireProcessLock(ctx, lock, "edit after exit")
 	require.NoError(t, err)
 	require.NoError(t, release())
 }

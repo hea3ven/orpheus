@@ -30,13 +30,13 @@ func TestReviewerChildPIDPreservesIndependentThreadWrite(t *testing.T) {
 	require.NoError(t, err)
 	actor := startedReview.Steps[len(startedReview.Steps)-1].Address
 	workflows := workstate.NewStore(paths)
-	parent, err := workflows.Acquire(t.Context(), "review-eval", "eval-1", false)
+	parent, err := workflows.Acquire(t.Context(), "review-eval", "eval-1", "task run")
 	require.NoError(t, err)
 	recorder := phaseexec.Runner{Paths: paths, Store: parent, RepositoryID: "review-eval", TaskID: "eval-1"}
 	require.NoError(t, review.RecordChildPID(recorder, actor, 4242))
 	require.NoError(t, parent.Close())
 
-	child, err := workflows.Acquire(t.Context(), "review-eval", "eval-1", true)
+	child, err := workflows.Acquire(t.Context(), "review-eval", "eval-1", "agent thread open")
 	require.NoError(t, err)
 	writer := recorder
 	writer.Store = child

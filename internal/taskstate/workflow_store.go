@@ -10,8 +10,8 @@ import (
 
 // WithOwnership gives projections and workflow checkpoints the same task
 // session for the entire mutation, including any attached-agent waits.
-func (s Store) WithOwnership(ctx context.Context, repoID, taskID string, retry bool, mutate func(Store) error) (err error) {
-	session, err := s.Workflows.Acquire(ctx, repoID, taskID, retry)
+func (s Store) WithOwnership(ctx context.Context, repoID, taskID, operation string, mutate func(Store) error) (err error) {
+	session, err := s.Workflows.Acquire(ctx, repoID, taskID, operation)
 	if err != nil {
 		return err
 	}
