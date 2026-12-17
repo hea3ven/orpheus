@@ -108,9 +108,15 @@ type CheckStep struct {
 	Command          string
 	Result           *CheckResult
 	StartFailure     *StartFailedProcess
+	Interruption     *ReviewExecutionFailure
 	Findings         []Finding
 	ReadOnlyFailures []ReadOnlyFailure
 	DecisionPauses   []AutomatedDecisionPause
+}
+
+// Pending reports whether the reservation still accepts a command result.
+func (s *CheckStep) Pending() bool {
+	return s.Result == nil && s.StartFailure == nil && s.Interruption == nil
 }
 
 // CheckResult is the observed result of a configured check.

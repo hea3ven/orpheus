@@ -124,11 +124,13 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 	for _, tc := range []struct {
 		name, input                   string
 		onEntry, interrupted, restore bool
+		missingResult                 bool
 	}{
 		{name: "explicit rollback", input: "r\n", restore: true},
 		{name: "quit", input: "q\n"},
 		{name: "next step entry", onEntry: true},
 		{name: "next step after interruption", onEntry: true, interrupted: true},
+		{name: "retry interrupted check", onEntry: true, interrupted: true, missingResult: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
@@ -162,9 +164,13 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 				}
 			}
 			if tc.interrupted {
-				// The first check result was saved before Orpheus stopped, but the
-				// next step was not admitted. The operator then moved HEAD.
-				seedSelectedReviewAfterFirstCheck(t, f, taskID, checkout)
+				// The operator moved HEAD after the first check reservation,
+				// either before or after its result was saved.
+				var exit *int
+				if !tc.missingResult {
+					exit = fixtureExitCode(0)
+				}
+				seedSelectedReviewFirstCheck(t, f, taskID, checkout, exit)
 				moveHead()
 			}
 
@@ -217,7 +223,7 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 	}
 }
 
-func seedSelectedReviewAfterFirstCheck(t *testing.T, f *taskWorkflowFixture, taskID string, checkout *memoryWorktree) {
+func seedSelectedReviewFirstCheck(t *testing.T, f *taskWorkflowFixture, taskID string, checkout *memoryWorktree, exit *int) {
 	t.Helper()
 	state, _ := f.loadFinalTask(taskID)
 	workflow := state.Work.ActiveWorkflow()
@@ -242,7 +248,7 @@ func seedSelectedReviewAfterFirstCheck(t *testing.T, f *taskWorkflowFixture, tas
 	})
 	require.NoError(t, err)
 	_, err = f.taskStore.ObserveStep("alpha", taskID, attempt.Attempt, review.StepObservation{
-		Address: attempt.Address, Kind: review.KindCheck, Name: "first", ExitCode: fixtureExitCode(0),
+		Address: attempt.Address, Kind: review.KindCheck, Name: "first", ExitCode: exit,
 	})
 	require.NoError(t, err)
 }

@@ -199,8 +199,10 @@ func (s *Admission) configuration(intent AdmissionIntent, paused taskstate.Revie
 	case len(paused.Steps) == 0:
 		pipeline = remaining
 	case paused.Status == taskstate.ReviewStatusRunning:
-		remaining.Steps = pipeline.Steps[start+1:]
 		request, err = ContinueExecution(pipeline, paused)
+		if request.kind == executionContinue {
+			remaining.Steps = pipeline.Steps[start+1:]
+		}
 	default:
 		request, err = ResumeExecution(pipeline, paused)
 	}

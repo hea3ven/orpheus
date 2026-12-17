@@ -142,6 +142,9 @@ func (v *reviewReadStep) readFacts(step work.ReviewStep) {
 		if s.StartFailure != nil {
 			v.Result = readReviewProcess(s.StartFailure)
 		}
+		if f := s.Interruption; f != nil {
+			v.Failure = &reviewReadObservation{Kind: "interrupted", At: f.At.UTC(), Reason: f.Reason}
+		}
 	case *work.AgentReviewStep:
 		v.CheckoutVerifiedAt = s.CheckoutVerifiedAt
 		v.ReadOnlyFailures, v.DecisionPauses = readReviewViolations(s.ReadOnlyFailures), readReviewPauses(s.DecisionPauses)

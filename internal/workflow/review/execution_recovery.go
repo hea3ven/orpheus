@@ -11,6 +11,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
+const reconcileReviewLockOperation = "reconcile review execution"
+
 // Execution identifies the sole recoverable boundary: a running
 // agent-review step in the latest running review attempt.
 type Execution struct {
@@ -65,7 +67,7 @@ func (s *ExecutionRecovery) Next(current work.State) (phaseexec.Selection[struct
 
 func (s *ExecutionRecovery) reconcileOperation(attempt int) phaseexec.Operation {
 	return phaseexec.Operation{
-		Name: "reconcile review execution", ReloadBeforePrepare: true,
+		Name: reconcileReviewLockOperation, ReloadBeforePrepare: true,
 		Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 			execution, missing, err := s.inspectableExecution(*current, attempt)
 			if err != nil {

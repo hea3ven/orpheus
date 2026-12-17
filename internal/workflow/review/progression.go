@@ -49,17 +49,8 @@ func ProgressFor(view taskstate.TaskState, latest taskstate.ReviewAttempt, compl
 		if taskstate.HasUnkeptAutomatedBlockingFindingsInState(view, latest) {
 			return ReviewFresh
 		}
-		if len(phase.Steps) != 0 {
-			switch last := phase.Steps[len(phase.Steps)-1].(type) {
-			case *work.CheckStep:
-				if last.Result == nil && last.StartFailure == nil {
-					return ReviewActive
-				}
-			case *work.AgentReviewStep:
-				if _, running := last.Execution.Process.(*work.RunningProcess); running {
-					return ReviewActive
-				}
-			}
+		if _, active := ActiveExecution(view); active {
+			return ReviewActive
 		}
 		return ReviewContinue
 	case taskstate.ReviewStatusWaitingForManual, taskstate.ReviewStatusWaitingForAutomatedDecision:

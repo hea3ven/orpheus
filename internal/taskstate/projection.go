@@ -266,7 +266,7 @@ func projectReviewStatus(outcome work.ReviewOutcome, p *work.ReviewPhase, repair
 				return ReviewStatusRunning
 			}
 		case *work.CheckStep:
-			if step.Result == nil && step.StartFailure == nil {
+			if step.Pending() {
 				return ReviewStatusRunning
 			}
 		}
@@ -641,6 +641,9 @@ func reviewObservedBoundary(phase *work.ReviewPhase) *time.Time {
 			}
 			if step.StartFailure != nil {
 				observe(step.StartFailure.At)
+			}
+			if step.Interruption != nil {
+				observe(step.Interruption.At)
 			}
 			for _, failure := range step.ReadOnlyFailures {
 				observe(failure.At)
