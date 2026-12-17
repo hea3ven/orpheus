@@ -54,6 +54,7 @@ func testDoctorCompletesPushedSyncConflict(t *testing.T) {
 		t.Fatalf("dry-run operation = %#v, want unchanged local completion", loaded.ActiveSyncConflict)
 	}
 
+	holdMutationLock(t, fixture.paths)
 	result, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
 	assertDoctorSyncOutcome(t, result, id, "pushed")

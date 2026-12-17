@@ -104,7 +104,7 @@ func withThreadWriter(cmd *cobra.Command, opts *rootOptions, reviewerOnly bool, 
 			return err
 		}
 		runner := phaseexec.Runner{Paths: deps.paths, Store: deps.taskStateStore.Workflows, RepositoryID: owner.RepositoryID, TaskID: owner.TaskID, Logger: deps.logger}
-		_, err = runner.CommitHeld(cmd.Context(), change)
+		_, err = runner.Commit(cmd.Context(), change)
 		return err
 	})
 }

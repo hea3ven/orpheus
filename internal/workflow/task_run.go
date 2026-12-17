@@ -77,7 +77,7 @@ type PreparedTaskRun struct {
 }
 
 // PrepareTaskRun reconciles active implementation or review execution under
-// mutation protection, reloads state, and selects the next route.
+// task ownership, reloads state, and selects the next route.
 func PrepareTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (PreparedTaskRun, error) {
 	prepared, err := reconcileTaskRun(ctx, opts)
 	if err != nil {

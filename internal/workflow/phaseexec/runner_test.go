@@ -22,7 +22,7 @@ func TestRunnerCommitsIntentAndPreservesIndependentHandoffAfterCanceledEffect(t 
 	observedFailure := errors.New("effect failed after observing exit")
 	op := phaseexec.Operation{Name: "attached effort", Prepare: func(candidate *work.State) (phaseexec.Prepared, error) {
 		execution(candidate).SupervisorPID = 33
-		return phaseexec.Prepared{Changed: true, Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Changed: true, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
 			reserved, err := runner.Store.Load("repo", "task")
 			require.NoError(t, err)
 			require.Equal(t, work.StateVersion(2), reserved.Version)

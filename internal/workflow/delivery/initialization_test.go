@@ -79,7 +79,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndReservesSelectionBef
 	assert.Equal(t, testutil.OutputCommit, p.Input.Code.Commit)
 	assert.Equal(t, "main", p.Destination.Branch)
 	assert.Equal(t, "destination", p.Destination.Commit)
-	selected, err := service.Next(committed)
+	selected, err := service.Next(t.Context(), committed)
 	require.NoError(t, err)
 	_, ok := selected.Operation()
 	require.True(t, ok, "delivery advances without an input request")
@@ -88,7 +88,7 @@ func TestPublicationInitializationRequiresItsPassedReviewAndReservesSelectionBef
 
 func publicationReservation(t *testing.T, phase *delivery.Service, current work.State) phaseexec.Operation {
 	t.Helper()
-	selected, err := phase.Next(current)
+	selected, err := phase.Next(t.Context(), current)
 	require.NoError(t, err)
 	op, ok := selected.Operation()
 	require.True(t, ok)

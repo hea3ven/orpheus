@@ -20,11 +20,11 @@ func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsyn
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		checkpoint := sync.Checkpoint
+		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if s.ConflictResolver == nil {
 				cause := fmt.Errorf("update open PR branch for task %s: merge conflicts require a configured conflict resolver", s.Task.ID)
-				return s.recoverFailure(ctx, ref, opts, checkpoint, nil, "", cause)
+				return s.recoverFailure(ctx, recovery, cause)
 			}
 			prepared, err := s.ConflictResolver.PrepareSyncConflictResolution(ctx, phaseexec.ConflictResolutionOptions{
 				Address: ref, Repository: s.Repository, Task: s.Task.Clone(), Branch: opts.Branch, Worktree: opts.Worktree, DefaultBranch: opts.DefaultBranch, PRURL: url, ConflictFiles: append([]string(nil), s.branchResult.ConflictFiles...),
@@ -40,7 +40,7 @@ func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsyn
 				},
 			})
 			if err != nil {
-				return s.recoverFailure(ctx, ref, opts, checkpoint, nil, "", fmt.Errorf("prepare merge conflict agent for task %s: %w", s.Task.ID, err))
+				return s.recoverFailure(ctx, recovery, fmt.Errorf("prepare merge conflict agent for task %s: %w", s.Task.ID, err))
 			}
 			prepared.Execution.Address = ref
 			prepared.Execution.SupervisorPID = os.Getpid()
@@ -59,13 +59,13 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		checkpoint := sync.Checkpoint
+		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint}
 		execution, err := taskstate.ObservedExecution(s.resolver.Execution)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
 		files := append([]string(nil), s.branchResult.ConflictFiles...)
-		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
 			_, err := s.Checkpoint(ctx, branchChange(ref, func(sync *work.BranchSync) error {
 				sync.ConflictResolution = &work.ConflictResolution{Files: files, Execution: execution}
 				return nil
@@ -76,7 +76,7 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 					// the conflicted merge for recovery on the next invocation.
 					return phaseexec.BeforeEffect(nil, err)
 				}
-				return s.recoverFailure(ctx, ref, opts, checkpoint, nil, "", err)
+				return s.recoverFailure(ctx, recovery, err)
 			}
 			result := s.resolver.Execute(ctx, s.resolver.Execution)
 			recordErr := s.recordResolverResult(ctx, ref, result)
@@ -87,7 +87,8 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 			if cause != nil {
 				// Checkpoint recording is independent of this result update. Reconciliation
 				// records only the verified native rollback/push and preserves those writes.
-				return s.recoverFailure(ctx, ref, opts, checkpoint, &execution, "", fmt.Errorf("resolve merge conflicts for task %s with agent: %w", s.Task.ID, cause))
+				recovery.resolver = true
+				return s.recoverFailure(ctx, recovery, fmt.Errorf("resolve merge conflicts for task %s with agent: %w", s.Task.ID, cause))
 			}
 			return phaseexec.Result{}
 		}}, nil

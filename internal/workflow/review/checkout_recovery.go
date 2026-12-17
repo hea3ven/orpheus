@@ -69,7 +69,7 @@ func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 		if _, err := s.pending(*current, id); err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if err := ctx.Err(); err != nil {
 				return phaseexec.Result{Err: err}
 			}

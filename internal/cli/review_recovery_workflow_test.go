@@ -54,9 +54,9 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdic
 			actor := started.Steps[len(started.Steps)-1].Address
 			runner := phaseexec.Runner{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), RepositoryID: "alpha", TaskID: taskID}
 			var threadID string
-			_, err = runner.CommitHeld(context.Background(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Do not repair automatically.", &threadID))
+			_, err = runner.Commit(context.Background(), review.AgentThreadChange(actor, review.ThreadOpen, "", "Do not repair automatically.", &threadID))
 			require.NoError(t, err)
-			_, err = runner.CommitHeld(context.Background(), review.VerdictChange(actor, work.VerdictApprove))
+			_, err = runner.Commit(context.Background(), review.VerdictChange(actor, work.VerdictApprove))
 			require.NoError(t, err)
 			fixture.options.Dependencies.ProcessProbe = func(pid int) (agentexec.ProcessLiveness, error) {
 				assert.Contains(t, []int{100, 101}, pid)

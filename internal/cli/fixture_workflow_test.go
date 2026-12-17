@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -143,7 +144,10 @@ func aRegisteredRepo(id string) registry.Repo {
 // executeContended advances lock timeouts on a virtual clock.
 func (f *workflowFixture) executeContended(args ...string) (stdout, stderr string, err error) {
 	f.t.Helper()
+	start := time.Now()
 	synctest.Test(f.t, func(t *testing.T) {
+		// Receipts written before contention must not predate real-time setup.
+		time.Sleep(time.Until(start))
 		stdout, stderr, err = f.execute(args...)
 	})
 	return stdout, stderr, err

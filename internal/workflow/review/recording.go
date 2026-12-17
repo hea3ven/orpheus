@@ -9,6 +9,6 @@ import (
 
 // RecordChildPID is the mandatory synchronous reviewer launch checkpoint.
 func RecordChildPID(runner phaseexec.Runner, owner work.AttemptRef, pid int) error {
-	_, err := runner.CommitHeld(context.Background(), ChildPIDChange(owner, pid))
+	_, err := runner.Commit(context.Background(), ChildPIDChange(owner, pid))
 	return err
 }

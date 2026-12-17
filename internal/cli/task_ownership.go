@@ -6,6 +6,8 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/spf13/cobra"
@@ -45,6 +47,21 @@ func (d *invocationDependencies) withOwnership(cmd *cobra.Command, repoID, taskI
 		owned.agentLauncher = taskLauncher{launcher: d.agentLauncher, session: store.Workflows}
 		return mutate(&owned)
 	})
+}
+
+// Create has no existing write target. Edit already owns the consumer.
+// Coordinate graph validation and edge changes with other lifecycle writers.
+func (d *invocationDependencies) writeTask(cmd *cobra.Command, relationships bool, write func() (task.Task, error)) (task.Task, error) {
+	if !relationships {
+		return write()
+	}
+	var item task.Task
+	err := state.WithGlobalMutationLockLogger(cmd.Context(), d.paths, cmd.CommandPath(), d.logger, func() error {
+		var err error
+		item, err = write()
+		return err
+	})
+	return item, err
 }
 
 // All attached purposes use this boundary. OnStart already synchronously

@@ -22,6 +22,40 @@ import (
 )
 
 func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery(t *testing.T) {
+	t.Run("another task claims the root after authorization", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		root := direct.worktrees[taskWorkflowRepoRoot]
+		baseline := root.head
+		owner := anInProgressTask("alpha-root-owner")
+		owner.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: "other-work", taskmodel.MetadataWorktree: root.dir}
+		git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+		git.beforePackage = func() {
+			saved, _ := f.loadFinalTask(id)
+			require.NotNil(t, saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent)
+			require.NoError(t, state.WithGlobalMutationLock(f.paths, "claim root", func() error {
+				f.backend.tasks[owner.ID] = owner
+				return root.resetTo("other-work", baseline)
+			}))
+		}
+		direct.beforePush = func(string, string, string) { t.Fatal("pushed despite another root owner") }
+
+		_, _, err := f.runError("a\n", "task", "run", id)
+
+		require.ErrorContains(t, err, "alpha-root-owner owning repo-root metadata")
+		assert.Equal(t, "other-work", root.branch)
+		assert.Equal(t, baseline, root.head)
+		assert.Equal(t, root.filesAt(baseline), root.files)
+		assert.Equal(t, root.filesAt(baseline), root.index)
+		assert.Equal(t, baseline, direct.originHeads["main"])
+		saved, _ := f.loadFinalTask(id)
+		p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		require.NotNil(t, p.DirectSync)
+		require.NotNil(t, p.DirectSync.Result)
+		assert.Equal(t, checkout.head, p.DirectSync.Result.Commit)
+		assert.Nil(t, p.Integration, "a refused checkout must not require integration recovery")
+	})
+
 	for _, repoRoot := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repo_root_%t", repoRoot), func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
@@ -136,10 +170,19 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			require.ErrorContains(t, err, "lost delivery recording")
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
-			stdout, stderr = f.run("", "task", "run", id)
-
+			release := holdMutationLock(t, f.paths)
+			stdout, stderr, err = f.executeContended("task", "run", id)
+			var busy *state.LockAcquisitionError
+			require.ErrorAs(t, err, &busy)
+			confirmed, open := f.loadFinalTask(id)
+			require.NotNil(t, taskstate.FinalizationFacts(confirmed).PushedAt, "record verified delivery before waiting to close the task")
+			assert.Equal(t, taskmodel.StatusInProgress, open.Status)
 			assert.Contains(t, stderr, "FINALIZATION")
 			assert.Contains(t, stdout, "Published "+id)
+			release()
+
+			stdout, _ = f.run("", "task", "run", id)
+
 			assert.Contains(t, stdout, "backend task was closed")
 			closed, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)

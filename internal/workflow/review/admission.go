@@ -243,7 +243,7 @@ func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 			ExpectedVersion: &version,
 		}
 		options.Scope.Selected = s.checkout.selected
-		return phaseexec.Prepared{Scope: phaseexec.ReleaseForEffect, Run: func(ctx context.Context) phaseexec.Result {
+		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			destination, err := revisions.ObserveDestination(ctx, s.Git, s.configured.Target.Worktree, destinationBranch)
 			if err != nil {
 				return phaseexec.BeforeEffect(nil, err)

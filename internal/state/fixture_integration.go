@@ -21,6 +21,19 @@ func SeedMemoryConfigYAML(paths Paths, rel string, value any) error {
 	return writeYAML(paths.backend, "config", rel, path, value)
 }
 
+// AfterNextMemoryMutationUnlock runs a competing command immediately after
+// the next successful shared mutation releases its lock, before its caller resumes.
+func AfterNextMemoryMutationUnlock(paths Paths, after func()) error {
+	backend, ok := paths.backend.(*memoryBackend)
+	if !ok {
+		return errors.New("mutation unlock hook requires memory-backed paths")
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.afterMutationUnlock = after
+	return nil
+}
+
 // SetMemoryConfigReadError injects an error when reading from the config root.
 func SetMemoryConfigReadError(paths Paths, fail func(string) error) error {
 	return setMemoryReadError(paths, paths.configRoot, fail)

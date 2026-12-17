@@ -50,7 +50,7 @@ func IsWorktreeToRepoRootReset(paths state.Paths, repo task.Repository, sourceDi
 	return repoRoot != "" && src != repoRoot && dst == repoRoot
 }
 
-func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, ContextEstablished], error) {
+func (s *Service) nextReset(ctx context.Context, current work.State) (phaseexec.Selection[Request, ContextEstablished], error) {
 	previous := current.ResetContext()
 	if previous == nil {
 		return phaseexec.Selection[Request, ContextEstablished]{}, errors.New("pending reset has no established checkout")
@@ -64,7 +64,7 @@ func (s *Service) nextReset(current work.State) (phaseexec.Selection[Request, Co
 	if p == nil || p.ResetTarget == nil {
 		return s.resolveResetSelection(git, owner, *previous, current.ActiveWorkflow().Config)
 	}
-	return s.applyResetSelection(git, owner, current, *previous, *p.ResetTarget), nil
+	return s.applyResetSelection(ctx, git, owner, current, *previous, *p.ResetTarget), nil
 }
 
 func (s *Service) resolveResetSelection(git ResetGit, owner int, previous work.WorkContext, cfg work.WorkflowConfig) (phaseexec.Selection[Request, ContextEstablished], error) {
@@ -80,7 +80,7 @@ func (s *Service) resolveResetSelection(git ResetGit, owner int, previous work.W
 		DefaultBranch:   s.Repository.DefaultBranch,
 		Ref:             BaselineRef(s.Repository.ID, s.Task.ID, owner),
 	}
-	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "resolve workflow reset target", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "resolve workflow reset target", SharedMutation: true, Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
 		if err := pendingReset(snapshot, owner); err != nil {
 			return phaseexec.Prepared{}, err
 		}
@@ -112,7 +112,7 @@ func (s *Service) runResolveReset(ctx context.Context, git ResetGit, owner int, 
 	}}
 }
 
-func (s *Service) applyResetSelection(git ResetGit, owner int, current work.State, previous, target work.WorkContext) phaseexec.Selection[Request, ContextEstablished] {
+func (s *Service) applyResetSelection(ctx context.Context, git ResetGit, owner int, current work.State, previous, target work.WorkContext) phaseexec.Selection[Request, ContextEstablished] {
 	req := WorkflowResetRequest{
 		RepoPath:        s.Repository.Path,
 		Directory:       previous.Directory,
@@ -123,38 +123,36 @@ func (s *Service) applyResetSelection(git ResetGit, owner int, current work.Stat
 		Target:          revisions.Record{Commit: target.Baseline.Commit, Tree: target.Baseline.Tree, RetainedRef: target.CheckpointRef},
 		RetainCommits:   resetPublicHistory(&current),
 	}
-	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "apply authorized workflow reset", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
+	reuse := previous.Directory == target.Directory && s.reusingWorktree(&target)
+	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "apply authorized workflow reset", SharedMutation: !reuse, Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
 		if err := pendingReset(snapshot, owner); err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			return s.runApplyReset(ctx, git, owner, previous, target, req)
+		if err := s.checkResetMigrationOwnership(ctx, previous.Directory, target.Directory, target.TaskBranch); err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		// The target is already durable. Consume its authorization after Git
+		// succeeds, then let the runner save before claiming the source. Keep
+		// the migration lock until other tasks can see the new checkout owner.
+		if err := ApplyWorkflowReset(ctx, git, req); err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		changed, err := establish(snapshot, &target, time.Now().UTC())
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		return phaseexec.Prepared{Changed: changed, Run: func(ctx context.Context) phaseexec.Result {
+			setup := Setup{
+				Branch:         target.TaskBranch,
+				WorktreePath:   target.Directory,
+				StartingCommit: target.Baseline.Commit,
+				StartingTree:   target.Baseline.Tree,
+				CheckpointRef:  target.CheckpointRef,
+				Lifecycle:      s.resetSetupLifecycle(previous.Directory, target.Directory),
+			}
+			return phaseexec.Result{Err: s.activate(ctx, *snapshot, setup, reuse)}
 		}}, nil
 	}})
-}
-
-func (s *Service) runApplyReset(ctx context.Context, git ResetGit, owner int, previous, target work.WorkContext, req WorkflowResetRequest) phaseexec.Result {
-	if err := s.checkResetMigrationOwnership(ctx, previous.Directory, target.Directory, target.TaskBranch); err != nil {
-		return phaseexec.Result{Err: err}
-	}
-	if err := ApplyWorkflowReset(ctx, git, req); err != nil {
-		return phaseexec.Result{Err: err}
-	}
-	s.setup = &Setup{
-		Branch:         target.TaskBranch,
-		WorktreePath:   target.Directory,
-		StartingCommit: target.Baseline.Commit,
-		StartingTree:   target.Baseline.Tree,
-		CheckpointRef:  target.CheckpointRef,
-		Lifecycle:      s.resetSetupLifecycle(previous.Directory, target.Directory),
-	}
-	return phaseexec.Result{Update: func(snapshot *work.State) (bool, error) {
-		if err := pendingReset(snapshot, owner); err != nil {
-			return false, err
-		}
-		// Consume authorization before backend activation or agent work.
-		return establish(snapshot, &target, time.Now().UTC())
-	}}
 }
 
 func (s *Service) resetSetupLifecycle(sourceDir, targetDir string) TaskWorktreeLifecycle {

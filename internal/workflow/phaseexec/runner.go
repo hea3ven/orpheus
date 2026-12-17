@@ -16,8 +16,7 @@ type Store interface {
 	Save(work.State, work.StateVersion) (work.StateVersion, error)
 }
 
-// Runner is bound to a single task. Independent recording uses Commit while an
-// attached effect runs without the progression lock.
+// Runner uses the caller's task session for progression and checkpoints.
 type Runner struct {
 	Store        Store
 	Paths        state.Paths
@@ -33,89 +32,67 @@ func (r Runner) Load(ctx context.Context) (work.State, error) {
 	return r.Store.Load(r.RepositoryID, r.TaskID)
 }
 
-func (r Runner) lock(ctx context.Context, name string, f func() error) error {
-	return state.WithGlobalMutationLockLogger(ctx, r.Paths, name, r.Logger, f)
+// Execute takes ownership of current and saves required intent before the effect.
+// Callers must not reuse the input or its aliases. A failed save discards the
+// edited state without reloading; a preparation or update error attempts to
+// reload committed state for recovery.
+func (r Runner) Execute(ctx context.Context, current work.State, op Operation) (work.State, error) {
+	run := func() error { return r.execute(ctx, &current, op) }
+	var err error
+	if op.SharedMutation {
+		err = state.WithGlobalMutationLockLogger(ctx, r.Paths, op.Name, r.Logger, run)
+	} else {
+		err = run()
+	}
+	return current, err
 }
 
-// Execute takes ownership of current and saves required intent before the effect.
-// It returns only committed state. A failed save discards the edited state
-// without reloading; a preparation or update error attempts to reload it for
-// recovery. If no committed state is available, the returned state is empty.
-// Callers must not reuse the input or its aliases. After an effect the runner
-// reloads independent checkpoints even if there is no further update.
-func (r Runner) Execute(ctx context.Context, current work.State, op Operation) (work.State, error) {
-	var prepared Prepared
-	var observed Result
-	err := r.lock(ctx, op.Name, func() error {
-		if op.ReloadBeforePrepare {
-			latest, err := r.Load(ctx)
-			if err != nil {
-				return err
-			}
-			current = latest
-		}
-		var err error
-		prepared, err = op.Prepare(&current)
-		if err != nil {
-			return r.discardEdit(&current, err)
-		}
-		if prepared.Changed {
-			if err := r.save(&current); err != nil {
-				return err
-			}
-		}
-		if prepared.Scope == ReleaseForEffect {
-			return nil
-		}
-		if prepared.Run != nil {
-			observed = prepared.Run(ctx)
-		}
-		return errors.Join(observed.Err, r.record(&current, observed.Update))
-	})
-	if err != nil {
-		return current, err
+func (r Runner) execute(ctx context.Context, current *work.State, op Operation) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if prepared.Scope != ReleaseForEffect {
-		return current, observed.Err
-	}
-	if prepared.Run != nil {
-		observed = prepared.Run(ctx)
-	}
-	if observed.beforeEffect {
-		// Failed admission has no observation or independent writes to reload.
-		if observed.Err != nil {
-			return current, observed.Err
-		}
-	} else {
-		// Observed exits and recovery facts survive cancellation of their effect.
-		ctx = context.WithoutCancel(ctx)
-	}
-	recordErr := r.lock(ctx, op.Name, func() error {
+	if op.ReloadBeforePrepare {
 		latest, err := r.Store.Load(r.RepositoryID, r.TaskID)
 		if err != nil {
 			return err
 		}
-		current = latest
-		return r.record(&current, observed.Update)
-	})
-	return current, errors.Join(observed.Err, recordErr)
+		*current = latest
+	}
+	prepared, err := op.Prepare(current)
+	if err != nil {
+		return r.discardEdit(current, err)
+	}
+	if prepared.Changed {
+		if err := r.save(current); err != nil {
+			return err
+		}
+	}
+	if prepared.Run == nil {
+		return nil
+	}
+	observed := prepared.Run(ctx)
+	if observed.beforeEffect {
+		// Reservations need a live command. Actual observations survive cancellation.
+		if observed.Err != nil {
+			return observed.Err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if prepared.ReloadAfterEffect {
+		latest, err := r.Store.Load(r.RepositoryID, r.TaskID)
+		if err != nil {
+			return errors.Join(observed.Err, err)
+		}
+		*current = latest
+	}
+	return errors.Join(observed.Err, r.record(current, observed.Update))
 }
 
-// Commit records a standalone checkpoint. A failed save returns empty state
-// without reloading.
+// Commit loads the latest owned state so a standalone checkpoint cannot erase
+// earlier observations. A failed save returns empty state without reloading.
 func (r Runner) Commit(ctx context.Context, change Change) (work.State, error) {
-	var committed work.State
-	err := r.lock(ctx, "record phase result", func() error {
-		var err error
-		committed, err = r.CommitHeld(ctx, change)
-		return err
-	})
-	return committed, err
-}
-
-// CommitHeld records a checkpoint in an existing coordinated mutation scope.
-// Like Commit, it loads current state so it cannot erase earlier observations.
-func (r Runner) CommitHeld(ctx context.Context, change Change) (work.State, error) {
 	current, err := r.Load(ctx)
 	if err != nil {
 		return current, err

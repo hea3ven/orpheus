@@ -15,25 +15,21 @@ type Change func(*work.State) (bool, error)
 
 type Operation struct {
 	Name string
+	// SharedMutation coordinates shared repository or lifecycle effects.
+	// Never hold this lock across an attached-agent handoff.
+	SharedMutation bool
 	// ReloadBeforePrepare adopts independently recorded facts at an existing
-	// recovery or response boundary, under the operation's mutation lock.
+	// recovery or response boundary.
 	ReloadBeforePrepare bool
 	// Prepare may edit owned state but must report those edits with Changed.
 	Prepare func(*work.State) (Prepared, error)
 }
 
-// LockScope controls the shared mutation lock, not task ownership. Only a
-// successful attached PID checkpoint yields the task to independent writers.
-type LockScope uint8
-
-const (
-	HoldForEffect LockScope = iota
-	ReleaseForEffect
-)
-
 type Prepared struct {
 	Changed bool
-	Scope   LockScope
+	// ReloadAfterEffect adopts independent checkpoints, including writes
+	// made while an attached agent held task ownership.
+	ReloadAfterEffect bool
 	// Run may read prepared state but proposes edits through Result.Update.
 	Run func(context.Context) Result
 }

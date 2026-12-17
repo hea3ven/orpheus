@@ -491,8 +491,9 @@ func TestIntegrationWorkflowTaskRunHeldMutationLockPreventsSetup(t *testing.T) {
 	taskID := fixture.withOpenTask()
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
-	before, item := fixture.loadFinalTask(taskID)
 	holdMutationLock(t, fixture.paths)
+	fixture.mustExecute("task", "start", taskID)
+	before, item := fixture.loadFinalTask(taskID)
 
 	stdout, stderr, err := fixture.executeContended("task", "run", taskID)
 

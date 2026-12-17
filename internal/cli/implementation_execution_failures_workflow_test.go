@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,13 +20,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowTaskRunReleasesMutationLockDuringAgentAndReacquiresForFinish(t *testing.T) {
+func TestIntegrationWorkflowTaskRunRecordsExitAndUsageDespiteSharedContention(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newCommandWorkflow(t).withTaskRunner()
 		taskID := fixture.withOpenTask()
 		fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 		fixture.withAgentExitingWithoutCompletion(1)
+		other := fixture.createOpenTask("Independent work")
+		fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			return aCapturedPiUsage()
+		}
 		fixture.agent.beforeStart = func() {
+			holdMutationLock(t, fixture.paths)
+			fixture.mustExecute("task", "start", other)
+			fixture.mustExecute("task", "config", other, "--interactive")
+			independent, _ := fixture.loadFinalTask(other)
+			require.True(t, independent.Work.ActiveWorkflow().Config.Interactive)
 			_, _, err := fixture.execute("task", "edit", taskID, "--title", "too early")
 			var busy *state.LockAcquisitionError
 			require.ErrorAs(t, err, &busy)
@@ -36,21 +44,17 @@ func TestIntegrationWorkflowTaskRunReleasesMutationLockDuringAgentAndReacquiresF
 			assert.Positive(t, running.Runs[0].Execution.SupervisorPID)
 			assert.Zero(t, running.Runs[0].Execution.ChildPID)
 		}
-		fixture.agent.afterStart = func() error {
-			holdMutationLock(t, fixture.paths)
-			return nil
-		}
 
 		_, stderr, err := fixture.execute("task", "run", taskID)
 
-		assert.ErrorIs(t, err, os.ErrExist)
-		assert.ErrorContains(t, err, "record phase result")
+		require.NoError(t, err)
 		assert.Contains(t, stderr, "-- STEP: implement (agent) --")
 		final, _ := fixture.loadFinalTask(taskID)
 		require.Len(t, final.Runs, 1)
-		assert.Equal(t, taskstate.RunStatusRunning, final.Runs[0].Status)
+		assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[0].Status)
+		assert.Equal(t, aCapturedPiUsage().Usage, final.Runs[0].Execution.Usage)
 		assert.Equal(t, 4242, final.Runs[0].Execution.ChildPID)
-		assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted)
+		assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunFinished)
 	})
 }
 

@@ -70,6 +70,7 @@ func TestIntegrationWorkflowTaskReviewCheckStartFailureMarksOperationalFailure(t
 	})
 
 	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+	holdMutationLock(t, fixture.paths)
 	stdout, stderr, err := fixture.runError("", "task", "run", taskID)
 
 	must.Error(err)
@@ -200,6 +201,8 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": steps})
 			if test.keep {
 				fixture.repairExitsWithoutCompletion()
+				// Continuing in the dedicated checkout needs no shared Git setup.
+				holdMutationLock(t, fixture.paths)
 			}
 
 			fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)

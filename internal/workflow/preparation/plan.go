@@ -17,27 +17,12 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
 // Backend is the task-source capability set needed to plan and activate a checkout.
 type Backend interface {
 	task.DispatchBackend
 	task.Lister
-}
-
-func (s *Service) planOperation() phaseexec.Operation {
-	return phaseexec.Operation{Name: "plan task checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		snapshot := *current
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			intent, err := s.planCheckoutPhase(ctx, snapshot)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			s.intent = &intent
-			return phaseexec.Result{}
-		}}, nil
-	}}
 }
 
 func (s *Service) planCheckoutPhase(ctx context.Context, current work.State) (Intent, error) {

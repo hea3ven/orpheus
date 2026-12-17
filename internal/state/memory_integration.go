@@ -26,6 +26,8 @@ type memoryBackend struct {
 	files       map[string][]byte
 	locks       map[string]chan struct{}
 	dirs        map[string]struct{}
+
+	afterMutationUnlock func()
 }
 
 func newMemoryBackend() *memoryBackend {
@@ -123,7 +125,24 @@ func (b *memoryBackend) replaceFile(path string, data []byte, _ os.FileMode) err
 }
 
 func (b *memoryBackend) acquireLock(path string, _, _ os.FileMode) (func() error, error) {
-	return b.acquireProcessLock(path, false)
+	release, err := b.acquireProcessLock(path, false)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	after := b.afterMutationUnlock
+	b.afterMutationUnlock = nil
+	b.mu.Unlock()
+	if after == nil {
+		return release, nil
+	}
+	return func() error {
+		if err := release(); err != nil {
+			return err
+		}
+		after()
+		return nil
+	}, nil
 }
 
 func (b *memoryBackend) acquireProcessLock(path string, wait bool) (func() error, error) {

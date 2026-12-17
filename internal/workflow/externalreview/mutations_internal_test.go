@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -101,51 +100,31 @@ func TestCanceledResolverReservationLeavesOnlySyncCheckpoint(t *testing.T) {
 	require.NotNil(t, pending)
 	version := before.Version
 
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		service := Service{
-			branchResult: &branchsync.TaskBranchSyncResult{ConflictFiles: []string{"conflict.go"}},
-			resolver: &phaseexec.PreparedConflictResolution{
-				Execution: taskstate.AgentExecution{Status: taskstate.RunStatusRunning, Profile: "resolver", Command: "resolver", SupervisorPID: 123, StartedAt: pending.StartedAt},
-				Execute: func(context.Context, taskstate.AgentExecution) agent.ExecutionResult {
-					t.Fatal("canceled reservation launched the resolver")
-					return agent.ExecutionResult{}
-				},
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	service := Service{
+		branchResult: &branchsync.TaskBranchSyncResult{ConflictFiles: []string{"conflict.go"}},
+		resolver: &phaseexec.PreparedConflictResolution{
+			Execution: taskstate.AgentExecution{Status: taskstate.RunStatusRunning, Profile: "resolver", Command: "resolver", SupervisorPID: 123, StartedAt: pending.StartedAt},
+			Execute: func(context.Context, taskstate.AgentExecution) agent.ExecutionResult {
+				t.Fatal("canceled reservation launched the resolver")
+				return agent.ExecutionResult{}
 			},
-			Checkpoint: func(waitCtx context.Context, change phaseexec.Change) (work.State, error) {
-				// Another task acquires the shared lock after preparation.
-				acquired := make(chan struct{})
-				finished := make(chan error, 1)
-				go func() {
-					finished <- state.WithGlobalMutationLock(runner.Paths, "competing mutation", func() error {
-						close(acquired)
-						<-time.After(time.Second)
-						return nil
-					})
-				}()
-				select {
-				case <-acquired:
-					t.Cleanup(func() { require.NoError(t, <-finished) })
-				case err := <-finished:
-					t.Fatalf("competing mutation failed to acquire lock: %v", err)
-				}
-				time.AfterFunc(time.Millisecond, cancel)
-				return runner.Commit(waitCtx, change)
-			},
-		}
+		},
+		Checkpoint: func(waitCtx context.Context, change phaseexec.Change) (work.State, error) {
+			cancel()
+			return runner.Commit(waitCtx, change)
+		},
+	}
 
-		start := time.Now()
-		_, err := runner.Execute(ctx, before, service.resolverOperation(ref, syncOptions()))
-		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, time.Millisecond, time.Since(start))
-		saved, err := runner.Load(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, version, saved.Version)
-		_, unresolved := activeSync(saved)
-		require.NotNil(t, unresolved)
-		assert.Nil(t, unresolved.ConflictResolution)
-	})
+	_, err = runner.Execute(ctx, before, service.resolverOperation(ref, syncOptions()))
+	require.ErrorIs(t, err, context.Canceled)
+	saved, err := runner.Load(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, version, saved.Version)
+	_, unresolved := activeSync(saved)
+	require.NotNil(t, unresolved)
+	assert.Nil(t, unresolved.ConflictResolution)
 }
 
 func TestUnresolvedSyncGuardsUntilVerifiedRollbackWithoutErasingHistory(t *testing.T) {

@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -128,7 +130,26 @@ func TestIntegrationWorkflowCrossRepositoryNestedEpicsPreserveOwnershipAndLifecy
 	}
 	require.NoError(t, json.Unmarshal([]byte(shown), &retiredProgress))
 	assert.Equal(t, taskViewJSONEpicProgress{Completed: 0, Cancelled: 1, Total: 1}, retiredProgress.EpicProgress)
+	// Closure writes only the epic. It must take that owner before shared
+	// protection, release it on contention, and not lock read-only children.
+	store := workstate.NewStore(fixture.paths)
+	epic, err := store.Acquire(t.Context(), "beta", "be-nested", "edit epic")
+	require.NoError(t, err)
+	release := holdMutationLock(t, fixture.paths)
+	_, _, err = fixture.executeContended("task", "close", "be-nested")
+	var busy *state.LockAcquisitionError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, fixture.dataRoot+"/locks/tasks/beta/be-nested.lock", busy.Path)
+	require.NoError(t, epic.Close())
+	_, _, err = fixture.executeContended("task", "close", "be-nested")
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, fixture.dataRoot+"/locks/mutation.lock", busy.Path)
+	assert.Equal(t, taskmodel.StatusInProgress, beta.task("be-nested").Status)
+	release()
+	child, err := store.Acquire(t.Context(), "alpha", "op-9", "inspect child")
+	require.NoError(t, err)
 	fixture.mustExecute("task", "close", "be-nested")
+	require.NoError(t, child.Close())
 	fixture.mustExecute("task", "close", "op-root")
 	assert.Equal(t, taskmodel.StatusClosed, alpha.task("op-root").Status)
 	assert.Equal(t, taskmodel.StatusClosed, beta.task("be-nested").Status)
@@ -206,6 +227,13 @@ func TestIntegrationWorkflowEpicReparentRequiresCompleteInventoryButBrokenParent
 	assert.Equal(t, root, alpha.task(root.ID))
 	inventoryReads := beta.listCalls
 
+	release := holdMutationLock(t, fixture.paths)
+	_, _, err = fixture.executeContended("task", "edit", root.ID, "--parent", "")
+	var busy *state.LockAcquisitionError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, fixture.dataRoot+"/locks/mutation.lock", busy.Path)
+	assert.Equal(t, root, alpha.task(root.ID))
+	release()
 	fixture.mustExecute("task", "edit", root.ID, "--parent", "")
 
 	assert.Empty(t, alpha.task(root.ID).Relations.ParentID)

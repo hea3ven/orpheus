@@ -1487,7 +1487,10 @@ func runTaskEdit(command *cobra.Command, opts *rootOptions, taskID string, editO
 
 		service := taskEditUpdateService(deps, taskCtx)
 
-		updated, err := service.Update(command.Context(), resolved.Source, updateOpts)
+		relationships := updateOpts.ParentID != nil || len(updateOpts.AddBlockingIDs) > 0 || len(updateOpts.RemoveBlockingIDs) > 0
+		updated, err := deps.writeTask(command, relationships, func() (taskmodel.Task, error) {
+			return service.Update(command.Context(), resolved.Source, updateOpts)
+		})
 		if err != nil {
 			return fmt.Errorf("task edit %s: %w", taskID, err)
 		}

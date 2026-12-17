@@ -9,8 +9,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -121,26 +119,21 @@ func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *test
 	assert.Empty(t, script.checkCalls)
 	assert.Equal(t, selected, checkout.head)
 
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		cmd := cli.NewRootCommandWithOptions(f.options)
-		cmd.SetOut(io.Discard)
-		cmd.SetErr(selectionOutput(func() error {
-			// The destination was read, but the review is not reserved yet.
-			holdMutationLock(t, f.paths)
-			time.AfterFunc(time.Millisecond, cancel)
-			return nil
-		}))
-		cmd.SetArgs([]string{"task", "run", taskID})
-		start := time.Now()
-		err := cmd.ExecuteContext(ctx)
-		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, time.Millisecond, time.Since(start))
-		after, _ := f.loadFinalTask(taskID)
-		assert.Equal(t, before, after, "canceling admission must not reserve a review")
-		assert.Empty(t, script.checkCalls)
-	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := cli.NewRootCommandWithOptions(f.options)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(selectionOutput(func() error {
+		// The destination was read, but the review is not reserved yet.
+		cancel()
+		return nil
+	}))
+	cmd.SetArgs([]string{"task", "run", taskID})
+	err = cmd.ExecuteContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	after, _ := f.loadFinalTask(taskID)
+	assert.Equal(t, before, after, "canceling admission must not reserve a review")
+	assert.Empty(t, script.checkCalls)
 
 	stdout, stderr := f.run("", "task", "run", taskID)
 

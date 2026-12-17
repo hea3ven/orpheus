@@ -11,7 +11,7 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-func (s *Service) nextDirect(current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) nextDirect(ctx context.Context, current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
 	owner, p, w := selected.owner(current), selected.publication, selected.workflow
 	prepared := w.PublicPreparation(p)
 	if prepared == p {
@@ -37,7 +37,7 @@ func (s *Service) nextDirect(current work.State, selected committedPublication) 
 		return phaseexec.Run[Request, Outcome](s.renewSynchronizedInput(owner, *sync.Result, sync.Destination)), nil
 	}
 	if p.Integration == nil {
-		return phaseexec.Run[Request, Outcome](s.prepareIntegration(owner)), nil
+		return phaseexec.Run[Request, Outcome](s.prepareIntegration(ctx, owner)), nil
 	}
 	if p.Integration.Result == nil {
 		return phaseexec.Selection[Request, Outcome]{}, errors.New("unrecorded integration needs explicit operator restoration or manual repair")
@@ -60,7 +60,7 @@ func (s *Service) beginDirectSync(owner work.AttemptRef) phaseexec.Operation {
 }
 
 func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
-	return operation("synchronize direct publication", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+	return sharedOperation("synchronize direct publication", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		input := *s.syncInput
 		p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: p.Destination}
 		selected := committedPublication{prepared: w.Context(), destination: &p.Destination}
@@ -109,8 +109,13 @@ func (s *Service) renewSynchronizedInput(owner work.AttemptRef, input work.CodeI
 	})
 }
 
-func (s *Service) prepareIntegration(owner work.AttemptRef) phaseexec.Operation {
-	return operation("prepare direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef) phaseexec.Operation {
+	return sharedOperation("prepare direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+		// Authorization does not reserve the registered checkout. Check its
+		// owner under the same lock as the intent and checkout switch.
+		if err := s.checkRootAvailable(ctx, w.Context().TaskBranch); err != nil {
+			return phaseexec.Prepared{}, err
+		}
 		p.Integration = &work.DirectIntegration{StartedAt: time.Now().UTC()}
 		req := directIntegrationRequest(s.Source.Repository, w, p)
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
@@ -131,7 +136,7 @@ func (s *Service) prepareIntegration(owner work.AttemptRef) phaseexec.Operation 
 }
 
 func (s *Service) pushIntegration(owner work.AttemptRef) phaseexec.Operation {
-	return operation("push direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+	return sharedOperation("push direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		req := directIntegrationRequest(s.Source.Repository, w, p)
 		result := revisions.Record{Commit: p.Integration.Result.Commit, Tree: p.Integration.Result.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
@@ -142,12 +147,15 @@ func (s *Service) pushIntegration(owner work.AttemptRef) phaseexec.Operation {
 			if delivered.Commit != result.Commit || delivered.Tree != result.Tree {
 				return phaseexec.Result{Err: errors.New("observed destination differs from recorded integration")}
 			}
-			receipt := &work.DirectDelivery{ObservedAt: time.Now().UTC()}
-			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				p.Delivery = receipt
-				return true, nil
-			})}
+			return phaseexec.Result{Update: directDelivery(owner)}
 		}}, nil
+	})
+}
+
+func directDelivery(owner work.AttemptRef) phaseexec.Change {
+	return change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		p.Delivery = &work.DirectDelivery{ObservedAt: time.Now().UTC()}
+		return true, nil
 	})
 }
 

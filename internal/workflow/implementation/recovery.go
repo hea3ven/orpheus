@@ -11,8 +11,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-const reconcileImplementationRunLockOperation = "reconcile implementation run"
-
 // InspectRun applies the shared attached-execution policy to a running implementer.
 func InspectRun(run taskstate.RunAttempt, probe phaseexec.ProcessProbe) phaseexec.AttachedExecutionInspection {
 	if run.Status != taskstate.RunStatusRunning {
@@ -46,7 +44,7 @@ func (s *ExecutionRecovery) Next(current work.State) (phaseexec.Selection[struct
 
 func (s *ExecutionRecovery) reconcileOperation(attempt int) phaseexec.Operation {
 	return phaseexec.Operation{
-		Name: reconcileImplementationRunLockOperation, ReloadBeforePrepare: true,
+		Name: "reconcile implementation run", ReloadBeforePrepare: true,
 		Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 			run, active, err := activeRecoveryRun(*current, attempt)
 			if err != nil {

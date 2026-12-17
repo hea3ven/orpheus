@@ -16,21 +16,51 @@ progress, recovery, or checkpoints inside it.
 - The task lock is an exclusive file lock under the data root
   at `locks/tasks/<repo-id>/<task-id>.lock`. Close or process death releases
   it. Never unlink the file: another process may already have it open.
-  Different tasks have independent locks. Acquire shared mutation protection
-  inside task ownership where needed for repository or cross-task effects.
+  Different tasks have independent locks.
   Ordinary acquisition of either lock retries only contention for up to
   three seconds, interruptible by the operation context. Never retry a
   callback or release. Neither lock makes external operations transactional.
 
+## Shared mutations
+
+Acquire ownership of **every existing explicit write target** in ascending
+(repository ID, task ID) order, then take the global mutation lock. Release in
+reverse order, including on acquisition failure. Never acquire or resume a
+task session from inside shared protection. Current lifecycle commands write
+at most one existing item. Related items read for eligibility, graph checks or
+epic closure and automatic backend effects (such as reopening dependents)
+are not additional write targets.
+
+Task ownership alone protects checkpoints, usage, decisions and recovery
+receipts. `phaseexec.Runner.Commit` and ordinary operations do not acquire a
+shared lock. This includes checks, verification and repair in an existing
+dedicated checkout, task-specific retention refs and PR observations.
+On retry, record a confirmed push or source closure before waiting for
+shared protection for the next effect, such as worktree removal.
+
+Set `phaseexec.Operation.SharedMutation` explicitly when an effect needs
+coordination. Outside the runner use `state.WithGlobalMutationLockLogger`.
+Shared resources include:
+
+- registration and repository configuration, branch and checkout claims,
+  worktree creation, migration and removal. During a reset, keep the migration
+  lock through saving the established context and claiming the new checkout
+  at the task source, in that order;
+- shared destination fetches, Git upstream configuration and direct integration
+  in the registered checkout. Check root availability under the same lock
+  as integration intent and the checkout switch, not just at authorization;
+- relationship edits, parent gates, activation, blocking and terminal lifecycle
+  transitions. Keep the checks and corresponding source mutation together.
+
 ## Attached execution
 
 A proposed review or conflict resolver reservation is still cancellable.
-When returning from an unlocked operation, use `phaseexec.BeforeEffect` for
-a reservation, not for observed exits or recovery facts that must survive
-cancellation.
+Use `phaseexec.BeforeEffect` for a reservation, not for observed exits or
+recovery facts that must survive cancellation.
 
-Reserve the execution with the supervisor PID before launch. The shared
-mutation lock can be released for an effect without yielding task ownership.
+Reserve the execution with the supervisor PID before launch. Do not hold shared
+protection across the launch or wait. Set `Prepared.ReloadAfterEffect` to
+adopt independent checkpoints before applying any result update.
 Only after the synchronous child PID write succeeds does the launcher
 drop the session and release ownership for the wait. PID failure keeps
 ownership through termination and reaping.
