@@ -534,11 +534,11 @@ orpheus task stats --group month --view consumption \
 ```
 
 Per-task reports include implementation, review-agent, and terminal sync-conflict
-executions. Rows show launch facts, process status/duration, session provenance,
-usage, and estimated cost. Execution duration is measured from launch to an
-observed child exit. Running, interrupted, and start-failed executions have no
-measured duration. Totals separate execution purposes and count unknown usage
-and cost instead of treating missing data as zero.
+executions. Rows show launch facts, process status, timing, session provenance,
+usage, and estimated cost. Purpose and combined totals sum measured times only.
+`ELAPSED_COVERAGE` and `TIMING_COVERAGE` show how many executions contributed
+to elapsed time and to the working/agent/tool breakdown, respectively. A dash
+means unknown, not zero. Totals also count unknown usage and cost.
 
 Aggregate views exclude epics. `--group` accepts `day`, `week`, or `month`;
 `--from` and `--to` are inclusive, and `--repo` is repeatable.
@@ -562,9 +562,34 @@ remain explicit. These are correlations, not proof that a model caused an outcom
 
 - Full task time starts at task creation. It is not a current stats table column.
 - Workflow time starts at first implementation launch and includes review and waits.
-- Per-task active agent time is process elapsed time, which can include interactive
-  waits. Implementation aggregates instead sum launch-to-handoff time only when
-  every implementation run has valid completion timestamps.
+- **Elapsed time** runs from launch to observed child exit, including interactive
+  waits. Running, interrupted, and start-failed executions have no measured
+  elapsed time. Implementation aggregates still sum launch-to-handoff time
+  only when every implementation run has valid completion timestamps.
+- **Working time** covers active turns, excluding pauses between turns and
+  explicit waits for operator input. **Tool time** counts time spent running
+  one or more tools, counting overlapping and nested calls once. **Agent time**
+  is working time minus tool time, not a measure of model compute time.
+- The breakdown currently requires a structured Pi session. Orpheus measures
+  from the user message (or first assistant request on a continuation) through
+  the final assistant response, using Pi's message timestamps and durations.
+  Pi timestamps tool results as it sends them. When durations show that
+  calls ran in parallel and all fit before the first result, Orpheus uses
+  that result as their shared end so delivery delays don't add tool time.
+  Sequential calls retain their separate intervals. Question tools such as
+  `question` and `questionnaire` count as waits unless other tools are working
+  concurrently.
+  Pi records nested calls without start times. Orpheus subtracts a lone nested
+  question from an isolated tool. If Pi dropped calls at its 256-call limit or
+  a question may overlap sibling work, the breakdown stays unknown unless
+  other tools worked throughout the parent call.
+  Steering queued during a tool batch continues the same turn. A
+  prompt created after the last result starts a new turn, and multiple queued
+  follow-ups delivered together share a turn.
+  Orpheus cannot identify waits hidden inside ordinary commands. It does not
+  guess from inactivity. Missing durations or incomplete turns can leave the
+  breakdown unknown even when tokens and cost are available. Resumed executions
+  use only their own window of the shared log.
 - Codex `cached_input` is a subset of `input`; do not add it again. Pi combines
   separate cache-read/write counts into `cached_input`, outside its `input` count.
   Antigravity reports additive counts where `input` is non-cached input,
@@ -663,7 +688,9 @@ read time. Neither cost kind reconciles invoices or subscription charges.
 
 For missing data, inspect the row's reason, structured profile, session-log path,
 and log retention. Run `orpheus doctor` to preview recoverable telemetry and
-`orpheus doctor --fix` to persist missing usage, session, or cost facts. When a
+`orpheus doctor --fix` to persist missing usage, session, timing, or cost facts.
+A Pi `timing_only` gap can be repaired from the retained session without
+replacing recorded tokens, cost, or session data. When a
 Codex or Antigravity execution already has stored token usage without a cost
 and its session log is no longer on disk, `orpheus doctor --fix` falls back to
 estimating API-equivalent cost from the stored usage breakdown at standard

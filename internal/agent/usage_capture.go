@@ -16,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testguard"
+	"github.com/hea3ven/orpheus/internal/work"
 )
 
 // UsageCaptureOptions describes a launched harness-backed process for live
@@ -99,6 +100,7 @@ func (c *UsageCollector) Capture(opts UsageCaptureOptions) taskstate.RecordRunUs
 	result := taskstate.RecordRunUsageOptions{
 		Session:    obs.session,
 		Model:      obs.model,
+		Timing:     obs.timing,
 		Usage:      obs.usage,
 		UsageCost:  obs.harnessCost,
 		Candidates: obs.candidates,
@@ -123,6 +125,7 @@ func (c *UsageCollector) Capture(opts UsageCaptureOptions) taskstate.RecordRunUs
 type harnessObservation struct {
 	session        *taskstate.AgentSession
 	model          string
+	timing         *work.ExecutionTiming
 	usage          *taskstate.AgentUsage
 	apiTurns       []apiTurnUsage
 	harnessCost    *taskstate.AgentUsageCost
@@ -142,12 +145,21 @@ func SupportedUsageHarness(harness string) bool {
 	}
 }
 
+// NeedsTimingRecovery identifies missing measurements only for harnesses
+// whose logs can provide an execution breakdown.
+func NeedsTimingRecovery(execution taskstate.AgentExecution) bool {
+	return strings.EqualFold(strings.TrimSpace(execution.Harness), piHarness) && execution.Timing == nil
+}
+
 // NeedsUsageRecovery reports whether a recorded execution has a recoverable
-// telemetry gap (missing session, token usage, or estimated cost).
+// telemetry gap (missing session, timing, token usage, or cost).
 func NeedsUsageRecovery(execution taskstate.AgentExecution) bool {
 	harness := strings.ToLower(strings.TrimSpace(execution.Harness))
 	if !SupportedUsageHarness(harness) {
 		return false
+	}
+	if NeedsTimingRecovery(execution) {
+		return true
 	}
 	if execution.Usage == nil || execution.Session == nil {
 		return true

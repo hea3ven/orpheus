@@ -24,6 +24,7 @@ type AgentExecution struct {
 	ChildPID      int
 	StartedAt     time.Time
 	Process       ProcessResult
+	Timing        *ExecutionTiming
 	Usage         *Usage
 	Cost          *UsageCost
 	UsageCapture  UsageCapture
@@ -104,6 +105,17 @@ type ResumedExecution struct {
 
 func (*FreshExecution) executionLaunch()   {}
 func (*ResumedExecution) executionLaunch() {}
+
+// ExecutionTiming is the measured breakdown of active turns. A nil timing
+// means unknown, distinct from a measured execution without tool work.
+// Elapsed time remains a process observation, independent of this breakdown.
+type ExecutionTiming struct {
+	WorkingMillis int64
+	ToolMillis    int64
+}
+
+// AgentMillis is active time outside tool execution, not model compute time.
+func (t ExecutionTiming) AgentMillis() int64 { return t.WorkingMillis - t.ToolMillis }
 
 // Usage retains harness-reported counts; overlapping token categories are not summed.
 type Usage struct {

@@ -1,0 +1,10 @@
+{"type":"session","version":3,"id":"pi-follow-ups","timestamp":"2026-12-03T10:00:00Z","cwd":"/fixture/worktree"}
+{"type":"message","timestamp":"2026-12-03T10:00:01Z","message":{"role":"user","timestamp":1796292001000}}
+{"type":"message","timestamp":"2026-12-03T10:00:03Z","message":{"role":"assistant","timestamp":1796292002000,"durationMs":1000,"stopReason":"toolUse","content":[{"type":"toolCall","name":"structured_output"},{"type":"toolCall","name":"structured_output"}]}}
+{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{"role":"toolResult","toolName":"structured_output","timestamp":1796292005000,"durationMs":2000}}
+{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{"role":"toolResult","toolName":"structured_output","timestamp":1796292004000,"durationMs":1000}}
+{"type":"message","timestamp":"2026-12-03T10:10:00Z","message":{"role":"user","timestamp":1796292600000}}
+{"type":"message","timestamp":"2026-12-03T10:10:02Z","message":{"role":"assistant","timestamp":1796292600000,"durationMs":2000,"stopReason":"stop"}}
+{"type":"message","timestamp":"2026-12-03T10:10:02Z","message":{"role":"user","timestamp":1796292601000,"content":"First queued follow-up"}}
+{"type":"message","timestamp":"2026-12-03T10:10:02Z","message":{"role":"user","timestamp":1796292601500,"content":"Second queued follow-up"}}
+{"type":"message","timestamp":"2026-12-03T10:10:06Z","message":{"role":"assistant","timestamp":1796292603000,"durationMs":3000,"stopReason":"stop"}}

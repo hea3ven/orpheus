@@ -373,7 +373,7 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 	for _, want := range []string{"sync-conflict-resolution", "sync-profile", `"codex" "exec" "--profile" "sync-profile"`, "2026-07-07T10:32:00Z", "12m0s", "sync-session-123", "total=165 input=120 cached_input=10 output=45 reasoning_output=5"} {
 		is.Contains(stdout, want)
 	}
-	is.Regexp(`(?m)^sync-conflict-resolution\s+1\s+12m0s\s+165\s+120\s+10\s+45\s+5\s+\$0\.000589\s+0\s+0$`, stdout)
+	is.Regexp(`(?m)^sync-conflict-resolution\s+1\s+12m0s\s+-\s+-\s+-\s+1/1\s+0/1\s+165\s+120\s+10\s+45\s+5\s+\$0\.000589\s+0\s+0$`, stdout)
 
 	pairs, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "model-pair")
 	is.Contains(pairs, "Task stats model-pair comparison view")
@@ -440,7 +440,7 @@ func TestIntegrationWorkflowTaskStatsReportsKnownAndMissingMeasurementsIndepende
 				assert.Contains(t, out, "kind=pi_reported_estimated")
 				assert.Contains(t, out, "source=Pi usage.cost.total")
 			}
-			assert.Regexp(t, `(?m)^implementation\s+1\s+2m0s\s+`+tc.totals+"$", out)
+			assert.Regexp(t, `(?m)^implementation\s+1\s+2m0s\s+-\s+-\s+-\s+1/1\s+0/1\s+`+tc.totals+"$", out)
 		})
 	}
 }

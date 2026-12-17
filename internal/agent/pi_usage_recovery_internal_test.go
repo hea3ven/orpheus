@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,35 @@ func TestPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
 	requirePiObservation(t, collector.Capture(opts), second, 40, 420)
 	assert.Equal(t, 1, opens[unrelated.LogPath], "unrelated logs should only be opened for discovery")
 	assert.Equal(t, 1, opens[otherLaunch.LogPath], "logs with a conflicting header name should only be opened for discovery")
+}
+
+func TestIncompletePiTimingPreservesSessionTokensAndCost(t *testing.T) {
+	start := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	const first = `{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{"role":"assistant","timestamp":1796292002000,"durationMs":3000,"stopReason":"toolUse","content":[{"type":"toolCall","name":"read"},{"type":"toolCall","name":%q}],"usage":{"totalTokens":30,"cost":{"total":0.001}}}}` + "\n"
+	const final = `{"type":"message","timestamp":"2026-12-03T10:00:15Z","message":{"role":"assistant","timestamp":1796292010000,"durationMs":5000,"stopReason":"stop"}}`
+	const read = `{"type":"message","timestamp":"2026-12-03T10:00:06Z","message":{"role":"toolResult","toolName":"read","timestamp":1796292006000,"durationMs":1000}}` + "\n"
+	// At the cap, omitted arguments cannot rule out a dropped 257th call.
+	reads := `{"name":"read","argumentsBytes":9000,"status":"ok","durationMs":1}` +
+		strings.Repeat(`,{"name":"read","status":"ok","durationMs":1}`, 255)
+	for name, tc := range map[string]struct{ tool, rest string }{
+		"capped list of ordinary calls":     {"codemode", `{"type":"message","timestamp":"2026-12-03T10:00:10Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292010000,"durationMs":4000,"nestedCalls":{"complete":false,"calls":[` + reads + `]}}}` + "\n" + final},
+		"missing result":                    {"question", final},
+		"nested wait with parallel read":    {"codemode", `{"type":"message","timestamp":"2026-12-03T10:00:10Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292010000,"durationMs":5000,"nestedCalls":{"complete":true,"calls":[{"name":"question","durationMs":4000}]}}}` + "\n" + final},
+		"nested wait with unplaced sibling": {"codemode", `{"type":"message","timestamp":"2026-12-03T10:00:10Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292010000,"durationMs":4000,"nestedCalls":{"complete":true,"calls":[{"name":"question","durationMs":3000},{"name":"bash","durationMs":1000}]}}}` + "\n" + final},
+		"missing result before steering":    {"question", `{"type":"message","timestamp":"2026-12-03T10:00:07Z","message":{"role":"user","timestamp":1796292005500}}` + "\n" + final},
+		"assistant would finish after log entry": {"question", `{"type":"message","timestamp":"2026-12-03T10:00:10Z","message":{"role":"toolResult","toolName":"question","timestamp":1796292010000,"durationMs":4000}}
+{"type":"message","timestamp":"2026-12-03T10:00:15Z","message":{"role":"assistant","timestamp":1796292010000,"durationMs":9000,"stopReason":"stop"}}`},
+		"missing question duration": {"question", `{"type":"message","timestamp":"2026-12-03T10:00:10Z","message":{"role":"toolResult","toolName":"question","timestamp":1796292010000}}` + "\n" + final},
+		"invalid tool duration":     {"bash", `{"type":"message","timestamp":"2026-12-03T10:00:10Z","message":{"role":"toolResult","toolName":"bash","timestamp":1796292010000,"durationMs":"bad"}}` + "\n" + final},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := writeRecoveryPiLog(t, testutil.CanonicalTempDir(t), "/fixture/worktree", "incomplete", "", start, fmt.Sprintf(first, tc.tool)+read+tc.rest)
+			got := CaptureUsage(UsageCaptureOptions{Harness: "pi", StartedAt: start, SessionPath: session.LogPath})
+
+			requirePiObservation(t, got, session, 30, 1000)
+			assert.Nil(t, got.Timing)
+		})
+	}
 }
 
 func requirePiObservation(t *testing.T, got taskstate.RecordRunUsageOptions, session taskstate.AgentSession, tokens int, cost int64) {

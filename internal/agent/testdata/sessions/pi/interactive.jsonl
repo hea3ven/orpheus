@@ -1,0 +1,16 @@
+{"type":"session","version":3,"id":"pi-interactive","timestamp":"2026-12-03T10:00:01Z","cwd":"/fixture/worktree"}
+{"type":"message","timestamp":"2026-12-03T10:00:02Z","message":{"role":"user","timestamp":1796292002000}}
+{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{"role":"assistant","timestamp":1796292003000,"durationMs":2000,"stopReason":"toolUse","content":[{"type":"toolCall","name":"bash"},{"type":"toolCall","name":"codemode"},{"type":"toolCall","name":"read"},{"type":"toolCall","name":"codemode"},{"type":"toolCall","name":"codemode"},{"type":"toolCall","name":"questionnaire"}]}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"toolResult","toolName":"bash","timestamp":1796292011000,"durationMs":6000}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292014000,"durationMs":5000,"nestedCalls":{"calls":[{"name":"bash","argumentsBytes":9000,"status":"ok","durationMs":4000}],"complete":false}}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"toolResult","toolName":"read","timestamp":1796292009000,"durationMs":2000}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292013000,"durationMs":6000,"nestedCalls":{"calls":[{"name":"question","status":"ok","durationMs":4000},{"name":"read","status":"ok","durationMs":1000}],"complete":true}}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292012000,"durationMs":4000,"nestedCalls":{"calls":[{"name":"question","status":"ok","durationMs":3000}],"complete":true}}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"toolResult","toolName":"questionnaire","timestamp":1796292034000,"durationMs":22000}}
+{"type":"message","timestamp":"2026-12-03T10:00:34Z","message":{"role":"user","timestamp":1796292010000,"content":"Steer the ongoing work"}}
+{"type":"message","timestamp":"2026-12-03T10:00:38Z","message":{"role":"assistant","timestamp":1796292035000,"durationMs":2000,"stopReason":"stop"}}
+{"type":"message","timestamp":"2026-12-03T10:00:50Z","message":{"role":"user","timestamp":1796292050000}}
+{"type":"message","timestamp":"2026-12-03T10:00:52Z","message":{"role":"assistant","timestamp":1796292051000,"durationMs":1000,"stopReason":"toolUse","content":[{"type":"toolCall","name":"codemode"}]}}
+{"type":"message","timestamp":"2026-12-03T10:01:53Z","message":{"role":"toolResult","toolName":"codemode","timestamp":1796292113000,"durationMs":61000,"nestedCalls":{"calls":[{"name":"question","status":"ok","durationMs":60000}],"complete":true}}}
+{"type":"message","timestamp":"2026-12-03T10:01:55Z","message":{"role":"assistant","timestamp":1796292114000,"durationMs":1000,"stopReason":"stop"}}
+{"type":"usage","usage":{"totalTokens":20,"cost":{"total":0.001}}}

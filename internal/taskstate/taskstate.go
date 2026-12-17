@@ -320,11 +320,12 @@ type AgentExecution struct {
 	InterruptionReason  string `yaml:"interruption_reason,omitempty"`
 	InterruptionTrigger string `yaml:"interruption_trigger,omitempty"`
 
-	Launch       *AgentLaunch      `yaml:"launch,omitempty"`
-	Session      *AgentSession     `yaml:"session,omitempty"`
-	Usage        *AgentUsage       `yaml:"usage,omitempty"`
-	UsageCost    *AgentUsageCost   `yaml:"usage_cost,omitempty"`
-	UsageCapture AgentUsageCapture `yaml:"usage_capture,omitempty"`
+	Launch       *AgentLaunch          `yaml:"launch,omitempty"`
+	Session      *AgentSession         `yaml:"session,omitempty"`
+	Timing       *work.ExecutionTiming `yaml:"timing,omitempty"`
+	Usage        *AgentUsage           `yaml:"usage,omitempty"`
+	UsageCost    *AgentUsageCost       `yaml:"usage_cost,omitempty"`
+	UsageCapture AgentUsageCapture     `yaml:"usage_capture,omitempty"`
 }
 
 // ObservedDuration measures a child lifetime only when an exit was observed.
@@ -692,6 +693,7 @@ type CompleteRunOptions struct {
 
 // RecordRunUsageOptions describes usage and correlation facts to attach to a run.
 type RecordRunUsageOptions struct {
+	Timing    *work.ExecutionTiming
 	Session   *AgentSession
 	Usage     *AgentUsage
 	UsageCost *AgentUsageCost
@@ -1347,6 +1349,9 @@ func normalizeAgentExecution(execution AgentExecution) AgentExecution {
 		} else {
 			execution.Session = &session
 		}
+	}
+	if execution.Timing != nil {
+		execution.Timing = new(*execution.Timing)
 	}
 	if execution.Usage != nil {
 		usage := normalizeAgentUsage(*execution.Usage)

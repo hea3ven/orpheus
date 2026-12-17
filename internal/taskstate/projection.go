@@ -148,6 +148,9 @@ func projectExecution(w *work.Workflow, e *work.AgentExecution, purpose AgentExe
 	if e.Session != nil {
 		view.Session = &AgentSession{ID: e.Session.ID, LogPath: e.Session.LogPath}
 	}
+	if e.Timing != nil {
+		view.Timing = new(*e.Timing)
+	}
 	view.Usage = projectUsage(e.Usage)
 	view.UsageCost = projectUsageCost(e.Cost)
 	view.UsageCapture = AgentUsageCapture{Status: UsageCaptureStatus(e.UsageCapture.Status), Reason: e.UsageCapture.Reason, CandidateCount: e.UsageCapture.CandidateCount, CapturedAt: e.UsageCapture.CapturedAt}

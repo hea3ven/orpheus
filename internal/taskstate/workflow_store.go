@@ -79,6 +79,9 @@ func mergeObservedSession(existing *work.Session, observed *AgentSession) *work.
 // ApplyObservedUsage supplements execution facts without inferring missing usage.
 func ApplyObservedUsage(execution *work.AgentExecution, opts RecordRunUsageOptions, at time.Time) {
 	execution.Session = mergeObservedSession(execution.Session, opts.Session)
+	if opts.Timing != nil {
+		execution.Timing = new(*opts.Timing)
+	}
 	if opts.Usage != nil {
 		execution.Usage = workUsage(opts.Usage)
 	}
@@ -127,7 +130,7 @@ func ObservedExecution(view AgentExecution) (work.AgentExecution, error) {
 	if execution.Profile == "" {
 		execution.Profile = view.Agent
 	}
-	ApplyObservedUsage(&execution, RecordRunUsageOptions{Session: view.Session, Usage: view.Usage, UsageCost: view.UsageCost, UsageCapture: view.UsageCapture}, view.StartedAt)
+	ApplyObservedUsage(&execution, RecordRunUsageOptions{Session: view.Session, Timing: view.Timing, Usage: view.Usage, UsageCost: view.UsageCost, UsageCapture: view.UsageCapture}, view.StartedAt)
 	return execution, nil
 }
 

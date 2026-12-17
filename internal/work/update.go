@@ -193,6 +193,7 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	old.Process, current.Process = nil, nil
 	old.Session, current.Session = nil, nil
 	old.ObservedModel, current.ObservedModel = "", ""
+	old.Timing, current.Timing = nil, nil
 	old.Usage, current.Usage, old.Cost, current.Cost = nil, nil, nil, nil
 	old.UsageCapture, current.UsageCapture = UsageCapture{}, UsageCapture{}
 	old.ChildPID, current.ChildPID, old.SupervisorPID, current.SupervisorPID = 0, 0, 0, 0
@@ -207,6 +208,7 @@ func (g *changeGuard) execution(before, after AgentExecution) {
 	if before.ObservedModel != "" {
 		g.same(before.ObservedModel, after.ObservedModel, "observed native model")
 	}
+	g.assigned(before.Timing, after.Timing, "captured timing")
 	g.assigned(before.Usage, after.Usage, "captured usage")
 	g.assigned(before.Cost, after.Cost, "captured cost")
 	if before.UsageCapture.Status == UsageCaptured {

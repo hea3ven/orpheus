@@ -7,6 +7,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/doctor"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -15,11 +16,13 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 	session := &taskstate.AgentSession{ID: "recorded", LogPath: "/sessions/recorded"}
 	piCost := agent.PiReportedUsageCost(1240)
 	storedPi := taskstate.AgentExecution{
+		Timing:  &work.ExecutionTiming{WorkingMillis: 2000},
 		Harness: "pi", Model: "pi-model", Session: session, Usage: &taskstate.AgentUsage{TotalTokens: 180},
 		UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session", CandidateCount: 1},
 	}
 	observedPi := taskstate.RecordRunUsageOptions{
-		Model: "other-model", Usage: &taskstate.AgentUsage{TotalTokens: 200}, UsageCost: &piCost, Session: session,
+		Timing: &work.ExecutionTiming{WorkingMillis: 5000},
+		Model:  "other-model", Usage: &taskstate.AgentUsage{TotalTokens: 200}, UsageCost: &piCost, Session: session,
 		UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session", CandidateCount: 1},
 	}
 
@@ -37,6 +40,20 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		assert.Equal(t, doctor.OutcomeUnknown, d.Row.Outcome)
 		assert.Equal(t, "session_recovery_conflicts_with_recorded_session", d.Row.Reason)
 		assert.Nil(t, d.Supplement)
+	})
+
+	t.Run("timing alone still requires session agreement", func(t *testing.T) {
+		stored := storedPi
+		stored.Timing, stored.UsageCost = nil, &piCost
+		probe := taskstate.RecordRunUsageOptions{
+			Session: session, Timing: &work.ExecutionTiming{WorkingMillis: 1000, ToolMillis: 100},
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "pi_session_token_usage_incomplete"},
+		}
+		conflict := doctor.AssessObservedUsage(stored, probe, false)
+		assert.Equal(t, "session_recovery_conflicts_with_recorded_session", conflict.Row.Reason)
+		assert.Nil(t, conflict.Supplement)
+		matched := doctor.AssessObservedUsage(stored, probe, true)
+		assert.Equal(t, &taskstate.RecordRunUsageOptions{Timing: probe.Timing}, matched.Supplement)
 	})
 
 	t.Run("reports ambiguity without mutating state", func(t *testing.T) {
