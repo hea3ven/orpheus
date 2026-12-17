@@ -11,6 +11,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,13 +61,14 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 		sessionID  string
 		logPath    string
 		tokens     int
+		timing     *work.ExecutionTiming
 		usageCost  *taskstate.AgentUsageCost
 		wantReason string
 		runErr     error
 	}{
 		{name: "codex", harness: "codex", model: "gpt-5", sessionID: "review-session", logPath: "/semantic/codex-review.jsonl", tokens: 190, wantReason: "matched_codex_session"},
 		{name: "pi", harness: "pi", model: "openai-codex/gpt-5.5", sessionID: "review-pi-session", logPath: "/semantic/pi-review.jsonl", tokens: 180, usageCost: &taskstate.AgentUsageCost{AmountMicroUSD: 1240}, wantReason: "matched_pi_session"},
-		{name: "failed pi review with explicit zero", harness: "pi", model: "openai-codex/gpt-5.5", sessionID: "review-pi-error", logPath: "/semantic/pi-error.jsonl", usageCost: &zeroPiCost, wantReason: "matched_pi_session", runErr: errors.New("review agent failed")},
+		{name: "failed pi review with explicit zero", harness: "pi", model: "openai-codex/gpt-5.5", sessionID: "review-pi-error", logPath: "/semantic/pi-error.jsonl", timing: &work.ExecutionTiming{}, usageCost: &zeroPiCost, wantReason: "matched_pi_session", runErr: errors.New("review agent failed")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -90,7 +92,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 					logPath = opts.SessionPath
 				}
 				wantLogPath = logPath
-				return taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: test.sessionID, LogPath: logPath}, Usage: &taskstate.AgentUsage{TotalTokens: test.tokens}, UsageCost: test.usageCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: test.wantReason, CandidateCount: 1}}
+				return taskstate.RecordRunUsageOptions{Session: &taskstate.AgentSession{ID: test.sessionID, LogPath: logPath}, Usage: &taskstate.AgentUsage{TotalTokens: test.tokens}, Timing: test.timing, UsageCost: test.usageCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: test.wantReason, CandidateCount: 1}}
 			}
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 
@@ -128,6 +130,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 
 			if test.runErr != nil {
 				stats, _ := fixture.run("", "task", "stats", taskID)
+				is.Regexp(`(?m)^review-agent\s+1\s+\S+\s+0s\s+0s\s+0s\s+1/1\s+1/1\s`, stats)
 				is.Contains(stats, "total=0 input=0 cached_input=0 output=0 reasoning_output=0")
 				is.Contains(stats, "Pi-reported estimated cost=$0.000000 kind=pi_reported_estimated source=Pi usage.cost.total")
 				is.Contains(stats, "not exact billed cost")

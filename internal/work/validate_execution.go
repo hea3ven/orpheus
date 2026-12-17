@@ -20,6 +20,9 @@ func (v *validator) execution(e *AgentExecution, active bool) {
 	if e.ObservedModel != "" {
 		v.text(e.ObservedModel, "observed native model")
 	}
+	if t := e.Timing; t != nil {
+		v.check(t.ToolMillis >= 0 && t.WorkingMillis >= t.ToolMillis, "tool time must be between zero and working time")
+	}
 	v.usage(e.Usage)
 	if e.Cost != nil {
 		v.check(e.Cost.AmountMicroUSD >= 0, "usage cost cannot be negative")

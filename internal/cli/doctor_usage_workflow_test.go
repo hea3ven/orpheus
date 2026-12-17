@@ -502,6 +502,27 @@ func TestIntegrationWorkflowDoctorPreviewsAndPersistsMeasuredPiZero(t *testing.T
 	assert.Equal(t, "matched_pi_session", got.UsageCapture.Reason)
 	assert.Equal(t, &taskstate.AgentUsage{}, got.Usage)
 	assert.Equal(t, piReportedCost(0), got.UsageCost)
+
+	// A later probe can supply timing alone. Do not recalculate already
+	// captured zero measurements or change the launch/session provenance.
+	f.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		return *left == *right, nil
+	}
+	unresolved, _ := f.mustExecute("doctor", "--fix")
+	assert.Regexp(t, `timing_only\s+unknown\s+session_timing_unavailable`, unresolved)
+	reprobe := doctorCapturedUsage("pi", "pi-session", 180)
+	reprobe.Timing = &workmodel.ExecutionTiming{}
+	supplyDoctorUsage(t, f, "pi", repo, reprobe)
+	preview, _ = f.mustExecute("doctor")
+	assert.Regexp(t, `timing_only\s+would_recover.*\s0s\s+0s\s+0s\s+pi-session`, preview)
+	fixed, _ = f.mustExecute("doctor", "--fix")
+	assert.Regexp(t, `timing_only\s+recovered`, fixed)
+	reloaded, err := store.Load("alpha", id)
+	require.NoError(t, err)
+	got.Timing = &workmodel.ExecutionTiming{}
+	assert.Equal(t, got, reloaded.Runs[0].Execution)
+	rejectDoctorCapture(t, f)
+	f.mustExecute("doctor")
 }
 
 func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testing.T) {
@@ -597,7 +618,7 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	stdout, stderr := fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "no_matching_pi_session")
-	assert.Regexp(t, `cost_only\s+unknown\s+matching_pi_session_has_no_assistant_usage`, stdout)
+	assert.Regexp(t, `cost_and_timing\s+unknown\s+matching_pi_session_has_no_assistant_usage`, stdout)
 	assert.Contains(t, stdout, "recovered")
 	loaded, err := store.Load("alpha", taskID)
 	require.NoError(t, err)
@@ -629,7 +650,7 @@ func TestIntegrationWorkflowDoctorUsesObservedPiExitForDelayedRecovery(t *testin
 	logPruned = true
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
 	assert.Empty(t, stderr)
-	assert.Regexp(t, `cost_only\s+unknown\s+read_pi_session_failed`, stdout)
+	assert.Regexp(t, `cost_and_timing\s+unknown\s+read_pi_session_failed`, stdout)
 	loaded, err = store.Load("alpha", taskID)
 	require.NoError(t, err)
 	assert.Equal(t, missingCost, loaded.Runs[3].Execution)
@@ -690,7 +711,7 @@ func TestIntegrationWorkflowDoctorRecoversPiReviewerCostOnly(t *testing.T) {
 				original.UsageCost = capture.UsageCost
 				stats, _ := fixture.mustExecute("task", "stats", taskID)
 				assert.Contains(t, stats, "Pi-reported estimated cost=$0.000000")
-				assert.Regexp(t, `(?m)^review-agent\s+1\s+2m0s\s+0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+1\s+0$`, stats)
+				assert.Regexp(t, `(?m)^review-agent\s+1\s+2m0s\s+-\s+-\s+-\s+1/1\s+0/1\s+0\s+0\s+0\s+0\s+0\s+\$0\.000000\s+1\s+0$`, stats)
 			} else {
 				assert.Contains(t, fixed, tc.wantReason)
 				assert.NotContains(t, fixed, "$0.000000")
@@ -712,7 +733,7 @@ func TestIntegrationWorkflowDoctorShowsStoredZeroWhenOtherPiTelemetryIsMissing(t
 	}{
 		{
 			name: "missing cost", usage: &taskstate.AgentUsage{}, status: taskstate.UsageCaptureCaptured,
-			reason: "matched_pi_session", wantRow: `(?m)cost_only\s+unknown\s+pi_reported_cost_not_captured.*\b0[ \t]+-[ \t]+-[ \t]*$`,
+			reason: "matched_pi_session", wantRow: `(?m)cost_and_timing\s+unknown\s+pi_reported_cost_not_captured.*\b0[ \t]+-[ \t]+-[ \t]*$`,
 		},
 		{
 			name: "missing tokens", cost: piReportedCost(0), status: taskstate.UsageCaptureUnknown,
@@ -1013,7 +1034,9 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 		}
 		require.Equal(t, "pi", opts.Harness)
 		require.Equal(t, piStart, opts.StartedAt)
-		return doctorCapturedUsage("pi", "sync-pi-session", 180)
+		captured := doctorCapturedUsage("pi", "sync-pi-session", 180)
+		captured.Timing = &workmodel.ExecutionTiming{WorkingMillis: 60500, ToolMillis: 500}
+		return captured
 	})
 
 	dryRunStdout, dryRunStderr := fixture.mustExecute("doctor")
@@ -1077,7 +1100,10 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 	is.Contains(statsOut, "sync-conflict-resolution")
 	is.Contains(statsOut, "total=165")
 	is.Contains(statsOut, "total=180")
-	is.Regexp(`(?m)^sync-conflict-resolution\s+2\s+10m0s\s+345\s+270\s+40\s+75\s+9\s+\$0\.001818\s+0\s+0$`, statsOut)
+	is.Regexp(`ELAPSED\s+WORKING\s+AGENT\s+TOOL\s+ELAPSED_COVERAGE\s+TIMING_COVERAGE`, statsOut)
+	is.Regexp(`5m0s\s+1m0\.5s\s+1m0s\s+500ms\s+failed`, statsOut)
+	is.Regexp(`(?m)^combined\s+4\s+\S+\s+1m0\.5s\s+1m0s\s+500ms\s+4/4\s+1/4\s`, statsOut)
+	is.Regexp(`(?m)^sync-conflict-resolution\s+2\s+10m0s\s+1m0\.5s\s+1m0s\s+500ms\s+2/2\s+1/2\s+345\s+270\s+40\s+75\s+9\s+\$0\.001818\s+0\s+0$`, statsOut)
 }
 
 func TestIntegrationWorkflowDoctorRecalculatesHistoricalDirectSyncOnlyWithMatchingTokens(t *testing.T) {

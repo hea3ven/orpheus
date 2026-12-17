@@ -23,6 +23,7 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	original.Workflows[1].Experiments = map[string]string{"agent_context": "control"}
 	original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args = append(original.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Args, " - You are an agent dispatched by Orpheus.\n\nRun `orpheus agent context` now.\n")
 	reviewer := &original.Workflows[0].Phases[2].(*work.ReviewPhase).Steps[1].(*work.AgentReviewStep).Execution
+	reviewer.Timing = &work.ExecutionTiming{WorkingMillis: 1400, ToolMillis: 250}
 	reviewer.Usage = &work.Usage{}
 	reviewer.Cost = &work.UsageCost{Kind: "pi_reported_estimated", Currency: "USD", Source: "Pi usage.cost.total"}
 	encoded, err := workstate.Encode(original)
@@ -66,6 +67,9 @@ func TestStoreRoundTripRetainsOwnedHistoryAndIndependentSnapshots(t *testing.T) 
 	other.Cost.AmountMicroUSD++
 	require.ErrorContains(t, store.SaveRecalculatedUsage(loaded, ref), "captured cost")
 	other.Cost.AmountMicroUSD--
+	other.Timing.ToolMillis++
+	require.ErrorContains(t, store.SaveRecalculatedUsage(loaded, ref), "captured timing")
+	other.Timing.ToolMillis--
 	loaded.Workflows[0].Phases[1].(*work.ImplementationPhase).Execution.Session.ID = "different-session"
 	require.Error(t, store.SaveRecalculatedUsage(loaded, ref))
 

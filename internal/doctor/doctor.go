@@ -119,6 +119,7 @@ type Row struct {
 	SessionID      string
 	LogPath        string
 	Model          string
+	Timing         *work.ExecutionTiming
 	TotalTokens    *int
 	CostMicroUSD   *int64
 	Candidates     []taskstate.UsageCaptureCandidate

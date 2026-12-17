@@ -146,6 +146,7 @@ func renderAgentUsageTelemetry(output io.Writer, result doctor.Result) error {
 			"REASON",
 			"CANDIDATES",
 			"CANDIDATE_DETAILS",
+			"WORKING", "AGENT", "TOOL",
 			"SESSION",
 			"MODEL",
 			"TOTAL_TOKENS",
@@ -238,6 +239,7 @@ func reviewRows(rows []doctor.ReviewRow) [][]string {
 func doctorRows(rows []doctor.Row) [][]string {
 	rendered := make([][]string, 0, len(rows))
 	for _, row := range rows {
+		working, agentTime, tool := taskStatsTiming(row.Timing)
 		rendered = append(rendered, []string{
 			formatTaskStatsField(row.RepoID),
 			formatTaskStatsField(row.TaskID),
@@ -249,6 +251,7 @@ func doctorRows(rows []doctor.Row) [][]string {
 			formatTaskStatsField(row.Reason),
 			strconv.Itoa(row.CandidateCount),
 			formatDoctorCandidateDetails(row),
+			working, agentTime, tool,
 			formatTaskStatsField(row.SessionID),
 			formatTaskStatsField(row.Model),
 			formatDoctorInt(row.TotalTokens),

@@ -22,6 +22,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/taskstats"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -1827,7 +1828,7 @@ func renderTaskStats(output interface{ Write([]byte) (int, error) }, state tasks
 			"COMMAND",
 			"STARTED",
 			"FINISHED",
-			"DURATION",
+			"ELAPSED", "WORKING", "AGENT", "TOOL",
 			"STATUS",
 			"LAUNCH_MODE",
 			"RESUME_SOURCE",
@@ -1848,7 +1849,8 @@ func renderTaskStats(output interface{ Write([]byte) (int, error) }, state tasks
 		[]string{
 			"TYPE",
 			"EXECUTIONS",
-			"ACTIVE_AGENT_TIME",
+			"ELAPSED", "WORKING", "AGENT", "TOOL",
+			"ELAPSED_COVERAGE", "TIMING_COVERAGE",
 			"TOTAL_TOKENS",
 			"INPUT_TOKENS",
 			"CACHED_INPUT_TOKENS",
@@ -2346,6 +2348,7 @@ func isTerminalTaskStatsSyncConflictEvent(event taskstate.Event) bool {
 
 func taskStatsRow(record taskStatsExecutionRecord) []string {
 	execution := record.execution
+	working, agentTime, tool := taskStatsTiming(execution.Timing)
 	return []string{
 		record.activity,
 		record.attempt,
@@ -2357,6 +2360,7 @@ func taskStatsRow(record taskStatsExecutionRecord) []string {
 		formatTaskStatsTime(execution.StartedAt),
 		formatTaskStatsTimePointer(execution.FinishedAt),
 		formatTaskStatsKnownDuration(execution.ObservedDuration()),
+		working, agentTime, tool,
 		formatTaskStatsField(record.status),
 		formatTaskStatsLaunchMode(execution.Launch),
 		formatTaskStatsResumeSource(execution.Launch),
@@ -2367,9 +2371,20 @@ func taskStatsRow(record taskStatsExecutionRecord) []string {
 	}
 }
 
+func taskStatsTiming(t *work.ExecutionTiming) (working, agentTime, tool string) {
+	if t == nil {
+		return "-", "-", "-"
+	}
+	millis := func(ms int64) string { return (time.Duration(ms) * time.Millisecond).String() }
+	return millis(t.WorkingMillis), millis(t.AgentMillis()), millis(t.ToolMillis)
+}
+
 type taskStatsTotals struct {
 	executions   int
+	elapsedKnown int
+	timingKnown  int
 	duration     time.Duration
+	timing       work.ExecutionTiming
 	usage        taskstate.AgentUsage
 	costMicroUSD int64
 	unknownUsage int
@@ -2380,7 +2395,9 @@ func taskStatsTotalRows(records []taskStatsExecutionRecord) [][]string {
 	implementation := taskStatsTotals{}
 	review := taskStatsTotals{}
 	syncConflictResolution := taskStatsTotals{}
+	combined := taskStatsTotals{}
 	for _, record := range records {
+		combined.add(record.execution)
 		switch record.activity {
 		case "implementation":
 			implementation.add(record.execution)
@@ -2390,9 +2407,6 @@ func taskStatsTotalRows(records []taskStatsExecutionRecord) [][]string {
 			syncConflictResolution.add(record.execution)
 		}
 	}
-	combined := implementation
-	combined.addTotals(review)
-	combined.addTotals(syncConflictResolution)
 	return [][]string{
 		taskStatsTotalRow("implementation", implementation),
 		taskStatsTotalRow("review-agent", review),
@@ -2405,6 +2419,12 @@ func (t *taskStatsTotals) add(execution taskstate.AgentExecution) {
 	t.executions++
 	if duration, ok := execution.ObservedDuration(); ok {
 		t.duration += duration
+		t.elapsedKnown++
+	}
+	if timing := execution.Timing; timing != nil {
+		t.timingKnown++
+		t.timing.WorkingMillis += timing.WorkingMillis
+		t.timing.ToolMillis += timing.ToolMillis
 	}
 	if usage := execution.Usage; usage != nil {
 		t.usage.InputTokens += usage.InputTokens
@@ -2426,24 +2446,19 @@ func (t *taskStatsTotals) add(execution taskstate.AgentExecution) {
 	}
 }
 
-func (t *taskStatsTotals) addTotals(other taskStatsTotals) {
-	t.executions += other.executions
-	t.duration += other.duration
-	t.usage.InputTokens += other.usage.InputTokens
-	t.usage.CachedInputTokens += other.usage.CachedInputTokens
-	t.usage.OutputTokens += other.usage.OutputTokens
-	t.usage.ReasoningOutputTokens += other.usage.ReasoningOutputTokens
-	t.usage.TotalTokens += other.usage.TotalTokens
-	t.costMicroUSD += other.costMicroUSD
-	t.unknownUsage += other.unknownUsage
-	t.unknownCost += other.unknownCost
-}
-
 func taskStatsTotalRow(activity string, totals taskStatsTotals) []string {
+	var timing *work.ExecutionTiming
+	if totals.timingKnown > 0 {
+		timing = &totals.timing
+	}
+	working, agentTime, tool := taskStatsTiming(timing)
 	return []string{
 		activity,
 		strconv.Itoa(totals.executions),
-		formatTaskStatsTotalDuration(totals.duration),
+		formatTaskStatsKnownDuration(totals.duration, totals.elapsedKnown > 0),
+		working, agentTime, tool,
+		formatTaskStatsCoverage(totals.elapsedKnown, totals.executions),
+		formatTaskStatsCoverage(totals.timingKnown, totals.executions),
 		strconv.Itoa(totals.usage.TotalTokens),
 		strconv.Itoa(totals.usage.InputTokens),
 		strconv.Itoa(totals.usage.CachedInputTokens),
@@ -2453,13 +2468,6 @@ func taskStatsTotalRow(activity string, totals taskStatsTotals) []string {
 		strconv.Itoa(totals.unknownUsage),
 		strconv.Itoa(totals.unknownCost),
 	}
-}
-
-func formatTaskStatsTotalDuration(duration time.Duration) string {
-	if duration <= 0 {
-		return "0s"
-	}
-	return formatTaskStatsRoundedDuration(duration)
 }
 
 func formatTaskStatsCommand(execution taskstate.AgentExecution) string {

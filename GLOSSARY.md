@@ -165,7 +165,7 @@ An agent execution inside a task review pipeline, focused on evaluating complete
 _Avoid_: Run, PR review, provider step
 
 **Agent Usage**:
-The measured or estimated resource use of an agent execution, comprising token usage, active agent working time, and estimated cost.
+The measured or estimated resource use of an agent execution, comprising token usage, working time, and estimated cost.
 _Avoid_: Billing, exact cost
 
 **Token Usage**:
@@ -192,17 +192,29 @@ _Avoid_: Zero usage, missing data, harness failure, session failure
 An execution cost that cannot be determined—such as when no Harness-Reported Cost is available and required token counts or provider rates are missing—recorded with an explicit reason rather than zero.
 _Avoid_: Zero cost, free run
 
-**Active Agent Working Time**:
-The elapsed time while an agent process is running, including any interactive waits within that execution. It is not a measure of model compute time.
-_Avoid_: Full task time, implementation lifecycle time, wall-clock task time
+**Elapsed Time**:
+The time from the launch of an agent process to its observed exit, including interactive waits.
+_Avoid_: Working time, full task time
+
+**Working Time**:
+The time spent actively handling turns during an agent execution, excluding identifiable waits for the operator. It comprises Agent Time and Tool Time.
+_Avoid_: Elapsed time, model compute time
+
+**Tool Time**:
+The portion of Working Time during which one or more tools perform work for the agent. Concurrent or nested work counts only once.
+_Avoid_: Sum of tool durations
+
+**Agent Time**:
+The portion of Working Time outside tool execution, including model requests and orchestration.
+_Avoid_: Model compute time, elapsed time
 
 **Full Task Time**:
 The elapsed time from task creation in the task source to finalization or task-source closure.
-_Avoid_: Active agent working time, implementation lifecycle time
+_Avoid_: Elapsed time, implementation lifecycle time
 
 **Implementation Lifecycle Time**:
 The elapsed time from the first Orpheus dispatch for a task to finalization or task-source closure.
-_Avoid_: Full task time, active agent working time
+_Avoid_: Full task time, elapsed time
 
 **Agent Context**:
 The task-source-agnostic task and repository guidance that Orpheus gives an agent for the current execution.

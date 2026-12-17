@@ -229,8 +229,10 @@ type piSessionCandidate struct {
 	model          string
 	startedAt      time.Time
 	totals         piUsageTotals
+	timing         piTiming
 	recordErr      error
 	unreadableTail bool
+	pastCutoff     bool
 	unsafeUsage    bool
 	headerSeen     bool
 	messageSeen    bool
@@ -259,6 +261,7 @@ type piLogRecord struct {
 }
 
 type piMessageRecord struct {
+	piTimingFields
 	Role  string        `json:"role"`
 	Usage piUsageRecord `json:"usage"`
 }
@@ -322,6 +325,11 @@ func readPiSession(path string, window executionWindow, headerOnly bool, open fu
 			// Ordinary capture tolerates any final decode failure. Recalculation
 			// can only ignore an interrupted write.
 			session.unreadableTail = !truncatedJSONRecord(line)
+			// A later resume can end mid-write. Only a dated entry beyond
+			// this execution's cutoff places that tail outside its window.
+			if !session.pastCutoff || session.unreadableTail {
+				session.timing.incomplete = true
+			}
 			pendingBad = fmt.Errorf("decode session entry: %w", err)
 			continue
 		}
@@ -353,10 +361,9 @@ func (session *piSessionCandidate) applyRecord(record piLogRecord, window execut
 		applyPiSessionMeta(session, record, recordedAt)
 		return
 	}
-	if !window.exitAt.IsZero() && !recordedAt.IsZero() && recordedAt.After(window.exitAt) {
-		return
-	}
-	if !window.upperBound.IsZero() && !recordedAt.IsZero() && !recordedAt.Before(window.upperBound) {
+	session.pastCutoff = (!window.exitAt.IsZero() && recordedAt.After(window.exitAt)) ||
+		(!window.upperBound.IsZero() && !recordedAt.Before(window.upperBound))
+	if session.pastCutoff {
 		return
 	}
 	switch record.Type {
@@ -370,6 +377,7 @@ func (session *piSessionCandidate) applyRecord(record piLogRecord, window execut
 			applyPiModelChange(session, record)
 		}
 	case "message":
+		session.timing.add(record.Message, recordedAt, window)
 		if record.Message.Role == "user" || record.Message.Role == "assistant" {
 			session.messageSeen = true
 		}
@@ -395,9 +403,7 @@ func (session *piSessionCandidate) addEntryUsage(record piLogRecord, recordedAt 
 			return
 		}
 	} else if err := json.Unmarshal(record.Usage, &usage); err != nil {
-		if session.recordErr == nil {
-			session.recordErr = fmt.Errorf("decode Pi %s usage: %w", record.Type, err)
-		}
+		session.unsafeUsage = true
 		return
 	}
 	usage.requireTotal = true
@@ -567,16 +573,24 @@ func (totals piUsageTotals) unknownTokenReason(noUsage string) string {
 }
 
 func observationFromPiSession(session piSessionCandidate, resumed, strict bool) harnessObservation {
-	if session.recordErr != nil || session.unsafeUsage || (strict && session.unreadableTail) {
+	if session.recordErr != nil || (strict && session.unreadableTail) {
 		return unknownPiObservation("pi_session_usage_window_unsafe", 1)
 	}
+	identity := &taskstate.AgentSession{ID: session.id, LogPath: session.path}
+	timing := session.timing.measure()
+	if session.unsafeUsage {
+		// An unplaceable usage entry need not invalidate timed messages.
+		obs := unknownPiObservation("pi_session_usage_window_unsafe", 1)
+		if timing != nil {
+			obs.session, obs.timing = identity, timing
+		}
+		return obs
+	}
 	obs := harnessObservation{
-		session: &taskstate.AgentSession{
-			ID:      session.id,
-			LogPath: session.path,
-		},
+		session:        identity,
 		model:          session.model,
 		usage:          session.totals.usage,
+		timing:         timing,
 		harnessCost:    session.totals.usageCost(),
 		candidateCount: 1,
 	}

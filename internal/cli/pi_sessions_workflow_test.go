@@ -56,11 +56,12 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 			sessionID string
 			tokens    int
 			costMicro int64
+			timing    *workmodel.ExecutionTiming
 		}
 		fixtures := []observedCapture{
-			{sessionID: "pi-impl-1", tokens: 1200, costMicro: 2400},
+			{sessionID: "pi-impl-1", tokens: 1200, costMicro: 2400, timing: &workmodel.ExecutionTiming{WorkingMillis: 10, ToolMillis: 3}},
 			{sessionID: "pi-rev-correctness-1", tokens: 500, costMicro: 900},
-			{sessionID: "pi-impl-1", tokens: 650, costMicro: 1300}, // resumed Attempt 2 on impl-1's session
+			{sessionID: "pi-impl-1", tokens: 650, costMicro: 1300, timing: &workmodel.ExecutionTiming{WorkingMillis: 6, ToolMillis: 2}}, // resumed Attempt 2 on impl-1's session
 			{sessionID: "pi-rev-correctness-2", tokens: 400, costMicro: 700},
 			{sessionID: "pi-rev-architecture-2", tokens: 800, costMicro: 1500},
 		}
@@ -91,6 +92,7 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 				Session:      &session,
 				Model:        opts.Model,
 				Usage:        &taskstate.AgentUsage{InputTokens: item.tokens - 100, OutputTokens: 100, TotalTokens: item.tokens},
+				Timing:       item.timing,
 				UsageCost:    piReportedCost(item.costMicro),
 				UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: reason, CandidateCount: 1},
 			}
@@ -172,6 +174,8 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 		is.Equal(implSession.LogPath, saved.Runs[1].Execution.Session.LogPath)
 		is.Equal(650, saved.Runs[1].Execution.Usage.TotalTokens)
 		is.Equal(int64(1300), saved.Runs[1].Execution.UsageCost.AmountMicroUSD)
+		stats, _ := fixture.mustExecute("task", "stats", taskID)
+		is.Regexp(`(?m)^implementation\s+2\s+\S+\s+16ms\s+11ms\s+5ms\s+2/2\s+2/2\s`, stats)
 
 		must.Len(saved.Reviews, 2)
 		rev1Step := saved.Reviews[0].Steps[0].Execution
@@ -327,6 +331,7 @@ func TestIntegrationWorkflowDoctorUsesDirectPiSessionPathAndPreservesHistoricalF
 				Session:      &taskstate.AgentSession{ID: "pi-direct-native", LogPath: directPath},
 				Model:        "openai-codex/gpt-5.5",
 				Usage:        &taskstate.AgentUsage{InputTokens: 300, OutputTokens: 80, TotalTokens: 380},
+				Timing:       &workmodel.ExecutionTiming{WorkingMillis: 12500, ToolMillis: 2500},
 				UsageCost:    piReportedCost(1420),
 				UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session", CandidateCount: 1},
 			}
@@ -337,6 +342,7 @@ func TestIntegrationWorkflowDoctorUsesDirectPiSessionPathAndPreservesHistoricalF
 				Session:      &taskstate.AgentSession{ID: "pi-legacy-native", LogPath: legacyPath},
 				Model:        "openai-codex/gpt-5.5",
 				Usage:        &taskstate.AgentUsage{InputTokens: 150, OutputTokens: 40, TotalTokens: 190},
+				Timing:       &workmodel.ExecutionTiming{WorkingMillis: 12000},
 				UsageCost:    piReportedCost(710),
 				UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_pi_session", CandidateCount: 1},
 			}
@@ -365,6 +371,8 @@ func TestIntegrationWorkflowDoctorUsesDirectPiSessionPathAndPreservesHistoricalF
 	is.Equal(&taskstate.AgentSession{ID: "pi-direct-native", LogPath: directPath}, directSaved.Runs[0].Execution.Session)
 	is.Equal(380, directSaved.Runs[0].Execution.Usage.TotalTokens)
 	is.Equal(int64(1420), directSaved.Runs[0].Execution.UsageCost.AmountMicroUSD)
+	stats, _ := fixture.mustExecute("task", "stats", "op-direct")
+	is.Regexp(`(?m)^implementation\s+1\s+-\s+12\.5s\s+10s\s+2\.5s\s+0/1\s+1/1\s`, stats)
 
 	legacySaved, err := store.Load("alpha", "op-legacy")
 	must.NoError(err)

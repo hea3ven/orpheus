@@ -9,11 +9,59 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestUsageCollectorPiSessionFixtures(t *testing.T) {
+	t.Run("counts interactive turns and overlapping tools despite undated usage", func(t *testing.T) {
+		// First turn 02–37: bash (05–11) and codemode (09–14, arguments
+		// omitted) jointly cover both question parents (07–13 with a read
+		// sibling and 08–12 without one). The top-level question waits
+		// 12–34. Only 14–34 is idle. Steering queued at 10 arrives at 34.
+		// Second turn 50–115 includes 60s of nested question wait in 61s
+		// of codemode, leaving 5s working and 1s tool.
+		got := agent.CaptureUsage(agent.UsageCaptureOptions{
+			Harness: "pi", SessionPath: filepath.Join("testdata", "sessions", "pi", "interactive.jsonl"),
+			StartedAt:      time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+			ObservedExitAt: time.Date(2026, 12, 3, 10, 2, 0, 0, time.UTC),
+		})
+		assert.Nil(t, got.Usage)
+		assert.Nil(t, got.UsageCost)
+		assert.Equal(t, taskstate.UsageCaptureUnknown, got.UsageCapture.Status)
+		require.NotNil(t, got.Session)
+		assert.Equal(t, "pi-interactive", got.Session.ID)
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 20000, ToolMillis: 10000}, got.Timing)
+	})
+
+	t.Run("excludes parallel result delivery delays without merging sequential calls", func(t *testing.T) {
+		// 05–15: bash covers the nested question despite the later result.
+		// 18–28: the last bash proves the whole batch ran in parallel,
+		// including the short read. The last batch runs 5s then 3s.
+		got := agent.CaptureUsage(agent.UsageCaptureOptions{
+			Harness: "pi", SessionPath: filepath.Join("testdata", "sessions", "pi", "tool_batches.jsonl"),
+			StartedAt: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		})
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 40000, ToolMillis: 28000}, got.Timing)
+	})
+
+	t.Run("splits later prompts after a terminating tool and groups queued follow-ups", func(t *testing.T) {
+		opts := agent.UsageCaptureOptions{
+			Harness: "pi", SessionPath: filepath.Join("testdata", "sessions", "pi", "follow_ups.jsonl"),
+			StartedAt: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		}
+
+		// Results finish at 05 and 04 in log order. The later prompt at
+		// 10:10:00 starts six seconds of work, including two queued follow-ups.
+		got := agent.CaptureUsage(opts)
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 10000, ToolMillis: 2000}, got.Timing)
+
+		// Both queued inputs have been delivered, but not yet answered.
+		opts.ObservedExitAt = time.Date(2026, 12, 3, 10, 10, 4, 0, time.UTC)
+		assert.Nil(t, agent.CaptureUsage(opts).Timing)
+	})
+
 	t.Run("captures standard assistant and compaction usage and ignores post-start rename", func(t *testing.T) {
 		root := testutil.CanonicalTempDir(t)
 		workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
@@ -33,6 +81,7 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 		require.NotNil(t, got.Session)
 		require.NotNil(t, got.Usage)
 		require.NotNil(t, got.UsageCost)
+		assert.Nil(t, got.Timing, "historical assistant records have no timing evidence")
 		assert.Equal(t, "pi-standard", got.Session.ID)
 		assert.Equal(t, dest, got.Session.LogPath)
 		assert.Equal(t, "openai-codex/gpt-6.2-sol", got.Model)
@@ -129,6 +178,8 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 		})
 		require.NotNil(t, attempt1.Usage)
 		assert.Equal(t, 1100, attempt1.Usage.TotalTokens)
+		// The first assistant's duration rounds 1ms past the log timestamp.
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 5000}, attempt1.Timing)
 		require.NotNil(t, attempt1.UsageCost)
 		assert.Equal(t, int64(3000), attempt1.UsageCost.AmountMicroUSD)
 
@@ -142,6 +193,7 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 			Env:          map[string]string{"PI_CODING_AGENT_SESSION_DIR": root},
 		})
 		assert.Equal(t, attempt1.Usage, interrupted1.Usage)
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 5000}, interrupted1.Timing)
 
 		// Resumed Attempt 2 (10:10 -> 10:15): only 10:11 message (10:25 is after exit).
 		attempt2 := collector.Capture(agent.UsageCaptureOptions{
@@ -161,6 +213,18 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 		}, attempt2.Usage)
 		require.NotNil(t, attempt2.UsageCost)
 		assert.Equal(t, int64(3330), attempt2.UsageCost.AmountMicroUSD)
+		assert.Equal(t, &work.ExecutionTiming{WorkingMillis: 10000, ToolMillis: 2750}, attempt2.Timing)
+
+		// The unfinished write after the 10:25 message could belong to this
+		// resume but not to either of the preceding execution windows.
+		attempt3 := collector.Capture(agent.UsageCaptureOptions{
+			Harness: "pi", ExecutionDir: workdir,
+			StartedAt: time.Date(2026, 12, 3, 10, 20, 0, 0, time.UTC),
+			Launch:    &taskstate.AgentLaunch{Mode: taskstate.AgentLaunchResumed, SourceSession: attempt1.Session},
+		})
+		assert.Nil(t, attempt3.Timing)
+		require.NotNil(t, attempt3.Usage)
+		assert.Equal(t, 1550, attempt3.Usage.TotalTokens)
 	})
 
 	t.Run("tolerates truncated trailing JSON line and recovers interrupted Pi run", func(t *testing.T) {

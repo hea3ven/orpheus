@@ -52,7 +52,7 @@ func AssessObservedUsage(
 	}
 
 	if execution.Session != nil && observation.Session != nil && !sessionAgrees &&
-		(observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.UsageCost != nil) {
+		(observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.UsageCost != nil || observation.Timing != nil) {
 		if execution.Usage != nil && execution.UsageCost == nil {
 			if cost, reason := agent.EstimateExecutionUsageCost(execution); cost != nil {
 				return costOnlyRecovery(execution, cost)
@@ -75,6 +75,9 @@ func diagnoseUnmergedObservation(
 	execution taskstate.AgentExecution,
 	observation taskstate.RecordRunUsageOptions,
 ) *UsageDiagnosis {
+	if agent.NeedsTimingRecovery(execution) && execution.UsageCost != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+		return unknownUsage(execution, "session_timing_unavailable")
+	}
 	if execution.Usage == nil || execution.UsageCost != nil {
 		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
 	}
@@ -109,6 +112,12 @@ func mergeMissingFacts(
 	merged = observation
 
 	merged.Session, supplement.Session, hasNew = mergeMissingSession(execution.Session, observation)
+	if execution.Timing != nil {
+		merged.Timing = execution.Timing
+	} else if observation.Timing != nil {
+		supplement.Timing = observation.Timing
+		hasNew = true
+	}
 
 	if execution.Usage != nil {
 		merged.Usage = execution.Usage
@@ -167,7 +176,7 @@ func mergeMissingSession(
 		}
 		return &session, nil, false
 	}
-	if observation.Session != nil && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
+	if observation.Session != nil && (observation.UsageCapture.Status == taskstate.UsageCaptureCaptured || observation.Timing != nil) {
 		return observation.Session, observation.Session, true
 	}
 	return observation.Session, nil, false
@@ -181,6 +190,7 @@ func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentU
 	facts := taskstate.RecordRunUsageOptions{
 		Session:      execution.Session,
 		Usage:        execution.Usage,
+		Timing:       execution.Timing,
 		UsageCost:    cost,
 		UsageCapture: execution.UsageCapture,
 		Model:        model,
@@ -189,17 +199,22 @@ func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentU
 }
 
 func usageDiagnosticGap(execution taskstate.AgentExecution) string {
-	switch {
-	case execution.Usage == nil:
+	if execution.Usage == nil {
 		return "usage_missing"
-	case execution.UsageCost == nil && execution.Session != nil &&
-		strings.TrimSpace(execution.Session.ID) != "" &&
-		strings.TrimSpace(execution.Session.LogPath) != "" &&
-		execution.UsageCapture.Status == taskstate.UsageCaptureCaptured:
-		return "cost_only"
-	default:
+	}
+	if execution.UsageCapture.Status != taskstate.UsageCaptureCaptured || execution.Session == nil {
 		return "usage_details_missing"
 	}
+	if agent.NeedsTimingRecovery(execution) {
+		if execution.UsageCost == nil {
+			return "cost_and_timing"
+		}
+		return "timing_only"
+	}
+	if execution.UsageCost == nil && strings.TrimSpace(execution.Session.ID) != "" && strings.TrimSpace(execution.Session.LogPath) != "" {
+		return "cost_only"
+	}
+	return "usage_details_missing"
 }
 
 func unresolvedUsage(
@@ -222,6 +237,7 @@ func unresolvedUsage(
 		CandidateCount: capture.CandidateCount,
 		Candidates:     candidates,
 	}
+	row.Timing = execution.Timing
 	row.setMeasurements(execution.Usage, execution.UsageCost)
 	return &UsageDiagnosis{Row: row}
 }
@@ -241,10 +257,14 @@ func recoverableUsage(execution taskstate.AgentExecution, usageOpts, supplement 
 		CandidateCount: usageOpts.UsageCapture.CandidateCount,
 		Model:          usageOpts.Model,
 	}
+	if row.Gap == "timing_only" && supplement.Timing != nil {
+		row.Reason = "session_timing_available"
+	}
 	if usageOpts.Session != nil {
 		row.SessionID = usageOpts.Session.ID
 		row.LogPath = usageOpts.Session.LogPath
 	}
+	row.Timing = usageOpts.Timing
 	row.setMeasurements(usageOpts.Usage, usageOpts.UsageCost)
 	return &UsageDiagnosis{Row: row, Supplement: &supplement}
 }
