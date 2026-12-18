@@ -1,4 +1,9 @@
 {"timestamp":"2026-10-01T10:00:01.000Z","type":"session_meta","payload":{"id":"codex-truncated","timestamp":"2026-10-01T10:00:01.000Z","cwd":"/fixture/worktree","thread_source":"user"}}
-{"timestamp":"2026-10-01T10:00:02.000Z","type":"turn_context","payload":{"model":"gpt-6-astra"}}
-{"timestamp":"2026-10-01T10:00:10.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10000,"cached_input_tokens":6000,"output_tokens":500,"reasoning_output_tokens":100,"total_tokens":10500},"last_token_usage":{"input_tokens":10000,"cached_input_tokens":6000,"output_tokens":500,"reasoning_output_tokens":100,"total_tokens":10500}}}}
-{"timestamp":"2026-10-01T10:00:25.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20000
+{"timestamp":"2026-10-01T10:00:02.800Z","type":"event_msg","payload":{"type":"task_started","turn_id":"first","started_at":1790848802}}
+{"timestamp":"2026-10-01T10:00:12.800Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"first","started_at":1790848802,"completed_at":1790848812,"duration_ms":10000}}
+{"timestamp":"2026-10-01T10:00:15Z","type":"event_msg","payload":{"type":"task_started","turn_id":"buffered","started_at":1790848812}}
+{"timestamp":"2026-10-01T10:00:15Z","type":"turn_context","payload":{"model":"gpt-6-astra"}}
+{"timestamp":"2026-10-01T10:00:16Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"buffered","item":{"type":"CommandExecution","id":"cmd","duration":{"secs":1,"nanos":0}},"completed_at_ms":1790848813500}}
+{"timestamp":"2026-10-01T10:00:20.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10000,"cached_input_tokens":6000,"output_tokens":500,"reasoning_output_tokens":100,"total_tokens":10500},"last_token_usage":{"input_tokens":10000,"cached_input_tokens":6000,"output_tokens":500,"reasoning_output_tokens":100,"total_tokens":10500}}}}
+{"timestamp":"2026-10-01T10:00:25Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"buffered","started_at":1790848812,"completed_at":1790848822,"duration_ms":10000}}
+{"timestamp":"2026-10-01T10:00:26.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20000

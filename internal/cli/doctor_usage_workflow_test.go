@@ -46,12 +46,15 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 		return *left == *right, nil
 	}
 	reviewLogSession := "other-review-session"
+	var runTiming *workmodel.ExecutionTiming
 	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		require.Equal(t, "codex", opts.Harness)
 		require.Equal(t, []string{repoDir}, opts.ExecutionDirs)
 		switch opts.StartedAt.Format("15:04") {
 		case "10:00":
-			return doctorCapturedUsage("codex", "run-session", 190)
+			result := doctorCapturedUsage("codex", "run-session", 190)
+			result.Timing = runTiming
+			return result
 		case "10:10":
 			result := doctorCapturedUsage("codex", reviewLogSession, 2_050)
 			result.Model = "gpt-5.5"
@@ -105,13 +108,18 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 	is.Equal(taskstate.UsageCaptureCaptured, loaded.Runs[0].Execution.UsageCapture.Status)
 	is.Equal(originalReview, loaded.Reviews[0].Steps[0].Execution, "conflicting session recovery must not change any review facts")
 
+	beforeTiming := loaded.Runs[0].Execution
+	runTiming = &workmodel.ExecutionTiming{WorkingMillis: 35000, ToolMillis: 8500}
 	reviewLogSession = "review-session"
 	stdout, stderr = fixture.mustExecute("doctor", "--fix")
 	is.Empty(stderr)
+	is.Regexp(`timing_only\s+recovered\s+session_timing_available`, stdout)
 	is.Contains(stdout, "recovered")
 	is.Contains(stdout, "review-session")
 	loaded, err = store.Load("alpha", "op-1")
 	must.NoError(err)
+	beforeTiming.Timing = runTiming
+	is.Equal(beforeTiming, loaded.Runs[0].Execution, "repair only missing timing, retaining stored cost and capture provenance")
 	reviewExecution := loaded.Reviews[0].Steps[0].Execution
 	must.NotNil(reviewExecution)
 	must.NotNil(reviewExecution.Session)
@@ -128,6 +136,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 
 	statsOut, statsErr := fixture.mustExecute("task", "stats", "op-1")
 	is.Empty(statsErr)
+	is.Regexp(`2m0s\s+35s\s+26\.5s\s+8\.5s`, statsOut)
 	is.Contains(statsOut, "total=190")
 	is.Contains(statsOut, "total=2050")
 	is.Contains(statsOut, "UNKNOWN_USAGE")
@@ -153,6 +162,7 @@ func TestIntegrationWorkflowDoctorRecalculatesCompleteUsageOnClosedTask(t *testi
 	for name, execution := range map[string]*workmodel.AgentExecution{"run": run, "review": review} {
 		execution.Session = &workmodel.Session{ID: name, LogPath: "/fixture/sessions/" + name + ".jsonl"}
 		execution.ObservedModel = "gpt-5"
+		execution.Timing = &workmodel.ExecutionTiming{WorkingMillis: 60000}
 		execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "original", CapturedAt: &at}
 		execution.Usage = &workmodel.Usage{InputTokens: 10, TotalTokens: 10}
 		execution.Cost = &workmodel.UsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42, Source: "obsolete"}
@@ -1857,6 +1867,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 					Session: codexSourceSession,
 					Model:   "gpt-6.2-astra",
 					Usage:   &taskstate.AgentUsage{InputTokens: 38_000, CachedInputTokens: 20_000, OutputTokens: 3_000, ReasoningOutputTokens: 300, TotalTokens: 41_000},
+					Timing:  &workmodel.ExecutionTiming{WorkingMillis: 119000, ToolMillis: 40000},
 					UsageCost: codexAggregateCost(136_380,
 						codexPricing("gpt-6.2-astra", "2026-10-15", "8", "0.4", "40"),
 						codexPricing("gpt-5.4-mini", "2026-03-17", "0.75", "0.075", "4.5"),
@@ -1874,6 +1885,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 					Session: codexSourceSession,
 					Model:   "gpt-6.2-astra",
 					Usage:   &taskstate.AgentUsage{InputTokens: 28_000, CachedInputTokens: 20_000, OutputTokens: 1_900, ReasoningOutputTokens: 300, TotalTokens: 29_900},
+					Timing:  &workmodel.ExecutionTiming{WorkingMillis: 60000, ToolMillis: 10000},
 					UsageCost: codexAggregateCost(67_600,
 						codexPricing("gpt-6.2-astra", "2026-10-15", "8", "0.4", "40"),
 						codexPricing("gpt-5.4-mini", "2026-03-17", "0.75", "0.075", "4.5"),
@@ -1891,6 +1903,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 					Session: codexSourceSession,
 					Model:   "gpt-6.2-astra",
 					Usage:   &taskstate.AgentUsage{InputTokens: 28_000, CachedInputTokens: 19_000, OutputTokens: 2_000, ReasoningOutputTokens: 400, TotalTokens: 30_000},
+					Timing:  &workmodel.ExecutionTiming{WorkingMillis: 101000, ToolMillis: 20000},
 					UsageCost: codexAggregateCost(116_400,
 						codexPricing("gpt-6.2-astra", "2026-10-15", "8", "0.4", "40"),
 						codexPricing("gpt-6.2-sol", "2026-10-15", "2.5", "0.1", "10"),
@@ -2054,6 +2067,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 	// task stats displays persisted rolled-up totals and mixed-model pricing contributors.
 	codexStats, codexStatsErr := fixture.mustExecute("task", "stats", "op-codex-sub")
 	is.Empty(codexStatsErr)
+	is.Regexp(`(?m)^combined\s+3\s+11m0s\s+4m40s\s+3m30s\s+1m10s\s+2/3\s+3/3\s`, codexStats)
 	is.Contains(codexStats, "total=41000")
 	is.Contains(codexStats, "$0.136380")
 	is.Contains(codexStats, "pricing=openai/aggregate/standard contributors=openai/gpt-6.2-astra/standard,openai/gpt-5.4-mini/standard,openai/gpt-5.6-luna/standard")

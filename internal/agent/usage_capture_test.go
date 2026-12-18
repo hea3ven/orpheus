@@ -9,6 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,7 +100,7 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 			name: "complete codex execution",
 			exec: taskstate.AgentExecution{
 				Harness: "codex", Session: completeSession, Usage: completeUsage,
-				UsageCost: completeCost, UsageCapture: completeCapture,
+				UsageCost: completeCost, UsageCapture: completeCapture, Timing: &work.ExecutionTiming{},
 			},
 			want: false,
 		},
@@ -118,7 +119,7 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 		{
 			name: "empty session",
 			exec: taskstate.AgentExecution{
-				Harness: "codex", Session: &taskstate.AgentSession{},
+				Harness: "codex", Session: &taskstate.AgentSession{}, Timing: &work.ExecutionTiming{},
 				Usage: completeUsage, UsageCost: completeCost, UsageCapture: completeCapture,
 			},
 			want: true,
@@ -127,7 +128,7 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 			name: "codex measured zero without cost is complete",
 			exec: taskstate.AgentExecution{
 				Harness: "codex", Session: completeSession,
-				Usage: &taskstate.AgentUsage{}, UsageCapture: completeCapture,
+				Usage: &taskstate.AgentUsage{}, UsageCapture: completeCapture, Timing: &work.ExecutionTiming{},
 			},
 			want: false,
 		},
