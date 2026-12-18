@@ -145,7 +145,7 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		}
 		d = doctor.AssessObservedUsage(storedAntigravity, missingLog, false)
 		assert.Equal(t, doctor.OutcomeWouldRecover, d.Row.Outcome)
-		assert.Equal(t, "cost_only", d.Row.Gap)
+		assert.Equal(t, "cost_and_timing", d.Row.Gap)
 		assert.Equal(t, "gemini-4-carbon-high", d.Row.Model)
 		require.NotNil(t, d.Supplement)
 		require.NotNil(t, d.Supplement.UsageCost)
@@ -172,7 +172,7 @@ func TestAssessObservedUsageHandlesSessionAgreementAmbiguityAndCostFallback(t *t
 		}
 		d = doctor.AssessObservedUsage(unpricedThenPricedStored, unpricedObserved, true)
 		assert.Equal(t, doctor.OutcomeUnknown, d.Row.Outcome)
-		assert.Equal(t, "cost_only", d.Row.Gap)
+		assert.Equal(t, "cost_and_timing", d.Row.Gap)
 		assert.Equal(t, agent.UsageCostUnknownPricingMetadataMissing, d.Row.Reason)
 		require.NotNil(t, d.Row.TotalTokens)
 		assert.Equal(t, 10_400, *d.Row.TotalTokens)

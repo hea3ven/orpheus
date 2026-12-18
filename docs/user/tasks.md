@@ -593,6 +593,17 @@ remain explicit. These are correlations, not proof that a model caused an outcom
   root and its subagents count once. A `request_user_input` wait excludes
   only the waiting thread’s idle time. Call requests and output text alone
   do not establish tool duration.
+- For structured Antigravity sessions, Orpheus reads the matching
+  `conversations/<conversation-id>.db` files read-only. Working time runs
+  from each user input through its final completed planner response, including
+  generation and orchestration. Generic tools count from execution start, not
+  creation. Orpheus excludes `ask_question` and recorded `WAITING` intervals
+  but counts concurrent work in the same conversation or its subagents once.
+  Each execution needs a completed root turn in its own window, a root entry
+  and unambiguous subagent links in `conversation_summaries.db`, matching
+  transcripts, and supported step metadata with consistent clocks and tool
+  status history. Insufficient timing evidence leaves the breakdown unknown
+  without preventing best-effort transcript token and cost capture.
 - Orpheus cannot identify waits hidden inside ordinary commands. It does not
   guess from inactivity. Missing durations or incomplete turns can leave the
   breakdown unknown even when tokens and cost are available. Resumed executions
@@ -696,7 +707,7 @@ read time. Neither cost kind reconciles invoices or subscription charges.
 For missing data, inspect the row's reason, structured profile, session-log path,
 and log retention. Run `orpheus doctor` to preview recoverable telemetry and
 `orpheus doctor --fix` to persist missing usage, session, timing, or cost facts.
-A Pi or Codex `timing_only` gap can be repaired from the retained session without
+A `timing_only` gap can be repaired from the retained session without
 replacing recorded tokens, cost, or session data. When a
 Codex or Antigravity execution already has stored token usage without a cost
 and its session log is no longer on disk, `orpheus doctor --fix` falls back to

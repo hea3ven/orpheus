@@ -148,8 +148,7 @@ func SupportedUsageHarness(harness string) bool {
 // NeedsTimingRecovery identifies missing measurements only for harnesses
 // whose logs can provide an execution breakdown.
 func NeedsTimingRecovery(execution taskstate.AgentExecution) bool {
-	harness := strings.ToLower(strings.TrimSpace(execution.Harness))
-	return execution.Timing == nil && (harness == piHarness || harness == codexHarness)
+	return execution.Timing == nil && SupportedUsageHarness(execution.Harness)
 }
 
 // NeedsUsageRecovery reports whether a recorded execution has a recoverable

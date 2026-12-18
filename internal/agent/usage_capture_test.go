@@ -156,7 +156,7 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 		{
 			name: "antigravity complete execution",
 			exec: taskstate.AgentExecution{
-				Harness: "antigravity", Session: completeSession, Usage: completeUsage,
+				Harness: "antigravity", Session: completeSession, Usage: completeUsage, Timing: &work.ExecutionTiming{},
 				UsageCost: completeCost, UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_antigravity_session"},
 			},
 			want: false,
@@ -164,7 +164,7 @@ func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 		{
 			name: "antigravity billable usage without cost needs recovery",
 			exec: taskstate.AgentExecution{
-				Harness: "antigravity", Session: completeSession, Usage: completeUsage,
+				Harness: "antigravity", Session: completeSession, Usage: completeUsage, Timing: &work.ExecutionTiming{},
 				UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_antigravity_session"},
 			},
 			want: true,

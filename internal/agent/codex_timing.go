@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"encoding/json"
-	"slices"
 	"time"
 )
 
@@ -332,8 +331,6 @@ func (e codexTimingEvent) toolStart(end int64) (int64, bool) {
 	return end - duration, duration >= 0 && duration <= end
 }
 
-type codexInterval struct{ from, to int64 }
-
 type codexThreadTiming struct {
 	tools executionTimeline
 	turns []codexMeasuredTurn
@@ -342,7 +339,7 @@ type codexThreadTiming struct {
 type codexMeasuredTurn struct {
 	earliest, latest    int64 // Feasible start times, inclusive.
 	preferred, duration int64
-	waits               []codexInterval
+	waits               []timingInterval
 }
 
 // Tighten the latest starts backwards so a later turn (or a tool in it)
@@ -362,7 +359,7 @@ func (thread *codexThreadTiming) timeline() (executionTimeline, bool) {
 		}
 		start := max(earliest, min(turn.preferred, turn.latest))
 		previousEnd = start + turn.duration
-		turn.addWorkingTime(&line, start, previousEnd)
+		line.turnExcept(start, previousEnd, turn.waits)
 	}
 	return line, true
 }
@@ -370,7 +367,7 @@ func (thread *codexThreadTiming) timeline() (executionTimeline, bool) {
 // Codex truncates its native clocks to seconds. For a known duration,
 // each clock limits the start to a one-second range. JSONL timestamps
 // are upper bounds only: both writes can have been buffered.
-func (t *codexTimedTurn) bounds(e *codexTimingEvent, recordedAt, launch time.Time, calls codexInterval) (codexMeasuredTurn, bool) {
+func (t *codexTimedTurn) bounds(e *codexTimingEvent, recordedAt, launch time.Time, calls timingInterval) (codexMeasuredTurn, bool) {
 	end := recordedAt.UnixMilli()
 	start := t.start.UnixMilli()
 	startedAt := cmp.Or(e.StartedAt, t.startedAt)
@@ -397,7 +394,7 @@ func (t *codexTimedTurn) bounds(e *codexTimingEvent, recordedAt, launch time.Tim
 		start >= launch.UnixMilli() && start <= end && start <= calls.from && end >= calls.to
 }
 
-func (t *codexTimedTurn) placeDuration(duration int64, startedAt, completedAt *int64, end, launch int64, calls codexInterval) (codexMeasuredTurn, bool) {
+func (t *codexTimedTurn) placeDuration(duration int64, startedAt, completedAt *int64, end, launch int64, calls timingInterval) (codexMeasuredTurn, bool) {
 	if duration < 0 || duration > end-launch {
 		return codexMeasuredTurn{}, false
 	}
@@ -430,8 +427,8 @@ func validCodexClock(seconds *int64, launch, recordedAt time.Time) bool {
 }
 
 func (t *codexTimedTurn) finish(thread *codexThreadTiming, e *codexTimingEvent, recordedAt, launch time.Time) bool {
-	var waits []codexInterval
-	calls := codexInterval{from: recordedAt.UnixMilli(), to: launch.UnixMilli()}
+	var waits []timingInterval
+	calls := timingInterval{from: recordedAt.UnixMilli(), to: launch.UnixMilli()}
 	for _, call := range t.calls {
 		from, to, measured := call.interval()
 		if !measured {
@@ -440,7 +437,7 @@ func (t *codexTimedTurn) finish(thread *codexThreadTiming, e *codexTimingEvent, 
 		calls.from = min(calls.from, from)
 		calls.to = max(calls.to, to)
 		if call.wait {
-			waits = append(waits, codexInterval{from, to})
+			waits = append(waits, timingInterval{from, to})
 			continue
 		}
 		thread.tools.tool(from, to, 0, true)
@@ -455,17 +452,4 @@ func (t *codexTimedTurn) finish(thread *codexThreadTiming, e *codexTimingEvent, 
 	measured.waits = waits
 	thread.turns = append(thread.turns, measured)
 	return true
-}
-
-func (turn codexMeasuredTurn) addWorkingTime(line *executionTimeline, start, end int64) {
-	// Remove idle time from this turn only. A wait on the combined
-	// timeline would also suppress agent work in other threads.
-	slices.SortFunc(turn.waits, func(a, b codexInterval) int { return cmp.Compare(a.from, b.from) })
-	for _, wait := range turn.waits {
-		if start < wait.from {
-			line.turn(start, wait.from)
-		}
-		start = max(start, wait.to)
-	}
-	line.turn(start, end)
 }
