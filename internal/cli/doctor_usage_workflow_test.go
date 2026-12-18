@@ -1382,11 +1382,12 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 		recordedReviewSessionID: "recorded-review-session",
 		syncConflictName:        "sync-conflict-op-1",
 	})
-	fixture.supplyAntigravityDoctorCaptures(repoDir, map[string]taskstate.RecordRunUsageOptions{
+	captures := map[string]taskstate.RecordRunUsageOptions{
 		"Implementing op-1 Feature": antigravityMatchedSessionUsage("impl-conv", false),
 		"Reviewing op-1 Feature":    antigravityMatchedSessionUsage("other-review-conv", false),
 		"sync-conflict-op-1":        antigravityAmbiguousSessionUsage("sync-conflict-op-1", repoDir, "sync-conv-1", "sync-conv-2"),
-	})
+	}
+	fixture.supplyAntigravityDoctorCaptures(repoDir, captures)
 
 	store := workfixture.NewStore(fixture.paths)
 	before, err := store.Load("alpha", "op-1")
@@ -1437,7 +1438,22 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	syncExec := finishedSyncConflictExecution(t, afterFix)
 	is.Nil(syncExec.Session, "ambiguous sync-conflict session must not mutate state")
 
-	// A subsequent preview must no longer report the already-recovered implementation execution.
+	// The conversation database becomes available after transcript recovery.
+	probe := antigravityMatchedSessionUsage("impl-conv", false)
+	probe.Timing = &workmodel.ExecutionTiming{WorkingMillis: 9000, ToolMillis: 2000}
+	probe.Usage.TotalTokens++
+	probe.UsageCost.AmountMicroUSD++
+	captures["Implementing op-1 Feature"] = probe
+	timingOut, timingErr := fixture.mustExecute("doctor", "--fix")
+	is.Empty(timingErr)
+	is.Regexp(`timing_only\s+recovered\s+session_timing_available`, timingOut)
+	timed, err := store.Load("alpha", "op-1")
+	must.NoError(err)
+	is.Equal(probe.Timing, timed.Runs[0].Execution.Timing)
+	is.Equal(afterFix.Runs[0].Execution.Usage, timed.Runs[0].Execution.Usage)
+	is.Equal(afterFix.Runs[0].Execution.UsageCost, timed.Runs[0].Execution.UsageCost)
+	is.Equal(&wantImplSession, timed.Runs[0].Execution.Session)
+
 	rerunOut, rerunErr := fixture.mustExecute("doctor")
 	is.Empty(rerunErr)
 	is.NotContains(rerunOut, "impl-conv")
@@ -1455,6 +1471,7 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	fallbackImpl.Session = &workmodel.Session{ID: fallbackSession.ID, LogPath: fallbackSession.LogPath}
 	fallbackImpl.Usage = &workmodel.Usage{InputTokens: 20_000, CachedInputTokens: 300_000, OutputTokens: 2_000, TotalTokens: 322_000}
 	fallbackImpl.Cost = nil
+	fallbackImpl.Timing = &workmodel.ExecutionTiming{WorkingMillis: 1000}
 	fallbackImpl.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_antigravity_session", CandidateCount: 1}
 	fallbackReview := &fallbackSnapshot.Workflows[0].Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
 	fallbackReview.Profile, fallbackReview.Harness, fallbackReview.Model, fallbackReview.Command = "agy-review", "antigravity", "gemini-4-neon", "agy"
@@ -1464,6 +1481,7 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	fallbackReview.Session = &workmodel.Session{ID: fallbackReviewSession.ID, LogPath: fallbackReviewSession.LogPath}
 	fallbackReview.Usage = &workmodel.Usage{InputTokens: 10_000, CachedInputTokens: 5_000, OutputTokens: 500, TotalTokens: 15_500}
 	fallbackReview.Cost = nil
+	fallbackReview.Timing = &workmodel.ExecutionTiming{WorkingMillis: 1000}
 	fallbackReview.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_antigravity_session", CandidateCount: 1}
 	saveReaderHistory(t, fixture, fallbackSnapshot)
 
@@ -1525,6 +1543,7 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	mixedUsage := &taskstate.AgentUsage{InputTokens: 6_000, CachedInputTokens: 4_000, OutputTokens: 400, TotalTokens: 10_400}
 	mixedObservation := taskstate.RecordRunUsageOptions{
 		Session:                &mixedSession,
+		Timing:                 &workmodel.ExecutionTiming{WorkingMillis: 1000},
 		Model:                  "gemini-4-neon-high",
 		Usage:                  mixedUsage,
 		UsageCostUnknownReason: agent.UsageCostUnknownPricingMetadataMissing,
@@ -1924,6 +1943,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 					Session: &agySourceSession,
 					Model:   "gemini-4-neon-high",
 					Usage:   &taskstate.AgentUsage{InputTokens: 24_000, CachedInputTokens: 13_000, OutputTokens: 1_600, TotalTokens: 38_600},
+					Timing:  &workmodel.ExecutionTiming{WorkingMillis: 87000, ToolMillis: 17000},
 					UsageCost: agyAggregateCost(84_550,
 						agyPricing("google", "gemini-4-neon", "2026-11-18", "3", "0.15", "15", "Google Gemini API pricing"),
 						agyPricing("google", "gemini-4-hydrogen", "2026-11-18", "1", "0.05", "5", "Google Gemini API pricing"),
@@ -1942,6 +1962,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 					Session: &agySourceSession,
 					Model:   "gemini-4-neon-high",
 					Usage:   &taskstate.AgentUsage{InputTokens: 7_000, CachedInputTokens: 19_000, OutputTokens: 800, TotalTokens: 26_800},
+					Timing:  &workmodel.ExecutionTiming{WorkingMillis: 43000, ToolMillis: 8000},
 					UsageCost: agyAggregateCost(33_800,
 						agyPricing("google", "gemini-4-neon", "2026-11-18", "3", "0.15", "15", "Google Gemini API pricing"),
 						agyPricing("google", "gemini-4-hydrogen", "2026-11-18", "1", "0.05", "5", "Google Gemini API pricing"),
@@ -2078,6 +2099,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 
 	agyStats, agyStatsErr := fixture.mustExecute("task", "stats", "op-agy-sub")
 	is.Empty(agyStatsErr)
+	is.Regexp(`(?m)^combined\s+2\s+\S+\s+2m10s\s+1m45s\s+25s\s+2/2\s+2/2\s`, agyStats)
 	is.Contains(agyStats, "total=38600")
 	is.Contains(agyStats, "$0.084550")
 	is.Contains(agyStats, "pricing=aggregate/aggregate/standard contributors=google/gemini-4-neon/standard,google/gemini-4-hydrogen/standard,google/gemini-4-carbon/standard,anthropic/claude-sonnet-5-5/standard")

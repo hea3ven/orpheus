@@ -26,6 +26,21 @@ type nestedWait struct {
 
 type executionTimeline []timingBoundary
 
+type timingInterval struct{ from, to int64 }
+
+func (line *executionTimeline) turnExcept(start, end int64, waits []timingInterval) {
+	// Remove idle time from this turn only. A wait on the combined
+	// timeline would also suppress agent work in other threads.
+	slices.SortFunc(waits, func(a, b timingInterval) int { return cmp.Compare(a.from, b.from) })
+	for _, wait := range waits {
+		if start < wait.from {
+			line.turn(start, wait.from)
+		}
+		start = max(start, wait.to)
+	}
+	line.turn(start, end)
+}
+
 func (l *executionTimeline) turn(start, end int64) {
 	*l = append(*l, timingBoundary{at: start, turns: 1}, timingBoundary{at: end, turns: -1})
 }

@@ -171,7 +171,7 @@ func (c *UsageCollector) captureAntigravityDirect(
 		return directAntigravityFailure(opts, mismatchReason, 1)
 	}
 
-	subTurns, err := c.antigravitySubagentTurns(root, convID, resumed, window, opts.ForRecalculation)
+	err = c.collectAntigravityUsage(root, convID, &parsed, resumed, window, opts.ForRecalculation)
 	if err != nil {
 		return directAntigravityFailure(opts, "read_antigravity_session_failed: "+err.Error(), 1)
 	}
@@ -180,7 +180,7 @@ func (c *UsageCollector) captureAntigravityDirect(
 	if resumed {
 		reason = "matched_resumed_antigravity_session"
 	}
-	return observationFromAntigravityTranscript(convID, sessionPath, parsed, subTurns, resumed, reason, 1, nil)
+	return observationFromAntigravityTranscript(convID, sessionPath, parsed, resumed, reason)
 }
 
 func (c *UsageCollector) parseAntigravityObservation(
@@ -195,22 +195,19 @@ func (c *UsageCollector) parseAntigravityObservation(
 	if err != nil {
 		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), 1)
 	}
-	subTurns, err := c.antigravitySubagentTurns(root, match.id, false, window, strict)
+	err = c.collectAntigravityUsage(root, match.id, &parsed, false, window, strict)
 	if err != nil {
 		return unknownAntigravityObservation("read_antigravity_session_failed: "+err.Error(), 1)
 	}
-	return observationFromAntigravityTranscript(match.id, match.logPath, parsed, subTurns, false, "matched_antigravity_session", 1, nil)
+	return observationFromAntigravityTranscript(match.id, match.logPath, parsed, false, "matched_antigravity_session")
 }
 
 func observationFromAntigravityTranscript(
 	convID string,
 	path string,
 	parsed parsedAntigravityTranscript,
-	subTurns []apiTurnUsage,
 	resumed bool,
 	matchedReason string,
-	candidateCount int,
-	candidates []taskstate.UsageCaptureCandidate,
 ) harnessObservation {
 	obs := harnessObservation{
 		session: &taskstate.AgentSession{
@@ -218,13 +215,10 @@ func observationFromAntigravityTranscript(
 			LogPath: path,
 		},
 		model:          parsed.observedModel,
-		candidateCount: candidateCount,
-		candidates:     candidates,
+		candidateCount: 1,
+		timing:         parsed.timeline.measure(),
 	}
-	turns := make([]apiTurnUsage, 0, len(parsed.turns)+len(subTurns))
-	turns = append(turns, parsed.turns...)
-	turns = append(turns, subTurns...)
-	if len(turns) == 0 {
+	if len(parsed.turns) == 0 {
 		obs.status = taskstate.UsageCaptureUnknown
 		if resumed {
 			obs.reason = "resumed_session_has_no_incremental_usage"
@@ -233,9 +227,9 @@ func observationFromAntigravityTranscript(
 		}
 		return obs
 	}
-	usage := sumAPITurns(turns)
+	usage := sumAPITurns(parsed.turns)
 	obs.usage = &usage
-	obs.apiTurns = turns
+	obs.apiTurns = parsed.turns
 	obs.status = taskstate.UsageCaptureCaptured
 	obs.reason = matchedReason
 	return obs
@@ -276,20 +270,25 @@ type antigravitySubagentRollup struct {
 	turns       []apiTurnUsage
 }
 
-func (c *UsageCollector) antigravitySubagentTurns(
+func (c *UsageCollector) collectAntigravityUsage(
 	root string,
 	rootConvID string,
+	session *parsedAntigravityTranscript,
 	resumed bool,
 	window executionWindow,
 	requireLogs bool,
-) ([]apiTurnUsage, error) {
-	if strings.TrimSpace(root) == "" || strings.TrimSpace(rootConvID) == "" {
-		return nil, nil
+) error {
+	if root == "" {
+		return nil
 	}
-	descendants, err := c.antigravity.index(root).descendantIDs(rootConvID, requireLogs)
-	if err != nil || len(descendants) == 0 {
-		return nil, err
+	descendants, attributed, err := c.antigravity.index(root).descendantIDs(rootConvID, requireLogs)
+	if err != nil {
+		return err
 	}
+	var timeline executionTimeline
+	// An out-of-window child can contribute nothing. The root must provide
+	// a completed turn of its own before any child intervals are added.
+	complete := attributed && session.collectTiming(root, rootConvID, window, &timeline) && len(timeline) > 0
 	var rollups []antigravitySubagentRollup
 	for _, childID := range descendants {
 		childPath := antigravityTranscriptPath(root, childID)
@@ -298,16 +297,18 @@ func (c *UsageCollector) antigravitySubagentTurns(
 		}, c.antigravity.openLog)
 		if err != nil {
 			if requireLogs {
-				return nil, fmt.Errorf("subagent %q: %w", childID, err)
+				return fmt.Errorf("subagent %q: %w", childID, err)
 			}
 			if errors.Is(err, os.ErrNotExist) {
+				complete = false
 				continue
 			}
-			return nil, err
+			return err
 		}
 		if requireLogs && !parsed.hasRecords {
-			return nil, fmt.Errorf("no readable transcript records for subagent %q", childID)
+			return fmt.Errorf("no readable transcript records for subagent %q", childID)
 		}
+		complete = complete && parsed.collectTiming(root, childID, window, &timeline)
 		if len(parsed.turns) == 0 {
 			continue
 		}
@@ -319,46 +320,53 @@ func (c *UsageCollector) antigravitySubagentTurns(
 		})
 	}
 	sortAntigravitySubagentRollups(rollups)
-	var turns []apiTurnUsage
 	for _, rollup := range rollups {
-		turns = append(turns, rollup.turns...)
+		session.turns = append(session.turns, rollup.turns...)
 	}
-	return turns, nil
+	if complete {
+		session.timeline = timeline
+	}
+	return nil
 }
 
-func (idx antigravitySummaryIndex) descendantIDs(rootID string, requireLogs bool) ([]string, error) {
+// Ordinary capture can price the preferred subtree even when attribution
+// is incomplete. Timing and explicit recalculation need unambiguous links.
+func (idx antigravitySummaryIndex) descendantIDs(rootID string, requireLogs bool) (ids []string, attributed bool, err error) {
 	if idx.err != nil {
-		return nil, idx.err
+		return nil, false, idx.err
 	}
 	if !idx.found {
 		if requireLogs {
-			return nil, fmt.Errorf("missing %s for subagent attribution", antigravitySummariesDBFile)
+			return nil, false, fmt.Errorf("missing %s for subagent attribution", antigravitySummariesDBFile)
 		}
-		return nil, nil
+		return nil, false, nil
 	}
 	// A rebuilt index can omit older roots while their transcripts remain.
-	if _, indexed := idx.byID[rootID]; requireLogs && !indexed {
-		return nil, fmt.Errorf("conversation %q missing from %s", rootID, antigravitySummariesDBFile)
+	_, attributed = idx.byID[rootID]
+	if requireLogs && !attributed {
+		return nil, false, fmt.Errorf("conversation %q missing from %s", rootID, antigravitySummariesDBFile)
 	}
 	visited := map[string]bool{rootID: true}
 	queue := []string{rootID}
-	var descendants []string
 	for len(queue) > 0 {
 		parentID := queue[0]
 		queue = queue[1:]
-		if childID, conflict := idx.conflictByParent[parentID]; requireLogs && conflict {
-			return nil, fmt.Errorf("conflicting parents for subagent %q", childID)
+		if childID, conflict := idx.conflictByParent[parentID]; conflict {
+			if requireLogs {
+				return nil, false, fmt.Errorf("conflicting parents for subagent %q", childID)
+			}
+			attributed = false
 		}
 		for _, childID := range idx.childrenBy[parentID] {
 			if visited[childID] {
 				continue
 			}
 			visited[childID] = true
-			descendants = append(descendants, childID)
+			ids = append(ids, childID)
 			queue = append(queue, childID)
 		}
 	}
-	return descendants, nil
+	return ids, attributed, nil
 }
 
 func sortAntigravitySubagentRollups(rollups []antigravitySubagentRollup) {
@@ -582,6 +590,15 @@ func isValidAntigravityConversationID(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\`)
 }
 
+func openAntigravityDB(dbPath string) (*sql.DB, error) {
+	dsn := (&url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(dbPath),
+		RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(2000)",
+	}).String()
+	return sql.Open("sqlite", dsn)
+}
+
 func loadAntigravitySummaryIndex(root string) antigravitySummaryIndex {
 	dbPath := filepath.Join(root, antigravitySummariesDBFile)
 	info, err := os.Stat(dbPath)
@@ -595,12 +612,7 @@ func loadAntigravitySummaryIndex(root string) antigravitySummaryIndex {
 		return antigravitySummaryIndex{err: fmt.Errorf("%q is a directory", dbPath)}
 	}
 
-	dsn := (&url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(dbPath),
-		RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(2000)",
-	}).String()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := openAntigravityDB(dbPath)
 	if err != nil {
 		return antigravitySummaryIndex{err: err}
 	}
@@ -756,6 +768,7 @@ type antigravityTranscriptRecord struct {
 	Type            string          `json:"type"`
 	CreatedAt       string          `json:"created_at"`
 	Content         string          `json:"content"`
+	ToolCalls       json.RawMessage `json:"tool_calls"`
 	Model           string          `json:"model"`
 	InputTokens     json.RawMessage `json:"input_tokens"`
 	CacheReadTokens json.RawMessage `json:"cache_read_tokens"`
@@ -763,6 +776,8 @@ type antigravityTranscriptRecord struct {
 }
 
 type parsedAntigravityTranscript struct {
+	steps         []antigravityStep
+	timeline      executionTimeline
 	hasRecords    bool
 	header        antigravityTranscriptHeader
 	observedModel string
@@ -782,6 +797,8 @@ type antigravityParseState struct {
 }
 
 func (s *antigravityParseState) apply(record antigravityTranscriptRecord) error {
+	step := record.timingStep()
+	s.parsed.steps = append(s.parsed.steps, step)
 	// A readable child can have all its turns outside this execution window.
 	if strings.TrimSpace(record.Type) != "" {
 		s.parsed.hasRecords = true
@@ -807,7 +824,7 @@ func (s *antigravityParseState) apply(record antigravityTranscriptRecord) error 
 		return nil
 	}
 
-	recordedAt, _ := time.Parse(time.RFC3339Nano, strings.TrimSpace(record.CreatedAt))
+	recordedAt := step.created
 	if s.strict && s.window.unplacedUsage(recordedAt, s.resumed) {
 		for _, raw := range []json.RawMessage{record.InputTokens, record.CacheReadTokens, record.OutputTokens} {
 			if count, valid := parseAntigravityTokenCount(raw); !valid || count != 0 {
@@ -888,6 +905,7 @@ func parseAntigravityTranscript(
 					return parsedAntigravityTranscript{}, decodeErr
 				}
 				truncatedErr = decodeErr
+				state.parsed.steps = append(state.parsed.steps, antigravityStep{index: -1})
 			} else if err := state.apply(record); err != nil {
 				return parsedAntigravityTranscript{}, err
 			}
