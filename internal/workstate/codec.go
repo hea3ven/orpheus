@@ -87,7 +87,7 @@ func (d *document) UnmarshalYAML(node *yaml.Node) error {
 	if err := decodeValue(fields["state"], reflect.ValueOf(&decoded).Elem()); err != nil {
 		return err
 	}
-	if err := decoded.Validate(); err != nil {
+	if err := decoded.ValidateForInspection(version == 2); err != nil {
 		return fmt.Errorf("invalid workflow state: %w", err)
 	}
 	d.State, d.preThread = decoded, version == 2

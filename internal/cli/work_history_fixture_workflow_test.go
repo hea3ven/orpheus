@@ -188,12 +188,20 @@ func fixturePublicationReceipt(store workfixture.Store, repoID, taskID, commit s
 // as current workflows without going through the current-format writer.
 func seedPreThreadHistory(t *testing.T, f *workflowFixture, snapshot work.State) {
 	t.Helper()
+	seedPreThreadRecord(t, f, snapshot, nil)
+}
+
+func seedPreThreadRecord(t *testing.T, f *workflowFixture, snapshot work.State, edit func(map[string]any)) {
+	t.Helper()
 	snapshot.Version = 1
 	encoded, err := workstate.Encode(snapshot)
 	require.NoError(t, err)
 	var record map[string]any
 	require.NoError(t, yaml.Unmarshal(encoded, &record))
 	record["format_version"] = 2
+	if edit != nil {
+		edit(record["state"].(map[string]any))
+	}
 	path := filepath.Join("repos", snapshot.RepositoryID, "tasks", snapshot.TaskID+".yaml")
 	require.NoError(t, f.paths.WriteDataYAML(path, record))
 	t.Cleanup(func() {
