@@ -7,7 +7,7 @@ type RepairBudgetStop struct {
 	At           time.Time
 	Used         int
 	Maximum      int
-	ReviewerStep int
+	ReviewerStep int // -1 for phase-level observations in pre-thread history.
 }
 
 // LimitDecision belongs to one verified send-back. A later reviewer may
@@ -125,6 +125,9 @@ func hasBudgetStopFor(stops []RepairBudgetStop, reviewerStep int, at time.Time) 
 func (v *validator) validateBudgetStop(p *ReviewPhase, stop RepairBudgetStop, previous time.Time, seen map[int]struct{}) {
 	v.check(!stop.At.IsZero() && !stop.At.Before(previous), "repair budget stops require ordered observation times after review entry")
 	v.check(stop.Maximum > 0 && stop.Used >= stop.Maximum, "repair budget stop requires actual consumed and maximum attempts")
+	if v.preThread && stop.ReviewerStep == -1 {
+		return
+	}
 	step, err := element(p.Steps, stop.ReviewerStep)
 	if err != nil {
 		v.check(false, "repair budget stop requires a valid reviewer attempt")

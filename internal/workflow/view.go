@@ -144,11 +144,10 @@ func InspectTask(item task.Task, snapshot taskstate.TaskState) (View, error) {
 // reconciling or changing the snapshot.
 func InspectTaskWithProcessProbe(item task.Task, snapshot taskstate.TaskState, probe phaseexec.ProcessProbe) (View, error) {
 	if snapshot.Work != nil {
-		canonical, err := taskstate.Project(*snapshot.Work)
+		canonical, err := taskstate.ProjectForInspection(*snapshot.Work, snapshot.Historical)
 		if err != nil {
 			return View{}, err
 		}
-		canonical.Historical = snapshot.Historical
 		snapshot = canonical
 	}
 

@@ -10,6 +10,12 @@ import (
 // Validate checks a snapshot without choosing progression or causing effects.
 // Incomplete evidence never substitutes for required approval or delivery.
 func (s *State) Validate() error {
+	return s.ValidateForInspection(false)
+}
+
+// ValidateForInspection permits phase-level repair budget observations only
+// when reading pre-thread history. Writes always use Validate.
+func (s *State) ValidateForInspection(preThread bool) error {
 	if s == nil {
 		return fmt.Errorf("state is required")
 	}
@@ -17,7 +23,7 @@ func (s *State) Validate() error {
 	v.check(strings.TrimSpace(s.RepositoryID) != "" && strings.TrimSpace(s.TaskID) != "", "repository and task identities are required")
 	for wi := range s.Workflows {
 		w := &s.Workflows[wi]
-		child := validator{w: w, live: wi == len(s.Workflows)-1 && !w.closed()}
+		child := validator{w: w, preThread: preThread, live: wi == len(s.Workflows)-1 && !w.closed()}
 		child.workflow()
 		if err := child.err(); err != nil {
 			v.errors = append(v.errors, fmt.Errorf("workflow %d: %w", wi, err))
@@ -35,12 +41,13 @@ func (s *State) Validate() error {
 }
 
 type validator struct {
-	w      *Workflow
-	phase  int
-	step   int
-	sync   int
-	live   bool
-	errors []error
+	w         *Workflow
+	phase     int
+	step      int
+	sync      int
+	live      bool
+	preThread bool
+	errors    []error
 }
 
 func (v *validator) check(ok bool, format string, args ...any) {

@@ -830,14 +830,7 @@ func (s Store) LoadForInspection(repoID, taskID string, sourceTerminal bool) (Ta
 	if err != nil {
 		return TaskState{}, err
 	}
-	view, err := Project(snapshot)
-	view.Historical = historical
-	if historical {
-		for i := range view.Reviews {
-			view.Reviews[i].Findings = nil
-		}
-	}
-	return view, err
+	return ProjectForInspection(snapshot, historical)
 }
 
 // LatestRun returns the owning workflow's last implementation occurrence.

@@ -648,7 +648,12 @@ func TestIntegrationWorkflowTaskShowReviewScopesRepeatedOrdinalsAfterReset(t *te
 		{Kind: workmodel.ReviewCheck, ConfigKey: "unit"}, {Kind: workmodel.ReviewAgent, ConfigKey: "reviewer"},
 		{Kind: workmodel.ReviewManual, ConfigKey: "approval"}, {Kind: workmodel.ReviewCheck, ConfigKey: "final-check"},
 	}})
-	seedPreThreadHistory(t, f, snapshot)
+	seedPreThreadRecord(t, f, snapshot, func(state map[string]any) {
+		// Format 2 recorded the limit on the review, before reviewer verdicts existed.
+		first := state["workflows"].([]any)[0].(map[string]any)
+		review := first["phases"].([]any)[2].(map[string]any)["value"].(map[string]any)
+		review["repair_budget_stops"] = []any{map[string]any{"at": at, "used": 4, "maximum": 4}}
+	})
 
 	list, _ := f.mustExecute("task", "show", "review", taskID)
 	assert.Contains(t, list, "Workflow 1 (--workflow 1):")

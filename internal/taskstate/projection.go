@@ -13,10 +13,15 @@ import (
 // Attempt numbers are display labels; Address, not those labels, identifies work.
 // The returned projections must never be serialized as another state authority.
 func Project(snapshot work.State) (TaskState, error) {
-	if err := snapshot.Validate(); err != nil {
+	return ProjectForInspection(snapshot, false)
+}
+
+// ProjectForInspection keeps pre-thread history read-only and hides its findings.
+func ProjectForInspection(snapshot work.State, historical bool) (TaskState, error) {
+	if err := snapshot.ValidateForInspection(historical); err != nil {
 		return TaskState{}, err
 	}
-	view := TaskState{Work: &snapshot, CurrentWorkflow: len(snapshot.Workflows) - 1, Version: snapshot.Version, RepoID: snapshot.RepositoryID, TaskID: snapshot.TaskID}
+	view := TaskState{Work: &snapshot, Historical: historical, CurrentWorkflow: len(snapshot.Workflows) - 1, Version: snapshot.Version, RepoID: snapshot.RepositoryID, TaskID: snapshot.TaskID}
 	for wi := range snapshot.Workflows {
 		w := &snapshot.Workflows[wi]
 		if wi == view.CurrentWorkflow && w.Context() != nil {
@@ -33,6 +38,11 @@ func Project(snapshot work.State) (TaskState, error) {
 	if c := snapshot.ResetContext(); c != nil {
 		view.WorkDirectory = WorkDirectory{Path: c.Directory}
 		view.GitFacts = GitFacts{Branch: c.TaskBranch, Worktree: c.Directory}
+	}
+	if historical {
+		for i := range view.Reviews {
+			view.Reviews[i].Findings = nil
+		}
 	}
 	return view, nil
 }

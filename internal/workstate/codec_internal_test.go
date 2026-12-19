@@ -466,6 +466,8 @@ state:
 
 		_, err = Decode(raw)
 		require.ErrorContains(t, err, "repair budget stop requires a valid reviewer attempt")
+		history := document{inspectHistory: true}
+		require.ErrorContains(t, yaml.Unmarshal(raw, &history), "repair budget stop requires a valid reviewer attempt", "inspection must not relax format-3 validation")
 	})
 }
 

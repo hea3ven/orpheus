@@ -94,6 +94,10 @@ func assertArchivedReviewInspection(t *testing.T, f *workflowFixture, taskID str
 	prior := readReviewInspectionJSON(t, f, taskID, "1", "--workflow", "1")
 	assert.JSONEq(t, `[{"attempt":2,"status":"failed","completion_recorded":false}]`, reviewInspectionJSON(t, prior["follow_up_runs"]))
 	assert.NotContains(t, prior, "findings")
+	assert.Equal(t, true, prior["autonomous_budget_exhausted"])
+	for _, step := range reviewInspectionArray(t, prior, "steps", 3) {
+		assert.NotContains(t, step, "completed_repairs", "a phase-level stop has no reviewer address")
+	}
 	assert.JSONEq(t, `[
 		{"step":1,"task_id":"op-old-proposal","recorded_at":"2026-01-02T03:04:07Z"},
 		{"step":3,"task_id":"op-archived","recorded_at":"2026-01-02T03:04:05Z"}
