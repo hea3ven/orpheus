@@ -21,6 +21,9 @@ type ThreadUpdate struct {
 
 // ManualReceipt reports edits on the persisted workflow, never draft content.
 type ManualReceipt struct {
+	Identity, Next, Route  string
+	Open                   int
+	Skipped                []string
 	Step                   string
 	Decision               ManualDecision
 	Openings, Updated      []string

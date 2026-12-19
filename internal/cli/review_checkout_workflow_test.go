@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -21,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationWorkflowMutatingCheckOrManualCommandStopsBeforeDecisions(t *testing.T) {
+func TestIntegrationWorkflowMutatingCheckOrViewerStopsBeforeDecisions(t *testing.T) {
 	for _, kind := range []string{review.KindCheck, review.KindManual} {
 		t.Run(kind, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
@@ -32,8 +33,11 @@ func TestIntegrationWorkflowMutatingCheckOrManualCommandStopsBeforeDecisions(t *
 			} else {
 				fixture.reviewers()
 			}
-			fixture.pipelines("standard", map[string][]map[string]any{"standard": {
-				{"kind": kind, "name": "mutator", "command": "mutation"},
+			step := map[string]any{"kind": kind, "name": "mutator"}
+			if kind == review.KindCheck {
+				step["command"] = "mutation"
+			}
+			fixture.pipelines("standard", map[string][]map[string]any{"standard": {step,
 				{"kind": "agent_review", "name": "after-mutation-check"},
 			}})
 			calls := 0
@@ -54,8 +58,19 @@ func TestIntegrationWorkflowMutatingCheckOrManualCommandStopsBeforeDecisions(t *
 				}
 				return &code, nil
 			}
-			// Confirm the manual command (if any), then preserve the checkout.
-			_, stderr, err := fixture.runError("\nq\n", "task", "run", taskID)
+			if kind == review.KindManual {
+				fixture.options.Dependencies.ReviewEffects.ViewDiff = func(reviewviewer.Request) ([]reviewviewer.Note, error) {
+					_, err := fixture.options.Dependencies.ReviewEffects.RunCommand(review.CommandOptions{})
+					return nil, err
+				}
+				fixture.options.Dependencies.Terminal.AssessReview = func(input io.Reader, prompt review.ManualStepPrompt) (review.ManualResult, error) {
+					full, _, _ := prompt.Comparisons(1)
+					_, err := prompt.ViewDiff(t.Context(), full, "", input)
+					require.NoError(t, err)
+					return threadAssessment(review.ManualApprove, review.ThreadEdits{}), nil
+				}
+			}
+			_, stderr, err := fixture.runError("q\n", "task", "run", taskID)
 			require.ErrorContains(t, err, "changes preserved")
 			assert.NotContains(t, stderr, "Decision for finding")
 			assert.NotContains(t, stderr, "Review action")
@@ -72,7 +87,7 @@ func TestIntegrationWorkflowMutatingCheckOrManualCommandStopsBeforeDecisions(t *
 				assert.Equal(t, movedCommit, checkout.head)
 				assert.Nil(t, step.Decision)
 				assert.Len(t, step.ReadOnlyFailures, 1, "the final safety boundary records the violation once")
-				assert.Equal(t, 0, *step.CommandResult.(*work.ExitedProcess).Code)
+				assert.Nil(t, step.CommandResult)
 			case *work.CheckStep:
 				assert.Equal(t, movedCommit, checkout.head)
 				assert.Len(t, step.ReadOnlyFailures, 1, "an internal check must not duplicate the final safety receipt")

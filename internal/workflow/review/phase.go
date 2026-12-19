@@ -110,14 +110,13 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		return finish(Stopped{}), s.opts.Progress()
 	case ReviewRecoverCheckout:
 		return s.resumeCheckoutRecovery(ctx, current, latest)
-	case ReviewContinue:
+	case ReviewContinue, ReviewHandoff:
 		if s.continueMode == nil {
 			return run(s.continuation(latest.Address)), nil
 		}
 		s.beginAdmission(latest.Address, *s.continueMode)
 		return s.nextAdmission(ctx, current)
-	case ReviewHandoff:
-		return run(openAgentHandoff(s.opts.Paths, latest, nil)), nil
+
 	case ReviewRequestRepair:
 		return s.nextRepair(current)
 	case ReviewPassed:
@@ -208,6 +207,7 @@ func (s *Phase) answerPriorFindings(current work.State, request PriorFindingsReq
 
 func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt AdmittedReview) (PhaseSelection, error) {
 	s.admission = nil
+	s.continueMode = nil
 	s.initial = false
 	s.attempt = attempt
 	opts, err := s.opts.PipelineOptions(ctx, attempt)
@@ -245,7 +245,7 @@ func (s *Phase) pipelineFinished(ctx context.Context, current work.State, outcom
 	s.completed = true
 	s.logReviewOutcome(ctx, current, s.attempt.Review.Address)
 	s.opts.Finished(s.attempt, outcome.Status)
-	if outcome.Status == taskstate.ReviewStatusPassed || outcome.Status == taskstate.ReviewStatusBlocked {
+	if outcome.ResumeProgress || outcome.Status == taskstate.ReviewStatusPassed || (outcome.Status == taskstate.ReviewStatusBlocked && !outcome.Paused) {
 		return s.progress(ctx, current)
 	}
 	return finish(Stopped{}), nil

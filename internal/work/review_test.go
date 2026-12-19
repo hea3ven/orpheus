@@ -180,3 +180,101 @@ func TestManualCommandInterruptionsRequireObservedExitAndAssessmentOrdering(t *t
 		})
 	}
 }
+
+func TestRepairBudgetStopsAndAgentHandoffEnforceReviewerAndRouteInvariants(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*work.Workflow, *work.ReviewPhase)
+		want   string
+	}{
+		{
+			name: "negative budget stop reviewer step",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.AgentHandoff = nil
+				p.Steps[1].(*work.AgentReviewStep).LimitDecision = nil
+				p.RepairBudgetStops = []work.RepairBudgetStop{{At: at(23), Used: 1, Maximum: 1, ReviewerStep: -1}}
+			},
+			want: "repair budget stop requires a valid reviewer attempt",
+		},
+		{
+			name: "out-of-bounds budget stop reviewer step",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.AgentHandoff = nil
+				p.Steps[1].(*work.AgentReviewStep).LimitDecision = nil
+				p.RepairBudgetStops = []work.RepairBudgetStop{{At: at(23), Used: 1, Maximum: 1, ReviewerStep: len(p.Steps)}}
+			},
+			want: "repair budget stop requires a valid reviewer attempt",
+		},
+		{
+			name: "budget stop targeting non-agent step",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.AgentHandoff = nil
+				p.Steps[1].(*work.AgentReviewStep).LimitDecision = nil
+				p.RepairBudgetStops = []work.RepairBudgetStop{{At: at(23), Used: 1, Maximum: 1, ReviewerStep: 0}}
+			},
+			want: "repair budget stop requires a verified reviewer send-back",
+		},
+		{
+			name: "budget stop targeting non-send-back reviewer",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.AgentHandoff = nil
+				agent := p.Steps[1].(*work.AgentReviewStep)
+				agent.LimitDecision = nil
+				agent.Verdict = &work.ReviewVerdict{Decision: work.VerdictApprove, At: at(22)}
+			},
+			want: "repair budget stop requires a verified reviewer send-back",
+		},
+		{
+			name: "duplicate budget stop for same reviewer",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.RepairBudgetStops = append(p.RepairBudgetStops, work.RepairBudgetStop{At: at(23), Used: 2, Maximum: 1, ReviewerStep: 1})
+			},
+			want: "repair budget stop cannot repeat for the same reviewer attempt",
+		},
+		{
+			name: "agent handoff with budget stop belonging to a different reviewer",
+			change: func(w *work.Workflow, p *work.ReviewPhase) {
+				// Replace step 0 with a second capped send-back agent reviewer that has the only stop.
+				w.ReviewContracts[p.Contract].Slots[0].Kind = work.ReviewAgent
+				p.Steps[0] = &work.AgentReviewStep{
+					Slot: 0, Execution: execution(20, 21, 0), RequiresVerdict: true,
+					Verdict: &work.ReviewVerdict{Decision: work.VerdictSendBack, At: at(21)}, CheckoutVerifiedAt: new(at(21)),
+				}
+				p.RepairBudgetStops = []work.RepairBudgetStop{{At: at(22), Used: 1, Maximum: 1, ReviewerStep: 0}}
+			},
+			want: "agent review handoff requires a preceding budget stop",
+		},
+		{
+			name: "agent handoff without limit decision",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.Steps[1].(*work.AgentReviewStep).LimitDecision = nil
+			},
+			want: "agent review handoff requires a direct manual limit decision",
+		},
+		{
+			name: "agent handoff with non-manual limit route",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.Steps[1].(*work.AgentReviewStep).LimitDecision = &work.LimitDecision{At: at(23), Route: work.LimitContinue}
+			},
+			want: "agent review handoff requires a direct manual limit decision",
+		},
+		{
+			name: "agent handoff predating manual limit decision",
+			change: func(_ *work.Workflow, p *work.ReviewPhase) {
+				p.Steps[1].(*work.AgentReviewStep).LimitDecision = &work.LimitDecision{At: at(24), Route: work.LimitManual}
+			},
+			want: "agent review handoff requires a direct manual limit decision",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := continuedCappedReviewState(t)
+			require.NoError(t, snapshot.Validate())
+			w := snapshot.ActiveWorkflow()
+			phase := w.LastPhase().(*work.ReviewPhase)
+
+			tc.change(w, phase)
+
+			require.ErrorContains(t, snapshot.Validate(), tc.want)
+		})
+	}
+}

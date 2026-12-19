@@ -180,6 +180,11 @@ func (p *ReviewPhase) StepOutcome(index int) StepOutcome {
 
 func (p *ReviewPhase) stepOutcomeAt(index int, cutoff time.Time) StepOutcome {
 	outcome := stepOutcome(p.Steps[index], cutoff)
+	if agent, ok := p.Steps[index].(*AgentReviewStep); ok && outcome == StepChangesRequired {
+		if d := agent.LimitDecision; d != nil && d.Route == LimitContinue && observedBy(d.At, cutoff) {
+			return StepOverridden
+		}
+	}
 	if h := p.AgentHandoff; h != nil && h.ReviewerStep == index && outcome == StepChangesRequired && p.handoffAccepted(cutoff) {
 		return StepOverridden
 	}
@@ -188,11 +193,7 @@ func (p *ReviewPhase) stepOutcomeAt(index int, cutoff time.Time) StepOutcome {
 
 func (p *ReviewPhase) handoffAccepted(cutoff time.Time) bool {
 	h := p.AgentHandoff
-	if h == nil || !observedBy(h.At, cutoff) {
-		return false
-	}
-	decision, ok := p.Steps[h.ManualStep].(*ManualReviewStep).Decision.(*ApprovedReview)
-	return ok && decision != nil && observedBy(decision.At, cutoff)
+	return h != nil && observedBy(h.At, cutoff)
 }
 
 func stepOutcome(step ReviewStep, cutoff time.Time) StepOutcome {

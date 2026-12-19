@@ -1,77 +1,97 @@
 package review
 
 import (
-	"context"
 	"slices"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
+const LimitInputKind = "repair_limit"
+
+type RouteAnswer struct{ Route work.LimitRoute }
+
+func (RouteAnswer) reviewAnswer() {}
+
+type RouteOption struct {
+	Route                    work.LimitRoute
+	Label, Next, Unavailable string
+	Skipped                  []string
+}
+
 func endedWithAgentSendBack(attempt taskstate.ReviewAttempt) bool {
-	return len(attempt.Steps) > 0 && attempt.Steps[len(attempt.Steps)-1].Verdict != nil &&
-		attempt.Steps[len(attempt.Steps)-1].Verdict.Decision == work.VerdictSendBack
+	return len(attempt.Steps) > 0 && attempt.Steps[len(attempt.Steps)-1].Verdict != nil && attempt.Steps[len(attempt.Steps)-1].Verdict.Decision == work.VerdictSendBack
 }
 
 func savedAgentCapStop(attempt taskstate.ReviewAttempt) bool {
-	return attempt.AutonomousBudgetExhausted && attempt.AgentHandoff == nil && endedWithAgentSendBack(attempt)
+	if attempt.Status != taskstate.ReviewStatusBlocked || !endedWithAgentSendBack(attempt) {
+		return false
+	}
+	last := attempt.Steps[len(attempt.Steps)-1]
+	return last.BudgetStop != nil && last.LimitDecision == nil
 }
 
-// openAgentHandoff saves the capped verdict's manual successor and its skipped
-// requirements together. A nil stop uses the historical stop already recorded.
-func openAgentHandoff(paths state.Paths, attempt taskstate.ReviewAttempt, stop *work.RepairBudgetStop) phaseexec.Operation {
-	return phaseexec.Operation{Name: "open manual review at autonomous limit", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		w, phase, err := currentReview(current, attempt.Address)
+// Stop before selecting a successor. On retry the verified verdict still owns
+// this question, even when the operator changes the configured budget.
+func recordLimit(attempt taskstate.ReviewAttempt, used, maximum int) phaseexec.Operation {
+	return phaseexec.Operation{Name: "record autonomous repair limit", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+		_, p, err := currentReview(current, attempt.Address)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
-			pipeline, err := resolveRecordedTaskReviewPipeline(paths, attempt)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			contract, err := forwardContract(pipeline, w.ReviewContracts[phase.Contract], phase.Steps, attempt)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			return phaseexec.Result{Update: agentHandoffChange(attempt, contract, stop)}
-		}}, nil
+		p.RepairBudgetStops = append(p.RepairBudgetStops, work.RepairBudgetStop{At: time.Now().UTC(), Used: used, Maximum: maximum, ReviewerStep: len(p.Steps) - 1})
+		return phaseexec.Prepared{Changed: true}, nil
 	}}
 }
 
-func agentHandoffChange(attempt taskstate.ReviewAttempt, contract work.ReviewContract, stop *work.RepairBudgetStop) phaseexec.Change {
-	from := attempt.Steps[len(attempt.Steps)-1].Slot + 1
-	manual := slices.IndexFunc(contract.Slots[from:], func(slot work.ReviewSlot) bool { return slot.Kind == work.ReviewManual })
-	fallback := manual == -1
-	if fallback {
-		manual = len(contract.Slots) - from
-		builtin := BuiltinManualPipeline().Steps[0]
-		contract.Slots = append(contract.Slots, work.ReviewSlot{Kind: work.ReviewManual, ConfigKey: builtin.Name})
+func limitRoutes(w *work.Workflow, p *work.ReviewPhase) []RouteOption {
+	sender := p.Steps[len(p.Steps)-1].(*work.AgentReviewStep)
+	slots := w.ReviewContracts[p.Contract].Slots
+	routes := []RouteOption{{Route: work.LimitRepair, Label: "Send back to implementer"}}
+	remaining := slots[sender.Slot+1:]
+	if len(remaining) > 0 && remaining[0].Kind != work.ReviewManual {
+		routes = append(routes, RouteOption{Route: work.LimitContinue, Label: "Override " + slots[sender.Slot].ConfigKey + " only", Next: remaining[0].ConfigKey})
 	}
-	return func(current *work.State) (bool, error) {
-		w, phase, err := currentReview(current, attempt.Address)
-		if err != nil {
-			return false, err
+	manual := RouteOption{Route: work.LimitManual, Label: "Go straight to manual", Next: BuiltinManualPipeline().Steps[0].Name + " (built-in)"}
+	for _, slot := range remaining {
+		if slot.Kind == work.ReviewManual {
+			manual.Next = slot.ConfigKey
+			break
 		}
-		at := time.Now().UTC()
-		if stop != nil {
-			phase.RepairBudgetStops = append(phase.RepairBudgetStops, work.RepairBudgetStop{At: at, Used: stop.Used, Maximum: stop.Maximum})
-		}
-		if !slices.Equal(w.ReviewContracts[phase.Contract].Slots, contract.Slots) {
-			phase.Contract = len(w.ReviewContracts)
-			w.ReviewContracts = append(w.ReviewContracts, contract)
-		}
-		phase.AgentHandoff = &work.AgentReviewHandoff{At: at, ReviewerStep: len(phase.Steps) - 1, ManualStep: len(phase.Steps), BuiltinManual: fallback}
-		phase.Steps = append(phase.Steps, &work.ManualReviewStep{Slot: from + manual, InspectionPending: new(false)})
-		return true, nil
+		manual.Skipped = append(manual.Skipped, slot.ConfigKey)
 	}
+	return append(routes, manual)
 }
 
-// handoffFallbackStep resolves the recorded built-in assessment without
-// looking up a configured step. A subsequent follow-up uses the real pipeline.
+func applyRoute(current *work.State, owner work.AttemptRef, route work.LimitRoute, at time.Time) (bool, error) {
+	w, p, err := currentReview(current, owner)
+	if err != nil {
+		return false, err
+	}
+	sender := p.Steps[*owner.Step].(*work.AgentReviewStep)
+	sender.LimitDecision = &work.LimitDecision{At: at, Route: route}
+	if route != work.LimitManual {
+		return true, nil
+	}
+	contract := w.ReviewContracts[p.Contract]
+	slot := sender.Slot + 1
+	for slot < len(contract.Slots) && contract.Slots[slot].Kind != work.ReviewManual {
+		slot++
+	}
+	fallback := slot == len(contract.Slots)
+	if fallback {
+		builtin := BuiltinManualPipeline().Steps[0]
+		contract.Slots = append(slices.Clone(contract.Slots), work.ReviewSlot{Kind: work.ReviewManual, ConfigKey: builtin.Name})
+		p.Contract = len(w.ReviewContracts)
+		w.ReviewContracts = append(w.ReviewContracts, contract)
+	}
+	p.AgentHandoff = &work.AgentReviewHandoff{At: at, ReviewerStep: *owner.Step, ManualStep: len(p.Steps), BuiltinManual: fallback}
+	p.Steps = append(p.Steps, &work.ManualReviewStep{Slot: slot, InspectionPending: new(false)})
+	return true, nil
+}
+
 func handoffFallbackStep(attempt taskstate.ReviewAttempt) (Step, bool) {
 	if h := attempt.AgentHandoff; h != nil && h.BuiltinManual {
 		return BuiltinManualPipeline().Steps[0], true

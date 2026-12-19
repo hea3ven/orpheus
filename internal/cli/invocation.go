@@ -36,13 +36,13 @@ type invocationDependencies struct {
 	repositoryRemovalGit RepositoryRemovalGit
 	inspectWorktree      func(string) error
 
-	terminal             TerminalCapabilities
-	doctorEffects        doctor.Effects
-	prProvider           pullrequest.Provider
-	syncGit              branchsync.Git
-	cleanupGit           tasktarget.CleanupGit
-	reviewEffects        review.Effects
-	reviewStatus         func(context.Context, string) (string, error)
+	terminal      TerminalCapabilities
+	doctorEffects doctor.Effects
+	prProvider    pullrequest.Provider
+	syncGit       branchsync.Git
+	cleanupGit    tasktarget.CleanupGit
+	reviewEffects review.Effects
+
 	finalizationGit      delivery.Git
 	directPublicationGit delivery.DirectGit
 	paths                state.Paths

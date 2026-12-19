@@ -16,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
+	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/status"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -840,27 +841,6 @@ func attachInteractiveReviewHooks(
 	presentation workflow.ReviewPipelinePresentation,
 	opts taskReviewExecutionOptions,
 ) workflow.ReviewPipelinePresentation {
-	style := newManualReviewStyle(command, opts.terminal, opts.noColor)
-	presentation.RenderManualStep = func(ctx review.ManualStepContext) error {
-		return renderManualReviewContext(command.ErrOrStderr(), style, ctx)
-	}
-	presentation.ConfirmManualCommand = func(step review.Step) (bool, error) {
-		if err := requireOperatorInput(command, opts.terminal, start.taskID()); err != nil {
-			return false, err
-		}
-		confirmed, err := promptManualCommandConfirmation(command.ErrOrStderr(), reviewInput, style, step)
-		if err != nil {
-			if errors.Is(err, review.ErrManualInputUnavailable) {
-				return false, renderManualReviewHandoff(command, start.taskID(), step.Name)
-			}
-			return false, fmt.Errorf("task run %s: %w", start.taskID(), err)
-		}
-		if confirmed {
-			return true, nil
-		}
-		_, err = fmt.Fprintf(command.ErrOrStderr(), "Review aborted for %s.\n", start.taskID())
-		return false, err
-	}
 	presentation.ManualSubmitted = func(receipt review.ManualReceipt) error {
 		return renderManualReceipt(command.ErrOrStderr(), receipt)
 	}
@@ -930,55 +910,6 @@ func (s taskReviewStart) taskID() string {
 	return s.resolvedCtx.Resolved.TaskID
 }
 
-func renderManualReviewContext(output io.Writer, style manualReviewStyle, ctx review.ManualStepContext) error {
-	completions, err := manualReviewCompletions(ctx.TaskState)
-	if err != nil {
-		return err
-	}
-
-	if err := renderManualReviewCompletions(output, style, completions); err != nil {
-		return err
-	}
-	if err := renderAgentHandoff(output, ctx.Review); err != nil {
-		return err
-	}
-	stat := strings.TrimRight(ctx.GitDiffStat, "\n")
-	if strings.TrimSpace(stat) == "" {
-		stat = "(no changes against baseline)"
-	}
-	if _, err := fmt.Fprintf(output, "%s\n%s -> %s\n%s\n\n", style.blue("≡ TASK CHANGES SINCE BASELINE"), ctx.BaselineCommit, ctx.RevisionCommit, stat); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(output, style.blue("≡ GIT STATUS --SHORT (LIVE CHECKOUT)")); err != nil {
-		return err
-	}
-	if err := renderManualReviewGitStatus(output, ctx.GitStatus); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(output); err != nil {
-		return err
-	}
-	return nil
-}
-
-func renderAgentHandoff(output io.Writer, attempt taskstate.ReviewAttempt) error {
-	h := attempt.AgentHandoff
-	if h == nil || h.ManualStep != len(attempt.Steps)-1 {
-		return nil
-	}
-	reviewer := attempt.Steps[h.ReviewerStep]
-	if _, err := fmt.Fprintf(output, "Autonomous follow-up limit reached: reviewer %q submitted Send back.\n", reviewer.Name); err != nil {
-		return err
-	}
-	for _, step := range h.Skipped {
-		if _, err := fmt.Fprintf(output, "  Skipped %q (%s) at the autonomous follow-up limit; not run.\n", step.Name, step.Kind); err != nil {
-			return err
-		}
-	}
-	_, err := fmt.Fprintln(output)
-	return err
-}
-
 type manualReviewStyle struct {
 	enabled bool
 }
@@ -990,12 +921,11 @@ func newManualReviewStyle(command *cobra.Command, terminal TerminalCapabilities,
 	}
 }
 
-func (s manualReviewStyle) blue(value string) string  { return s.color("34", value) }
-func (s manualReviewStyle) green(value string) string { return s.color("32", value) }
+func (s manualReviewStyle) blue(value string) string { return s.color("34", value) }
+
 func (s manualReviewStyle) amber(value string) string { return s.color("33", value) }
-func (s manualReviewStyle) cyan(value string) string  { return s.color("36", value) }
-func (s manualReviewStyle) bold(value string) string  { return s.color("1", value) }
-func (s manualReviewStyle) dim(value string) string   { return s.color("2", value) }
+
+func (s manualReviewStyle) bold(value string) string { return s.color("1", value) }
 
 func (s manualReviewStyle) color(code string, value string) string {
 	if !s.enabled || value == "" {
@@ -1004,60 +934,7 @@ func (s manualReviewStyle) color(code string, value string) string {
 	return "\x1b[" + code + "m" + value + "\x1b[0m"
 }
 
-func renderManualReviewGitStatus(output io.Writer, status string) error {
-	if strings.TrimSpace(status) == "" {
-		_, err := fmt.Fprintln(output, "(clean)")
-		return err
-	}
-	if _, err := fmt.Fprint(output, status); err != nil {
-		return err
-	}
-	if strings.HasSuffix(status, "\n") {
-		return nil
-	}
-	_, err := fmt.Fprintln(output)
-	return err
-}
-
-type manualReviewCompletionContext = taskstate.CompletionRunHistory
-
-func manualReviewCompletions(taskState taskstate.TaskState) (manualReviewCompletionContext, error) {
-	return taskstate.CompletionRunsForReview(taskState)
-}
-
-func renderManualReviewCompletions(output io.Writer, style manualReviewStyle, ctx manualReviewCompletionContext) error {
-	if ctx.Latest.Address.Equal(ctx.Original.Address) {
-		return renderManualReviewCompletion(output, style, style.green("● LATEST COMPLETION"), ctx.Latest.Completion)
-	}
-	if err := renderManualReviewCompletion(output, style, style.blue("○ ORIGINAL COMPLETION"), ctx.Original.Completion); err != nil {
-		return err
-	}
-	return renderManualReviewCompletion(output, style, style.green("● LATEST FIX COMPLETION"), ctx.Latest.Completion)
-}
-
-func renderManualReviewCompletion(
-	output io.Writer,
-	style manualReviewStyle,
-	summaryLabel string,
-	completion *taskstate.Completion,
-) error {
-	if completion == nil {
-		return errors.New("completion is required")
-	}
-	if _, err := fmt.Fprintf(output, "%s\n%s\n\n%s\n%s\n\n%s\n%s\n\n",
-		summaryLabel,
-		style.bold(strings.TrimSpace(completion.CommitSubject)),
-		style.dim("LOCAL COMMIT BODY"),
-		strings.TrimSpace(completion.CommitBody),
-		style.dim("TECHNICAL EXPLANATION"),
-		strings.TrimSpace(completion.TechnicalExplanation),
-	); err != nil {
-		return err
-	}
-	return nil
-}
-
-func formatHunkNoteLocation(note review.HunkNote) string {
+func formatHunkNoteLocation(note reviewviewer.Note) string {
 	locations := make([]string, 0, 2)
 	if location := formatHunkNoteRange("old", note.OldRange); location != "" {
 		locations = append(locations, location)
@@ -1361,44 +1238,6 @@ func promptCheckoutRecovery(output io.Writer, reader *promptInput) (bool, error)
 	}
 }
 
-func promptManualCommandConfirmation(
-	output io.Writer,
-	reader *promptInput,
-	style manualReviewStyle,
-	step review.Step,
-) (bool, error) {
-	if err := reader.showPrompt(
-		output,
-		"\n%s  Run manual command for step %q (%s)? [Y/n]: ",
-		style.cyan("↳ NEXT"),
-		step.Name,
-		commandLineForReviewStep(step),
-	); err != nil {
-		return false, err
-	}
-	line, err := reader.readLine()
-	if err != nil {
-		return false, manualInputReadError("read manual command confirmation", err)
-	}
-	answer := strings.ToLower(strings.TrimSpace(line))
-	if answer == "q" || answer == "pause" {
-		return false, review.ErrManualInputUnavailable
-	}
-	if answer == "" {
-		return true, nil
-	}
-	return answer == "y" || answer == "yes", nil
-}
-
-func commandLineForReviewStep(step review.Step) string {
-	parts := make([]string, 0, len(step.Args)+1)
-	parts = append(parts, strconv.Quote(step.Command))
-	for _, arg := range step.Args {
-		parts = append(parts, strconv.Quote(arg))
-	}
-	return strings.Join(parts, " ")
-}
-
 func promptReviewLineWithReadError(
 	command *cobra.Command,
 	reader *promptInput,
@@ -1423,28 +1262,10 @@ func readReviewLineWithReadError(
 	return strings.TrimSpace(line), nil
 }
 
-func manualInputReadError(operation string, err error) error {
-	return fmt.Errorf("%s: %w: %w", operation, err, review.ErrManualInputUnavailable)
-}
-
 func automatedBlockerInputReadError(operation string, err error) error {
 	return fmt.Errorf("%s: %w: %w", operation, err, review.ErrAutomatedBlockerInputUnavailable)
 }
 
-func renderManualReviewHandoff(command *cobra.Command, taskID string, stepName string) error {
-	_, err := fmt.Fprintf(
-		command.ErrOrStderr(),
-		"\nReview for %s is waiting for manual step %q because manual review input is unavailable. "+
-			"Resume with `orpheus task run %s`.\n",
-		taskID,
-		stepName,
-		taskID,
-	)
-	if err != nil {
-		return err
-	}
-	return review.ErrManualInputUnavailable
-}
 func renderTaskEditResult(output io.Writer, updated taskmodel.Task, repo registry.Repo) error {
 	_, err := fmt.Fprintf(
 		output,

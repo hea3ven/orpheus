@@ -23,19 +23,25 @@ import (
 )
 
 func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *testing.T) {
+	const interactionLimit = InteractionKind(review.LimitInputKind)
 	for _, tc := range []struct {
-		name     string
-		kind     InteractionKind
-		manual   review.ManualDecision
-		rejected review.ManualDecision
-		wantNext TaskRunAction
-		setup    func(*work.Workflow, *work.ReviewPhase)
+		name           string
+		kind           InteractionKind
+		manual         review.ManualDecision
+		rejected       review.ManualDecision
+		route          work.LimitRoute
+		rejectedRoute  work.LimitRoute
+		wantNext       TaskRunAction
+		wantPendingNew InteractionKind
+		setup          func(*work.Workflow, *work.ReviewPhase)
 	}{
-		{"manual review", InteractionManualReview, review.ManualApprove, review.ManualContinue, TaskRunActionPreparePublication, nil},
-		{"manual handoff", InteractionManualReview, review.ManualContinue, review.ManualApprove, TaskRunActionPreparePublication, seedCappedInteraction},
-		{"sign-off after handoff", InteractionManualReview, review.ManualApprove, review.ManualContinue, TaskRunActionPreparePublication, seedPostHandoffSignOff},
-		{"kept-check assessment", InteractionManualReview, review.ManualRequestChanges, review.ManualApprove, TaskRunActionTargetedRepair, seedKeptCheckAssessment},
-		{"failed check", InteractionFindings, "", "", TaskRunActionPreparePublication, nil},
+		{name: "manual review", kind: InteractionManualReview, manual: review.ManualApprove, rejected: "continue", wantNext: TaskRunActionPreparePublication},
+		{name: "manual handoff", kind: InteractionManualReview, manual: review.ManualApprove, rejected: "continue", wantNext: TaskRunActionPreparePublication, setup: seedCappedInteraction},
+		{name: "sign-off after handoff", kind: InteractionManualReview, manual: review.ManualApprove, rejected: "continue", wantNext: TaskRunActionPreparePublication, setup: seedPostHandoffSignOff},
+		{name: "kept-check assessment", kind: InteractionManualReview, manual: review.ManualRequestChanges, rejected: review.ManualApprove, wantNext: TaskRunActionTargetedRepair, setup: seedKeptCheckAssessment},
+		{name: "failed check", kind: InteractionFindings, wantNext: TaskRunActionPreparePublication},
+		{name: "repair limit direct to manual", kind: interactionLimit, route: work.LimitManual, rejectedRoute: work.LimitContinue, wantNext: TaskRunActionResumeReview, wantPendingNew: InteractionManualReview, setup: seedLimitBeforeManual},
+		{name: "repair limit skip sender", kind: interactionLimit, route: work.LimitContinue, rejectedRoute: "pause", wantNext: TaskRunActionResumeReview, setup: seedLimitBeforeCheck},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kind := tc.kind
@@ -94,6 +100,9 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			if kind == InteractionManualReview {
 				response = assertManualResponseRejected(t, controller, store, boundary, *view.Pending, before, tc.manual, tc.rejected)
 			}
+			if kind == interactionLimit {
+				response = assertLimitRouteResponseRejected(t, controller, store, boundary, *view.Pending, before, tc.route, tc.rejectedRoute)
+			}
 			if kind == InteractionFindings {
 				decisions := []review.FindingDecision{{Ref: view.Pending.Findings[0].Ref, Action: review.DecisionWaive, Reason: "Accepted risk"}, {Ref: view.Pending.Findings[1].Ref, Action: review.DecisionDowngrade}}
 				_, err = controller.Respond(context.Background(), originalID, review.FindingsAnswer{Decisions: decisions})
@@ -128,7 +137,12 @@ func TestInteractionResponsesPreservePendingWorkUntilAnExactLegalDecision(t *tes
 			}
 			accepted, err := controller.Respond(context.Background(), originalID, response)
 			require.NoError(t, err)
-			assert.Nil(t, accepted.Pending)
+			if tc.wantPendingNew != "" {
+				require.NotNil(t, accepted.Pending)
+				assert.Equal(t, tc.wantPendingNew, accepted.Pending.ID.Kind)
+			} else {
+				assert.Nil(t, accepted.Pending)
+			}
 			assert.Equal(t, tc.wantNext, accepted.Next.Action)
 			retained, err := store.Load("alpha", "op-review")
 			require.NoError(t, err)
@@ -165,6 +179,28 @@ func assertManualResponseRejected(t *testing.T, controller Controller, store wor
 	return review.ManualSubmission{Decision: accepted, Threads: draft}
 }
 
+func assertLimitRouteResponseRejected(t *testing.T, controller Controller, store workstate.Store, boundary *candidateReadinessGit, pending Interaction, before work.State, accepted, rejected work.LimitRoute) review.RouteAnswer {
+	t.Helper()
+	actions := []DecisionAction{DecisionPause, DecisionAction(work.LimitRepair), DecisionAction(work.LimitManual)}
+	if accepted == work.LimitContinue {
+		actions = append(actions, DecisionAction(work.LimitContinue))
+	}
+	assert.ElementsMatch(t, actions, pending.Actions)
+	for _, bad := range []any{
+		review.RouteAnswer{Route: rejected},
+		review.RouteAnswer{Route: "pause"},
+		review.ManualSubmission{Decision: review.ManualApprove},
+	} {
+		_, err := controller.Respond(t.Context(), pending.ID, bad)
+		require.ErrorContains(t, err, "does not match pending repair_limit interaction")
+		preserved, loadErr := store.Load("alpha", "op-review")
+		require.NoError(t, loadErr)
+		assert.Equal(t, before, preserved, "illegal limit response must not mutate state")
+		assert.Empty(t, boundary.Directory, "illegal limit response must be refused before checking the revision")
+	}
+	return review.RouteAnswer{Route: accepted}
+}
+
 func interactionSnapshot(t *testing.T, kind InteractionKind, setupManual func(*work.Workflow, *work.ReviewPhase)) work.State {
 	t.Helper()
 	snapshot := testutil.ReviewableWork("alpha", "op-review", "/fixture/task", "orpheus/op-review")
@@ -176,11 +212,37 @@ func interactionSnapshot(t *testing.T, kind InteractionKind, setupManual func(*w
 		if setupManual != nil {
 			setupManual(snapshot.ActiveWorkflow(), phase)
 		}
+	case InteractionKind(review.LimitInputKind):
+		phase := appendRouteReview(&snapshot.Workflows[0], true)
+		setupManual(snapshot.ActiveWorkflow(), phase)
 	case InteractionFindings:
 		phase := appendRouteReview(&snapshot.Workflows[0], false)
 		phase.Steps = []work.ReviewStep{&work.CheckStep{Slot: 0, Result: &work.CheckResult{ExitCode: routeNumber(7), FinishedAt: routeAt(7)}, Findings: []work.Finding{routeFinding(), routeFinding()}}}
 	}
 	return snapshot
+}
+
+func seedLimitBeforeManual(w *work.Workflow, phase *work.ReviewPhase) {
+	w.ReviewContracts[phase.Contract].Slots = []work.ReviewSlot{
+		{Kind: work.ReviewAgent, ConfigKey: "reviewer"},
+		{Kind: work.ReviewManual, ConfigKey: "inspect"},
+	}
+	at := routeAt(7)
+	phase.Steps = []work.ReviewStep{
+		&work.AgentReviewStep{Slot: 0, CheckoutVerifiedAt: &at,
+			Execution: work.AgentExecution{StartedAt: routeAt(6), Process: &work.ExitedProcess{At: at, Code: new(0)}},
+			Verdict:   &work.ReviewVerdict{At: routeAt(6), Decision: work.VerdictSendBack}},
+	}
+	phase.RepairBudgetStops = []work.RepairBudgetStop{{At: at, Used: 1, Maximum: 1, ReviewerStep: 0}}
+}
+
+func seedLimitBeforeCheck(w *work.Workflow, phase *work.ReviewPhase) {
+	seedLimitBeforeManual(w, phase)
+	w.ReviewContracts[phase.Contract].Slots = []work.ReviewSlot{
+		{Kind: work.ReviewAgent, ConfigKey: "reviewer"},
+		{Kind: work.ReviewCheck, ConfigKey: "unrun"},
+		{Kind: work.ReviewManual, ConfigKey: "inspect"},
+	}
 }
 
 func seedCappedInteraction(w *work.Workflow, phase *work.ReviewPhase) {
@@ -192,11 +254,12 @@ func seedCappedInteraction(w *work.Workflow, phase *work.ReviewPhase) {
 	at := routeAt(7)
 	phase.Steps = []work.ReviewStep{
 		&work.AgentReviewStep{Slot: 0, CheckoutVerifiedAt: &at,
-			Execution: work.AgentExecution{StartedAt: routeAt(6), Process: &work.ExitedProcess{At: at, Code: new(0)}},
-			Verdict:   &work.ReviewVerdict{At: routeAt(6), Decision: work.VerdictSendBack}},
+			Execution:     work.AgentExecution{StartedAt: routeAt(6), Process: &work.ExitedProcess{At: at, Code: new(0)}},
+			Verdict:       &work.ReviewVerdict{At: routeAt(6), Decision: work.VerdictSendBack},
+			LimitDecision: &work.LimitDecision{At: at, Route: work.LimitManual}},
 		&work.ManualReviewStep{Slot: 2},
 	}
-	phase.RepairBudgetStops = []work.RepairBudgetStop{{At: at, Used: 1, Maximum: 1}}
+	phase.RepairBudgetStops = []work.RepairBudgetStop{{At: at, Used: 1, Maximum: 1, ReviewerStep: 0}}
 	phase.AgentHandoff = &work.AgentReviewHandoff{At: at, ReviewerStep: 0, ManualStep: 1}
 }
 

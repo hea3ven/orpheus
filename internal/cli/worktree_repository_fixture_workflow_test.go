@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"strings"
 
 	"github.com/stretchr/testify/require"
 )
@@ -277,5 +278,10 @@ func (r *memoryWorktreeRepo) Contains(ctx context.Context, dir, tip, ancestor st
 }
 
 func (r *memoryWorktreeRepo) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
-	return r.DiffStat(ctx, dir, from, to)
+	files, err := r.DiffFiles(ctx, dir, from, to)
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	return strings.Join(paths, "\n"), err
 }

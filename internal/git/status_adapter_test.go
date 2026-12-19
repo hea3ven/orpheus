@@ -103,40 +103,72 @@ func TestIntegrationAdapterContractCandidateGitOperationsInspectChangesAndCleanO
 	}
 }
 
-func TestIntegrationAdapterContractDiffStatShowsCommittedTaskChangesWithoutCheckoutChanges(t *testing.T) {
+func TestIntegrationAdapterContractDiffFilesAndCommitSubjectReadCommittedRanges(t *testing.T) {
 	repoPath := newGitRepo(t)
 	ctx := context.Background()
 	commitTrackedFile(t, repoPath, "tracked.txt", "before\n")
+	commitTrackedFile(t, repoPath, "rename-src.txt", "same line 1\nsame line 2\nsame line 3\n")
 	baseline := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
 	commitTrackedFile(t, repoPath, "tracked.txt", "after\n")
 	commitTrackedFile(t, repoPath, "original.txt", "one\ntwo\n")
-	commitTrackedFile(t, repoPath, "repair.txt", "repair\n")
+
+	// Rename an existing file so --no-renames must emit separate delete and add entries.
+	runGit(t, repoPath, "mv", "rename-src.txt", "rename-dst.txt")
+	// Add a binary file and a path with spaces/quotes that Git C-quotes without -z.
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "blob.bin"), []byte{0x00, 0x01, 0x02, 0xff}, 0o644))
+	specialDir := filepath.Join(repoPath, "dir with spaces")
+	require.NoError(t, os.MkdirAll(specialDir, 0o755))
+	specialPath := `dir with spaces/[file] "quoted".txt`
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, specialPath), []byte("quoted\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "repair.txt"), []byte("repair\n"), 0o644))
+	runGit(t, repoPath, "add", "blob.bin", specialPath, "repair.txt")
+	runGit(t, repoPath,
+		"-c", "user.name=Orpheus Test",
+		"-c", "user.email=orpheus@example.com",
+		"commit", "-m", "feat: retain literal paths\n\nBody paragraph must not appear in CommitSubject.",
+	)
 	revision := strings.TrimSpace(runGit(t, repoPath, "rev-parse", "HEAD"))
+
+	subject, err := (gitmeta.Commands{}).CommitSubject(ctx, repoPath, revision)
+	require.NoError(t, err)
+	assert.Equal(t, "feat: retain literal paths", subject)
+	_, err = (gitmeta.Commands{}).CommitSubject(ctx, repoPath, "missing-revision")
+	require.Error(t, err)
+
 	status, err := (gitmeta.Commands{}).ShortStatus(ctx, repoPath)
 	require.NoError(t, err)
 	require.Empty(t, status)
 
-	stat, err := (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, revision)
-
+	stat, err := (gitmeta.Commands{}).DiffFiles(ctx, repoPath, baseline, revision)
 	require.NoError(t, err)
-	for _, fact := range []string{"tracked.txt", "original.txt", "repair.txt", "3 files changed", "4 insertions(+)", "1 deletion(-)"} {
-		assert.Contains(t, stat, fact)
-	}
+	assert.Equal(t, []gitmeta.DiffFile{
+		{Path: "blob.bin", Binary: true},
+		{Path: specialPath, Added: 1},
+		{Path: "original.txt", Added: 2},
+		{Path: "rename-dst.txt", Added: 3},
+		{Path: "rename-src.txt", Deleted: 3},
+		{Path: "repair.txt", Added: 1},
+		{Path: "tracked.txt", Added: 1, Deleted: 1},
+	}, stat)
+
 	commitTrackedFile(t, repoPath, "later.txt", "not reviewed\n")
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "original.txt"), []byte("staged outside scope\n"), 0o644))
 	runGit(t, repoPath, "add", "original.txt")
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "repair.txt"), []byte("unstaged outside scope\n"), 0o644))
 	beforeStatus := runGit(t, repoPath, "status", "--short")
 
-	retainedStat, err := (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, revision)
+	retainedStat, err := (gitmeta.Commands{}).DiffFiles(ctx, repoPath, baseline, revision)
 	require.NoError(t, err)
-	assert.Equal(t, stat, retainedStat, "the comparison must ignore newer HEAD, index and working-tree changes")
-	assert.NotContains(t, retainedStat, "later.txt")
-	unchanged, err := (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, baseline)
+	assert.Equal(t, stat, retainedStat)
+	unchanged, err := (gitmeta.Commands{}).DiffFiles(ctx, repoPath, baseline, baseline)
 	require.NoError(t, err)
 	assert.Empty(t, unchanged)
-	_, err = (gitmeta.Commands{}).DiffStat(ctx, repoPath, baseline, "missing-revision")
-	require.ErrorContains(t, err, "git diff --stat")
+	_, err = (gitmeta.Commands{}).DiffFiles(ctx, repoPath, "", revision)
+	require.ErrorContains(t, err, "git diff requires both commits")
+	_, err = (gitmeta.Commands{}).DiffFiles(ctx, repoPath, baseline, "")
+	require.ErrorContains(t, err, "git diff requires both commits")
+	_, err = (gitmeta.Commands{}).DiffFiles(ctx, repoPath, baseline, "missing-revision")
+	require.ErrorContains(t, err, "git diff --numstat")
 	assert.Equal(t, beforeStatus, runGit(t, repoPath, "status", "--short"))
 	assert.Equal(t, "staged outside scope\n", runGit(t, repoPath, "show", ":original.txt"))
 	contents, err := os.ReadFile(filepath.Join(repoPath, "repair.txt"))

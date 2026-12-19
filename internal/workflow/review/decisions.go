@@ -22,7 +22,6 @@ type DecisionAction string
 const (
 	DecisionPause          DecisionAction = "pause"
 	DecisionApprove        DecisionAction = "approve"
-	DecisionContinue       DecisionAction = "continue"
 	DecisionRequestChanges DecisionAction = "request_changes"
 	DecisionAbort          DecisionAction = "abort"
 	DecisionKeep           DecisionAction = "keep"
@@ -91,7 +90,15 @@ func PendingDecision(current work.State) (*DecisionRequest, error) {
 			return nil, nil
 		}
 		request.ID.Kind = ManualInputKind
-		request.Actions = manualActions(phase, w.ReviewContracts[phase.Contract].Slots[step.Slot])
+		request.Actions = manualActions(w.ReviewContracts[phase.Contract].Slots[step.Slot])
+		return request, nil
+	}
+	if savedAgentCapStop(latest) {
+		request.ID.Kind = LimitInputKind
+		request.Actions = []DecisionAction{DecisionPause}
+		for _, route := range limitRoutes(w, phase) {
+			request.Actions = append(request.Actions, DecisionAction(route.Route))
+		}
 		return request, nil
 	}
 	if latest.Status != taskstate.ReviewStatusWaitingForAutomatedDecision {
@@ -200,6 +207,13 @@ func (s Assessments) Respond(current work.State, id phaseexec.InputID, answer An
 		return phaseexec.Operation{}, err
 	}
 	switch answer := answer.(type) {
+	case RouteAnswer:
+		if id.Kind != LimitInputKind || !slices.Contains(pending.Actions, DecisionAction(answer.Route)) || DecisionAction(answer.Route) == DecisionPause {
+			break
+		}
+		return s.decisionOperation(id, "choose repair limit route", false, func(current *work.State, request DecisionRequest, at time.Time) (bool, error) {
+			return applyRoute(current, request.ID.Owner, answer.Route, at)
+		}), nil
 	case ManualSubmission:
 		if id.Kind != ManualInputKind {
 			break

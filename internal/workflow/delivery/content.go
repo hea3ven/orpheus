@@ -124,6 +124,9 @@ func appendReviewAttempt(builder *strings.Builder, review taskstate.ReviewAttemp
 		fmt.Fprintf(builder, "- `%s`: %s", step.Name, reviewProcessStatus(taskstate.ReviewStatus(step.Outcome)))
 		if step.Verdict != nil {
 			fmt.Fprintf(builder, " (verdict: %s)", step.Verdict.Decision)
+			if step.LimitDecision != nil {
+				fmt.Fprintf(builder, " (limit route: %s)", step.LimitDecision.Route)
+			}
 		}
 		builder.WriteByte('\n')
 	}

@@ -22,14 +22,18 @@ func scriptedAssessment(input io.Reader, prompt review.ManualStepPrompt) (review
 			return review.ManualResult{}, nil
 		}
 		key := strings.TrimSpace(line)
-		switch key {
-		case "a", "c":
-			handoff := prompt.Review.AgentHandoff != nil && prompt.Review.AgentHandoff.ManualStep == len(prompt.Review.Steps)-1
-			if prompt.CheckFollowUp || (key == "c") != handoff {
-				continue
+		if len(prompt.Routes) > 0 {
+			for _, route := range prompt.Routes {
+				if string(route.Route) == key {
+					return review.ManualResult{Route: route.Route}, nil
+				}
 			}
-			if key == "c" {
-				return threadAssessment(review.ManualContinue, review.ThreadEdits{}), nil
+			return review.ManualResult{}, nil
+		}
+		switch key {
+		case "a":
+			if prompt.CheckFollowUp {
+				continue
 			}
 			return threadAssessment(review.ManualApprove, review.ThreadEdits{}), nil
 		case "b":

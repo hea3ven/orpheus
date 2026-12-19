@@ -30,6 +30,7 @@ const (
 
 // Config is the reviews section of Orpheus' global configuration.
 type Config struct {
+	DiffViewer                     string
 	DefaultPipeline                string
 	MaxAutonomousReviewAttempts    int
 	IncludePRReviewProcess         bool
@@ -58,12 +59,31 @@ type Pipeline struct {
 
 // Step is one configured review pipeline step.
 type Step struct {
-	Kind      string   `yaml:"kind"`
-	Name      string   `yaml:"name"`
-	Command   string   `yaml:"command,omitempty"`
-	Args      []string `yaml:"args,omitempty"`
-	Agent     string   `yaml:"agent,omitempty"`
-	HunkNotes bool     `yaml:"hunk_notes,omitempty"`
+	Kind    string   `yaml:"kind"`
+	Name    string   `yaml:"name"`
+	Command string   `yaml:"command,omitempty"`
+	Args    []string `yaml:"args,omitempty"`
+	Agent   string   `yaml:"agent,omitempty"`
+}
+
+func (s *Step) UnmarshalYAML(node *yaml.Node) error {
+	type raw Step
+	var fields map[string]yaml.Node
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	if strings.TrimSpace(fields["kind"].Value) == KindManual {
+		for _, key := range []string{"command", "args", "hunk_notes"} {
+			if _, ok := fields[key]; ok {
+				return obsoleteManualSetting(fields["name"].Value)
+			}
+		}
+	}
+	return node.Decode((*raw)(s))
+}
+
+func obsoleteManualSetting(name string) error {
+	return fmt.Errorf("manual step %q: remove command, args and hunk_notes; set reviews.diff_viewer to git (default) or hunk (imports notes for every manual step)", name)
 }
 
 // UnmarshalYAML decodes only the top-level reviews section while allowing the
@@ -83,6 +103,7 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	var nested struct {
+		DiffViewer                  string              `yaml:"diff_viewer"`
 		DefaultPipeline             string              `yaml:"default_pipeline"`
 		MaxAutonomousReviewAttempts *int                `yaml:"max_autonomous_review_attempts"`
 		IncludePRReviewProcess      *bool               `yaml:"include_pr_review_process"`
@@ -91,6 +112,7 @@ func (c *Config) UnmarshalYAML(value *yaml.Node) error {
 	if err := raw.Reviews.Decode(&nested); err != nil {
 		return err
 	}
+	c.DiffViewer = nested.DiffViewer
 	c.DefaultPipeline = nested.DefaultPipeline
 	if nested.MaxAutonomousReviewAttempts != nil {
 		c.MaxAutonomousReviewAttempts = *nested.MaxAutonomousReviewAttempts
@@ -112,6 +134,7 @@ func LoadConfig(paths state.Paths) (Config, error) {
 	if err := paths.ReadConfigYAML(ConfigFile, &config); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Config{
+				DiffViewer:                  "git",
 				MaxAutonomousReviewAttempts: DefaultMaxAutonomousReviewAttempts,
 				IncludePRReviewProcess:      DefaultIncludePRReviewProcess,
 			}, nil
@@ -182,6 +205,13 @@ func (c Config) namedPipeline(name string, source string) (Pipeline, error) {
 }
 
 func (c Config) normalized() (Config, error) {
+	viewer := strings.TrimSpace(c.DiffViewer)
+	if viewer == "" {
+		viewer = "git"
+	}
+	if viewer != "git" && viewer != "hunk" {
+		return Config{}, fmt.Errorf("reviews.diff_viewer must be git or hunk, got %q", viewer)
+	}
 	defaultPipeline := strings.TrimSpace(c.DefaultPipeline)
 	maxAutonomousReviewAttempts := c.MaxAutonomousReviewAttempts
 	if !c.maxAutonomousReviewAttemptsSet && maxAutonomousReviewAttempts == 0 {
@@ -224,6 +254,7 @@ func (c Config) normalized() (Config, error) {
 	}
 
 	return Config{
+		DiffViewer:                     viewer,
 		DefaultPipeline:                defaultPipeline,
 		MaxAutonomousReviewAttempts:    maxAutonomousReviewAttempts,
 		IncludePRReviewProcess:         includePRReviewProcess,
@@ -273,8 +304,8 @@ func normalizeStep(pipelineName string, index int, step Step) (Step, error) {
 	}
 	switch step.Kind {
 	case KindManual:
-		if step.Command == "" && len(step.Args) > 0 {
-			return Step{}, fmt.Errorf("%s.args requires command", field)
+		if step.Command != "" || len(step.Args) > 0 {
+			return Step{}, obsoleteManualSetting(step.Name)
 		}
 	case KindCheck:
 		if step.Command == "" {

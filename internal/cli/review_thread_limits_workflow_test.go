@@ -48,16 +48,18 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	commands := f.withReviewCommands()
 	commands.check("preflight", checkResult{}, checkResult{})
 	commands.check("final-check", checkResult{code: 7})
-	commands.hunkCommand("hunk", hunkCommandResult{}, hunkCommandResult{notes: []review.HunkNote{{Body: "Inspection note"}}})
+
 	f.configureReviewPipeline("standard", []review.Step{
 		{Kind: review.KindCheck, Name: "preflight", Command: "preflight"},
 		{Kind: review.KindAgentReview, Name: "correctness"},
 		{Kind: review.KindAgentReview, Name: "usability"},
 		{Kind: review.KindCheck, Name: "middle-check", Command: "middle-check"},
-		{Kind: review.KindManual, Name: "inspect", Command: "hunk", HunkNotes: true},
+		{Kind: review.KindManual, Name: "inspect"},
 		{Kind: review.KindCheck, Name: "final-check", Command: "final-check"},
 		{Kind: review.KindManual, Name: "sign-off"},
 	})
+	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "standard")
+	f.mustExecute("task", "config", "--pipeline", "quick", id)
 	f.budget(1)
 	f.reviewers(semanticAgentOutcome{verdict: "send-back", runCommands: func(opts cli.CommandOptions) error {
 		return recordThreadFixture(opts, "Private reviewer concern.")
@@ -66,10 +68,33 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair})
 	f.reviewers(semanticAgentOutcome{verdict: "send-back"})
 
-	_, stderr := f.run("y\np\n", "task", "run", id)
-	assert.Contains(t, stderr, `reviewer "correctness" submitted Send back`)
-	assert.Contains(t, stderr, `Skipped "usability" (agent_review)`)
-	assert.Contains(t, stderr, `Skipped "middle-check" (check)`)
+	f.run("p\n", "task", "run", id)
+	before, _ := f.loadFinalTask(id)
+	require.Len(t, before.Reviews, 2)
+	require.Len(t, before.Reviews[1].Steps, 2)
+	assert.Nil(t, before.Reviews[1].AgentHandoff)
+	assert.Equal(t, work.StepChangesRequired, before.Reviews[1].Steps[1].Outcome)
+	pendingRoute := inspectTaskRunWorkflow(t, f, id).Pending
+	require.NotNil(t, pendingRoute)
+	assert.Equal(t, "repair_limit", pendingRoute.Kind)
+	assert.ElementsMatch(t, []string{"pause", "repair", "skip_sender", "to_manual"}, pendingRoute.Responses)
+
+	// Removing only the follow-up alias while keeping the recorded pipeline
+	// intact must leave the capped review menu and valid continuation routes usable.
+	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "")
+	f.options.Dependencies.Terminal.AssessReview = func(input io.Reader, prompt review.ManualStepPrompt) (review.ManualResult, error) {
+		if len(prompt.Routes) > 0 {
+			require.Len(t, prompt.Routes, 3)
+			assert.Equal(t, work.LimitRepair, prompt.Routes[0].Route)
+			assert.Contains(t, prompt.Routes[0].Unavailable, "quick")
+			assert.Empty(t, prompt.Routes[1].Unavailable)
+			assert.Empty(t, prompt.Routes[2].Unavailable)
+		}
+		return scriptedAssessment(input, prompt)
+	}
+	_, stderr := f.run("to_manual\np\n", "task", "run", id)
+	f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
+	assert.Contains(t, stderr, "Skipped: usability, middle-check. No approval. Next: inspect")
 	paused, item := f.loadFinalTask(id)
 	require.Len(t, paused.Runs, 2, "unchanged follow-up consumes the budget")
 	require.NotNil(t, paused.Runs[1].Completion)
@@ -79,17 +104,23 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	assert.True(t, latest.AutonomousBudgetExhausted)
 	require.Len(t, latest.Steps, 3, "skips are requirements, not executed steps")
 	assert.Equal(t, "inspect", latest.Step)
-	assert.Equal(t, work.StepChangesRequired, latest.Steps[1].Outcome, "pause is not an override")
+	assert.Equal(t, work.StepOverridden, latest.Steps[1].Outcome, "route is saved before manual assessment")
 	assert.Equal(t, work.StepPending, latest.Steps[2].Outcome)
 	pending := requirePendingManualReview(t, inspectTaskRunWorkflow(t, f, id))
-	assert.ElementsMatch(t, []string{"pause", "abort", "continue", "request_changes"}, pending.Responses)
+	assert.ElementsMatch(t, []string{"pause", "abort", "approve", "request_changes"}, pending.Responses)
 	assert.Equal(t, []string{"preflight", "preflight"}, commands.checkCalls)
 	assertTaskNotPublished(t, paused, item)
 
 	f.options.Dependencies.Terminal.AssessReview = func(input io.Reader, prompt review.ManualStepPrompt) (review.ManualResult, error) {
 		assert.Equal(t, "inspect", prompt.Step.Name)
-		require.Len(t, prompt.HunkNotes, 1, "resume reopens the configured inspection")
-		assert.Equal(t, "Inspection note", prompt.HunkNotes[0].Body)
+		require.Len(t, prompt.Revisions, 2)
+		assert.Equal(t, "feat: add search filters", prompt.Revisions[1].Subject)
+		assert.Equal(t, repair.CommitSubject, prompt.Revisions[1].Completion.CommitSubject)
+		_, inc, since := prompt.Comparisons(2)
+		assert.Empty(t, since.From, "a confirmed route is not a manual assessment")
+		assert.Equal(t, startingCommit, inc.From)
+		assert.Equal(t, startingCommit, inc.To)
+		assert.Empty(t, prompt.Routes)
 		require.Len(t, prompt.Threads, 1)
 		assert.Equal(t, "Private reviewer concern.", prompt.Threads[0].Comments[0].Body)
 		return scriptedAssessment(input, prompt)
@@ -103,10 +134,10 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 		check, ok := phase.Steps[len(phase.Steps)-1].(*work.CheckStep)
 		return ok && check.Result == nil && w.ReviewContracts[phase.Contract].Slots[check.Slot].ConfigKey == "final-check"
 	})
-	_, stderr, err := f.runError("y\nc\n", "task", "run", id)
+	_, stderr, err := f.runError("a\n", "task", "run", id)
 	require.ErrorIs(t, err, reservationFault)
-	assert.Contains(t, stderr, `Submitted manual review "inspect": Continue (reviewer send-back overridden)`)
-	assert.Contains(t, stderr, `Skipped "usability" (agent_review)`)
+	assert.Contains(t, stderr, `Submitted manual review "inspect": Approve`)
+	assert.Contains(t, stderr, "2 skipped")
 	continued, item := f.loadFinalTask(id)
 	require.Len(t, continued.Reviews, 2)
 	saved := continued.Reviews[1]
@@ -123,7 +154,7 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	f.run("p\n", "task", "run", id)
-	assert.Equal(t, []string{"hunk", "hunk"}, commands.hunkCalls, "resumption must not reopen the answered inspection")
+
 	view := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, view.Pending, "the suffix check must keep its ordinary decision path")
 	assert.Equal(t, "finding_dispositions", view.Pending.Kind)
@@ -139,6 +170,8 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	assert.Equal(t, []any{float64(7)}, detail["pending_requirements"], "the later manual step has not run or been skipped")
 	steps := reviewInspectionArray(t, detail, "steps", 4)
 	assert.Equal(t, "overridden", steps[1].(map[string]any)["outcome"])
+	assert.Equal(t, "to_manual", steps[1].(map[string]any)["limit_route"])
+	assert.Equal(t, float64(1), steps[1].(map[string]any)["completed_repairs"])
 	assert.Equal(t, "send-back", steps[1].(map[string]any)["verdict"].(map[string]any)["decision"])
 	assert.JSONEq(t, `{"id":4,"requirement":6,"name":"final-check","kind":"check","command":"\"final-check\"","exit_code":7,"outcome":"failed","superseded":false}`,
 		reviewInspectionJSON(t, steps[3]))
@@ -149,12 +182,19 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	assert.Contains(t, inspection, "7: sign-off (manual)\n")
 	assert.Contains(t, inspection, "Pending requirements: 7\n")
 
+	// While the follow-up alias is still missing, repair admission must still
+	// reject dispatch before creating an implementation phase.
+	_, _, err = f.runError("k\n", "task", "run", id)
+	require.ErrorContains(t, err, "quick")
+	assert.Len(t, f.agent.launches, 4, "missing follow-up alias dispatches no repair")
+
+	f.mustExecute("repo", "config", "set", "alpha", "review-pipeline-alias.quick", "standard")
 	fault := errors.New("repair reservation unavailable")
 	f.rejectWorkWrite(id, fault, func(w *work.Workflow) bool {
 		_, implementing := w.LastPhase().(*work.ImplementationPhase)
 		return implementing
 	})
-	_, _, err = f.runError("k\n", "task", "run", id)
+	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, fault)
 	assert.Len(t, f.agent.launches, 4, "failed reservation dispatches no repair")
 	kept, item := f.loadFinalTask(id)
@@ -174,6 +214,52 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	require.NotNil(t, after.Runs[2].ReviewFollowUp)
 	assert.Equal(t, 2, after.Runs[2].ReviewFollowUp.ReviewAttempt)
 	assert.Equal(t, []int{0}, after.Runs[2].ReviewFollowUp.FindingIndexes)
+}
+
+func TestIntegrationWorkflowCappedRepairThenOverrideOneSender(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, checkout := f.withCapturedImplementation()
+	head := checkout.head
+	f.configureReviewPipeline("standard", []review.Step{{Kind: review.KindAgentReview, Name: "correctness"}, {Kind: review.KindAgentReview, Name: "tests"}, {Kind: review.KindManual, Name: "inspect"}})
+	f.budget(1)
+	repair := aRepairCompletion()
+	for range 2 {
+		f.reviewers(semanticAgentOutcome{verdict: "send-back"})
+		f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair})
+	}
+	f.reviewers(semanticAgentOutcome{verdict: "send-back"}, semanticAgentOutcome{verdict: "send-back"})
+	f.run("repair\np\n", "task", "run", id)
+	paused, item := f.loadFinalTask(id)
+	assertTaskNotPublished(t, paused, item)
+	require.Len(t, paused.Reviews, 3)
+	assert.Equal(t, head, checkout.head)
+	assert.Equal(t, work.StepChangesRequired, paused.Reviews[1].Steps[0].Outcome)
+	require.NotNil(t, paused.Reviews[1].Steps[0].LimitDecision)
+	assert.Equal(t, work.LimitRepair, paused.Reviews[1].Steps[0].LimitDecision.Route)
+	require.Len(t, paused.Reviews[2].Steps, 1)
+	assert.Equal(t, "correctness", paused.Reviews[2].Step)
+	require.NotNil(t, paused.Reviews[2].Steps[0].BudgetStop)
+	assert.Equal(t, 2, paused.Reviews[2].Steps[0].BudgetStop.Used)
+	f.run("skip_sender\np\n", "task", "run", id)
+	resumed, item := f.loadFinalTask(id)
+	assertTaskNotPublished(t, resumed, item)
+	require.Len(t, resumed.Reviews, 3)
+	current := resumed.Reviews[2]
+	require.Len(t, current.Steps, 2)
+	assert.Nil(t, current.AgentHandoff)
+	assert.Equal(t, work.StepOverridden, current.Steps[0].Outcome)
+	assert.Equal(t, work.VerdictSendBack, current.Steps[0].Verdict.Decision)
+	assert.Equal(t, "tests", current.Steps[1].Name)
+	assert.Equal(t, work.StepChangesRequired, current.Steps[1].Outcome)
+	pending := inspectTaskRunWorkflow(t, f, id).Pending
+	require.NotNil(t, pending)
+	assert.ElementsMatch(t, []string{"pause", "repair", "to_manual"}, pending.Responses)
+	f.run("to_manual\na\n", "task", "run", id)
+	finished, _ := f.loadFinalTask(id)
+	assert.Len(t, f.agent.launches, 7)
+	require.NotNil(t, finished.Reviews[2].AgentHandoff)
+	assert.Empty(t, finished.Reviews[2].AgentHandoff.Skipped)
+	assertPRDelivered(t, finished)
 }
 
 func TestIntegrationWorkflowCappedManualSendBackRestartsReview(t *testing.T) {
@@ -203,7 +289,7 @@ func TestIntegrationWorkflowCappedManualSendBackRestartsReview(t *testing.T) {
 	f.reviewers(semanticAgentOutcome{verdict: "send-back"})
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair})
 	f.reviewers(semanticAgentOutcome{verdict: "send-back"})
-	f.run("p\n", "task", "run", id)
+	f.run("to_manual\np\n", "task", "run", id)
 	paused, _ := f.loadFinalTask(id)
 	require.Len(t, paused.Runs, 4, "the incomplete retry does not exhaust the second loop")
 	require.Len(t, paused.Reviews, 3)
@@ -220,7 +306,7 @@ func TestIntegrationWorkflowCappedManualSendBackRestartsReview(t *testing.T) {
 	require.NotNil(t, finished.Runs[4].ReviewFollowUp)
 	assert.Equal(t, 3, finished.Runs[4].ReviewFollowUp.ReviewAttempt)
 	require.Len(t, finished.Reviews, 5)
-	assert.Equal(t, work.StepChangesRequired, finished.Reviews[2].Steps[1].Outcome, "Send back does not override the original verdict")
+	assert.Equal(t, work.StepOverridden, finished.Reviews[2].Steps[1].Outcome, "the manual answer does not rewrite the confirmed route")
 	var stepNames []string
 	for _, step := range finished.Reviews[4].Steps {
 		stepNames = append(stepNames, step.Name)
@@ -252,13 +338,13 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 		phase, ok := w.LastPhase().(*work.ReviewPhase)
 		return ok && phase.AgentHandoff != nil
 	})
-	_, _, err := f.runError("", "task", "run", id)
+	_, _, err := f.runError("to_manual\n", "task", "run", id)
 	require.ErrorIs(t, err, fault)
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	seedFormat3CapStop(t, f, id)
 	assert.Equal(t, "resume_review", inspectTaskRunWorkflow(t, f, id).Next.Action)
 
-	f.run("p\n", "task", "run", id)
+	f.run("to_manual\np\n", "task", "run", id)
 	paused, _ := f.loadFinalTask(id)
 	assertWaitingForManualReview(t, paused)
 	require.Len(t, paused.Reviews, 2)
@@ -272,7 +358,7 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 	assert.Equal(t, paused.Work, afterPause.Work, "unanswered fallback is retained verbatim")
 
 	f.configureReviewPipeline("unrelated", []review.Step{{Kind: review.KindManual, Name: "different"}})
-	f.run("c\n", "task", "run", id)
+	f.run("a\n", "task", "run", id)
 	finished, _ := f.loadFinalTask(id)
 	require.Len(t, finished.Reviews, 2)
 	attempt := finished.Reviews[1]

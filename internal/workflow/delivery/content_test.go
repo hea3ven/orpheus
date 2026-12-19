@@ -26,7 +26,7 @@ func TestBuildPublicationPullRequestContentSummarizesOutcomesWithoutThreads(t *t
 				Skipped:            []taskstate.SkippedReviewStep{{Name: "usability", Kind: work.ReviewAgent}},
 			},
 			Steps: []taskstate.ReviewStep{
-				{Name: "correctness", Outcome: work.StepOverridden, Verdict: &work.ReviewVerdict{Decision: work.VerdictSendBack}},
+				{Name: "correctness", Outcome: work.StepOverridden, LimitDecision: &work.LimitDecision{Route: work.LimitManual}, Verdict: &work.ReviewVerdict{Decision: work.VerdictSendBack}},
 				{Name: "local-review", Outcome: work.StepPassed},
 				{Name: "final-check", Outcome: work.StepFailed}, {Name: "final-check", Outcome: work.StepPassed},
 			},
@@ -45,7 +45,7 @@ func TestBuildPublicationPullRequestContentSummarizesOutcomesWithoutThreads(t *t
 	for _, want := range []string{
 		"Original PR body.\n\n## Review process", "Review attempt 1 — blocked", "- `checks`: passed",
 		"- `correctness`: changes_required (verdict: send-back)", "Follow-up implementation attempt 2: incomplete (no handoff recorded)",
-		"Follow-up implementation attempt 3: succeeded", "Review attempt 2 — passed", "- `correctness`: overridden (verdict: send-back)",
+		"Follow-up implementation attempt 3: succeeded", "Review attempt 2 — passed", "- `correctness`: overridden (verdict: send-back) (limit route: to_manual)",
 		"- `usability`: skipped (not run: autonomous follow-up limit)", "- `local-review`: passed", "- `final-check`: failed", "- `final-check`: passed",
 	} {
 		assert.Contains(t, content.Body, want)

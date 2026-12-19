@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -36,20 +37,40 @@ func (Commands) ShortStatus(ctx context.Context, dir string) (string, error) {
 	return output, nil
 }
 
-// DiffStat returns the cumulative file and change counts between two commits.
-// It does not include index or working-tree changes or invoke external diff tools.
-func (Commands) DiffStat(ctx context.Context, dir, baseline, revision string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
+type DiffFile struct {
+	Path           string
+	Added, Deleted int
+	Binary         bool
+}
+
+func (Commands) CommitSubject(ctx context.Context, dir, commit string) (string, error) {
+	result, err := runCommandResult(ctx, loggerFromContext(ctx), "show", Command{Directory: dir, Args: []string{"show", "-s", "--format=%s", commit, "--"}})
+	return strings.TrimSpace(result.Stdout), err
+}
+
+// DiffFiles deliberately treats renames as delete/add, so every path is a
+// literal, independently selectable file even with tabs or newlines.
+func (Commands) DiffFiles(ctx context.Context, dir, from, to string) ([]DiffFile, error) {
+	if from == "" || to == "" {
+		return nil, fmt.Errorf("git diff requires both commits")
 	}
-	if strings.TrimSpace(baseline) == "" || strings.TrimSpace(revision) == "" {
-		return "", fmt.Errorf("git diff stat requires baseline and revision commits")
-	}
-	output, err := runGitContext(ctx, dir, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", baseline, revision, "--")
+	result, err := runCommandResult(ctx, loggerFromContext(ctx), "diff", Command{Directory: dir, Args: []string{"diff", "--numstat", "-z", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", from, to, "--"}})
 	if err != nil {
-		return "", fmt.Errorf("git diff --stat %s %s: %w: %s", baseline, revision, err, strings.TrimSpace(output))
+		return nil, fmt.Errorf("git diff --numstat %s %s: %w: %s", from, to, err, strings.TrimSpace(result.Stderr))
 	}
-	return output, nil
+	var files []DiffFile
+	for _, entry := range splitNUL([]byte(result.Stdout)) {
+		a, rest, _ := strings.Cut(entry, "\t")
+		d, path, _ := strings.Cut(rest, "\t")
+		added, e1 := strconv.Atoi(a)
+		deleted, e2 := strconv.Atoi(d)
+		binary := a == "-" && d == "-"
+		if path == "" || (!binary && (e1 != nil || e2 != nil)) {
+			return nil, fmt.Errorf("invalid git numstat record %q", entry)
+		}
+		files = append(files, DiffFile{Path: path, Added: added, Deleted: deleted, Binary: binary})
+	}
+	return files, nil
 }
 
 // Status returns the porcelain status used to detect review candidate changes.

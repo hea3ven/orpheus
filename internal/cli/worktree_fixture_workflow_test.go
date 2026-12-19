@@ -46,7 +46,7 @@ func newMemoryWorktree(dir, branch, initial string, commits map[string]memoryCom
 
 func (f *taskWorkflowFixture) wireWorktreeReview(git *memoryWorktreeRepo) {
 	d := &f.options.Dependencies
-	d.ReviewStatus = git.ShortStatus
+
 	d.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (review.CandidateCheck, error) {
 		return review.CaptureCommittedCandidate(ctx, git, dir, candidate)
 	}
@@ -294,22 +294,34 @@ func (r *memoryWorktreeRepo) CheckoutIdentity(ctx context.Context, dir string) (
 	return w.CheckoutIdentity(ctx, dir)
 }
 
-func (g *memoryWorktreeRepo) DiffStat(_ context.Context, dir, from, to string) (string, error) {
-	checkout, err := g.checkout(dir)
+func (g *memoryWorktreeRepo) CommitSubject(_ context.Context, dir, commit string) (string, error) {
+	w, err := g.checkout(dir)
 	if err != nil {
 		return "", err
+	}
+	item, ok := w.commits[commit]
+	if !ok {
+		return "", fmt.Errorf("unknown commit %q", commit)
+	}
+	subject, _, _ := strings.Cut(item.message, "\n")
+	return subject, nil
+}
+func (g *memoryWorktreeRepo) DiffFiles(_ context.Context, dir, from, to string) ([]gitmeta.DiffFile, error) {
+	checkout, err := g.checkout(dir)
+	if err != nil {
+		return nil, err
 	}
 	base, tip := checkout.filesAt(from), checkout.filesAt(to)
 	paths := make(map[string]string, len(base)+len(tip))
 	maps.Copy(paths, base)
 	maps.Copy(paths, tip)
-	var changed []string
+	var changed []gitmeta.DiffFile
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		before, existed := base[path]
 		after, exists := tip[path]
 		if before != after || existed != exists {
-			changed = append(changed, path)
+			changed = append(changed, gitmeta.DiffFile{Path: path})
 		}
 	}
-	return strings.Join(changed, "\n"), nil
+	return changed, nil
 }

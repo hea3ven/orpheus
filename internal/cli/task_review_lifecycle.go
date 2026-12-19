@@ -64,6 +64,9 @@ func (f taskReviewLifecycleFrontend) ReviewResumed(ctx workflow.ReviewAttemptCon
 	} else if ctx.Review.Steps[len(ctx.Review.Steps)-1].Outcome == work.StepInterrupted {
 		message = "Resuming review attempt %d: retrying interrupted check %q (outcome unknown).\n"
 	}
+	if ctx.Review.Status == taskstate.ReviewStatusBlocked {
+		message = "Repair limit at review attempt %d, step %q.\n"
+	}
 	if ctx.Review.Status == taskstate.ReviewStatusWaitingForManual {
 		message = "Resuming review attempt %d at manual step %q.\n"
 		if steps := ctx.Review.Steps; len(steps) > 0 && steps[len(steps)-1].RepairAssessment {
@@ -191,12 +194,12 @@ func newTaskWorkflowController(
 		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
 			return deps.taskBackendFactory(source)
 		}},
-		CaptureExperiments:   workflowExperimentCapture(deps, root.commandOptions.Dependencies),
-		DispatchGit:          deps.dispatchGit,
-		OutputGit:            deps.outputGit,
-		CandidateGit:         deps.reviewCandidateGit,
-		ReviewEffects:        effects,
-		ReviewStatus:         deps.reviewStatus,
+		CaptureExperiments: workflowExperimentCapture(deps, root.commandOptions.Dependencies),
+		DispatchGit:        deps.dispatchGit,
+		OutputGit:          deps.outputGit,
+		CandidateGit:       deps.reviewCandidateGit,
+		ReviewEffects:      effects,
+
 		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger},
 		AgentLauncher:        deps.agentLauncher,
 		Environment:          environmentEntries(deps.environment),

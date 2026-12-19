@@ -4,107 +4,185 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// ManualStepContext contains the retained comparison and current checkout facts
-// needed by the specialized terminal renderer. It is not a persisted draft.
-type ManualStepContext struct {
-	Source         task.RepositorySource
-	Task           task.Task
-	Workdir        string
-	Review         taskstate.ReviewAttempt
-	TaskState      taskstate.TaskState
-	Step           Step
-	GitStatus      string
-	BaselineCommit string
-	RevisionCommit string
-	GitDiffStat    string
+// Revision is a review occurrence, not a unique SHA. An unchanged repair
+// can have a new completion and a new discussion on exactly the same tree.
+type Revision struct {
+	Number, PreviousManual   int
+	Commit, Subject, Handoff string
+	Completion               *work.Completion
+	Status                   taskstate.ReviewStatus
+	Steps                    []taskstate.ReviewStep
+	HandoffRoute             *taskstate.ReviewHandoff
 }
 
-// RepoID returns the registered repository ID.
-func (c ManualStepContext) RepoID() string { return c.Source.Repository.ID }
+type Comparison struct{ Name, From, To string }
 
-// TaskID returns the resolved task ID.
-func (c ManualStepContext) TaskID() string { return c.Task.ID }
-
-// ManualStepPrompt gives the frontend a pure draft for this one assessment.
 type ManualStepPrompt struct {
-	Source        task.RepositorySource
-	Task          task.Task
-	Review        taskstate.ReviewAttempt
-	Step          Step
-	HunkNotes     []HunkNote
-	Threads       []taskstate.ThreadView
-	CheckFollowUp bool
+	Task                                 task.Task
+	Review                               taskstate.ReviewAttempt
+	Step                                 Step
+	Threads                              []taskstate.ThreadView
+	Revisions                            []Revision
+	Baseline, Requirements, Next, Viewer string
+	CheckFollowUp                        bool
+	Routes                               []RouteOption
+	Repairs                              int
+	Files                                func(Comparison) ([]gitmeta.DiffFile, error)
+	ViewDiff                             func(context.Context, Comparison, string, io.Reader) ([]reviewviewer.Note, error)
 }
 
-// TaskID returns the resolved task ID.
 func (p ManualStepPrompt) TaskID() string { return p.Task.ID }
-
-func manualStepContext(ctx context.Context, current work.State, opts PipelineRunOptions, step Step) (ManualStepContext, error) {
-	view, err := taskstate.Project(current)
-	if err != nil {
-		return ManualStepContext{}, err
+func (p ManualStepPrompt) Identity() string {
+	if len(p.Revisions) == 0 {
+		return p.TaskID()
 	}
-	scope, err := current.ResolveReviewScope(opts.Attempt.Address)
-	if err != nil {
-		return ManualStepContext{}, fmt.Errorf("resolve review scope: %w", err)
-	}
-	stat, err := opts.CandidateGit.DiffStat(ctx, opts.Workdir, scope.Baseline.Commit, scope.Revision.Commit)
-	if err != nil {
-		return ManualStepContext{}, fmt.Errorf("read task diff stat: %w", err)
-	}
-	status, err := opts.ReadStatus(ctx, opts.Workdir)
-	if err != nil {
-		return ManualStepContext{}, fmt.Errorf("read git status: %w", err)
-	}
-	return ManualStepContext{
-		Source: opts.Source, Task: opts.Task, Workdir: opts.Workdir,
-		Review: opts.Attempt, TaskState: view, Step: step, GitStatus: status,
-		BaselineCommit: scope.Baseline.Commit, RevisionCommit: scope.Revision.Commit, GitDiffStat: stat,
-	}, nil
+	r := p.Revisions[len(p.Revisions)-1]
+	return fmt.Sprintf("%s · R%d (%.7s)", p.TaskID(), r.Number, r.Commit)
 }
 
-// The token is captured after the command receipt and before editing. Draft
-// edits never refresh it; the accepted response boundary revalidates it.
-func manualAssessmentPrompt(opts PipelineRunOptions, owner work.AttemptRef, step Step, notes []HunkNote) (ManualStepPrompt, phaseexec.InputID, error) {
-	current, err := pipelineReview(opts, owner)
-	if err != nil {
-		return ManualStepPrompt{}, phaseexec.InputID{}, err
+// Comparisons are relative to the selected review, never the active checkout.
+func (p ManualStepPrompt) Comparisons(n int) (full, increment, since Comparison) {
+	r := p.Revisions[n-1]
+	full = Comparison{fmt.Sprintf("Full task · base → R%d", n), p.Baseline, r.Commit}
+	increment = Comparison{"R1 changes · base → R1", p.Baseline, r.Commit}
+	if n > 1 {
+		increment.Name = fmt.Sprintf("R%d changes · R%d → R%d", n, n-1, n)
+		increment.From = p.Revisions[n-2].Commit
 	}
-	if len(current.Steps) == 0 || current.Steps[len(current.Steps)-1].Name != step.Name || !current.Steps[len(current.Steps)-1].Address.Equal(owner) {
-		return ManualStepPrompt{}, phaseexec.InputID{}, errors.New("manual prompt no longer owns its pipeline step")
+	if prev := r.PreviousManual; prev > 0 {
+		since = Comparison{fmt.Sprintf("Since last manual · R%d → R%d", prev, n), p.Revisions[prev-1].Commit, r.Commit}
 	}
-	pending, err := pendingAssessment(opts, owner)
-	if err != nil {
-		return ManualStepPrompt{}, phaseexec.InputID{}, err
-	}
-	if pending.ID.Kind != ManualInputKind {
-		return ManualStepPrompt{}, phaseexec.InputID{}, phaseexec.ErrStaleInput
-	}
-	w := opts.current.ActiveWorkflow()
-	threads := make([]taskstate.ThreadView, len(w.Threads))
-	for i := range threads {
-		threads[i] = taskstate.ReadThread(w, i)
-	}
-	return ManualStepPrompt{
-		Source: opts.Source, Task: opts.Task, Review: current, Step: step, HunkNotes: notes, Threads: threads,
-		CheckFollowUp: current.Steps[len(current.Steps)-1].RepairAssessment,
-	}, pending.ID, nil
+	return
 }
 
-func pendingAssessment(opts PipelineRunOptions, owner work.AttemptRef) (*DecisionRequest, error) {
+func manualAssessmentPrompt(opts PipelineRunOptions, owner work.AttemptRef, step Step) (ManualStepPrompt, phaseexec.InputID, error) {
 	pending, err := PendingDecision(*opts.current)
 	if err != nil {
-		return nil, err
+		return ManualStepPrompt{}, phaseexec.InputID{}, err
 	}
-	if pending == nil || !pending.ID.Owner.Equal(owner) {
-		return nil, errors.Join(ErrInvalidExecution, phaseexec.ErrStaleInput)
+	if pending == nil || !pending.ID.Owner.Equal(owner) || (pending.ID.Kind != ManualInputKind && pending.ID.Kind != LimitInputKind) {
+		return ManualStepPrompt{}, phaseexec.InputID{}, errors.Join(ErrInvalidExecution, phaseexec.ErrStaleInput)
 	}
-	return pending, nil
+	config, err := LoadConfig(opts.Runner.Paths)
+	if err != nil {
+		return ManualStepPrompt{}, phaseexec.InputID{}, errors.Join(ErrPresentationUnavailable, err)
+	}
+	w := opts.current.ActiveWorkflow()
+	phase := w.LastPhase().(*work.ReviewPhase)
+	p := ManualStepPrompt{Task: opts.Task, Review: opts.Attempt, Step: step, Requirements: phase.Scope.Requirements, Baseline: w.Context().Baseline.Commit, Viewer: config.DiffViewer}
+	last := opts.Attempt.Steps[*owner.Step]
+	p.CheckFollowUp = last.RepairAssessment
+	p.Next = "complete review; follow publication policy"
+	slots := w.ReviewContracts[phase.Contract].Slots
+	if last.Slot+1 < len(slots) {
+		p.Next = slots[last.Slot+1].ConfigKey
+	}
+	if pending.ID.Kind == LimitInputKind {
+		p.Routes = limitRoutes(w, phase)
+		p.Repairs = last.BudgetStop.Used
+		restart, err := ResolveFollowUpReviewPipeline(opts.Runner.Paths, opts.Source.Repository, w.Config)
+		if err != nil {
+			p.Routes[0].Unavailable = err.Error()
+			p.Routes[0].Next = "Repair unavailable: " + err.Error()
+		} else {
+			p.Routes[0].Next = "Repair, then restart at " + restart.Steps[0].Name
+		}
+	}
+	for i := range w.Threads {
+		p.Threads = append(p.Threads, taskstate.ReadThread(w, i))
+	}
+	if err := p.history(opts); err != nil {
+		return ManualStepPrompt{}, phaseexec.InputID{}, errors.Join(ErrPresentationUnavailable, err)
+	}
+	p.Files = func(c Comparison) ([]gitmeta.DiffFile, error) {
+		return opts.CandidateGit.DiffFiles(opts.Context, opts.Workdir, c.From, c.To)
+	}
+	p.ViewDiff = func(ctx context.Context, c Comparison, path string, input io.Reader) ([]reviewviewer.Note, error) {
+		if ctx == nil {
+			ctx = opts.Context
+		}
+		request := reviewviewer.Request{Context: ctx, Viewer: config.DiffViewer, From: c.From, To: c.To, Path: path, ReadOnly: pending.ID.Kind == LimitInputKind, Stdin: input}
+		if opts.Effects.ViewDiff != nil {
+			return opts.Effects.ViewDiff(request)
+		}
+		return openLocalViewer(opts, step, request)
+	}
+	return p, pending.ID, nil
+}
+
+func (p *ManualStepPrompt) history(opts PipelineRunOptions) error {
+	view, err := taskstate.Project(*opts.current)
+	if err != nil {
+		return err
+	}
+	w := opts.current.ActiveWorkflow()
+	prev := 0
+	for _, attempt := range view.Reviews {
+		if attempt.Address.Workflow != view.CurrentWorkflow {
+			continue
+		}
+		phase := w.Phases[attempt.Address.Phase].(*work.ReviewPhase)
+		output, err := w.Output(phase.Scope.Output)
+		if err != nil {
+			return err
+		}
+		effort := w.Phases[phase.Scope.Output.Phase].(*work.ImplementationPhase)
+		r := Revision{
+			Number: attempt.Attempt, PreviousManual: prev,
+			Commit: output.Commit, Handoff: output.Commit, Completion: effort.Completion,
+			Status: attempt.Status, Steps: attempt.Steps, HandoffRoute: attempt.AgentHandoff,
+		}
+		if phase.Scope.Selected != nil {
+			r.Commit = phase.Scope.Selected.Commit
+		}
+		// A no-change repair can reuse its input; its completion subject is
+		// then not the subject of the retained commit.
+		r.Subject, err = opts.CandidateGit.CommitSubject(opts.Context, opts.Workdir, r.Commit)
+		if err != nil {
+			r.Subject = "Subject unavailable: " + err.Error()
+		}
+		for _, step := range phase.Steps {
+			if isManualAssessment(step) {
+				prev = r.Number
+			}
+		}
+		p.Revisions = append(p.Revisions, r)
+	}
+	return nil
+}
+
+func (p ManualStepPrompt) receipt(w *work.Workflow, submission *ManualSubmission, route work.LimitRoute) ManualReceipt {
+	for _, option := range p.Routes {
+		if option.Route == route {
+			return ManualReceipt{Identity: p.Identity(), Step: p.Step.Name, Route: option.Label, Skipped: option.Skipped, Next: option.Next}
+		}
+	}
+	receipt := manualReceipt(w, p.Step.Name, *submission)
+	receipt.Identity = p.Identity()
+	receipt.Next = p.Next
+	if submission.Decision == ManualRequestChanges {
+		receipt.Next = "repair, then restart review at step one"
+	}
+	for _, thread := range w.Threads {
+		if !thread.Resolved() {
+			receipt.Open++
+		}
+	}
+	if h := p.Review.AgentHandoff; h != nil {
+		for _, slot := range h.Skipped {
+			receipt.Skipped = append(receipt.Skipped, strings.TrimSpace(slot.Name))
+		}
+	}
+	return receipt
 }
