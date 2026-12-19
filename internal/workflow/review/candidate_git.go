@@ -10,7 +10,8 @@ import (
 
 type CandidateReader interface {
 	revisions.Reader
-	DiffStat(ctx context.Context, dir, a, b string) (string, error)
+	DiffFiles(ctx context.Context, dir, a, b string) ([]gitmeta.DiffFile, error)
+	CommitSubject(context.Context, string, string) (string, error)
 }
 
 type SelectionGit interface {

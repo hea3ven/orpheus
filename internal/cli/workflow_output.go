@@ -46,11 +46,8 @@ func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalD
 
 func renderManualReceipt(output io.Writer, receipt review.ManualReceipt) error {
 	decision := "Approve"
-	switch receipt.Decision {
-	case review.ManualRequestChanges:
+	if receipt.Decision == review.ManualRequestChanges {
 		decision = "Send back"
-	case review.ManualContinue:
-		decision = "Continue (reviewer send-back overridden)"
 	}
 	ids := func(values []string) string {
 		if len(values) == 0 {
@@ -58,7 +55,11 @@ func renderManualReceipt(output io.Writer, receipt review.ManualReceipt) error {
 		}
 		return strings.Join(values, ", ")
 	}
-	_, err := fmt.Fprintf(output, "Submitted manual review %q: %s. Opened: %s; updated: %s; %d replies, %d status changes.\n", receipt.Step, decision, ids(receipt.Openings), ids(receipt.Updated), receipt.Replies, receipt.StatusChanges)
+	if receipt.Route != "" {
+		_, err := fmt.Fprintf(output, "Repair limit · %s · %s: %s. Skipped: %s. No approval. Next: %s.\n", receipt.Identity, receipt.Step, receipt.Route, ids(receipt.Skipped), receipt.Next)
+		return err
+	}
+	_, err := fmt.Fprintf(output, "Submitted manual review %q: %s. Opened: %s; updated: %s; %d replies, %d status changes. %s · %d open · %d skipped. Next: %s.\n", receipt.Step, decision, ids(receipt.Openings), ids(receipt.Updated), receipt.Replies, receipt.StatusChanges, receipt.Identity, receipt.Open, len(receipt.Skipped), receipt.Next)
 	return err
 }
 
@@ -67,6 +68,8 @@ func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Not
 		output := command.ErrOrStderr()
 		var err error
 		switch notice {
+		case review.NoticeLimitPending:
+			_, err = fmt.Fprintf(output, "Repair limit at %q is unanswered. Resume with `orpheus task run %s`.\n", step.Name, taskID)
 		case review.NoticeManualPending:
 			_, err = fmt.Fprintf(output, "Review for %s is waiting for manual step %q. Resume with `orpheus task run %s`.\n", taskID, step.Name, taskID)
 		case review.NoticeBlocked:

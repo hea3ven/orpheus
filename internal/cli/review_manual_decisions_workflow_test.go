@@ -21,15 +21,9 @@ func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptAndPublishes(t
 
 	stdout, stderr := fixture.run("x\na\n", "task", "run", taskID)
 
-	is.Contains(stderr, taskID+" - An open task")
-	is.Contains(stderr, "● LATEST COMPLETION\nfeat: add search filters")
-	is.Contains(stderr, "LOCAL COMMIT BODY\nFilter search results by repository.")
-	is.Contains(stderr, "TECHNICAL EXPLANATION\nApply the repository filter before paginating results.")
-	is.NotContains(stderr, "Original completion:")
-	is.NotContains(stderr, "Latest fix completion:")
-	is.Contains(stderr, "≡ GIT STATUS --SHORT")
-	is.Contains(stderr, "(clean)")
-	is.NotContains(stderr, "git diff --stat:")
+	is.Contains(stderr, taskID+" · R1 (")
+	is.NotContains(stderr, "LOCAL COMMIT BODY")
+	is.NotContains(stderr, "GIT STATUS")
 	is.Contains(stderr, "-- STEP: local-review (manual)")
 	is.Contains(stdout, "Review passed for "+taskID)
 

@@ -188,7 +188,7 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 }
 
 func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutReplay(t *testing.T) {
-	for _, boundary := range []string{"manual assessment", "manual command", "findings", "automated review with advisory finding"} {
+	for _, boundary := range []string{"manual assessment", "findings", "automated review with advisory finding"} {
 		t.Run(boundary, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			taskID, checkout, pr := f.withCapturedPRInput()
@@ -200,10 +200,7 @@ func TestIntegrationWorkflowNoninteractiveDecisionsRetainWorkAndResumeWithoutRep
 			case "manual assessment":
 				steps = append(steps, map[string]any{"kind": "manual", "name": "assessment"})
 				input = "a\n"
-			case "manual command":
-				command := script.check("inspection", checkResult{})
-				steps = append(steps, map[string]any{"kind": "manual", "name": "assessment", "command": command})
-				input = "y\na\n"
+
 			case "findings":
 				command := script.check("blocker", checkResult{code: 7})
 				steps = append(steps, map[string]any{"kind": "check", "name": "blocker", "command": command})

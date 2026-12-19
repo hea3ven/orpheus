@@ -59,9 +59,8 @@ func (s RepairAdmission) Next(current work.State) (phaseexec.Selection[DecisionR
 	streak := autonomousRepairStreak(view)
 	threaded := threadedReturn(current, latest)
 	atCap := streak >= config.MaxAutonomousReviewAttempts
-	if atCap && endedWithAgentSendBack(latest) {
-		stop := &work.RepairBudgetStop{Used: streak, Maximum: config.MaxAutonomousReviewAttempts}
-		return phaseexec.Run[DecisionRequest, RepairNeeded](openAgentHandoff(s.Paths, latest, stop)), nil
+	if atCap && endedWithAgentSendBack(latest) && latest.Steps[len(latest.Steps)-1].LimitDecision == nil {
+		return phaseexec.Run[DecisionRequest, RepairNeeded](recordLimit(latest, streak, config.MaxAutonomousReviewAttempts)), nil
 	}
 	needsAssessment := !threaded && atCap
 	// The built-in assessment needs no live pipeline; otherwise ensure the

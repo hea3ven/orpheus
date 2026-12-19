@@ -1,6 +1,6 @@
 //go:build integration
 
-//nolint:testpackage // Exercises private review-command and Hunk process adapters directly.
+//nolint:testpackage // Exercises private review-command process adapter directly.
 package review
 
 import (
@@ -13,23 +13,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
 )
-
-func TestIntegrationAdapterContractHunkNotesUseScopedEnvironment(t *testing.T) {
-	t.Parallel()
-
-	binDir := testutil.CanonicalTempDir(t)
-	binary := filepath.Join(binDir, "hunk")
-	if err := testguard.WriteExecutable(binary, []byte("#!/bin/sh\n[ \"$HUNK_SCOPE\" = isolated ] || exit 17\nprintf '{\"comments\":[]}'\n")); err != nil {
-		t.Fatalf("write hunk: %v", err)
-	}
-	comments, err := captureHunkUserNotes(context.Background(), testutil.CanonicalTempDir(t), []string{"PATH=" + binDir, "HUNK_SCOPE=isolated"})
-	if err != nil {
-		t.Fatalf("capture hunk notes: %v", err)
-	}
-	if len(comments) != 0 {
-		t.Fatalf("comments = %#v, want empty", comments)
-	}
-}
 
 func TestIntegrationAdapterContractReviewCommandUsesScopedEnvironment(t *testing.T) {
 	t.Parallel()

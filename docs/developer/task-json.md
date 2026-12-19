@@ -107,7 +107,7 @@ and [step DTO](../../internal/cli/task_show_review_step.go).
 | Selection | Additional fields |
 | --- | --- |
 | History | `current_workflow`, optional `workflow` filter, and `attempts` containing workflow, attempt, pipeline, status, and contract outcome. |
-| Attempt | Captured `scope`, `required_steps`, `steps`, `pending_requirements`, and `follow_up_runs`. Steps include recorded outcomes, check commands and exit codes, and reviewer verdicts. A capped reviewer overridden by a manual Continue has outcome `overridden` and retains its `send-back` verdict. Skipped requirements have `outcome: "skipped"` and a `skip_reason`, but no step ID or process result; they are not listed as pending. Historical `created_tasks` receipts, when present, contain `task_id`, `recorded_at`, and the owning `step`. |
+| Attempt | Captured `scope`, `required_steps`, `steps`, `pending_requirements`, and `follow_up_runs`. Steps include recorded outcomes, check commands and exit codes, and reviewer verdicts. A capped reviewer records `completed_repairs` and, once confirmed, `limit_route`. An override has outcome `overridden` and retains its `send-back` verdict. Skipped requirements have `outcome: "skipped"` and a `skip_reason`, but no step ID or process result; they are not listed as pending. Historical `created_tasks` receipts, when present, contain `task_id`, `recorded_at`, and the owning `step`. |
 | Attempt + `--step <id>` | One occurrence with requirement, outcome, and `superseded`, plus applicable process result, execution, checkout verification, or manual assessment. `check_decisions` includes the effective disposition, recording time, and reason when provided. |
 
 Workflow, attempt and step selectors are one-based. History defaults to all
@@ -241,7 +241,8 @@ for a paused check; continuing may select fresh review if the branch tip changed
 
 | `kind` | Responses projected at that boundary |
 | --- | --- |
-| `manual_review` | `pause`, `abort`, `approve`, and `request_changes`, regardless of thread status. At a capped agent handoff, `continue` replaces `approve` and explicitly accepts the override and skips. The built-in assessment for an already-kept failed check omits `approve`. |
+| `repair_limit` | `pause`, `repair`, `skip_sender` (only when the next step is automated), and `to_manual`. A route is not approval. |
+| `manual_review` | `pause`, `abort`, `approve`, and `request_changes`, regardless of thread status. The built-in assessment for an already-kept failed check omits `approve`. |
 | `finding_dispositions` | `keep`, `waive`, `downgrade`, `pause`. Non-pause responses apply to the referenced blockers. |
 | `publication_recovery` | `pause`, `authorize`. Authorizing recovery is not a recorded delivery. |
 

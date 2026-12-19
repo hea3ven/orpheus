@@ -231,3 +231,294 @@ state:
 	require.NoError(t, err)
 	assert.Equal(t, decoded.Workflows[0].Config, reloaded.Workflows[0].Config)
 }
+
+func TestWorkflowCodecDecodesLegacyFormat3ReviewPolicyAndRejectsMalformedRecords(t *testing.T) {
+	const legacyHandoffYAML = `format_version: 3
+state:
+  version: 5
+  repository_id: alpha
+  task_id: op-1
+  workflows:
+    - reset_requested_at: null
+      experiments: null
+      publication: null
+      threads: null
+      review_contracts:
+        - pipeline_key: standard
+          slots:
+            - kind: check
+              config_key: check
+              repair_assessment: false
+            - kind: agent_review
+              config_key: ai-review
+              repair_assessment: false
+            - kind: manual
+              config_key: manual
+              repair_assessment: false
+      phases:
+        - kind: preparation
+          value:
+            reset_target: null
+            context:
+              directory: /fixture/worktree
+              task_branch: orpheus/op-1
+              checkpoint_ref: refs/orpheus/baselines/alpha/op-1/0
+              baseline:
+                commit: base111
+                tree: basetree
+            established_at: 2026-01-01T12:00:00Z
+        - kind: implementation
+          value:
+            requirements: Implement task
+            execution:
+              agent: coder
+              harness: codex
+              model: fixture-model
+              started_at: 2026-01-01T12:01:00Z
+              launch:
+                kind: fresh
+                value:
+                  fallback_reason: ""
+              process:
+                kind: exited
+                value:
+                  at: 2026-01-01T12:02:00Z
+                  code: 0
+            output:
+              kind: code
+              value:
+                code_identity:
+                  commit: out111
+                  tree: outtree
+                retained_ref: refs/orpheus/revisions/alpha/op-1/0/1/output
+            completion:
+              commit_subject: "feat: implement"
+              commit_body: "body"
+              technical_explanation: "details"
+              completed_at: 2026-01-01T12:02:00Z
+        - kind: review
+          value:
+            contract: 0
+            started_at: 2026-01-01T12:03:00Z
+            scope:
+              output:
+                phase: 1
+              requirements: Implement task
+              destination:
+                remote: origin
+                branch: main
+                commit: base111
+            repair_budget_stops:
+              - at: 2026-01-01T12:06:00Z
+                used: 4
+                maximum: 4
+            agent_handoff:
+              at: 2026-01-01T12:06:00Z
+              reviewer_step: 1
+              manual_step: 2
+              builtin_manual: false
+            steps:
+              - kind: check
+                value:
+                  slot: 0
+                  command: "make check"
+                  result:
+                    exit_code: 0
+                    finished_at: 2026-01-01T12:04:00Z
+              - kind: agent_review
+                value:
+                  slot: 1
+                  requires_verdict: true
+                  checkout_verified_at: 2026-01-01T12:05:30Z
+                  verdict:
+                    decision: send-back
+                    at: 2026-01-01T12:05:00Z
+                  execution:
+                    agent: reviewer
+                    harness: codex
+                    model: fixture-model
+                    started_at: 2026-01-01T12:04:30Z
+                    launch:
+                      kind: fresh
+                      value:
+                        fallback_reason: ""
+                    process:
+                      kind: exited
+                      value:
+                        at: 2026-01-01T12:05:30Z
+                        code: 0
+              - kind: manual_review
+                value:
+                  slot: 2
+                  decision:
+                    kind: approved
+                    value:
+                      at: 2026-01-01T12:07:00Z
+`
+	t.Run("legacy handoff without reviewer_step or limit_decision", func(t *testing.T) {
+		decoded, err := Decode([]byte(legacyHandoffYAML))
+		require.NoError(t, err)
+		phase := decoded.Workflows[0].Phases[2].(*work.ReviewPhase)
+		require.Len(t, phase.RepairBudgetStops, 1)
+		assert.Equal(t, 1, phase.RepairBudgetStops[0].ReviewerStep)
+		agent := phase.Steps[1].(*work.AgentReviewStep)
+		require.NotNil(t, agent.LimitDecision)
+		assert.Equal(t, work.LimitManual, agent.LimitDecision.Route)
+		assert.Equal(t, phase.AgentHandoff.At, agent.LimitDecision.At)
+
+		encoded, err := Encode(decoded)
+		require.NoError(t, err)
+		reloaded, err := Decode(encoded)
+		require.NoError(t, err)
+		assert.Equal(t, decoded, reloaded)
+	})
+
+	t.Run("legacy cap stop without reviewer_step or agent_handoff skips later incompatible reviewers", func(t *testing.T) {
+		doc := mustParseYAMLMap(t, legacyHandoffYAML)
+		review := mustLegacyReviewMap(t, doc)
+		delete(review, "agent_handoff")
+		steps := review["steps"].([]any)
+		// Append adversarial AgentReviewStep candidates after step 1 (verified send-back at 12:05:30, stop.At = 12:06:00):
+		// - step 2: approved before stop.At (wrong verdict)
+		// - step 3: send-back before stop.At with execution_failure (not a verified send-back)
+		// - step 4: verified send-back after stop.At (post-dates stop.At)
+		steps = append(steps[:2],
+			legacyAgentReviewStepMap("approve", "2026-01-01T12:05:35Z", "2026-01-01T12:05:45Z", "2026-01-01T12:05:45Z", ""),
+			legacyAgentReviewStepMap("send-back", "2026-01-01T12:05:46Z", "2026-01-01T12:05:50Z", "2026-01-01T12:05:55Z", "output stream failed"),
+			legacyAgentReviewStepMap("send-back", "2026-01-01T12:06:30Z", "2026-01-01T12:07:00Z", "2026-01-01T12:07:00Z", ""),
+		)
+		review["steps"] = steps
+		raw, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+
+		decoded, err := Decode(raw)
+		require.NoError(t, err)
+		phase := decoded.Workflows[0].Phases[2].(*work.ReviewPhase)
+		require.Len(t, phase.RepairBudgetStops, 1)
+		assert.Equal(t, 1, phase.RepairBudgetStops[0].ReviewerStep)
+		assert.Nil(t, phase.AgentHandoff)
+		assert.Nil(t, phase.Steps[1].(*work.AgentReviewStep).LimitDecision)
+	})
+
+	t.Run("explicit null limit_decision with agent_handoff is rejected", func(t *testing.T) {
+		doc := mustParseYAMLMap(t, legacyHandoffYAML)
+		review := mustLegacyReviewMap(t, doc)
+		steps := review["steps"].([]any)
+		agentValue := steps[1].(map[string]any)["value"].(map[string]any)
+		agentValue["limit_decision"] = nil
+		raw, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+
+		_, err = Decode(raw)
+		require.ErrorContains(t, err, "agent review handoff requires a direct manual limit decision")
+	})
+
+	t.Run("reviewer_step requires an explicit integer and preserves explicit zero", func(t *testing.T) {
+		for _, invalid := range []string{"null", "0.0", `"0"`} {
+			t.Run(invalid, func(t *testing.T) {
+				node := invalidAddressNode(t, []string{"reviewer_step"}, "reviewer_step", invalid)
+				var stop work.RepairBudgetStop
+				require.ErrorContains(t, decodeValue(&node, reflect.ValueOf(&stop).Elem()), "requires an explicit integer")
+			})
+		}
+		zero, err := encodeValue(reflect.ValueOf(work.RepairBudgetStop{}))
+		require.NoError(t, err)
+		var decoded work.RepairBudgetStop
+		require.NoError(t, decodeValue(zero, reflect.ValueOf(&decoded).Elem()), "explicit zero is a real address")
+		assert.Equal(t, work.RepairBudgetStop{ReviewerStep: 0}, decoded)
+	})
+
+	t.Run("explicit reviewer_step is not overwritten by legacy backfill", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			step int
+			want string
+		}{
+			{name: "negative", step: -1, want: "repair budget stop requires a valid reviewer attempt"},
+			{name: "explicit zero targeting check step", step: 0, want: "repair budget stop requires a verified reviewer send-back"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				doc := mustParseYAMLMap(t, legacyHandoffYAML)
+				review := mustLegacyReviewMap(t, doc)
+				stops := review["repair_budget_stops"].([]any)
+				stops[0].(map[string]any)["reviewer_step"] = tc.step
+				raw, err := yaml.Marshal(doc)
+				require.NoError(t, err)
+
+				_, err = Decode(raw)
+				require.ErrorContains(t, err, tc.want)
+			})
+		}
+	})
+
+	t.Run("omitted reviewer_step without a verified send-back never attaches to step zero", func(t *testing.T) {
+		doc := mustParseYAMLMap(t, legacyHandoffYAML)
+		review := mustLegacyReviewMap(t, doc)
+		delete(review, "agent_handoff")
+		steps := review["steps"].([]any)
+		// Step 0 is CheckStep and step 1 is an approved AgentReviewStep; neither is a verified send-back.
+		review["steps"] = []any{
+			steps[0],
+			legacyAgentReviewStepMap("approve", "2026-01-01T12:04:30Z", "2026-01-01T12:05:00Z", "2026-01-01T12:05:30Z", ""),
+		}
+		raw, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+
+		_, err = Decode(raw)
+		require.ErrorContains(t, err, "repair budget stop requires a valid reviewer attempt")
+	})
+}
+
+func legacyAgentReviewStepMap(decision, startedAt, verdictAt, finishedAt, failureReason string) map[string]any {
+	value := map[string]any{
+		"slot":                 1,
+		"requires_verdict":     true,
+		"checkout_verified_at": finishedAt,
+		"verdict": map[string]any{
+			"decision": decision,
+			"at":       verdictAt,
+		},
+		"execution": map[string]any{
+			"agent":      "reviewer",
+			"harness":    "codex",
+			"model":      "fixture-model",
+			"started_at": startedAt,
+			"launch": map[string]any{
+				"kind":  "fresh",
+				"value": map[string]any{"fallback_reason": ""},
+			},
+			"process": map[string]any{
+				"kind": "exited",
+				"value": map[string]any{
+					"at":   finishedAt,
+					"code": 0,
+				},
+			},
+		},
+	}
+	if failureReason != "" {
+		value["execution_failure"] = map[string]any{
+			"at":     finishedAt,
+			"reason": failureReason,
+		}
+	}
+	return map[string]any{
+		"kind":  "agent_review",
+		"value": value,
+	}
+}
+
+func mustParseYAMLMap(t *testing.T, text string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(text), &doc))
+	return doc
+}
+
+func mustLegacyReviewMap(t *testing.T, doc map[string]any) map[string]any {
+	t.Helper()
+	state := doc["state"].(map[string]any)
+	workflows := state["workflows"].([]any)
+	phases := workflows[0].(map[string]any)["phases"].([]any)
+	return phases[2].(map[string]any)["value"].(map[string]any)
+}

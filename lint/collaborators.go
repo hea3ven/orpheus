@@ -29,10 +29,15 @@ func isRunPipeline(ctx *dsl.VarFilterContext) bool {
 	return sameFunction(ctx, "github.com/hea3ven/orpheus/internal/workflow/review.RunPipeline")
 }
 
+func isOpenViewer(ctx *dsl.VarFilterContext) bool {
+	return sameFunction(ctx, "github.com/hea3ven/orpheus/internal/reviewviewer.Open")
+}
+
 func wiredCollaborator(m dsl.Matcher) {
 	m.Import("github.com/hea3ven/orpheus/internal/agent")
 	m.Import("github.com/hea3ven/orpheus/internal/agentexec")
 	m.Import("github.com/hea3ven/orpheus/internal/git")
+	m.Import("github.com/hea3ven/orpheus/internal/reviewviewer")
 	m.Import("github.com/hea3ven/orpheus/internal/tasktarget")
 	m.Import("github.com/hea3ven/orpheus/internal/workflow/review")
 
@@ -60,5 +65,8 @@ func wiredCollaborator(m dsl.Matcher) {
 		Report("use the wired collaborator instead of selecting $$ in execution code")
 	m.Match(`$pkg.RunPipeline`).
 		Where(qualifiedFunction() && m.File().Imports("github.com/hea3ven/orpheus/internal/workflow/review") && m["$$"].Filter(isRunPipeline)).
+		Report("use the wired collaborator instead of selecting $$ in execution code")
+	m.Match(`$pkg.Open`).
+		Where(qualifiedFunction() && m.File().Imports("github.com/hea3ven/orpheus/internal/reviewviewer") && m["$$"].Filter(isOpenViewer)).
 		Report("use the wired collaborator instead of selecting $$ in execution code")
 }

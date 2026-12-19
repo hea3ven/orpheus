@@ -4,6 +4,8 @@ package cli_test
 
 import (
 	"errors"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
+	"io"
 	"strings"
 	"testing"
 
@@ -114,12 +116,12 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *
 	is.NotContains(stderr, "Resume with `orpheus task run "+taskID+"`")
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
 	must.NotNil(checkout)
-	is.Contains(stderr, "GIT STATUS --SHORT (LIVE CHECKOUT)\n(clean)")
+	is.NotContains(stderr, "GIT STATUS --SHORT")
 
 	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Runs, 2)
 	must.Len(state.Reviews, 2)
-	is.Contains(stderr, "TASK CHANGES SINCE BASELINE\n"+checkout.initial+" -> "+state.Runs[1].Completion.Commit+"\noriginal.txt\nrepair.txt")
+	is.Contains(stderr, "R2 ("+state.Runs[1].Completion.Commit[:7]+")")
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(1, state.Runs[1].ReviewFollowUp.ReviewAttempt)
 	is.Empty(state.Runs[1].ReviewFollowUp.FindingIndexes)
@@ -364,16 +366,32 @@ func TestIntegrationWorkflowTaskReviewManualContextShowsOriginalAndLatestFollowU
 	latest.CommitSubject, latest.CommitBody = "Latest fix", "Addressed the most recent review blocker."
 	fixture.queueRepair(repo, first, func(w *memoryWorktree) { w.write("first.txt", "first\n") })
 	fixture.queueRepair(repo, latest, func(w *memoryWorktree) { w.write("latest.txt", "latest\n") })
+	var seenRevisions []int
+	fixture.options.Dependencies.Terminal.AssessReview = func(input io.Reader, p review.ManualStepPrompt) (review.ManualResult, error) {
+		seenRevisions = append(seenRevisions, len(p.Revisions))
+		if len(p.Revisions) == 3 {
+			is.Equal("feat: add search filters", p.Revisions[0].Subject)
+			is.Equal("Filter search results by repository.", p.Revisions[0].Completion.CommitBody)
+			is.Equal("Apply the repository filter before paginating results.", p.Revisions[0].Completion.TechnicalExplanation)
+			is.Equal("First fix", p.Revisions[1].Subject)
+			is.Equal("Latest fix", p.Revisions[2].Subject)
+			is.Equal("Addressed the most recent review blocker.", p.Revisions[2].Completion.CommitBody)
+			is.Equal("Validate the repository before querying.", p.Revisions[2].Completion.TechnicalExplanation)
+			full, _, since := p.Comparisons(3)
+			is.Equal(checkout.initial, full.From)
+			is.Equal(checkout.head, full.To)
+			is.Equal(p.Revisions[1].Commit, since.From)
+			files, err := p.Files(full)
+			require.NoError(t, err)
+			require.Len(t, files, 3)
+			is.Equal("latest.txt", files[2].Path)
+		}
+		return scriptedAssessment(input, p)
+	}
 	stdout, stderr := fixture.run("b\nb\na\n", "task", "run", taskID)
-
-	is.Contains(stderr, "○ ORIGINAL COMPLETION\nfeat: add search filters")
-	is.Contains(stderr, "LOCAL COMMIT BODY\nFilter search results by repository.")
-	is.Contains(stderr, "TECHNICAL EXPLANATION\nApply the repository filter before paginating results.")
-	is.Contains(stderr, "● LATEST FIX COMPLETION\nLatest fix")
-	is.Contains(stderr, "LOCAL COMMIT BODY\nAddressed the most recent review blocker.")
-	is.Contains(stderr, "TECHNICAL EXPLANATION\nValidate the repository before querying.")
-	is.NotContains(stderr, "Latest completion: Latest fix")
-	is.NotContains(stderr, "Latest fix completion: First fix")
+	require.Equal(t, []int{1, 2, 3}, seenRevisions, "manual review must observe all three accumulated revisions")
+	is.NotContains(stderr, "TECHNICAL EXPLANATION")
+	is.Contains(stderr, "R3 (")
 	is.Contains(stdout, "Review passed for "+taskID)
 
 	saved, _ := fixture.loadFinalTask(taskID)

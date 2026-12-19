@@ -12,7 +12,6 @@ type ManualDecision string
 
 const (
 	ManualApprove        ManualDecision = ManualDecision(DecisionApprove)
-	ManualContinue       ManualDecision = ManualDecision(DecisionContinue)
 	ManualRequestChanges ManualDecision = ManualDecision(DecisionRequestChanges)
 	ManualAbort          ManualDecision = ManualDecision(DecisionAbort)
 )
@@ -44,8 +43,7 @@ func applyManualSubmission(snapshot *work.State, owner work.AttemptRef, submissi
 
 func manualDecision(snapshot *work.State, owner work.AttemptRef, slot work.ReviewSlot, choice ManualDecision, at time.Time) (work.ManualAssessment, error) {
 	switch choice {
-	case ManualApprove, ManualContinue:
-		// The handoff relationship supplies the scope of the override.
+	case ManualApprove:
 		return &work.ApprovedReview{At: at}, nil
 	case ManualAbort:
 		return &work.AbortedReview{At: at, Reason: "Operator stopped manual review"}, nil

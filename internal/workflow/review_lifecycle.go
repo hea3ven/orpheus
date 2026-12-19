@@ -28,9 +28,8 @@ type ReviewPipelinePresentation struct {
 	Report               func(review.Notice, review.Step) error
 	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 
-	PauseBeforeManual       bool
-	RenderManualStep        func(review.ManualStepContext) error
-	ConfirmManualCommand    func(step review.Step) (bool, error)
+	PauseBeforeManual bool
+
 	PromptManualStep        func(review.ManualStepPrompt) (review.ManualResult, error)
 	ManualSubmitted         func(review.ManualReceipt) error
 	PromptAutomatedBlockers func(review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error)
@@ -158,36 +157,35 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 			_, _, err := s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
 			return err
 		},
-		Source:                  ctx.Source,
-		Task:                    ctx.Task,
-		CandidateGit:            s.CandidateGit,
-		ReadStatus:              s.ReviewStatus,
-		Context:                 runCtx,
-		Runner:                  runner,
-		Logger:                  s.Logger,
-		RepoID:                  ctx.RepoID(),
-		TaskID:                  ctx.TaskID(),
-		Branch:                  ctx.Target.Branch,
-		Workdir:                 ctx.Workdir,
-		Attempt:                 ctx.Review,
-		Pipeline:                ctx.Pipeline,
-		SessionName:             ctx.Task.ReviewSessionName(),
-		Stdout:                  presentation.Stdout,
-		Stderr:                  presentation.Stderr,
-		OpenOutput:              presentation.OpenOutput,
-		Report:                  presentation.Report,
-		ReportAmbiguousUsage:    presentation.ReportAmbiguousUsage,
-		StepStarted:             func(step review.Step) error { return s.notify(ctx.RepoID(), ctx.Task, ctx.Resumed(), nil) },
-		AgentConfig:             ctx.AgentConfig,
-		AgentLauncher:           s.AgentLauncher,
-		Environment:             s.Environment,
-		UsageCaptureEnv:         s.UsageCaptureEnv,
-		RecordChildPID:          s.RecordReviewChildPID,
-		AgentResults:            phaseexec.AgentResults{Commit: runner.Commit},
-		Execution:               ctx.execution,
-		PauseBeforeManual:       presentation.PauseBeforeManual,
-		RenderManualStep:        presentation.RenderManualStep,
-		ConfirmManualCommand:    presentation.ConfirmManualCommand,
+		Source:       ctx.Source,
+		Task:         ctx.Task,
+		CandidateGit: s.CandidateGit,
+
+		Context:              runCtx,
+		Runner:               runner,
+		Logger:               s.Logger,
+		RepoID:               ctx.RepoID(),
+		TaskID:               ctx.TaskID(),
+		Branch:               ctx.Target.Branch,
+		Workdir:              ctx.Workdir,
+		Attempt:              ctx.Review,
+		Pipeline:             ctx.Pipeline,
+		SessionName:          ctx.Task.ReviewSessionName(),
+		Stdout:               presentation.Stdout,
+		Stderr:               presentation.Stderr,
+		OpenOutput:           presentation.OpenOutput,
+		Report:               presentation.Report,
+		ReportAmbiguousUsage: presentation.ReportAmbiguousUsage,
+		StepStarted:          func(step review.Step) error { return s.notify(ctx.RepoID(), ctx.Task, ctx.Resumed(), nil) },
+		AgentConfig:          ctx.AgentConfig,
+		AgentLauncher:        s.AgentLauncher,
+		Environment:          s.Environment,
+		UsageCaptureEnv:      s.UsageCaptureEnv,
+		RecordChildPID:       s.RecordReviewChildPID,
+		AgentResults:         phaseexec.AgentResults{Commit: runner.Commit},
+		Execution:            ctx.execution,
+		PauseBeforeManual:    presentation.PauseBeforeManual,
+
 		PromptManualStep:        presentation.PromptManualStep,
 		ManualSubmitted:         presentation.ManualSubmitted,
 		PromptAutomatedBlockers: presentation.PromptAutomatedBlockers,

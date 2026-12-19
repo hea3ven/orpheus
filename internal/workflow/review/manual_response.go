@@ -22,12 +22,9 @@ type Assessments struct {
 	Git        revisions.Reader
 }
 
-func manualActions(phase *work.ReviewPhase, slot work.ReviewSlot) []DecisionAction {
+func manualActions(slot work.ReviewSlot) []DecisionAction {
 	actions := []DecisionAction{DecisionPause, DecisionAbort}
-	switch {
-	case phase.AgentHandoff != nil && phase.AgentHandoff.ManualStep == len(phase.Steps)-1:
-		actions = append(actions, DecisionContinue)
-	case !slot.RepairAssessment:
+	if !slot.RepairAssessment {
 		actions = append(actions, DecisionApprove)
 	}
 	return append(actions, DecisionRequestChanges)

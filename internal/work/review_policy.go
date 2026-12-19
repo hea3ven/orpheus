@@ -4,14 +4,29 @@ import "time"
 
 // RepairBudgetStop records that an agent send-back reached the autonomous limit.
 type RepairBudgetStop struct {
-	At      time.Time
-	Used    int
-	Maximum int
+	At           time.Time
+	Used         int
+	Maximum      int
+	ReviewerStep int
 }
+
+// LimitDecision belongs to one verified send-back. A later reviewer may
+// independently reach the limit on the same revision.
+type LimitDecision struct {
+	At    time.Time
+	Route LimitRoute
+}
+
+type LimitRoute string
+
+const (
+	LimitRepair   LimitRoute = "repair"
+	LimitContinue LimitRoute = "skip_sender"
+	LimitManual   LimitRoute = "to_manual"
+)
 
 // AgentReviewHandoff records the manual assessment opened at a budget stop.
 // The two actual attempts bound the skipped slots in the captured contract.
-// The manual decision is the sole authority for accepting the skips and override.
 type AgentReviewHandoff struct {
 	At            time.Time
 	ReviewerStep  int
@@ -69,7 +84,6 @@ func (v *validator) agentHandoff(p *ReviewPhase, contract *ReviewContract) {
 	if h == nil {
 		return
 	}
-	v.check(len(p.RepairBudgetStops) > 0 && !h.At.Before(p.RepairBudgetStops[len(p.RepairBudgetStops)-1].At), "agent review handoff requires a preceding budget stop")
 	reviewer, err := element(p.Steps, h.ReviewerStep)
 	manual, manualErr := element(p.Steps, h.ManualStep)
 	if err != nil || manualErr != nil || h.ManualStep != h.ReviewerStep+1 {
@@ -82,6 +96,8 @@ func (v *validator) agentHandoff(p *ReviewPhase, contract *ReviewContract) {
 		v.check(false, "agent review handoff requires a reviewer followed by a later manual slot")
 		return
 	}
+	v.check(hasBudgetStopFor(p.RepairBudgetStops, h.ReviewerStep, h.At), "agent review handoff requires a preceding budget stop")
+	v.check(from.LimitDecision != nil && from.LimitDecision.Route == LimitManual && !h.At.Before(from.LimitDecision.At), "agent review handoff requires a direct manual limit decision")
 	v.check(!h.At.IsZero() && from.Verdict != nil && from.Verdict.Decision == VerdictSendBack && stepOutcome(from, h.At) == StepChangesRequired, "agent review handoff requires a verified send-back")
 	v.check(to.Decision == nil || !stepTime(to).Before(h.At), "handoff assessment predates the handoff")
 	v.check(!contract.Slots[to.Slot].RepairAssessment, "agent review handoff cannot use a kept-check assessment")
@@ -97,14 +113,57 @@ func (v *validator) agentHandoff(p *ReviewPhase, contract *ReviewContract) {
 	}
 }
 
+func hasBudgetStopFor(stops []RepairBudgetStop, reviewerStep int, at time.Time) bool {
+	for _, stop := range stops {
+		if stop.ReviewerStep == reviewerStep && !at.Before(stop.At) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *validator) validateBudgetStop(p *ReviewPhase, stop RepairBudgetStop, previous time.Time, seen map[int]struct{}) {
+	v.check(!stop.At.IsZero() && !stop.At.Before(previous), "repair budget stops require ordered observation times after review entry")
+	v.check(stop.Maximum > 0 && stop.Used >= stop.Maximum, "repair budget stop requires actual consumed and maximum attempts")
+	step, err := element(p.Steps, stop.ReviewerStep)
+	if err != nil {
+		v.check(false, "repair budget stop requires a valid reviewer attempt")
+		return
+	}
+	agent, ok := (*step).(*AgentReviewStep)
+	if !ok || agent == nil || agent.Verdict == nil || agent.Verdict.Decision != VerdictSendBack || stepOutcome(agent, stop.At) != StepChangesRequired {
+		v.check(false, "repair budget stop requires a verified reviewer send-back")
+		return
+	}
+	_, duplicate := seen[stop.ReviewerStep]
+	v.check(!duplicate, "repair budget stop cannot repeat for the same reviewer attempt")
+	seen[stop.ReviewerStep] = struct{}{}
+}
+
 func (v *validator) reviewPolicy(p *ReviewPhase) {
 	previous := p.StartedAt
+	seenStops := make(map[int]struct{}, len(p.RepairBudgetStops))
 	for _, stop := range p.RepairBudgetStops {
-		v.check(!stop.At.IsZero() && !stop.At.Before(previous), "repair budget stops require ordered observation times after review entry")
-		v.check(stop.Maximum > 0 && stop.Used >= stop.Maximum, "repair budget stop requires actual consumed and maximum attempts")
+		v.validateBudgetStop(p, stop, previous, seenStops)
 		previous = stop.At
 	}
-	for _, step := range p.Steps {
+	for i, step := range p.Steps {
+		if agent, ok := step.(*AgentReviewStep); ok && agent != nil && agent.LimitDecision != nil {
+			d := agent.LimitDecision
+			v.check(hasBudgetStopFor(p.RepairBudgetStops, i, d.At) && stepOutcome(agent, d.At) == StepChangesRequired && agent.Verdict != nil && agent.Verdict.Decision == VerdictSendBack, "limit decision requires a capped send-back")
+			switch d.Route {
+			case LimitManual:
+				v.check(p.AgentHandoff != nil && p.AgentHandoff.ReviewerStep == i, "direct route requires a manual successor")
+			case LimitRepair:
+				v.check(i == len(p.Steps)-1, "repair ends this review")
+			case LimitContinue:
+				if c, err := element(v.w.ReviewContracts, p.Contract); err == nil {
+					v.check(agent.Slot+1 < len(c.Slots), "sender-only override requires a successor")
+				}
+			default:
+				v.check(false, "invalid repair limit route")
+			}
+		}
 		previous = p.StartedAt
 		for _, pause := range decisionPauses(step) {
 			v.check(pause.Kind == DecisionPaused || pause.Kind == DecisionInputUnavailable, "unknown automated decision pause kind")

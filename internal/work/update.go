@@ -337,8 +337,10 @@ func (g *changeGuard) reviewerStep(before, next *AgentReviewStep, active bool) {
 		g.same(before.CheckoutVerifiedAt, next.CheckoutVerifiedAt, "reviewer checkout verification")
 	}
 	if active {
+		g.assigned(before.LimitDecision, next.LimitDecision, "review limit decision")
 		g.assigned(before.ExecutionFailure, next.ExecutionFailure, "review execution failure")
 	} else {
+		g.same(before.LimitDecision, next.LimitDecision, "historical review limit decision")
 		g.same(before.ExecutionFailure, next.ExecutionFailure, "historical review execution failure")
 	}
 	g.execution(before.Execution, next.Execution)

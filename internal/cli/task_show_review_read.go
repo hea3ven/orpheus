@@ -86,6 +86,8 @@ type reviewReadStepRef struct {
 	Kind        string              `json:"kind"`
 	Command     string              `json:"command,omitempty"`
 	ExitCode    *int                `json:"exit_code,omitempty"`
+	LimitRoute  work.LimitRoute     `json:"limit_route,omitempty"`
+	Repairs     *int                `json:"completed_repairs,omitempty"`
 	Verdict     *work.ReviewVerdict `json:"verdict,omitempty"`
 	Outcome     work.StepOutcome    `json:"outcome,omitempty"`
 	Superseded  bool                `json:"superseded"`
@@ -218,6 +220,12 @@ func (s reviewReadSource) steps() ([]reviewReadRequirement, []reviewReadStepRef)
 	steps := make([]reviewReadStepRef, 0, len(s.attempt.Steps))
 	for i, step := range s.attempt.Steps {
 		ref := reviewReadStepRef{ID: i + 1, Name: step.Name, Kind: step.Kind, Command: step.Command, ExitCode: step.ExitCode, Verdict: step.Verdict, Outcome: step.Outcome}
+		if step.BudgetStop != nil {
+			ref.Repairs = &step.BudgetStop.Used
+		}
+		if step.LimitDecision != nil {
+			ref.LimitRoute = step.LimitDecision.Route
+		}
 		if s.phase != nil {
 			ref.Requirement = step.Slot + 1
 			latest := &requirements[ref.Requirement-1].Step

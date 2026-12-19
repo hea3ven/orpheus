@@ -15,6 +15,7 @@ func TestLoadConfigValidatesAndResolvesPipelines(t *testing.T) {
 	if err := testutil.WriteConfigYAML(paths, review.ConfigFile, map[string]any{
 		"reviews": map[string]any{
 			"default_pipeline": "standard",
+			"diff_viewer":      "hunk",
 			"pipelines": map[string]any{
 				"standard": map[string]any{
 					"steps": []map[string]any{{
@@ -39,6 +40,9 @@ func TestLoadConfigValidatesAndResolvesPipelines(t *testing.T) {
 		t.Fatalf("resolve pipeline: %v", err)
 	}
 
+	if config.DiffViewer != "hunk" {
+		t.Fatalf("viewer = %q", config.DiffViewer)
+	}
 	if pipeline.Name != "standard" || len(pipeline.Steps) != 1 {
 		t.Fatalf("pipeline = %#v, want standard with one step", pipeline)
 	}
@@ -147,6 +151,8 @@ func TestLoadConfigRejectsInvalidReviewPipelines(t *testing.T) {
 		want string
 	}{
 		{
+			name: "obsolete manual settings even if disabled", data: map[string]any{"reviews": map[string]any{"pipelines": map[string]any{"p": map[string]any{"steps": []map[string]any{{"kind": "manual", "name": "assessment", "hunk_notes": false}}}}}}, want: "reviews.diff_viewer",
+		}, {name: "unknown viewer", data: map[string]any{"reviews": map[string]any{"diff_viewer": "custom"}}, want: "git or hunk"}, {
 			name: "empty pipeline",
 			data: map[string]any{
 				"reviews": map[string]any{

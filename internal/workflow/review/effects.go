@@ -7,6 +7,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
@@ -18,7 +19,7 @@ type Effects struct {
 	CaptureCandidate func(context.Context, string, CommittedCandidate, *slog.Logger, ...slog.Attr) (CandidateCheck, error)
 	RestoreCandidate func(context.Context, string, CommittedCandidate) error
 	RunCommand       func(CommandOptions) (*int, error)
-	RunHunkCommand   func(HunkCommandOptions) (*int, []HunkNote, error)
+	ViewDiff         func(reviewviewer.Request) ([]reviewviewer.Note, error)
 	CaptureUsage     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 }
 
@@ -32,21 +33,10 @@ type CommittedCandidate struct {
 // CandidateCheck detects Git-visible violations without restoring anything.
 type CandidateCheck func() error
 
-// CommandOptions describes a review check or a confirmed manual command.
+// CommandOptions describes a review check.
 // RunCommand returns a nil exit code for start failures. Exit errors implement
 // ExitCode() int, as os/exec.ExitError does.
 type CommandOptions struct {
-	Context     context.Context
-	Step        Step
-	Workdir     string
-	Environment []string
-	Stdout      io.Writer
-	Stderr      io.Writer
-}
-
-// HunkCommandOptions describes a confirmed Hunk-backed manual command.
-// RunHunkCommand returns captured Hunk notes after the command exits.
-type HunkCommandOptions struct {
 	Context     context.Context
 	Step        Step
 	Workdir     string
@@ -66,9 +56,7 @@ func normalizePipelineRunOptions(opts PipelineRunOptions) PipelineRunOptions {
 	if opts.CandidateGit == nil {
 		opts.CandidateGit = gitmeta.Commands{}
 	}
-	if opts.ReadStatus == nil {
-		opts.ReadStatus = gitmeta.Commands{}.ShortStatus
-	}
+
 	if opts.Effects.CaptureCandidate == nil {
 		opts.Effects.CaptureCandidate = captureLocalCandidate
 	}
@@ -81,4 +69,14 @@ func captureLocalCandidate(ctx context.Context, workdir string, candidate Commit
 
 func restoreLocalCandidate(ctx context.Context, dir string, candidate CommittedCandidate) error {
 	return RestoreCommittedCandidate(ctx, gitmeta.Commands{}, dir, candidate)
+}
+
+func openLocalViewer(opts PipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {
+	return reviewviewer.Open(reviewviewer.Options{
+		Workdir:     opts.Workdir,
+		Environment: opts.Environment,
+		Stderr:      opts.Stderr,
+		Logger:      opts.Logger,
+		LogAttrs:    reviewCommandAttrs(opts, step),
+	}, request)
 }

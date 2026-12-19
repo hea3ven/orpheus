@@ -505,6 +505,8 @@ const (
 
 // ReviewStep records one executed review pipeline step.
 type ReviewStep struct {
+	LimitDecision    *work.LimitDecision
+	BudgetStop       *work.RepairBudgetStop
 	Outcome          work.StepOutcome
 	Command          string
 	Verdict          *work.ReviewVerdict

@@ -229,8 +229,8 @@ func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) 
 	case review.ReviewActive:
 		route.Action = TaskRunActionReviewActive
 	case review.ReviewHandoff:
-		route.Action = TaskRunActionResumeReview
-		route.Advice = "Autonomous follow-up limit reached; run task run to open the manual review assessment."
+		route.Action, route.Step = TaskRunActionResumeReview, latest.Step
+		route.Advice = "Autonomous follow-up limit reached; run task run to choose how to proceed. No route approves the revision."
 	case review.ReviewContinue:
 		route.Action, route.Step = TaskRunActionResumeReview, latest.Step
 		if len(latest.Steps) > 0 {

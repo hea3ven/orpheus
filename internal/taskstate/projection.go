@@ -219,6 +219,12 @@ func projectReview(w *work.Workflow, p *work.ReviewPhase, address work.AttemptRe
 	repairAssessment := len(view.Steps) > 0 && view.Steps[len(view.Steps)-1].RepairAssessment
 	view.Status = projectReviewStatus(view.Outcome, p, repairAssessment)
 	view.AutonomousBudgetExhausted = len(p.RepairBudgetStops) > 0
+	for i := range p.RepairBudgetStops {
+		stop := &p.RepairBudgetStops[i]
+		if stop.ReviewerStep >= 0 && stop.ReviewerStep < len(view.Steps) {
+			view.Steps[stop.ReviewerStep].BudgetStop = stop
+		}
+	}
 	if p.AgentHandoff != nil {
 		view.AgentHandoff = &ReviewHandoff{AgentReviewHandoff: *p.AgentHandoff}
 		for _, index := range p.SkippedSlots() {
@@ -246,6 +252,7 @@ func projectReviewStep(w *work.Workflow, contract *work.ReviewContract, step wor
 	case *work.AgentReviewStep:
 		view.Kind = ReviewStepKindAgentReview
 		view.Verdict = step.Verdict
+		view.LimitDecision = step.LimitDecision
 		e := projectExecution(w, &step.Execution, AgentExecutionPurposeReview, address)
 		view.Execution = &e
 	case *work.ManualReviewStep:
@@ -676,6 +683,9 @@ func reviewObservedBoundary(phase *work.ReviewPhase) *time.Time {
 
 func reviewerObservedBoundary(step *work.AgentReviewStep) time.Time {
 	latest := projectProcessFinish(step.Execution.Process)
+	if d := step.LimitDecision; d != nil && d.At.After(latest) {
+		latest = d.At
+	}
 	if at := step.CheckoutVerifiedAt; at != nil && at.After(latest) {
 		latest = *at
 	}

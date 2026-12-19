@@ -54,8 +54,7 @@ func reportedFinding(finding taskstate.ReviewFinding) work.Finding {
 	return result
 }
 
-// StepChange reserves a check/reviewer or retains the first manual command
-// observation. The runner saves reservation before invoking the command.
+// StepChange reserves a review step before its execution or assessment.
 func StepChange(attempt int, observed StepObservation) phaseexec.Change {
 	if observed.ObservedAt.IsZero() {
 		observed.ObservedAt = time.Now().UTC()
@@ -66,12 +65,7 @@ func StepChange(attempt int, observed StepObservation) phaseexec.Change {
 			return false, err
 		}
 		if observed.Address.Step != nil {
-			if observed.Kind != KindManual {
-				return false, errors.New("step-owned results cannot start another review attempt")
-			}
-			if err := current.CheckActiveAttempt(observed.Address); err != nil {
-				return false, err
-			}
+			return false, errors.New("step-owned results cannot start another review attempt")
 		}
 		projected, err := taskstate.Project(*current)
 		if err != nil {
@@ -115,29 +109,10 @@ func appendObservedStep(p *work.ReviewPhase, slot int, observed StepObservation)
 		}
 		p.Steps = append(p.Steps, &work.AgentReviewStep{Slot: slot, Execution: execution, RequiresVerdict: observed.RequiresVerdict})
 	case KindManual:
-		return recordManualCommand(p, slot, observed)
+		p.Steps = append(p.Steps, &work.ManualReviewStep{Slot: slot, InspectionPending: new(false)})
 	default:
 		return false, errors.New("unsupported review step kind")
 	}
-	return true, nil
-}
-
-func recordManualCommand(p *work.ReviewPhase, slot int, observed StepObservation) (bool, error) {
-	var result work.ProcessResult
-	if observed.ExitCode != nil {
-		code := *observed.ExitCode
-		result = &work.ExitedProcess{Code: &code, At: observed.ObservedAt}
-	}
-	if observed.StartFailure != nil {
-		result = observed.StartFailure
-	}
-	if len(p.Steps) > 0 {
-		if step, ok := p.Steps[len(p.Steps)-1].(*work.ManualReviewStep); ok && step.Slot == slot && step.Decision == nil && step.CommandResult == nil {
-			step.CommandResult = result
-			return result != nil, nil
-		}
-	}
-	p.Steps = append(p.Steps, &work.ManualReviewStep{Slot: slot, CommandResult: result})
 	return true, nil
 }
 
@@ -219,28 +194,6 @@ func automatedPauseChange(owner work.AttemptRef, kind work.AutomatedDecisionPaus
 			return false, errors.New("decision pause requires a completed check")
 		}
 		step.DecisionPauses = append(step.DecisionPauses, pause)
-		return true, nil
-	}
-}
-
-func manualInterruptionChange(owner work.AttemptRef, exitCode int) phaseexec.Change {
-	at := time.Now().UTC()
-	return func(current *work.State) (bool, error) {
-		if err := current.CheckActiveAttempt(owner); err != nil {
-			return false, err
-		}
-		_, p, err := currentReview(current, owner)
-		if err != nil {
-			return false, err
-		}
-		if owner.Step == nil {
-			return false, errors.New("manual command interruption requires its step address")
-		}
-		step, ok := p.Steps[*owner.Step].(*work.ManualReviewStep)
-		if !ok {
-			return false, errors.New("interrupted command does not belong to a manual assessment")
-		}
-		step.CommandInterruptions = append(step.CommandInterruptions, work.ExitedProcess{At: at, Code: &exitCode})
 		return true, nil
 	}
 }

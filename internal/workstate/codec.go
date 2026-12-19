@@ -344,6 +344,14 @@ func decodeStruct(node *yaml.Node, into reflect.Value) error {
 			return fmt.Errorf("%s.%s requires an explicit integer", into.Type(), field)
 		}
 	}
+	if into.Type() == reflect.TypeFor[work.RepairBudgetStop]() {
+		if value := fields["reviewer_step"]; value != nil && value.Tag != "!!int" {
+			return fmt.Errorf("%s.ReviewerStep requires an explicit integer", into.Type())
+		}
+		if fields["reviewer_step"] == nil {
+			into.FieldByName("ReviewerStep").SetInt(-1)
+		}
+	}
 	for i := 0; i < into.NumField(); i++ {
 		field := into.Type().Field(i)
 		name := fieldName(field.Name)
@@ -356,7 +364,90 @@ func decodeStruct(node *yaml.Node, into reflect.Value) error {
 			}
 		}
 	}
+	if into.Type() == reflect.TypeFor[work.ReviewPhase]() {
+		upgradeLegacyFormat3ReviewPhase(fields, into.Addr().Interface().(*work.ReviewPhase))
+	}
 	return nil
+}
+
+// upgradeLegacyFormat3ReviewPhase preserves read compatibility with format-3
+// review records written before RepairBudgetStop.ReviewerStep and
+// AgentReviewStep.LimitDecision existed. Only absent YAML keys are backfilled;
+// explicit null, negative, or malformed values still fail validation.
+func upgradeLegacyFormat3ReviewPhase(fields map[string]*yaml.Node, phase *work.ReviewPhase) {
+	for i := range phase.RepairBudgetStops {
+		if yamlBudgetStopHasField(fields, i, "reviewer_step") {
+			continue
+		}
+		stop := &phase.RepairBudgetStops[i]
+		if h := phase.AgentHandoff; h != nil && !h.At.Before(stop.At) && h.ReviewerStep >= 0 && h.ReviewerStep < len(phase.Steps) {
+			stop.ReviewerStep = h.ReviewerStep
+			continue
+		}
+		stop.ReviewerStep = legacyBudgetStopReviewerStep(phase.Steps, stop.At)
+	}
+	h := phase.AgentHandoff
+	if h == nil || h.ReviewerStep < 0 || h.ReviewerStep >= len(phase.Steps) {
+		return
+	}
+	agent, ok := phase.Steps[h.ReviewerStep].(*work.AgentReviewStep)
+	if !ok || agent == nil || agent.LimitDecision != nil {
+		return
+	}
+	if !yamlStepHasField(fields, h.ReviewerStep, "limit_decision") {
+		agent.LimitDecision = &work.LimitDecision{At: h.At, Route: work.LimitManual}
+	}
+}
+
+func yamlBudgetStopHasField(phaseFields map[string]*yaml.Node, index int, key string) bool {
+	stops := phaseFields["repair_budget_stops"]
+	if stops == nil || stops.Kind != yaml.SequenceNode || index < 0 || index >= len(stops.Content) {
+		return false
+	}
+	stopFields, err := fieldsOf(stops.Content[index])
+	if err != nil {
+		return false
+	}
+	return stopFields[key] != nil
+}
+
+func legacyBudgetStopReviewerStep(steps []work.ReviewStep, stopAt time.Time) int {
+	if stopAt.IsZero() {
+		return -1
+	}
+	for i := len(steps) - 1; i >= 0; i-- {
+		agent, ok := steps[i].(*work.AgentReviewStep)
+		if !ok || agent == nil || agent.ExecutionFailure != nil || len(agent.ReadOnlyFailures) > 0 {
+			continue
+		}
+		exit, ok := agent.Execution.Process.(*work.ExitedProcess)
+		if !ok || exit == nil || exit.Code == nil || *exit.Code < 0 || exit.At.After(stopAt) {
+			continue
+		}
+		if agent.CheckoutVerifiedAt == nil || agent.CheckoutVerifiedAt.After(stopAt) {
+			continue
+		}
+		if agent.Verdict != nil && agent.Verdict.Decision == work.VerdictSendBack && !agent.Verdict.At.After(stopAt) {
+			return i
+		}
+	}
+	return -1
+}
+
+func yamlStepHasField(phaseFields map[string]*yaml.Node, index int, key string) bool {
+	steps := phaseFields["steps"]
+	if steps == nil || steps.Kind != yaml.SequenceNode || index < 0 || index >= len(steps.Content) {
+		return false
+	}
+	stepAlt, err := fieldsOf(steps.Content[index])
+	if err != nil || stepAlt["value"] == nil {
+		return false
+	}
+	stepFields, err := fieldsOf(stepAlt["value"])
+	if err != nil {
+		return false
+	}
+	return stepFields[key] != nil
 }
 
 func containsRequiredAddress(typeOf reflect.Type) bool {

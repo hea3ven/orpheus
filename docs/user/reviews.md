@@ -73,21 +73,29 @@ manual requirement edits warrant repeating review; publication does not enforce
 that decision. Each newly started review captures current requirements without
 rewriting earlier scopes or delivery records.
 
-Without configuration, Orpheus uses a single manual `local-review` step. Normal
-review context stays in scrollback above an inline thread browser. Use ↑/↓ and
-Enter to open a thread; in the conversation use ↑/↓ to select a comment and
-PgUp/PgDn to scroll. Use `n` for a new thread, `r` for a reply, `q` in a conversation
-to quote the selected comment, and `s` to stage or undo a status change. Use
-`e` to edit or `x` to remove draft comments. Enter inserts a newline in the
-editor, Ctrl+S saves to the draft, and Esc cancels the edit.
+Without configuration, Orpheus uses a single manual `local-review` step. Review
+opens full-screen on terminal stderr. Use interactive stdin; redirected stderr
+leaves the decision pending with a plain resume instruction. Previous phase
+output and the saved receipt stay in scrollback. No view is mandatory.
 
-From the thread list, `f` opens **Finish**, where `a` approves and `b` sends back.
-Finish saves the decision and remaining draft edits together. Approval can
-leave threads open; Send back does not require opening one. `p` pauses,
-discarding unsubmitted edits after confirmation. EOF and cancellation also
-leave the decision unanswered. The next `task run` resumes that assessment
-without rerunning completed steps. A configured manual command runs after
-confirmation and may rerun on resume; a failed rerun stops review.
+- ↑/↓ select or scroll, → opens, ← returns, PgUp/PgDn and Home/End navigate
+  long text. `i` shows captured task details. `h` expands history; `o` reverses it.
+  Each R number identifies a review pass, even when a repair reused a commit.
+  Newest first, threads branch **above** their opening revision. Open, drafted
+  and recently active threads remain visible across the history cutoff.
+- `1` compares the task baseline to the displayed revision; `2` compares from
+  its previous submitted manual assessment, when available. Open a revision
+  for incremental changes, linked conversations and `c` agent completion.
+  `[`/`]` switch revisions. Open a range for totals and selectable files, or use
+  `d` for the patch. In a conversation → follows an event to its revision.
+- `n` starts a thread. In a conversation `r` replies, `q` quotes, `s` stages or undoes
+  resolve/reopen, `e` edits and `x` removes a draft. In the editor arrows move the
+  cursor, Enter inserts a newline, Ctrl+S saves to the draft, Ctrl+G cancels.
+- `f` opens **Finish**. Only `a` approve or `b` send back submits the decision and
+  drafts together, always for the **current full revision**, not the patch you
+  inspected. Open threads do not prevent approval; send-back needs no new thread.
+  `p` then `p` pauses and discards unsubmitted edits. ← cancels a prompt. EOF or
+  interruption leaves the decision unanswered; resume with `orpheus task run <id>`.
 
 If Orpheus stops before saving a check result, **make sure the original
 command has stopped** before running `orpheus task run <task-id>` again.
@@ -138,8 +146,8 @@ Operator decisions are made inside `orpheus task run <task-id>` with interactive
 stdin. Noninteractive stdin returns a nonzero interaction-required error at a
 decision boundary without reading piped answers. Rerun the same command from an
 interactive terminal to resume that decision; completed steps and submitted
-comments are retained. Redirecting stdout or stderr does not prevent interactive
-input; output remains understandable without terminal formatting.
+comments are retained. Redirecting stdout is fine. Full-screen review and repair-limit decisions require
+terminal stderr; redirecting it leaves the decision unanswered.
 
 Wait for each Orpheus prompt before typing. Orpheus discards queued terminal
 input before displaying a prompt, including follow-ups and retries. If it cannot
@@ -242,25 +250,24 @@ the suggested diff are welcome. Only AI guidance changes: the review scope,
 checks, manual steps, and publication rules stay the same. No reviewer is
 skipped or approval carried forward by the experiment.
 
-### Review the task diff with Hunk
-
-Add this step to a pipeline's `steps` list:
+### Set the global diff viewer
 
 ```yaml
-- kind: manual
-  name: hunk-review
-  command: hunk
-  args: ["diff", "$base"]
-  hunk_notes: true
+reviews:
+  diff_viewer: git  # default; use hunk to import notes on all manual steps
+  pipelines:
+    standard:
+      steps:
+        - kind: manual
+          name: inspect
 ```
 
-The confirmation prompt shows `$base` literally. At launch, Orpheus replaces
-each whole `$base` argument with the recorded task baseline commit, even after
-the default branch advances. This works for any manual review command; all
-other arguments pass through unchanged. With `hunk_notes: true`, captured notes
-become editable new-thread drafts, with any available file and line/range
-appended as text. Editing, removing, or pausing these drafts works exactly
-like other unsubmitted edits.
+Install the chosen viewer on PATH. Git uses its pager; Hunk uses `hunk diff`
+and polls its session for user notes. Exit the viewer to return to the same
+selection. No viewer runs automatically, even on resume. Every range uses two
+recorded commits. Hunk notes become editable new threads on the current draft
+with comparison, file and available side/line information. They do not edit a
+past review. There is no per-step opt-out from import in Hunk mode.
 
 ### Continue after configuration edits
 
@@ -318,13 +325,21 @@ capture, the full pipeline starts again at step one, even on the same commit.
 Incomplete follow-ups do not launch review. The autonomous limit defaults to
 four completed repair-and-review loops; unchanged follow-ups count, incomplete
 retries do not. A submitted manual approval or send-back resets the streak.
-At the limit, an agent's Send back opens the next manual step in the same pass,
-or the built-in `local-review` if none follows. Intervening steps are recorded
-as skipped, not run. In **Finish**, `c` (**Continue**) overrides that reviewer
-verdict for the retained revision, accepts the skips, and runs only the steps
-that follow the assessment. `b` (**Send back**) starts a follow-up whose next
-review runs from step one. Pausing preserves the unanswered assessment and the
-skip list without accepting either the override or the skips.
+At the limit, an agent's Send back stops **before** any override or skip.
+Inspect the sender's threads, `t` all threads, `v` timeline, `i` task or `d` full
+patch read-only. No notes are imported. → or a number previews the next step
+and named skips. ← cancels; only `y` confirms a route:
+
+1. Repair once, then restart at step one. Another capped send-back asks again.
+2. Override just this send-back and run the next automated requirement.
+3. Override and go directly to the next manual step (built-in `local-review`
+   if absent), recording only intervening automation as skipped. Later steps
+   remain required. If no automation follows the sender, only the repair and
+   manual routes are offered.
+
+No route approves work or resets the streak. The verdict stays in history.
+Pause before confirmation to resume the menu, or after going straight to
+manual to resume the separate assessment with its skips intact.
 
 A failed **check** is not a thread or a verdict. Its existing decisions remain:
 keep for follow-up, waive or downgrade with a reason, restart only the check,

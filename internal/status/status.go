@@ -621,7 +621,13 @@ func classifyBlockedReview(state taskstate.TaskState, review taskstate.ReviewAtt
 			Detail{Kind: DetailReviewDecisionRequired},
 		)
 	}
-	if review.AutonomousBudgetExhausted && review.AgentHandoff == nil {
+	if len(review.Steps) > 0 {
+		last := review.Steps[len(review.Steps)-1]
+		if last.BudgetStop != nil && last.LimitDecision == nil {
+			return newPolicyResult(readinessReview, "repair limit reached; run task run to choose how to proceed", Detail{Kind: DetailReviewBudgetSpent})
+		}
+	}
+	if review.AutonomousBudgetExhausted && review.AgentHandoff == nil && len(review.Steps) == 0 {
 		return newPolicyResult(
 			readinessIdle,
 			fmt.Sprintf(

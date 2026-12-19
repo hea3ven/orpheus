@@ -47,6 +47,18 @@ linters:
               desc: keep agent execution independent of workflow orchestration
             - pkg: 'github.com/hea3ven/orpheus/internal/workflow/'
               desc: keep agent execution independent of workflow orchestration
+        reviewviewer:
+          files:
+            - '${base-path}/internal/reviewviewer/*.go'
+          deny:
+            - pkg: 'github.com/hea3ven/orpheus/internal/cli$'
+              desc: keep diff viewer execution independent of the CLI
+            - pkg: 'github.com/hea3ven/orpheus/internal/cli/'
+              desc: keep diff viewer execution independent of the CLI
+            - pkg: 'github.com/hea3ven/orpheus/internal/workflow$'
+              desc: keep diff viewer execution independent of workflow orchestration
+            - pkg: 'github.com/hea3ven/orpheus/internal/workflow/'
+              desc: keep diff viewer execution independent of workflow orchestration
         task:
           files:
             - '${base-path}/internal/task/*.go'

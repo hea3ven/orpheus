@@ -125,6 +125,13 @@ func appendReviewAttemptSteps(text *strings.Builder, v reviewReadAttempt) {
 }
 
 func appendStepDecisionAndCheck(text *strings.Builder, step reviewReadStepRef) {
+	if step.Repairs != nil {
+		route := string(step.LimitRoute)
+		if route == "" {
+			route = "unanswered"
+		}
+		fmt.Fprintf(text, "    Repair limit after %d repairs: %s\n", *step.Repairs, route)
+	}
 	if step.Verdict != nil {
 		fmt.Fprintf(text, "    Verdict: %s\n", step.Verdict.Decision)
 	}

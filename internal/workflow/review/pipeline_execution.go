@@ -30,11 +30,9 @@ type pipelineStep struct {
 	resumedDecision bool
 	notified        bool
 	opened          bool
-	rendered        bool
-	confirmed       *bool
-	manual          manualCommand
-	commandDone     bool
 	commandChecked  bool
+	prompt          *ManualStepPrompt
+	route           work.LimitRoute
 	inputID         phaseexec.InputID
 	checkCommand    *checkCommand
 	reviewer        *reviewerCommand
@@ -49,10 +47,7 @@ type pipelineStep struct {
 
 // PipelineRequest keeps the existing specialized conversations distinct.
 type PipelineRequest interface{ pipelineRequest() }
-type ManualCommandRequest struct {
-	ID   phaseexec.InputID
-	Step Step
-}
+
 type ManualAssessmentRequest struct {
 	ID     phaseexec.InputID
 	Prompt ManualStepPrompt
@@ -62,17 +57,13 @@ type AutomatedAssessmentRequest struct {
 	Review AutomatedBlockerReview
 }
 
-func (ManualCommandRequest) pipelineRequest()       {}
 func (ManualAssessmentRequest) pipelineRequest()    {}
 func (AutomatedAssessmentRequest) pipelineRequest() {}
 
 // PipelineAnswer carries an attached conversation's result, including the
 // existing distinction between missing input, cancellation and presentation errors.
 type PipelineAnswer interface{ pipelineAnswer() }
-type ManualCommandAnswer struct {
-	Confirmed bool
-	Err       error
-}
+
 type ManualAssessmentAnswer struct {
 	Result ManualResult
 	Err    error
@@ -83,7 +74,6 @@ type AutomatedAssessmentAnswer struct {
 	Unavailable bool
 }
 
-func (ManualCommandAnswer) pipelineAnswer()       {}
 func (ManualAssessmentAnswer) pipelineAnswer()    {}
 func (AutomatedAssessmentAnswer) pipelineAnswer() {}
 
@@ -131,6 +121,9 @@ func (s *PipelineExecution) Next(current work.State) (phaseexec.Selection[Pipeli
 	if a.check == nil {
 		return pipelineOperation(s.captureOperation()), nil
 	}
+	if s.opts.Execution.kind == executionLimit {
+		return s.nextManual(current)
+	}
 	switch a.step.Kind {
 	case KindCheck:
 		return s.nextCheck(current)
@@ -150,8 +143,6 @@ func (s *PipelineExecution) await(request PipelineRequest) phaseexec.Selection[P
 
 func pipelineInputID(request PipelineRequest) phaseexec.InputID {
 	switch request := request.(type) {
-	case ManualCommandRequest:
-		return request.ID
 	case ManualAssessmentRequest:
 		return request.ID
 	case AutomatedAssessmentRequest:
@@ -306,9 +297,17 @@ func (s *PipelineExecution) nextAutomatedDecision(current work.State) (phaseexec
 	return s.await(AutomatedAssessmentRequest{ID: id, Review: AutomatedBlockerReview{Step: a.step, Blockers: blockers}}), nil
 }
 
+func (s *PipelineExecution) pendingNotice() error {
+	notice := NoticeManualPending
+	if s.opts.Execution.kind == executionLimit {
+		notice = NoticeLimitPending
+	}
+	return reportNotice(s.opts, notice, s.active.step)
+}
+
 func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[PipelineRequest, PipelineOutcome], error) {
 	a := s.active
-	if !a.opened {
+	if !a.opened && s.opts.Execution.kind != executionLimit {
 		entry := s.opts.Attempt.Address
 		if s.opts.Execution.kind == executionResumeStep {
 			entry = s.opts.Execution.owner
@@ -326,49 +325,19 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 		return pipelineOperation(s.noticeOperation(func() error { return notifyStepStarted(s.opts, a.step) }, func() { a.notified = true })), nil
 	}
 	if s.opts.PauseBeforeManual {
-		a.terminal = &stepOutcome{status: taskstate.ReviewStatusWaitingForManual, stop: true}
-		return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeManualPending, a.step) }, nil)), nil
+		a.terminal = &stepOutcome{status: pending.Status, stop: true}
+		return pipelineOperation(s.noticeOperation(s.pendingNotice, nil)), nil
 	}
-	if s.opts.RenderManualStep == nil || s.opts.PromptManualStep == nil {
-		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, fmt.Errorf("task run %s: manual step %q requires manual review hooks", s.opts.TaskID, a.step.Name)
+	if s.opts.PromptManualStep == nil {
+		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, ErrInteractionRequired
 	}
-	if !a.rendered {
-		return pipelineOperation(s.renderManualOperation(current)), nil
-	}
-	if a.step.Command != "" && a.confirmed == nil {
-		return s.await(ManualCommandRequest{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: ManualInputKind}, Step: a.step}), nil
-	}
-	if a.step.Command != "" && *a.confirmed && !a.commandDone {
-		env := stepEnvironment(s.opts, a.step.Name, agent.RenderBootstrapPrompt())
-		return pipelineOperation(afterEffect(a.manual.operation(s.opts, a.step, env), func() { a.commandDone = true })), nil
-	}
-	if !a.commandChecked {
-		return pipelineOperation(s.verifyOperation(func() { a.commandChecked = true }, false)), nil
-	}
-	if a.confirmed != nil && !*a.confirmed {
-		op, err := s.responseOperation(phaseexec.InputID{Owner: owner, Version: current.Version, Kind: ManualInputKind}, ManualSubmission{Decision: ManualAbort}, stepOutcome{status: taskstate.ReviewStatusAborted, stop: true})
-		return pipelineOperation(op), err
-	}
-	prompt, id, err := manualAssessmentPrompt(s.opts, owner, a.step, a.manual.notes)
+	prompt, id, err := manualAssessmentPrompt(s.opts, owner, a.step)
 	if err != nil {
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
 	}
+	a.prompt = &prompt
 	a.inputID = id
 	return s.await(ManualAssessmentRequest{ID: id, Prompt: prompt}), nil
-}
-
-func (s *PipelineExecution) renderManualOperation(current work.State) phaseexec.Operation {
-	a, opts := s.active, s.opts
-	return s.noticeOperation(func() error {
-		manual, err := manualStepContext(opts.Context, current, opts, a.step)
-		if err == nil {
-			err = opts.RenderManualStep(manual)
-		}
-		if err != nil {
-			return fmt.Errorf("%w: task run %s: %w", ErrPresentationUnavailable, opts.TaskID, err)
-		}
-		return nil
-	}, func() { a.rendered = true })
 }
 
 func afterEffect(op phaseexec.Operation, done func()) phaseexec.Operation {
@@ -457,18 +426,27 @@ func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[
 	if a.check != nil && !a.verified {
 		return pipelineOperation(s.verifyOperation(func() { a.verified = true }, true)), nil
 	}
-	if a.submitted != nil && s.opts.ManualSubmitted != nil {
-		receipt := manualReceipt(current.ActiveWorkflow(), a.step.Name, *a.submitted)
+	if (a.submitted != nil || a.route != "") && s.opts.ManualSubmitted != nil {
+		receipt := a.prompt.receipt(current.ActiveWorkflow(), a.submitted, a.route)
 		return pipelineOperation(s.noticeOperation(func() error {
 			if err := s.opts.ManualSubmitted(receipt); err != nil {
 				return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
 			}
 			return nil
-		}, func() { a.submitted = nil })), nil
+		}, func() { a.submitted = nil; a.route = "" })), nil
 	}
 	result := *a.terminal
 	if result.stop {
 		s.outcome = &PipelineOutcome{Status: result.status}
+		if s.opts.Execution.kind == executionLimit {
+			latest, err := reviewAt(current, s.opts.Attempt.Address)
+			if err != nil {
+				return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
+			}
+			s.outcome.Status = latest.Status
+			s.outcome.Paused = savedAgentCapStop(latest)
+			s.outcome.ResumeProgress = !s.outcome.Paused
+		}
 		return phaseexec.Return[PipelineRequest, PipelineOutcome](*s.outcome), nil
 	}
 	s.start = a.index + 1
@@ -499,15 +477,6 @@ func (s *PipelineExecution) Respond(current work.State, id phaseexec.InputID, an
 		return phaseexec.Operation{}, phaseexec.ErrStaleInput
 	}
 	switch answer := answer.(type) {
-	case ManualCommandAnswer:
-		if _, ok := s.pending.(ManualCommandRequest); !ok {
-			return phaseexec.Operation{}, phaseexec.ErrStaleInput
-		}
-		if answer.Err != nil {
-			return s.manualInputFailure(answer.Err)
-		}
-		confirmed := answer.Confirmed
-		return s.noticeOperation(func() error { return nil }, func() { s.active.confirmed = &confirmed }), nil
 	case ManualAssessmentAnswer:
 		if _, ok := s.pending.(ManualAssessmentRequest); !ok {
 			return phaseexec.Operation{}, phaseexec.ErrStaleInput
@@ -548,9 +517,12 @@ func (s *PipelineExecution) manualAnswer(id phaseexec.InputID, answer ManualAsse
 		return s.manualInputFailure(fmt.Errorf("%w: %w", ErrPresentationUnavailable, answer.Err))
 	}
 	result := answer.Result
+	if id.Kind == LimitInputKind && result.Submission == nil && result.Route != "" {
+		return s.responseOperation(id, RouteAnswer{Route: result.Route}, stepOutcome{stop: true})
+	}
 	if result.Submission == nil {
-		return s.noticeOperation(func() error { return reportNotice(s.opts, NoticeManualPending, s.active.step) }, func() {
-			s.active.terminal = &stepOutcome{status: taskstate.ReviewStatusWaitingForManual, stop: true}
+		return s.noticeOperation(s.pendingNotice, func() {
+			s.active.terminal = &stepOutcome{status: s.opts.Attempt.Status, stop: true}
 		}), nil
 	}
 	if s.active.inputID.Version != id.Version || s.active.inputID.Kind != id.Kind || !s.active.inputID.Owner.Equal(id.Owner) {
@@ -603,6 +575,11 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 				a.decisionDone = true
 			} else {
 				a.terminal = &outcome
+				if route, ok := answer.(RouteAnswer); ok {
+					a.route = route.Route
+					a.verified = true
+					s.opts.Attempt.Address.Step = nil
+				}
 				if manual, ok := answer.(ManualSubmission); ok && manual.Decision != ManualAbort {
 					a.submitted = &manual
 				}

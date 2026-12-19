@@ -138,6 +138,7 @@ type AgentReviewStep struct {
 	Slot               int
 	Execution          AgentExecution
 	RequiresVerdict    bool
+	LimitDecision      *LimitDecision
 	CheckoutVerifiedAt *time.Time
 	Verdict            *ReviewVerdict
 	Report             *ReviewReport

@@ -47,22 +47,22 @@ type ControllerStore interface {
 // Controller drives persisted workflow phases and applies their typed transitions.
 // Each driver owns its sequence of operations; inspection does not select work.
 type Controller struct {
-	Paths                state.Paths
-	Sources              []task.RepositorySource
-	BackendFactory       ControllerBackendFactory
-	ScanFactory          task.BackendFactory
-	RunStore             ControllerStore
-	WorkStore            phaseexec.Store
-	Progress             func(Progress) error
-	Logger               *slog.Logger
-	ProcessProbe         phaseexec.ProcessProbe
-	Parents              task.Getter
-	CaptureExperiments   func() (map[string]string, error)
-	DispatchGit          preparation.Git
-	OutputGit            implementation.OutputGit
-	CandidateGit         review.ReviewCandidateGit
-	ReviewEffects        review.Effects
-	ReviewStatus         func(context.Context, string) (string, error)
+	Paths              state.Paths
+	Sources            []task.RepositorySource
+	BackendFactory     ControllerBackendFactory
+	ScanFactory        task.BackendFactory
+	RunStore           ControllerStore
+	WorkStore          phaseexec.Store
+	Progress           func(Progress) error
+	Logger             *slog.Logger
+	ProcessProbe       phaseexec.ProcessProbe
+	Parents            task.Getter
+	CaptureExperiments func() (map[string]string, error)
+	DispatchGit        preparation.Git
+	OutputGit          implementation.OutputGit
+	CandidateGit       review.ReviewCandidateGit
+	ReviewEffects      review.Effects
+
 	AgentRunner          implementation.AgentRunner
 	AgentLauncher        agentexec.Launcher
 	Environment          []string

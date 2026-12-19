@@ -33,7 +33,7 @@ func TestIntegrationWorkflowFreshReviewSelectsBranchTipAndPreparesPublication(t 
 	assert.Contains(t, stderr, "Implementation commit: "+implementation)
 	assert.Contains(t, stderr, "Selected review commit: "+selected)
 	assert.Contains(t, stderr, "\n  "+selected[:7]+" Update operator behavior\n")
-	assert.Contains(t, stderr, "operator-change.txt")
+	assert.NotContains(t, stderr, "operator-change.txt", "the file list is available on demand")
 	require.Len(t, f.agent.contexts, 2)
 	args := reviewScopeRead(t, f.agent.contexts[1], []string{"task", "show", "review", taskID, "1", "--workflow", "1", "--json"})
 	scopeOutput, _ := f.mustExecute(args...)

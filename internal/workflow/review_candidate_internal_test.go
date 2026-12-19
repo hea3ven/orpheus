@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 
 	"github.com/hea3ven/orpheus/internal/testutil"
 )
@@ -10,9 +11,11 @@ type candidateReadinessGit struct {
 	*testutil.RetainedCheckout
 }
 
-func (g *candidateReadinessGit) DiffStat(_ context.Context, dir, _, _ string) (string, error) {
-	g.Directory = dir
-	return "", g.Err
+func (g *candidateReadinessGit) DiffFiles(context.Context, string, string, string) ([]gitmeta.DiffFile, error) {
+	panic("unexpected diff")
+}
+func (g *candidateReadinessGit) CommitSubject(context.Context, string, string) (string, error) {
+	panic("unexpected subject")
 }
 
 func (g *candidateReadinessGit) ObserveRemoteBranch(context.Context, string, string) (string, error) {

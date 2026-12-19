@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,7 +40,6 @@ type PipelineRunOptions struct {
 	Source       task.RepositorySource
 	Task         task.Task
 	CandidateGit CandidateReader
-	ReadStatus   func(context.Context, string) (string, error)
 
 	Attempt     taskstate.ReviewAttempt
 	Pipeline    Pipeline
@@ -63,10 +61,9 @@ type PipelineRunOptions struct {
 	RecordChildPID  func(work.AttemptRef, int) error
 	AgentResults    phaseexec.AgentResults
 
-	Execution               ExecutionRequest
-	PauseBeforeManual       bool
-	RenderManualStep        func(ManualStepContext) error
-	ConfirmManualCommand    func(step Step) (bool, error)
+	Execution         ExecutionRequest
+	PauseBeforeManual bool
+
 	PromptManualStep        func(ManualStepPrompt) (ManualResult, error)
 	ManualSubmitted         func(ManualReceipt) error
 	PromptAutomatedBlockers func(review AutomatedBlockerReview) ([]AutomatedBlockerDecision, error)
@@ -75,11 +72,15 @@ type PipelineRunOptions struct {
 
 // PipelineOutcome records the terminal status from a pipeline execution.
 type PipelineOutcome struct {
-	Status taskstate.ReviewStatus
+	ResumeProgress, Paused bool
+	Status                 taskstate.ReviewStatus
 }
 
 // ManualResult contains a finished draft, or no submission when the operator pauses.
-type ManualResult struct{ Submission *ManualSubmission }
+type ManualResult struct {
+	Submission *ManualSubmission
+	Route      work.LimitRoute
+}
 
 // AutomatedBlockerReview carries blocking findings recorded by one automated step.
 type AutomatedBlockerReview struct {
@@ -113,28 +114,11 @@ type AutomatedBlockerDecision struct {
 	Reason       string
 }
 
-// HunkNote is a cached user-authored Hunk review note.
-type HunkNote struct {
-	NoteID    string `json:"noteId"`
-	Source    string `json:"source"`
-	FilePath  string `json:"filePath"`
-	HunkIndex *int   `json:"hunkIndex,omitempty"`
-	OldRange  []int  `json:"oldRange,omitempty"`
-	NewRange  []int  `json:"newRange,omitempty"`
-	Body      string `json:"body"`
-	Title     string `json:"title,omitempty"`
-	Author    string `json:"author,omitempty"`
-	CreatedAt string `json:"createdAt,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
-}
-
 type stepOutcome struct {
 	status  taskstate.ReviewStatus
 	stop    bool
 	restart bool
 }
-
-var hunkNotePollInterval = 250 * time.Millisecond
 
 // ErrManualInputUnavailable reports that an attached manual step could not
 // continue because operator input disappeared. The review attempt should remain
@@ -241,15 +225,6 @@ func executePipeline(opts PipelineRunOptions) (PipelineOutcome, error) {
 
 func pipelineInteraction(opts PipelineRunOptions, request PipelineRequest) (phaseexec.InputID, PipelineAnswer) {
 	switch request := request.(type) {
-	case ManualCommandRequest:
-		if opts.ConfirmManualCommand == nil {
-			return request.ID, ManualCommandAnswer{Err: fmt.Errorf("task run %s: manual step %q requires manual command confirmation hook", opts.TaskID, request.Step.Name)}
-		}
-		confirmed, err := opts.ConfirmManualCommand(request.Step)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
-		}
-		return request.ID, ManualCommandAnswer{Confirmed: confirmed, Err: err}
 	case ManualAssessmentRequest:
 		result, err := opts.PromptManualStep(request.Prompt)
 		return request.ID, ManualAssessmentAnswer{Result: result, Err: err}
@@ -338,14 +313,14 @@ func (s *PipelineExecution) FinishError(current work.State, cause error) (Pipeli
 // executing a check, writing a receipt or starting another attempt. A failed
 // safety check is not a pause.
 func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (PipelineOutcome, error) {
-	if s.active != nil && s.active.safetyVersion == nil && s.active.step.Kind == KindManual && !errors.Is(cause, ErrInteractionRequired) && (s.opts.Context.Err() != nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrManualInputUnavailable)) {
+	if s.active != nil && s.active.safetyVersion == nil && (s.active.step.Kind == KindManual || s.opts.Execution.kind == executionLimit) && !errors.Is(cause, ErrInteractionRequired) && (s.opts.Context.Err() != nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrManualInputUnavailable)) {
 		s.opts.current = &current
 		latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
 		if err != nil {
 			return PipelineOutcome{}, errors.Join(cause, err)
 		}
 		if latest.Status != taskstate.ReviewStatusFailed {
-			return PipelineOutcome{Status: taskstate.ReviewStatusWaitingForManual}, nil
+			return PipelineOutcome{Status: latest.Status, Paused: true}, nil
 		}
 	}
 	return PipelineOutcome{}, cause
@@ -387,116 +362,6 @@ func reviewStepAttrs(opts PipelineRunOptions, step Step) []slog.Attr {
 		slog.String("kind", step.Kind),
 		slog.String("cwd", opts.Workdir),
 	}
-}
-
-func manualCommandCancellation(ctx context.Context, exitCode *int, err error) error {
-	// A real nonnegative exit is independent failure/success evidence, even
-	// when cancellation races with completion. A killed child has exit -1.
-	if exitCode != nil && *exitCode >= 0 {
-		return nil
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	return ctx.Err()
-}
-
-func runManualStepCommand(opts PipelineRunOptions, step Step, env []string) (*int, []HunkNote, error) {
-	if !step.HunkNotes {
-		exitCode, err := runStepCommand(opts, step, env)
-		return exitCode, nil, err
-	}
-	return runHunkBackedManualCommand(opts, step, env)
-}
-
-func runHunkBackedManualCommand(opts PipelineRunOptions, step Step, env []string) (*int, []HunkNote, error) {
-	mergedEnv := mergeEnvironment(opts.Environment, env)
-	if opts.Effects.RunHunkCommand != nil {
-		return opts.Effects.RunHunkCommand(HunkCommandOptions{
-			Context:     opts.Context,
-			Step:        step,
-			Workdir:     opts.Workdir,
-			Environment: mergedEnv,
-			Stdout:      opts.Stdout,
-			Stderr:      opts.Stderr,
-		})
-	}
-
-	span := logging.Start(opts.Context, opts.Logger, "review command",
-		reviewCommandAttrs(opts, step)...,
-	)
-	process := exec.CommandContext(opts.Context, executable(opts.Environment, step.Command), step.Args...)
-	process.Dir = opts.Workdir
-	process.Env = mergedEnv
-	process.Stdout = opts.Stdout
-	process.Stderr = opts.Stderr
-
-	if err := process.Start(); err != nil {
-		span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err), reviewCommandExitAttrs(process, err)...)
-		return nil, nil, err
-	}
-
-	var latest []HunkNote
-	if notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Environment); err == nil {
-		latest = notes
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- process.Wait()
-	}()
-
-	ticker := time.NewTicker(hunkNotePollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case err := <-done:
-			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Environment, latest)
-			exitCode := process.ProcessState.ExitCode()
-			span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err),
-				slog.Int("exit_code", exitCode), slog.Int("note_count", len(latest)))
-			return &exitCode, latest, err
-		case <-ticker.C:
-			notes, err := captureHunkUserNotes(opts.Context, opts.Workdir, opts.Environment)
-			if err == nil {
-				latest = notes
-			}
-		case <-opts.Context.Done():
-			err := <-done
-			latest = captureFinalHunkUserNotes(opts.Context, opts.Workdir, opts.Environment, latest)
-			exitCode := process.ProcessState.ExitCode()
-			span.Finish(opts.Context, "canceled",
-				slog.Int("exit_code", exitCode), slog.Int("note_count", len(latest)))
-			return &exitCode, latest, err
-		}
-	}
-}
-
-func captureFinalHunkUserNotes(ctx context.Context, workdir string, environment []string, fallback []HunkNote) []HunkNote {
-	notes, err := captureHunkUserNotes(ctx, workdir, environment)
-	if err != nil {
-		return fallback
-	}
-	return notes
-}
-
-// captureHunkUserNotes stays quiet because Hunk shares the diagnostic terminal.
-func captureHunkUserNotes(ctx context.Context, workdir string, environment []string) ([]HunkNote, error) {
-	command := exec.CommandContext(ctx, executable(environment, "hunk"), "session", "comment", "list", "--repo", workdir, "--type", "user", "--json")
-	command.Dir = workdir
-	command.Env = mergeEnvironment(environment, nil)
-	output, err := command.Output()
-	if err != nil {
-		return nil, err
-	}
-
-	var response struct {
-		Comments []HunkNote `json:"comments"`
-	}
-	if err := json.Unmarshal(output, &response); err != nil {
-		return nil, fmt.Errorf("decode Hunk user notes: %w", err)
-	}
-	return response.Comments, nil
 }
 
 func launchAgentReview(
@@ -633,10 +498,6 @@ func automatedBlockerControlAction(decisions []AutomatedBlockerDecision) (Automa
 	return action, action != "", nil
 }
 
-func runStepCommand(opts PipelineRunOptions, step Step, env []string) (*int, error) {
-	return runStepCommandWithOutput(opts, step, env, opts.Stdout, opts.Stderr)
-}
-
 func runStepCommandWithOutput(
 	opts PipelineRunOptions,
 	step Step,
@@ -669,16 +530,9 @@ func runStepCommandWithOutput(
 func reviewCommandAttrs(opts PipelineRunOptions, step Step) []slog.Attr {
 	attrs := []slog.Attr{
 		slog.String("component", "review"),
-		slog.String("operation", reviewCommandOperation(step)),
+		slog.String("operation", step.Kind+"_command"),
 	}
 	return append(attrs, reviewStepAttrs(opts, step)...)
-}
-
-func reviewCommandOperation(step Step) string {
-	if step.Kind == KindManual && step.HunkNotes {
-		return "hunk_manual_command"
-	}
-	return step.Kind + "_command"
 }
 
 func reviewCommandStatus(ctx context.Context, process *exec.Cmd, err error) string {

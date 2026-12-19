@@ -7,6 +7,7 @@ type Notice string
 
 const (
 	NoticeManualPending       Notice = "manual_pending"
+	NoticeLimitPending        Notice = "limit_pending"
 	NoticeBlocked             Notice = "blocked"
 	NoticeDecisionPaused      Notice = "decision_paused"
 	NoticeDecisionInterrupted Notice = "decision_interrupted"

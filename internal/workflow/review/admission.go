@@ -205,6 +205,9 @@ func (s *Admission) configuration(intent AdmissionIntent, paused taskstate.Revie
 		}
 	default:
 		request, err = ResumeExecution(pipeline, paused)
+		if savedAgentCapStop(paused) {
+			remaining.Steps = nil
+		}
 	}
 	if err != nil {
 		return AdmittedReview{}, err

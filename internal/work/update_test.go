@@ -417,7 +417,8 @@ func continuedCappedReviewState(t *testing.T) work.State {
 	agent := r.Steps[1].(*work.AgentReviewStep)
 	agent.Verdict = &work.ReviewVerdict{Decision: work.VerdictSendBack, At: at(22)}
 	agent.CheckoutVerifiedAt = new(at(23))
-	r.RepairBudgetStops = []work.RepairBudgetStop{{At: at(23), Used: 1, Maximum: 1}}
+	agent.LimitDecision = &work.LimitDecision{At: at(23), Route: work.LimitManual}
+	r.RepairBudgetStops = []work.RepairBudgetStop{{At: at(23), Used: 1, Maximum: 1, ReviewerStep: 1}}
 	r.AgentHandoff = &work.AgentReviewHandoff{At: at(23), ReviewerStep: 1, ManualStep: 2}
 	contract := &w.ReviewContracts[r.Contract]
 	contract.Slots = append(contract.Slots[:2],

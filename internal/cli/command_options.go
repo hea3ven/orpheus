@@ -51,13 +51,13 @@ type Dependencies struct {
 	// It returns fs.ErrNotExist for an absent path.
 	InspectWorktree func(string) error
 
-	Terminal        TerminalCapabilities
-	DoctorEffects   doctor.Effects
-	PRProvider      pullrequest.Provider
-	SyncGit         branchsync.Git
-	CleanupGit      tasktarget.CleanupGit
-	ReviewEffects   review.Effects
-	ReviewStatus    func(context.Context, string) (string, error)
+	Terminal      TerminalCapabilities
+	DoctorEffects doctor.Effects
+	PRProvider    pullrequest.Provider
+	SyncGit       branchsync.Git
+	CleanupGit    tasktarget.CleanupGit
+	ReviewEffects review.Effects
+
 	FinalizationGit delivery.Git
 	// DirectPublicationGit overrides direct Git effects. If nil, a FinalizationGit
 	// that implements delivery.DirectGit is reused before selecting the local adapter.
@@ -109,7 +109,7 @@ func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	invocation.cleanupGit = cmp.Or(d.CleanupGit, invocation.cleanupGit)
 	invocation.repositoryRemovalGit = cmp.Or(d.RepositoryRemovalGit, invocation.repositoryRemovalGit)
 	invocation.reviewEffects = d.ReviewEffects
-	invocation.reviewStatus = d.ReviewStatus
+
 	invocation.finalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, localCheckout{})
 	invocation.directPublicationGit = d.DirectPublicationGit
 	if invocation.directPublicationGit == nil {

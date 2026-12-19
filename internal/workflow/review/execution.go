@@ -21,6 +21,7 @@ const (
 	executionResumeDecision
 	executionContinue
 	executionRetryCheck
+	executionLimit
 )
 
 // ExecutionRequest selects exactly one execution alternative. Its zero value is
@@ -53,6 +54,8 @@ func ResumeExecution(pipeline Pipeline, paused taskstate.ReviewAttempt) (Executi
 	}
 	request := ExecutionRequest{owner: owner, attempt: paused.Attempt, pipeline: paused.Pipeline, step: paused.Step}
 	switch paused.Status {
+	case taskstate.ReviewStatusBlocked:
+		request.kind = executionLimit
 	case taskstate.ReviewStatusWaitingForManual:
 		request.kind = executionResumeStep
 	case taskstate.ReviewStatusWaitingForAutomatedDecision:
@@ -86,7 +89,7 @@ func ContinueExecution(pipeline Pipeline, attempt taskstate.ReviewAttempt) (Exec
 
 // Resumed reports whether the request continues a paused review.
 func (r ExecutionRequest) Resumed() bool {
-	return r.kind == executionResumeStep || r.kind == executionResumeDecision || r.kind == executionContinue || r.kind == executionRetryCheck
+	return r.kind == executionResumeStep || r.kind == executionResumeDecision || r.kind == executionContinue || r.kind == executionRetryCheck || r.kind == executionLimit
 }
 
 // ResumesAutomatedDecision reports whether to present existing automated findings.
@@ -105,6 +108,9 @@ func (r ExecutionRequest) ValidateResume(pipeline Pipeline, paused taskstate.Rev
 	}
 	if r.ResumesAutomatedDecision() {
 		want = taskstate.ReviewStatusWaitingForAutomatedDecision
+	}
+	if r.kind == executionLimit && savedAgentCapStop(paused) {
+		want = taskstate.ReviewStatusBlocked
 	}
 	if paused.Status != want {
 		return fmt.Errorf("%w: attempt %d is %q, expected %q", ErrInvalidExecution, paused.Attempt, paused.Status, want)
@@ -139,7 +145,7 @@ func (r ExecutionRequest) validateTarget(pipeline Pipeline, attempt taskstate.Re
 			return fmt.Errorf("%w: fresh execution requires a new attempt at step one", ErrInvalidExecution)
 		}
 		return nil
-	case executionResumeStep, executionResumeDecision, executionContinue, executionRetryCheck:
+	case executionResumeStep, executionResumeDecision, executionContinue, executionRetryCheck, executionLimit:
 		if len(attempt.Steps) == 0 || !r.owner.Equal(attempt.Steps[len(attempt.Steps)-1].Address) || r.owner.Step == nil || *r.owner.Step != len(attempt.Steps)-1 || r.owner.RepositoryID != attempt.Address.RepositoryID || r.owner.TaskID != attempt.Address.TaskID || r.owner.Workflow != attempt.Address.Workflow || r.owner.Phase != attempt.Address.Phase || r.owner.BranchSync != nil {
 			return fmt.Errorf("%w: resumed ownership address changed", ErrInvalidExecution)
 		}
@@ -149,6 +155,10 @@ func (r ExecutionRequest) validateTarget(pipeline Pipeline, attempt taskstate.Re
 	default:
 		return fmt.Errorf("%w: execution alternative is required", ErrInvalidExecution)
 	}
+	return r.validateStep(pipeline, attempt)
+}
+
+func (r ExecutionRequest) validateStep(pipeline Pipeline, attempt taskstate.ReviewAttempt) error {
 	index, err := pipelineStartIndex(pipeline, r.step)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidExecution, err)
@@ -158,7 +168,10 @@ func (r ExecutionRequest) validateTarget(pipeline Pipeline, attempt taskstate.Re
 	if last.Name != step.Name || last.Kind != step.Kind {
 		return fmt.Errorf("%w: review pipeline %q no longer contains current step %q with type %q; restore that name and type in config.yaml", ErrInvalidExecution, pipeline.Name, last.Name, last.Kind)
 	}
-	if r.kind == executionContinue {
+	if r.kind == executionLimit && !savedAgentCapStop(attempt) {
+		return fmt.Errorf("%w: not at repair limit", ErrInvalidExecution)
+	}
+	if r.kind == executionContinue || r.kind == executionLimit {
 		return validateCompletedStep(attempt, step)
 	}
 	if r.kind == executionResumeStep {
