@@ -168,6 +168,19 @@ func (s *Service) activate(ctx context.Context, current work.State, setup Setup,
 	return nil
 }
 
+// SetupFromContext describes an established checkout without inspecting Git.
+// The baseline remains the workflow's starting point, not the revision under review.
+func SetupFromContext(c work.WorkContext, lifecycle TaskWorktreeLifecycle) Setup {
+	return Setup{
+		Branch:         c.TaskBranch,
+		WorktreePath:   c.Directory,
+		StartingCommit: c.Baseline.Commit,
+		StartingTree:   c.Baseline.Tree,
+		CheckpointRef:  c.CheckpointRef,
+		Lifecycle:      lifecycle,
+	}
+}
+
 func setupContext(setup Setup) work.WorkContext {
 	return work.WorkContext{Directory: setup.WorktreePath, TaskBranch: setup.Branch, CheckpointRef: setup.CheckpointRef, Baseline: work.CodeIdentity{Commit: setup.StartingCommit, Tree: setup.StartingTree}}
 }

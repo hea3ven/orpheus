@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,11 +36,18 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 	}})
 
 	f.mustExecute("task", "config", "--pipeline", "strict", taskID)
+	f.options.Dependencies.DispatchGit = unavailablePreparation{Git: f.options.Dependencies.DispatchGit, err: errors.New("repair repeated checkout setup")}
 	_, _, err := f.runError("k\n", "task", "run", taskID)
 	require.ErrorIs(t, err, lostCapture)
 	interrupted, _ := f.loadFinalTask(taskID)
 	require.Len(t, interrupted.Runs, 2)
 	require.Len(t, interrupted.Reviews, 1, "no re-review has been reserved")
+	assert.Equal(t, []string{taskID}, f.backend.markCalls, "only initial preparation activates the task")
+	require.Len(t, f.agent.launches, 2)
+	assert.Equal(t, checkout.branch, f.agent.launches[1].environment["ORPHEUS_BRANCH"])
+	assert.Equal(t, checkout.initial, interrupted.BaselineCommit)
+	effort := interrupted.Work.ActiveWorkflow().LastPhase().(*work.ImplementationPhase)
+	assert.Equal(t, &work.OutputRef{Phase: 2}, effort.Input, "repair takes the revision retained by Review")
 	assert.Equal(t, taskstate.RunStatusSucceeded, interrupted.Runs[1].Status)
 	assert.Equal(t, "finish_implementation", inspectTaskRunWorkflow(t, f, taskID).Next.Action)
 	committed := checkout.head

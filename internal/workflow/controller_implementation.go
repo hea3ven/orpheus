@@ -67,8 +67,13 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 	}}, nil
 }
 
-func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup preparation.Setup) phaseDriver {
-	base := inv.base
+func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup preparation.Setup) (phaseDriver, error) {
+	// Preparation can activate the task, and its title can change during an attached review.
+	base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
+	if err != nil {
+		return phaseDriver{}, err
+	}
+	inv.base = base
 	runner := s.runner(base.RepoID(), base.TaskID())
 	dispatch := &implementation.Dispatch{
 		Paths:                s.Paths,
@@ -86,7 +91,7 @@ func (s Controller) implementationEntry(inv *advanceInvocation, followUp *taskst
 		Setup:          setup,
 		ReviewFollowUp: followUp,
 	}
-	return implementationDriver(implementation.NewEntry(s.implementationOptions(inv), dispatch, opts))
+	return implementationDriver(implementation.NewEntry(s.implementationOptions(inv), dispatch, opts)), nil
 }
 
 func (s Controller) implementationOptions(inv *advanceInvocation) implementation.PhaseOptions {

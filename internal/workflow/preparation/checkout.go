@@ -40,7 +40,8 @@ type Setup struct {
 	Branch       string
 	WorktreePath string
 	Lifecycle    TaskWorktreeLifecycle
-	// StartingCommit is the verified HEAD before implementation begins.
+	// StartingCommit is the checkout HEAD until baseline preparation replaces
+	// it with the original workflow baseline.
 	StartingCommit string
 	StartingTree   string
 	CheckpointRef  string

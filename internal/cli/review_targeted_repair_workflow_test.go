@@ -68,6 +68,9 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 		return ok && attempt.FollowUp != nil
 	})
 	f.mustExecute("task", "config", id, "--pipeline", "strict")
+	dispatchGit := f.options.Dependencies.DispatchGit
+	unavailable := errors.New("checkout setup unavailable")
+	f.options.Dependencies.DispatchGit = unavailablePreparation{Git: dispatchGit, err: unavailable}
 	_, _, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, interrupted)
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
@@ -87,6 +90,13 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 	assert.Len(t, f.agent.launches, 2, "missing configured pipeline must not launch an implementer")
 	assert.Equal(t, commit, checkout.head)
 	f.pipelines("quick", pipelines)
+	_, _, err = f.runError("", "task", "run", id)
+	require.ErrorIs(t, err, unavailable, "a saved send-back alone cannot establish the checkout on resume")
+	retained, _ = f.loadFinalTask(id)
+	assert.Equal(t, sentBack.Work, retained.Work)
+	assert.Len(t, f.agent.launches, 2)
+
+	f.options.Dependencies.DispatchGit = dispatchGit
 	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, crash)
 	failed, _ := f.loadFinalTask(id)

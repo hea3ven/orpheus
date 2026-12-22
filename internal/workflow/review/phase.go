@@ -151,6 +151,7 @@ func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
 		return run(op), nil
 	}
 	if repair, ok := selected.Outcome(); ok {
+		repair.PipelineRanThisInvocation = s.completed
 		return finish(repair), nil
 	}
 	return PhaseSelection{}, errors.New("repair admission must continue the pending review before selecting a repair")

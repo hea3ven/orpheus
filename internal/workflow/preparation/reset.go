@@ -142,14 +142,7 @@ func (s *Service) applyResetSelection(ctx context.Context, git ResetGit, owner i
 			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Changed: changed, Run: func(ctx context.Context) phaseexec.Result {
-			setup := Setup{
-				Branch:         target.TaskBranch,
-				WorktreePath:   target.Directory,
-				StartingCommit: target.Baseline.Commit,
-				StartingTree:   target.Baseline.Tree,
-				CheckpointRef:  target.CheckpointRef,
-				Lifecycle:      s.resetSetupLifecycle(previous.Directory, target.Directory),
-			}
+			setup := SetupFromContext(target, s.resetSetupLifecycle(previous.Directory, target.Directory))
 			return phaseexec.Result{Err: s.activate(ctx, *snapshot, setup, reuse)}
 		}}, nil
 	}})

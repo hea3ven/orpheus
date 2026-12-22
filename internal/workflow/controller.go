@@ -337,13 +337,7 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	case phaseStopped:
 		return phaseDriver{}, nil
 	case preparationCompleted:
-		// Preparation may have activated the task source from open to in_progress.
-		base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
-		if err != nil {
-			return phaseDriver{}, err
-		}
-		inv.base = base
-		return s.implementationEntry(inv, outcome.followUp, outcome.Setup), nil
+		return s.implementationEntry(ctx, inv, outcome.followUp, outcome.Setup)
 	case implementationRetry:
 		return s.retryImplementation(current, inv, outcome.RetryRequested)
 	case repairRequested:
@@ -351,7 +345,11 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 		if err := s.Frontend.AutonomousFollowUp(prior, prior.Review.Attempt, outcome.FollowUp.FindingIndexes); err != nil {
 			return phaseDriver{}, err
 		}
-		return s.preparationDriver(inv, &outcome.FollowUp)
+		if !outcome.PipelineRanThisInvocation {
+			return s.preparationDriver(inv, &outcome.FollowUp)
+		}
+		setup := preparation.SetupFromContext(*current.ActiveWorkflow().Context(), preparation.TaskWorktreeLifecycleReused)
+		return s.implementationEntry(ctx, inv, &outcome.FollowUp, setup)
 	case implementationCaptured:
 		base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
 		if err != nil {

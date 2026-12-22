@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"context"
 	"io"
 	"strings"
 	"testing"
@@ -10,8 +11,19 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/stretchr/testify/require"
 )
+
+// unavailablePreparation fails checkout setup without affecting Review's Git checks.
+type unavailablePreparation struct {
+	preparation.Git
+	err error
+}
+
+func (g unavailablePreparation) WorktreeRoot(context.Context, string) (string, error) {
+	return "", g.err
+}
 
 // withCapturedImplementation leaves a fresh task ready to enter its first review.
 func (f *taskWorkflowFixture) withCapturedImplementation() (string, *memoryWorktree) {
