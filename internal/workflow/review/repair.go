@@ -12,10 +12,13 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// RepairNeeded authorizes a targeted implementation transition from Review.
+// RepairNeeded authorizes a targeted repair or generic follow-up.
 type RepairNeeded struct {
 	Review   taskstate.ReviewAttempt
 	FollowUp taskstate.ReviewFollowUp
+	// A saved send-back can reach repair admission without running the
+	// pipeline and its checkout checks in this invocation.
+	PipelineRanThisInvocation bool
 }
 
 // RepairAdmission drives the boundary where a blocked Review would otherwise
