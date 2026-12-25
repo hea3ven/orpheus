@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -30,7 +28,12 @@ type externalReviewMerged struct{ PRURL string }
 func (publicationDelivered) phaseOutcome() {}
 func (externalReviewMerged) phaseOutcome() {}
 
-func (s Controller) deliveryPhase(base ReviewContext, backend delivery.Backend, runner phaseexec.Runner) *delivery.Service {
+func (s Controller) newPublicationPhase(base ReviewContext, resumed bool) (*delivery.Service, error) {
+	backend, err := s.BackendFactory(base.Source)
+	if err != nil {
+		return nil, err
+	}
+	runner := s.runner(base.RepoID(), base.TaskID())
 	return &delivery.Service{
 		Paths:            runner.Paths,
 		Source:           base.Source,
@@ -42,19 +45,10 @@ func (s Controller) deliveryPhase(base ReviewContext, backend delivery.Backend, 
 		ProcessProbe:     s.ProcessProbe,
 		PRProvider:       s.PRProvider,
 		Commit:           runner.Commit,
+		PromptRecovery:   s.PublicationPrompt,
+		Progress:         func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
 		Logger:           s.Logger,
-	}
-}
-
-func (s Controller) newPublicationPhase(base ReviewContext, resumed bool) (*delivery.Service, error) {
-	backend, err := s.BackendFactory(base.Source)
-	if err != nil {
-		return nil, err
-	}
-	runner := s.runner(base.RepoID(), base.TaskID())
-	phase := s.deliveryPhase(base, backend, runner)
-	phase.Progress = func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) }
-	return phase, nil
+	}, nil
 }
 
 func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
@@ -77,10 +71,10 @@ func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.S
 		if op, ok := selected.Operation(); ok {
 			return runPhase(op), nil
 		}
-		if request, ok := selected.Input(); ok {
-			return phaseexec.Await[delivery.Request, phaseOutcome](request), nil
-		}
 		outcome, _ := selected.Outcome()
+		if _, stopped := outcome.(delivery.Stopped); stopped {
+			return endPhase(phaseStopped{}), nil
+		}
 		return endPhase(publicationDelivered{Outcome: outcome}), nil
 	}}
 }
@@ -210,78 +204,6 @@ func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemp
 	phase.StartAfter(passed.Review.Address)
 	inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePassed, Context: passed}
 	return s.publicationPhaseDriver(inv.base, phase), nil
-}
-
-func (s Controller) respondDelivery(ctx context.Context, id InteractionID, response any) (View, error) {
-	base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
-	if err != nil {
-		return View{}, err
-	}
-	if base.RepoID() != id.Owner.RepositoryID {
-		return View{}, phaseexec.ErrStaleInput
-	}
-	backend, err := s.BackendFactory(base.Source)
-	if err != nil {
-		return View{}, err
-	}
-	runner := s.runner(base.RepoID(), base.TaskID())
-	current, err := runner.Load(ctx)
-	if err != nil {
-		return View{}, err
-	}
-	view, err := interactionView(base.Task, current)
-	if err != nil {
-		return View{}, err
-	}
-	if err := validateInteractionID(view.Pending, id); err != nil {
-		return View{}, err
-	}
-	answer, ok := response.(delivery.Answer)
-	if _, pause := response.(PauseResponse); pause {
-		answer, ok = delivery.PauseAnswer{}, true
-	}
-	if !ok {
-		return View{}, errors.New("response does not match pending publication interaction")
-	}
-	phase := s.deliveryPhase(base, backend, runner)
-	op, err := phase.Respond(current, phaseexec.InputID{Owner: id.Owner, Version: id.Version, Kind: string(id.Kind)}, answer)
-	if err != nil {
-		return View{}, err
-	}
-	ctx = gitmeta.ContextWithLogger(ctx, logging.ForTask(s.Logger, base.RepoID(), base.TaskID()))
-	saved, err := runner.Execute(ctx, current, op)
-	if err != nil {
-		return View{}, err
-	}
-	return interactionView(base.Task, saved)
-}
-
-// InspectPublicationRecovery keeps the current read-only frontend entry point.
-func (s Controller) InspectPublicationRecovery(ctx context.Context, id InteractionID) (delivery.PublicationRecovery, error) {
-	base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
-	if err != nil {
-		return delivery.PublicationRecovery{}, err
-	}
-	if base.RepoID() != id.Owner.RepositoryID {
-		return delivery.PublicationRecovery{}, phaseexec.ErrStaleInput
-	}
-	backend, err := s.BackendFactory(base.Source)
-	if err != nil {
-		return delivery.PublicationRecovery{}, err
-	}
-	runner := s.runner(base.RepoID(), base.TaskID())
-	current, err := runner.Load(ctx)
-	if err != nil {
-		return delivery.PublicationRecovery{}, err
-	}
-	view, err := interactionView(base.Task, current)
-	if err != nil {
-		return delivery.PublicationRecovery{}, err
-	}
-	if err := validateInteractionID(view.Pending, id); err != nil {
-		return delivery.PublicationRecovery{}, err
-	}
-	return s.deliveryPhase(base, backend, runner).InspectRecovery(ctx, current, phaseexec.InputID{Owner: id.Owner, Version: id.Version, Kind: string(id.Kind)})
 }
 
 func applyObservedPRState(prState pullrequest.State) func(*View) {

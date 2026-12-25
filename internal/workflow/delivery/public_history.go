@@ -23,30 +23,30 @@ type prObservation struct {
 	url string
 }
 
-func (s *Service) nextPR(current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) nextPR(current work.State, selected committedPublication) (PhaseSelection, error) {
 	owner, p := selected.owner(current), selected.publication
 	if s.preflight == nil || !s.preflight.owner.Equal(owner) {
-		return phaseexec.Run[Request, Outcome](s.publicPreflight(owner, true)), nil
+		return run(s.publicPreflight(owner, true)), nil
 	}
 	if p.Operation == nil {
-		return phaseexec.Run[Request, Outcome](s.packagePublic(owner)), nil
+		return run(s.packagePublic(owner)), nil
 	}
 	if p.Operation.Public == nil {
-		return phaseexec.Selection[Request, Outcome]{}, errors.New("publication packaging needs an interactive restore-or-manual-repair decision; continue task run")
+		return PhaseSelection{}, errors.New("publication packaging needs an interactive restore-or-manual-repair decision; continue task run")
 	}
 	if needsPackageComparison(p) {
-		return phaseexec.Run[Request, Outcome](s.describePackageChanges(owner)), nil
+		return run(s.describePackageChanges(owner)), nil
 	}
 	if !s.preflight.pushed {
-		return phaseexec.Run[Request, Outcome](s.pushPublicBranch(owner)), nil
+		return run(s.pushPublicBranch(owner)), nil
 	}
 	if s.prObservation == nil {
-		return phaseexec.Run[Request, Outcome](s.findPR(owner)), nil
+		return run(s.findPR(owner)), nil
 	}
 	if s.prObservation.url == "" {
-		return phaseexec.Run[Request, Outcome](s.createPR(owner)), nil
+		return run(s.createPR(owner)), nil
 	}
-	return phaseexec.Run[Request, Outcome](s.observePRDelivery(owner)), nil
+	return run(s.observePRDelivery(owner)), nil
 }
 
 func publicOperation(owner work.AttemptRef) *work.PublicationOperation {

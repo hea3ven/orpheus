@@ -3,16 +3,14 @@ package workflow
 import (
 	"context"
 	"errors"
-	"github.com/hea3ven/orpheus/internal/work"
 
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-// The facade routes typed answers. Review owns input/configuration/revision
-// validation and mutation; the runner performs the single accepted save.
-func (s Controller) respondReview(ctx context.Context, id InteractionID, response any) (View, error) {
-
+// Respond submits an answer to a pending review assessment without advancing.
+func (s Controller) Respond(ctx context.Context, id InteractionID, response any) (View, error) {
 	base, current, err := s.inspectReviewResponse(ctx, id)
 	if err != nil {
 		return View{}, err

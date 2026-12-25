@@ -51,10 +51,18 @@ type worktreePublicationGit struct {
 	beforePackage func()
 	beforePush    func()
 	beforeRelease func()
+	beforeReset   func()
 	hook          func(*memoryWorktree) error
 	observeError  error
 	losePush      bool
 	releaseError  error
+}
+
+func (g *worktreePublicationGit) ResetHard(ctx context.Context, dir, commit string) error {
+	if g.beforeReset != nil {
+		g.beforeReset()
+	}
+	return g.memoryWorktreeRepo.ResetHard(ctx, dir, commit)
 }
 
 func (g *worktreePublicationGit) ResetSoft(_ context.Context, dir string, _ gitmeta.CheckoutIdentity, commit string) error {

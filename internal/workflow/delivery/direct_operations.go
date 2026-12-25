@@ -11,38 +11,38 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-func (s *Service) nextDirect(ctx context.Context, current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) nextDirect(ctx context.Context, current work.State, selected committedPublication) (PhaseSelection, error) {
 	owner, p, w := selected.owner(current), selected.publication, selected.workflow
 	prepared := w.PublicPreparation(p)
 	if prepared == p {
 		selected, err := s.nextPublicPreparation(owner, p)
 		if err != nil {
-			return phaseexec.Selection[Request, Outcome]{}, err
+			return PhaseSelection{}, err
 		}
 		if selected != nil {
-			return phaseexec.Run[Request, Outcome](*selected), nil
+			return run(*selected), nil
 		}
 	}
 	sync := w.PublicSync(p)
 	if sync == nil {
 		if s.syncInput != nil {
-			return phaseexec.Run[Request, Outcome](s.mergeDirectSync(owner)), nil
+			return run(s.mergeDirectSync(owner)), nil
 		}
-		return phaseexec.Run[Request, Outcome](s.beginDirectSync(owner)), nil
+		return run(s.beginDirectSync(owner)), nil
 	}
 	if sync.Result == nil {
-		return s.nextResolver(current, selected)
+		return run(s.nextResolver(owner)), nil
 	}
 	if sync.Result.Commit != prepared.Operation.Public.Commit && p.Input.Code.CodeIdentity != *sync.Result {
-		return phaseexec.Run[Request, Outcome](s.renewSynchronizedInput(owner, *sync.Result, sync.Destination)), nil
+		return run(s.renewSynchronizedInput(owner, *sync.Result, sync.Destination)), nil
 	}
 	if p.Integration == nil {
-		return phaseexec.Run[Request, Outcome](s.prepareIntegration(ctx, owner)), nil
+		return run(s.prepareIntegration(ctx, owner)), nil
 	}
 	if p.Integration.Result == nil {
-		return phaseexec.Selection[Request, Outcome]{}, errors.New("unrecorded integration needs explicit operator restoration or manual repair")
+		return PhaseSelection{}, errors.New("unrecorded integration needs explicit operator restoration or manual repair")
 	}
-	return phaseexec.Run[Request, Outcome](s.pushIntegration(owner)), nil
+	return run(s.pushIntegration(owner)), nil
 }
 
 func (s *Service) beginDirectSync(owner work.AttemptRef) phaseexec.Operation {

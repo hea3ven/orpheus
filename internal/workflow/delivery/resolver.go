@@ -14,18 +14,15 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Service) nextResolver(current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
-	owner := selected.owner(current)
+// Only a conflict started by this invocation can reach the resolver.
+func (s *Service) nextResolver(owner work.AttemptRef) phaseexec.Operation {
 	if s.resolverObserved {
-		return phaseexec.Run[Request, Outcome](s.completeConflictMerge(owner)), nil
+		return s.completeConflictMerge(owner)
 	}
 	if s.resolverLaunch != nil {
-		return phaseexec.Run[Request, Outcome](s.runResolver(owner)), nil
+		return s.runResolver(owner)
 	}
-	if s.freshConflict {
-		return phaseexec.Run[Request, Outcome](s.prepareResolver(owner)), nil
-	}
-	return phaseexec.Await[Request, Outcome](Request{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: RecoveryInput}}), nil
+	return s.prepareResolver(owner)
 }
 
 func (s *Service) prepareResolver(owner work.AttemptRef) phaseexec.Operation {

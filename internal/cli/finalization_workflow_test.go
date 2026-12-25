@@ -5,11 +5,13 @@ package cli_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -511,7 +513,42 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					f.run("c\n", "task", "run", id)
 					assert.Equal(t, head, repo.originHeads["main"])
 				} else {
-					f.run("r\n", "task", "run", id)
+					if !repoRoot && !tc.sync {
+						other := anInProgressTask("alpha-root-owner")
+						other.Metadata = taskmodel.Metadata{taskmodel.MetadataBranch: "other-work", taskmodel.MetadataWorktree: taskWorkflowRepoRoot}
+						git.beforeReset = func() { t.Fatal("reset ran despite another root owner") }
+						claimDuringPrompt := &publicationConsentMutation{Writer: io.Discard, trigger: "Recovery [", mutate: func() {
+							f.backend.tasks[other.ID] = other
+						}}
+						err = f.runWithWriters("r\n", io.Discard, claimDuringPrompt, "task", "run", id)
+						require.ErrorContains(t, err, "alpha-root-owner owning repo-root metadata")
+						preserved, _ = f.loadFinalTask(id)
+						assert.Equal(t, before, preserved)
+						assert.Equal(t, head, checkout.head)
+
+						_, blockedNotice, err := f.runError("r\n", "task", "run", id)
+						require.ErrorContains(t, err, "alpha-root-owner owning repo-root metadata")
+						assert.NotContains(t, blockedNotice, "Recovery [")
+						delete(f.backend.tasks, other.ID)
+					}
+
+					promptLockChecked, resetLockChecked := false, false
+					promptWriter := &publicationConsentMutation{Writer: io.Discard, trigger: "Recovery [", mutate: func() {
+						promptLockChecked = true
+						require.NoError(t, state.WithGlobalMutationLock(f.paths, "unrelated mutation during recovery prompt", func() error { return nil }))
+					}}
+					git.beforeReset = func() {
+						resetLockChecked = true
+						if tc.sync {
+							require.NoError(t, state.WithGlobalMutationLock(f.paths, "unrelated mutation during sync recovery", func() error { return nil }))
+						} else {
+							f.assertMutationLockHeld()
+						}
+					}
+					require.NoError(t, f.runWithWriters("r\n", io.Discard, promptWriter, "task", "run", id))
+					git.beforeReset = nil
+					assert.True(t, promptLockChecked)
+					assert.True(t, resetLockChecked)
 					assert.Equal(t, public.Commit, repo.originHeads["main"])
 					if tc.hook {
 						assert.Equal(t, "hook output\n", checkout.filesAt(public.Commit)["hook.txt"])
@@ -540,6 +577,66 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 			})
 		}
 	}
+
+	t.Run("active or unverifiable direct-sync resolver prevents recovery until absent", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		direct.conflictFile = "feature.txt"
+		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "resolver"}, map[string]agent.Profile{
+			"implementer": {Command: "unused-implementer"},
+			"resolver":    {Harness: "pi", Model: "openai-codex/gpt-5.4-mini"},
+		})
+		f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{
+			exitWithoutCompletion: true,
+			editWorktree: editFixtureCheckout(direct.memoryWorktreeRepo, func(w *memoryWorktree) {
+				w.write("feature.txt", "partial resolution\n")
+			}),
+		})
+		lostExit := errors.New("resolver exit recording lost")
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+			snapshot, err := workstate.Decode(data)
+			if err != nil {
+				return nil
+			}
+			p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+			if !ok || p.DirectSync == nil || p.DirectSync.Execution == nil {
+				return nil
+			}
+			if _, exited := p.DirectSync.Execution.Process.(*work.ExitedProcess); exited {
+				return lostExit
+			}
+			return nil
+		}))
+		_, _, err := f.runError("a\n", "task", "run", id)
+		require.ErrorIs(t, err, lostExit)
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+		before, _ := f.loadFinalTask(id)
+		beforeHead := checkout.head
+		for _, liveness := range []agentexec.ProcessLiveness{agentexec.ProcessLive, agentexec.ProcessUnknown} {
+			f.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) {
+				return liveness, nil
+			}
+			_, notice, err := f.runError("r\n", "task", "run", id)
+			require.ErrorContains(t, err, "direct resolver prevents recovery")
+			assert.NotContains(t, notice, "Recovery [")
+			assert.Equal(t, "partial resolution\n", checkout.files["feature.txt"])
+			assert.Equal(t, beforeHead, checkout.head)
+			preserved, _ := f.loadFinalTask(id)
+			assert.Equal(t, before, preserved)
+		}
+
+		f.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) {
+			return agentexec.ProcessAbsent, nil
+		}
+		direct.conflictFile = ""
+		f.run("r\n", "task", "run", id)
+		closed, item := f.loadFinalTask(id)
+		previous := closed.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+		assert.IsType(t, &work.InterruptedProcess{}, previous.DirectSync.Execution.Process)
+		assert.Equal(t, taskmodel.StatusClosed, item.Status)
+		assert.Equal(t, before.Reviews, closed.Reviews)
+	})
 }
 
 func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePrivateRefRelease(t *testing.T) {
