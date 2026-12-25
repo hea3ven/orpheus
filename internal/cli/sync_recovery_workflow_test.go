@@ -344,7 +344,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 
 func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 	for _, flow := range []publication.IntegrationFlow{publication.IntegrationFlowPullRequest, publication.IntegrationFlowDirectMerge} {
-		for _, failure := range []string{"close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "stop after intent", "terminal observation"} {
+		for _, failure := range []string{"open finalization", "close rejected", "ambiguous close", "closure recording", "closure inspection", "closure intent", "stop after intent", "terminal observation"} {
 			if flow == publication.IntegrationFlowDirectMerge && failure == "terminal observation" {
 				continue
 			}
@@ -372,8 +372,15 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					}
 				}
 				backend := &publicationSourceFault{memoryTaskBackend: f.backend}
-				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
 				injected := errors.New("injected finalization failure")
+				failFinalizationBackend := false
+				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					if failFinalizationBackend {
+						failFinalizationBackend = false
+						return nil, injected
+					}
+					return backend, nil
+				}
 				backend.beforeClose = func() {
 					f.assertMutationLockHeld()
 					prev, err := backend.memoryTaskBackend.Get(t.Context(), id)
@@ -392,6 +399,21 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					}
 				}
 				switch failure {
+				case "open finalization":
+					require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+						proposed, err := workstate.Decode(data)
+						if err != nil {
+							return err
+						}
+						last := proposed.Workflows[0].LastPhase()
+						if pub, ok := last.(*work.PublicationPhase); ok && pub.Delivery != nil {
+							failFinalizationBackend = true
+						}
+						if ext, ok := last.(*work.ExternalReviewPhase); ok && ext.Outcome != nil && ext.Outcome.State == work.PRMerged {
+							failFinalizationBackend = true
+						}
+						return nil
+					}))
 				case "close rejected":
 					backend.closeError = injected
 				case "ambiguous close":
@@ -437,8 +459,11 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 
 				require.ErrorIs(t, err, injected)
+				if failure != "terminal observation" {
+					assert.ErrorContains(t, err, "resume finalization")
+				}
 				assert.Contains(t, repo.worktrees, checkout.dir, "cleanup must wait for durable source closure")
-				if failure == "closure intent" || failure == "stop after intent" {
+				if failure == "open finalization" || failure == "closure intent" || failure == "stop after intent" {
 					assert.Zero(t, closes, "closure must not run before Finalization and its intent are durable")
 				}
 				pending, loadErr := f.taskStore.Load("alpha", id)
@@ -461,7 +486,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 				backend.closedReadError = nil
 				inspection := inspectTaskRunWorkflow(t, f, id)
-				if failure != "terminal observation" && failure != "closure intent" {
+				if failure != "terminal observation" && failure != "open finalization" && failure != "closure intent" {
 					assert.NotNil(t, inspection.ClosureIntentAt)
 				} else {
 					assert.Nil(t, inspection.ClosureIntentAt)

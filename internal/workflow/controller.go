@@ -236,26 +236,11 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 	}()
 
 	driver, err := s.driverFor(current, inv)
-	for err == nil {
-		selected, selectErr := driver.next(ctx, current)
-		if selectErr != nil {
-			return selectErr
-		}
-		if op, ok := selected.Operation(); ok {
-			execute := driver.execute
-			if execute == nil {
-				execute = runner.Execute
-			}
-			saved, err := execute(ctx, current, op)
-			if err != nil || inv.result.Finalization != nil {
-				return err
-			}
-			current = saved
-			continue
-		}
-		outcome, ok := selected.Outcome()
-		if !ok {
-			return errors.New("phase returned no operation or outcome")
+	for err == nil && driver.next != nil {
+		var outcome phaseOutcome
+		current, outcome, err = driver.run(ctx, runner, current, inv)
+		if err != nil || inv.result.Finalization != nil {
+			return err
 		}
 		switch delivered := outcome.(type) {
 		case publicationDelivered:
@@ -264,11 +249,39 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 			finalizing = true
 		}
 		driver, err = s.transition(ctx, current, inv, outcome)
-		if driver.next == nil {
-			return err
-		}
 	}
 	return err
+}
+
+func (d phaseDriver) run(
+	ctx context.Context,
+	runner phaseexec.Runner,
+	current work.State,
+	inv *advanceInvocation,
+) (work.State, phaseOutcome, error) {
+	execute := d.execute
+	if execute == nil {
+		execute = runner.Execute
+	}
+	for {
+		selected, err := d.next(ctx, current)
+		if err != nil {
+			return current, nil, err
+		}
+		if op, ok := selected.Operation(); ok {
+			saved, err := execute(ctx, current, op)
+			if err != nil || inv.result.Finalization != nil {
+				return saved, nil, err
+			}
+			current = saved
+			continue
+		}
+		outcome, ok := selected.Outcome()
+		if !ok {
+			return current, nil, errors.New("phase returned no operation or outcome")
+		}
+		return current, outcome, nil
+	}
 }
 
 func latestWorkflow(current *work.State) *work.Workflow {
