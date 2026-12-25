@@ -15,22 +15,30 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
 // Service is scoped to one dispatch. Setup observations are transient; a fresh
 // invocation reconciles Git and task-source metadata rather than resuming a cursor.
 type Service struct {
-	Paths         state.Paths
-	Repository    task.Repository
-	Task          task.Task
-	Git           Git
-	Backend       Backend
-	Parents       task.Getter
-	FollowUp      *taskstate.ReviewFollowUp
-	Logger        *slog.Logger
-	setup         *Setup
-	needsCreation bool
+	Paths                state.Paths
+	Repository           task.Repository
+	Task                 task.Task
+	Git                  Git
+	Backend              Backend
+	Parents              task.Getter
+	FollowUp             *taskstate.ReviewFollowUp
+	Reporter             progress.Reporter
+	Logger               *slog.Logger
+	setup                *Setup
+	needsCreation        bool
+	contextReported      bool
+	establishingBaseline bool
+}
+
+func (s *Service) reporter() progress.Reporter {
+	return progress.OrNop(s.Reporter)
 }
 
 // Intent carries the admitted checkout choice, not a queued execution plan.
@@ -60,12 +68,23 @@ func (s *Service) Next(ctx context.Context, current work.State) (phaseexec.Selec
 		return s.nextReset(ctx, current)
 	}
 	if s.setup == nil {
+		if c := w.Context(); c != nil && !s.contextReported {
+			if err := s.reporter().Context(progress.Fieldf("Baseline", "%.7s", c.Baseline.Commit)); err != nil {
+				return phaseexec.Selection[Request, ContextEstablished]{}, err
+			}
+			s.contextReported = true
+		}
 		return phaseexec.Run[Request, ContextEstablished](s.checkoutOperation(w.Context())), nil
 	}
 	observed := setupContext(*s.setup)
 	if w.Context() != nil && *w.Context() == observed {
+		if s.establishingBaseline {
+			s.reporter().Outcome(progress.Success("Established baseline %.7s", s.setup.StartingCommit))
+			s.establishingBaseline = false
+		}
 		return phaseexec.Return[Request](ContextEstablished{Setup: *s.setup}), nil
 	}
+	s.establishingBaseline = w.Context() == nil
 	return phaseexec.Run[Request, ContextEstablished](phaseexec.Operation{Name: "retain prepared work context", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
 		changed, err := establish(snapshot, &observed, time.Now().UTC())
 		return phaseexec.Prepared{Changed: changed}, err
@@ -134,6 +153,7 @@ func (s *Service) prepareCheckout(ctx context.Context, current work.State, reuse
 	if setup.Branch != intent.Expected.Branch || pathutil.CleanPath(setup.WorktreePath, s.Paths.CanonicalPath) != pathutil.CleanPath(intent.Expected.Worktree, s.Paths.CanonicalPath) {
 		return errors.New("prepared Git target does not match the selected task context")
 	}
+	s.reportCheckoutSetup(intent.TargetKind, setup)
 	baseline, err := PrepareBaseline(ctx, git, setup.WorktreePath, setup.Branch, ref, recorded)
 	if err != nil {
 		return fmt.Errorf("retain prepared task baseline: %w", err)
@@ -163,9 +183,34 @@ func (s *Service) activate(ctx context.Context, current work.State, setup Setup,
 		if err := s.Backend.MarkInProgress(ctx, s.Task.ID, setup.Branch, setup.WorktreePath); err != nil {
 			return fmt.Errorf("mark task in progress: %w", err)
 		}
+		if observed.Status == task.StatusOpen {
+			s.reporter().Outcome(progress.Success("Marked task in progress"))
+		}
 	}
 	s.setup = &setup
 	return nil
+}
+
+func (s *Service) reportCheckoutSetup(targetKind tasktarget.TargetKind, setup Setup) {
+	reporter := s.reporter()
+	switch targetKind {
+	case tasktarget.TargetRepoRootTeam:
+		if setup.Lifecycle == TaskWorktreeLifecycleTaskBranchCreated {
+			reporter.Outcome(progress.Success("Created branch %s in %s", setup.Branch, setup.WorktreePath))
+			return
+		}
+		reporter.Outcome(progress.Success("Using %s in %s", setup.Branch, setup.WorktreePath))
+	case tasktarget.TargetWorktreeTeam:
+		switch setup.Lifecycle {
+		case TaskWorktreeLifecycleCreated:
+			reporter.Outcome(progress.Success("Created branch %s", setup.Branch))
+			reporter.Outcome(progress.Success("Created worktree %s", setup.WorktreePath))
+		case TaskWorktreeLifecycleRecreated:
+			reporter.Outcome(progress.Success("Recreated worktree %s on %s", setup.WorktreePath, setup.Branch))
+		case TaskWorktreeLifecycleReused:
+			reporter.Outcome(progress.Success("Reused worktree %s on %s", setup.WorktreePath, setup.Branch))
+		}
+	}
 }
 
 // SetupFromContext describes an established checkout without inspecting Git.
