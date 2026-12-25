@@ -35,6 +35,7 @@ type Service struct {
 	ProcessProbe     phaseexec.ProcessProbe
 	Commit           func(context.Context, phaseexec.Change) (work.State, error)
 	Progress         func(work.State) error
+	PromptRecovery   RecoveryPrompt
 	Logger           *slog.Logger
 	reported         bool
 	entry            *work.AttemptRef
@@ -52,7 +53,14 @@ type Service struct {
 // Request is a decision about recovery of an interrupted local operation.
 type Request struct{ ID phaseexec.InputID }
 
+type PhaseSelection = phaseexec.Selection[struct{}, Outcome]
+
+func run(op phaseexec.Operation) PhaseSelection { return phaseexec.Run[struct{}, Outcome](op) }
+func finish(outcome Outcome) PhaseSelection     { return phaseexec.Return[struct{}](outcome) }
+
 type Outcome interface{ deliveryOutcome() }
+type Stopped struct{}
+
 type PRDelivered struct {
 	Publication work.AttemptRef
 	PRURL       string
@@ -64,6 +72,7 @@ type DirectDelivered struct {
 	Task        task.Task
 }
 
+func (Stopped) deliveryOutcome()         {}
 func (PRDelivered) deliveryOutcome()     {}
 func (DirectDelivered) deliveryOutcome() {}
 
@@ -72,29 +81,29 @@ const RecoveryInput = "publication_recovery"
 // StartAfter selects admission from a passed Review, without recording a phase.
 func (s *Service) StartAfter(review work.AttemptRef) { s.entry = &review }
 
-// Next selects an operation, a typed decision, or recorded delivery.
-func (s *Service) Next(ctx context.Context, current work.State) (phaseexec.Selection[Request, Outcome], error) {
+// Next selects one operation or returns a stop or recorded delivery.
+func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection, error) {
 	w := lastWorkflow(&current)
 	if s.entry != nil && !s.entered(current, w) {
-		return phaseexec.Run[Request, Outcome](s.reserve(*s.entry)), nil
+		return run(s.reserve(*s.entry)), nil
 	}
 	selected, err := selectCommittedPublication(&current, s.Task)
 	if err != nil {
-		return phaseexec.Selection[Request, Outcome]{}, err
+		return PhaseSelection{}, err
 	}
 	owner := selected.owner(current)
 	p := selected.publication
 	if !s.refreshed {
-		return phaseexec.Run[Request, Outcome](s.refresh(owner)), nil
+		return run(s.refresh(owner)), nil
 	}
-	if p.NeedsPublicationRecovery() && !s.canContinueLocal(p) {
-		return phaseexec.Await[Request, Outcome](Request{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: RecoveryInput}}), nil
+	if request := Pending(current); request != nil && !s.canContinueLocal(p) {
+		return s.recoverPublication(ctx, current, selected)
 	}
 	if p.Consent == nil {
-		return phaseexec.Run[Request, Outcome](s.authorize(owner)), nil
+		return run(s.authorize(owner)), nil
 	}
 	if !s.reported && s.Progress != nil {
-		return phaseexec.Run[Request, Outcome](operation("report publication", owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
+		return run(operation("report publication", owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
 			return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
 				err := s.Progress(*snapshot)
 				s.reported = err == nil
@@ -109,7 +118,7 @@ func (s *Service) Next(ctx context.Context, current work.State) (phaseexec.Selec
 		case *work.DirectMergeTarget:
 			return s.nextDirect(ctx, current, selected)
 		default:
-			return phaseexec.Selection[Request, Outcome]{}, errors.New("unsupported publication target")
+			return PhaseSelection{}, errors.New("unsupported publication target")
 		}
 	}
 	return s.delivered(current, selected)
@@ -158,21 +167,21 @@ func (s *Service) entered(current work.State, w *work.Workflow) bool {
 	return true
 }
 
-func (s *Service) delivered(current work.State, selected committedPublication) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) delivered(current work.State, selected committedPublication) (PhaseSelection, error) {
 	owner, p := selected.owner(current), selected.publication
 	if needsRefRelease(p) {
-		return phaseexec.Run[Request, Outcome](s.releaseHistory(owner)), nil
+		return run(s.releaseHistory(owner)), nil
 	}
 	switch delivered := p.Delivery.(type) {
 	case *work.PullRequestDelivery:
 		if !s.metadataObserved {
-			return phaseexec.Run[Request, Outcome](s.recordPRMetadata(owner, delivered.PullRequest.URL)), nil
+			return run(s.recordPRMetadata(owner, delivered.PullRequest.URL)), nil
 		}
-		return phaseexec.Return[Request, Outcome](PRDelivered{Publication: owner, PRURL: delivered.PullRequest.URL, Task: s.Task}), nil
+		return finish(PRDelivered{Publication: owner, PRURL: delivered.PullRequest.URL, Task: s.Task}), nil
 	case *work.DirectDelivery:
-		return phaseexec.Return[Request, Outcome](DirectDelivered{Publication: owner, Task: s.Task}), nil
+		return finish(DirectDelivered{Publication: owner, Task: s.Task}), nil
 	default:
-		return phaseexec.Selection[Request, Outcome]{}, errors.New("publication did not establish observed delivery")
+		return PhaseSelection{}, errors.New("publication did not establish observed delivery")
 	}
 }
 
@@ -307,7 +316,7 @@ func (s *Service) releaseHistory(owner work.AttemptRef) phaseexec.Operation {
 }
 
 func (s *Service) canContinueLocal(p *work.PublicationPhase) bool {
-	return p.DirectSync != nil && p.DirectSync.Result == nil && (s.freshConflict || s.resolverLaunch != nil || s.resolverObserved)
+	return p.DirectSync != nil && p.DirectSync.Result == nil && s.freshConflict
 }
 
 // task run authorizes committed output after review. Bind that authority to

@@ -69,6 +69,7 @@ type Controller struct {
 	UsageCaptureEnv      map[string]string
 	InspectResumeSession agent.ResumeSessionInspector
 	Frontend             ReviewLifecycleFrontend
+	PublicationPrompt    delivery.RecoveryPrompt
 	PublicationGit       delivery.Git
 	DirectGit            delivery.DirectGit
 	ExternalReviewGit    branchsync.Git
@@ -120,7 +121,7 @@ type advanceInvocation struct {
 	result  AdvanceResult
 }
 
-type phaseSelection = phaseexec.Selection[delivery.Request, phaseOutcome]
+type phaseSelection = phaseexec.Selection[struct{}, phaseOutcome]
 
 type phaseDriver struct {
 	next    func(context.Context, work.State) (phaseSelection, error)
@@ -136,15 +137,15 @@ type phaseStopped struct{}
 func (phaseStopped) phaseOutcome() {}
 
 func runPhase(op phaseexec.Operation) phaseSelection {
-	return phaseexec.Run[delivery.Request, phaseOutcome](op)
+	return phaseexec.Run[struct{}, phaseOutcome](op)
 }
 
 func endPhase(outcome phaseOutcome) phaseSelection {
-	return phaseexec.Return[delivery.Request](outcome)
+	return phaseexec.Return[struct{}](outcome)
 }
 
-// Advance drives one committed operation at a time until a phase requests
-// input, cannot continue safely, or reaches a delivery/closure boundary.
+// Advance drives one committed operation at a time until a phase stops,
+// cannot continue safely, or reaches a delivery/closure boundary.
 func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceResult, error) {
 	base, err := s.resolveTask(ctx, opts.TaskID, "task run", false)
 	if err != nil {
@@ -252,12 +253,9 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 			current = saved
 			continue
 		}
-		if _, ok := selected.Input(); ok {
-			return s.notifySnapshot(inv.base.Task, current, inv.result.Review == nil, nil)
-		}
 		outcome, ok := selected.Outcome()
 		if !ok {
-			return errors.New("phase returned no operation, input or outcome")
+			return errors.New("phase returned no operation or outcome")
 		}
 		switch delivered := outcome.(type) {
 		case publicationDelivered:

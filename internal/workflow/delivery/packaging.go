@@ -30,7 +30,7 @@ func RetainPublicationInput(ctx context.Context, git Git, req PublicCommitReques
 
 // PackagePublicCommit performs the initial squash in place using ordinary hooks
 // and signing. It never reconstructs an interrupted commit: without a durable
-// result, the controller must request explicit restoration or manual repair.
+// result, Publication must request explicit restoration or manual repair.
 func PackagePublicCommit(ctx context.Context, git Git, req PublicCommitRequest) (revisions.Record, error) {
 	saved := req.Input
 	saved.RetainedRef = req.Ref + "/input"

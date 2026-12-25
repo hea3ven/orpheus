@@ -52,41 +52,25 @@ func runTaskRun(
 		}
 		reader := newPromptInput(command.InOrStdin(), deps.terminal)
 		controller := newTaskWorkflowController(command, opts, deps, taskCtx, reader)
-		return executeTaskRun(command, controller, reader, deps.terminal, workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
+		controller.PublicationPrompt = publicationRecoveryPrompt(command, reader, deps.terminal)
+		return executeTaskRun(command, controller, workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
 	})
 }
 
-func executeTaskRun(command *cobra.Command, controller workflow.Controller, reader *promptInput, terminal TerminalCapabilities, opts workflow.AdvanceOptions) error {
-	for {
-		result, advanceErr := controller.Advance(command.Context(), opts)
-		if result.Inspection.Condition == phaseexec.AttachedExecutionRecoverable {
-			if _, err := fmt.Fprintf(command.ErrOrStderr(), "Task %s: reconciled interrupted implementation attempt (%s).\n", opts.TaskID, result.Inspection.Reason); err != nil {
-				return errors.Join(advanceErr, err)
-			}
+func executeTaskRun(command *cobra.Command, controller workflow.Controller, opts workflow.AdvanceOptions) error {
+	result, advanceErr := controller.Advance(command.Context(), opts)
+	if result.Inspection.Condition == phaseexec.AttachedExecutionRecoverable {
+		if _, err := fmt.Fprintf(command.ErrOrStderr(), "Task %s: reconciled interrupted implementation attempt (%s).\n", opts.TaskID, result.Inspection.Reason); err != nil {
+			return errors.Join(advanceErr, err)
 		}
-		if advanceErr != nil {
-			if result.Delivery != nil || result.Finalization != nil || result.ExternalReview != nil {
-				return errors.Join(advanceErr, renderTaskRunAdvanceResult(command, opts.TaskID, result))
-			}
-			return advanceErr
-		}
-		if result.View.Pending == nil || result.View.Pending.ID.Kind != workflow.InteractionPublicationRecovery {
-			return renderTaskRunAdvanceResult(command, opts.TaskID, result)
-		}
-		if result.Review != nil {
-			if err := renderTaskReviewLifecycleOutcome(command, *result.Review); err != nil {
-				return err
-			}
-		}
-		view, err := presentPublicationRecovery(command, controller, reader, result.View, terminal)
-		if err != nil {
-			return err
-		}
-		if view.Pending != nil {
-			return nil
-		}
-		opts = workflow.AdvanceOptions{TaskID: opts.TaskID}
 	}
+	if advanceErr != nil {
+		if result.Delivery != nil || result.Finalization != nil || result.ExternalReview != nil {
+			return errors.Join(advanceErr, renderTaskRunAdvanceResult(command, opts.TaskID, result))
+		}
+		return advanceErr
+	}
+	return renderTaskRunAdvanceResult(command, opts.TaskID, result)
 }
 
 func renderTaskRunAdvanceResult(command *cobra.Command, taskID string, result workflow.AdvanceResult) error {
@@ -158,7 +142,7 @@ func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunR
 	case workflow.TaskRunActionNeedsAttention:
 		message = fmt.Sprintf("Task %s: %s\n", taskID, route.Advice)
 	case workflow.TaskRunActionAwaitDecision:
-		message = fmt.Sprintf("Task %s: publication requires recovery; run task run interactively.\n", taskID)
+		return nil // The operator left the decision pending.
 	case workflow.TaskRunActionPublish:
 		message = fmt.Sprintf("Task %s: continuing publication.\n", taskID)
 	case workflow.TaskRunActionRetryFinalization:

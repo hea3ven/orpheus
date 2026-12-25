@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"context"
-
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -49,7 +47,7 @@ const (
 	DecisionAuthorize DecisionAction = "authorize"
 )
 
-// PauseResponse is the facade's phase-independent request to leave input pending.
+// PauseResponse leaves a review assessment pending.
 type PauseResponse struct{}
 
 func pendingInteraction(v View, snapshot taskstate.TaskState) (*Interaction, error) {
@@ -81,15 +79,6 @@ func pendingInteraction(v View, snapshot taskstate.TaskState) (*Interaction, err
 		return nil, nil
 	}
 	return interaction, nil
-}
-
-// Respond routes typed phase answers through the existing inspection boundary.
-// A response does not authorize a cross-phase transition or further execution.
-func (s Controller) Respond(ctx context.Context, id InteractionID, response any) (View, error) {
-	if id.Kind == InteractionPublicationRecovery {
-		return s.respondDelivery(ctx, id, response)
-	}
-	return s.respondReview(ctx, id, response)
 }
 
 func interactionView(item task.Task, snapshot work.State) (View, error) {

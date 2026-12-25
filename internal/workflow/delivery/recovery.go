@@ -37,29 +37,17 @@ func (s *Service) verifyDirectRecoveryExecution(p *work.PublicationPhase) error 
 	return nil
 }
 
-func (s *Service) validateRecovery(ctx context.Context, w *work.Workflow, p *work.PublicationPhase) error {
-	if err := s.verifyPublicationOwnership(ctx, w); err != nil {
-		return err
-	}
-	return s.verifyDirectRecoveryExecution(p)
-}
-
-// InspectRecovery discloses restoration without changing Git or work state.
-func (s *Service) InspectRecovery(ctx context.Context, current work.State, id phaseexec.InputID) (PublicationRecovery, error) {
-	if id.Kind != RecoveryInput {
-		return PublicationRecovery{}, phaseexec.ErrStaleInput
-	}
-	if err := validateInput(current, id); err != nil {
-		return PublicationRecovery{}, err
-	}
-	w, p, err := publicationAt(&current, id.Owner)
+// Recheck the task's claim after the prompt, before any checkout mutation.
+func (s *Service) validateRecoveryAnswer(ctx context.Context, owner work.AttemptRef, w *work.Workflow) error {
+	item, err := s.Backend.Get(ctx, owner.TaskID)
 	if err != nil {
-		return PublicationRecovery{}, err
+		return fmt.Errorf("verify task before publication recovery: %w", err)
 	}
-	if err := s.validateRecovery(ctx, w, p); err != nil {
-		return PublicationRecovery{}, err
+	if item.ID != owner.TaskID || item.Status != task.StatusInProgress {
+		return fmt.Errorf("publication recovery requires task %s to be in progress and own the checkout", owner.TaskID)
 	}
-	return InspectPublicationRecovery(ctx, s.Git, recoveryRequest(w, p, s.Source.Repository))
+	s.Task = item
+	return s.verifyPublicationOwnership(ctx, w)
 }
 
 func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) phaseexec.Result {

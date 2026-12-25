@@ -18,6 +18,7 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 	"github.com/hea3ven/orpheus/internal/workstate"
@@ -501,6 +502,61 @@ func TestIntegrationWorkflowPackagingTreeChangesDeliverActualCommitAndDiscloseRe
 	assert.Equal(t, checkout.filesAt(hookCommit), checkout.filesAt(pr.repo.originHeads[checkout.branch]))
 }
 
+func TestIntegrationWorkflowPublicationRepairVerifiesSavedSelectionUntilNextInvocation(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, checkout, pr := f.withCapturedPRInput()
+	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+	interrupted := errors.New("commit interrupted")
+	git.hook = func(*memoryWorktree) error { return interrupted }
+	_, _, err := f.runError("a\n", "task", "run", id)
+	require.ErrorIs(t, err, interrupted)
+	git.hook = nil
+	before, _ := f.loadFinalTask(id)
+	beforeHead := checkout.head
+	checkout.write("repair.txt", "operator repair\n")
+	_, _, err = f.runError("c\n", "task", "run", id)
+	require.ErrorContains(t, err, "uncommitted changes")
+	assert.Equal(t, "operator repair\n", checkout.files["repair.txt"])
+	assert.Equal(t, beforeHead, checkout.head)
+	refused, _ := f.loadFinalTask(id)
+	assert.Equal(t, before, refused)
+	repaired := f.commitOperatorChanges(checkout, "Complete repair")
+
+	// A destination change at the recovery checkpoint must fail authorization,
+	// not silently replace the just-selected plan through a second resume.
+	var advanced string
+	f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
+		p, ok := w.LastPhase().(*work.PublicationPhase)
+		if ok && p.Input.Code.Commit == repaired && p.Consent == nil && advanced == "" {
+			advanced = pr.repo.advanceOriginMain("Destination advanced during recovery")
+		}
+		return false
+	})
+	_, notice, err := f.runError("c\n", "task", "run", id)
+	require.ErrorIs(t, err, phaseexec.ErrStaleInput)
+	assert.Equal(t, 1, strings.Count(notice, "Recovery ["))
+	selected, _ := f.loadFinalTask(id)
+	plan := selected.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	assert.Equal(t, repaired, plan.Input.Code.Commit)
+	assert.Equal(t, work.InputOperator, plan.Input.Provenance)
+	assert.Equal(t, checkout.initial, plan.Destination.Commit)
+	assert.Nil(t, plan.Consent)
+	assert.Nil(t, plan.Operation)
+	assert.Equal(t, repaired, checkout.head)
+	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
+	assert.Nil(t, pr.request)
+
+	_, notice = f.run("", "task", "run", id)
+	assert.NotContains(t, notice, "Recovery [")
+	final, _ := f.loadFinalTask(id)
+	delivered := assertPRDelivered(t, final)
+	assert.Equal(t, advanced, delivered.Destination.Commit)
+	assert.Equal(t, repaired, delivered.Input.Code.Commit)
+	assert.Equal(t, "operator repair\n", checkout.filesAt(pr.repo.originHeads[checkout.branch])["repair.txt"])
+	assert.Equal(t, before.Runs, final.Runs)
+	assert.Equal(t, before.Reviews, final.Reviews)
+}
+
 func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivateRefRelease(t *testing.T) {
 	for _, failure := range []string{"intent save", "packaging", "public commit save", "lost push response", "lost PR creation response", "delivery save", "private ref cleanup", "cleanup record save", "source metadata write"} {
 		t.Run(failure, func(t *testing.T) {
@@ -523,8 +579,9 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			if failure == "source metadata write" {
 				sourceFault = errors.New("task source unavailable")
 			}
+			packagingFailure := errors.New("ordinary commit failed")
 			if failure == "packaging" {
-				git.hook = func(*memoryWorktree) error { return errors.New("ordinary commit failed") }
+				git.hook = func(*memoryWorktree) error { return packagingFailure }
 			}
 			if failure == "private ref cleanup" {
 				git.releaseError = errors.New("private ref deletion unavailable")
@@ -624,6 +681,23 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				assert.Equal(t, reviewed, checkout.head)
 				assert.Zero(t, packages)
 			}
+			requiresRecovery := failure == "packaging" || failure == "public commit save"
+			if requiresRecovery {
+				// The same failure during an accepted restore must stop delivery,
+				// even when Git rewrote the checkout before the save failed.
+				_, notice, err := f.runError("r\nr\n", "task", "run", id)
+				if failure == "packaging" {
+					require.ErrorIs(t, err, packagingFailure)
+				} else {
+					require.ErrorIs(t, err, persistenceFailure)
+				}
+				assert.Equal(t, 1, strings.Count(notice, "Recovery ["))
+				preserved, _ := f.loadFinalTask(id)
+				assert.Equal(t, interrupted, preserved)
+				assert.NotContains(t, pr.repo.originHeads, branch)
+				assert.Nil(t, pr.request)
+				assert.Zero(t, releases)
+			}
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 			git.hook, git.releaseError = nil, nil
 			sourceFault = nil
@@ -633,7 +707,6 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			item.Description = "Edited description during interrupted publication"
 			item.AcceptanceCriteria = "Edited acceptance criteria during interrupted publication"
 			f.backend.tasks[item.ID] = item
-			requiresRecovery := failure == "packaging" || failure == "public commit save"
 			if requiresRecovery {
 				checkout.write("notes.txt", "untracked during recovery\n")
 				pending := inspectTaskRunWorkflow(t, f, id)
@@ -644,13 +717,36 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				assert.Empty(t, pending.Pending.Findings)
 				assert.NotEmpty(t, pending.Pending.ID)
 				beforeHead, beforeContents := checkout.head, checkout.files["filters.conf"]
-				_, notice := f.run("m\n", "task", "run", id)
+				stdout, notice := f.run("m\nr\n", "task", "run", id)
+				assert.Empty(t, stdout)
+				assert.Equal(t, 1, strings.Count(notice, "Recovery ["))
 				assert.Contains(t, notice, "to saved input "+reviewed)
 				assert.Contains(t, notice, "Tracked changes and these untracked paths will be discarded")
 				assert.Contains(t, notice, "?? notes.txt")
 				assert.Equal(t, beforeHead, checkout.head)
 				assert.Equal(t, beforeContents, checkout.files["filters.conf"])
-				f.run("r", "task", "run", id)
+				for _, input := range []string{"q\nr\n", "invalid\nr\n", "r", ""} {
+					stdout, notice := f.run(input, "task", "run", id)
+					assert.Empty(t, stdout, "input %q", input)
+					assert.Equal(t, 1, strings.Count(notice, "Recovery ["), "input %q", input)
+				}
+				outputFault := errors.New("recovery output unavailable")
+				for _, trigger := range []string{"-- STEP: recover-publication (", "PUBLICATION RECOVERY", "Recovery ["} {
+					piped := &countedDecisionInput{Reader: strings.NewReader("r\n")}
+					command := cli.NewRootCommandWithOptions(f.options)
+					command.SetIn(piped)
+					command.SetOut(io.Discard)
+					command.SetErr(failingOutputWriter{trigger: trigger, err: outputFault})
+					command.SetArgs([]string{"task", "run", id})
+					err = command.Execute()
+					require.ErrorIs(t, err, outputFault, "trigger %q", trigger)
+					assert.Zero(t, piped.reads, "trigger %q", trigger)
+					assert.Equal(t, beforeHead, checkout.head, "trigger %q", trigger)
+					assert.Equal(t, beforeContents, checkout.files["filters.conf"], "trigger %q", trigger)
+					assert.Equal(t, "untracked during recovery\n", checkout.files["notes.txt"], "trigger %q", trigger)
+					preserved, _ := f.loadFinalTask(id)
+					assert.Equal(t, interrupted, preserved, "trigger %q", trigger)
+				}
 				f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 				piped := &countedDecisionInput{Reader: strings.NewReader("r\n")}
 				command := cli.NewRootCommandWithOptions(f.options)
@@ -675,8 +771,29 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				err = command.Execute()
 				cancel()
 				require.ErrorIs(t, err, context.Canceled)
-				f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
 				assert.Equal(t, "untracked during recovery\n", checkout.files["notes.txt"], "only confirmed restoration may discard the file")
+				changed := &publicationConsentMutation{Writer: io.Discard, trigger: "Recovery [", mutate: func() {
+					checkout.write("later.txt", "not disclosed\n")
+				}}
+				err = f.runWithWriters("r\n", io.Discard, changed, "task", "run", id)
+				require.ErrorContains(t, err, "recovery checkout changed")
+				assert.Equal(t, "not disclosed\n", checkout.files["later.txt"])
+				assert.Equal(t, beforeHead, checkout.head)
+				assert.Equal(t, pending.Pending, inspectTaskRunWorkflow(t, f, id).Pending)
+				closedDuringPrompt := &publicationConsentMutation{Writer: io.Discard, trigger: "Recovery [", mutate: func() {
+					closedItem := f.backend.tasks[id]
+					closedItem.Status = taskmodel.StatusClosed
+					f.backend.tasks[id] = closedItem
+				}}
+				err = f.runWithWriters("r\n", io.Discard, closedDuringPrompt, "task", "run", id)
+				require.ErrorContains(t, err, "to be in progress and own the checkout")
+				assert.Equal(t, "untracked during recovery\n", checkout.files["notes.txt"])
+				assert.Equal(t, beforeHead, checkout.head)
+				preserved, _ = f.loadFinalTask(id)
+				assert.Equal(t, interrupted, preserved)
+				reopened := f.backend.tasks[id]
+				reopened.Status = taskmodel.StatusInProgress
+				f.backend.tasks[id] = reopened
 				f.run("r\n", "task", "run", id)
 				assert.NotContains(t, checkout.files, "notes.txt")
 			} else {
@@ -700,7 +817,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			assert.NotNil(t, pr.request)
 			expectedPackages := 1
 			if requiresRecovery {
-				expectedPackages = 2
+				expectedPackages = 3
 			}
 			assert.Equal(t, expectedPackages, packages)
 			expectedReleases := 1
@@ -766,4 +883,16 @@ func (b publicationSourceFault) SetPRURL(ctx context.Context, id, url string) er
 		return b.metadataError
 	}
 	return b.memoryTaskBackend.SetPRURL(ctx, id, url)
+}
+
+type failingOutputWriter struct {
+	trigger string
+	err     error
+}
+
+func (w failingOutputWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.trigger) {
+		return 0, w.err
+	}
+	return len(p), nil
 }
