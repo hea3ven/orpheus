@@ -1,6 +1,6 @@
 # Testing
 
-Orpheus separates tests by behavioral scope, not by speed or whether a test writes to disk.
+Orpheus prioritizes observable behavior over implementation details: CLI workflow tests are the default for application behavior, adapter-contract tests own real host boundaries, and unit tests are kept to a bare minimum of pure in-memory logic.
 
 ## Commands
 
@@ -19,10 +19,18 @@ Choose the simplest test that can distinguish the right outcome from that failur
 
 | If the question is about… | Test it by… |
 |---|---|
-| A rule, calculation, parser, or projection | Calling the owning package with inputs that distinguish the cases. For an interrupted reviewer, pass recorded history to the projection rather than launching a reviewer. |
-| What happens when an operator runs a command | Running the in-process CLI with memory-backed stores and in-memory collaborators. Check what it reports, what persisted, what it passed across collaborator seams, or what happens on the next invocation. |
-| Behavior that depends on a filesystem, SQLite, session logs, OS paths, Git, Beads, or a child process | Calling the owning package's unit test or concrete adapter directly. To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
-| Compilation, startup, exit handling, or recursive CLI calls | Running the binary. Otherwise use the in-process command. |
+| What happens when an operator runs a command (orchestration, phase transitions, locking, ownership, recovery, retries, or errors) | Running the in-process CLI (`TestIntegrationWorkflow…`) with memory-backed stores and in-memory collaborators. Check what it reports, what persisted, what it passed across collaborator seams, or what happens on the next invocation. |
+| Behavior that depends on a filesystem, SQLite, session logs, OS paths, Git, Beads, gh, terminal PTYs, or a child process | Calling the owning package's concrete adapter directly in an integration adapter-contract test (`TestIntegrationAdapterContract…` in `*_adapter_test.go`). To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
+| Compilation, startup, exit handling, or recursive CLI calls | Running the binary (`TestIntegrationBinaryE2E…`). Otherwise use the in-process command. |
+| Pure, self-contained in-memory logic with dense input variations (parsers, formatters, templates, calculations, or static validators) | Calling the owning package in a unit test only when driving each variation through the CLI would add pure noise. Keep unit tests to a bare minimum; never invoke production code that accesses the filesystem or OS/process boundaries. |
+
+Prefer CLI workflow tests over unit tests whenever a behavior is observable
+through commands. Workflow tests verify actual operator outcomes, are easier
+for humans to review, and avoid locking tests to internal package structure
+so refactors stay cheap. Test a branch only if it is reachable through normal
+work or a real host boundary; if a defensive check or branch cannot be reached
+that way, remove the unreachable code instead of writing a unit test to force
+it.
 
 Extend the existing test when it owns the same behavior. Use a table for inputs
 that share an operation and assertions; keep separate tests for distinct rules
@@ -35,11 +43,14 @@ does not show whether Orpheus asked the backend to remove a nonexistent blocker;
 the request must exclude that ID. Coverage can point to a case worth inspecting,
 but neither overlap nor test counts determine which tests to keep.
 
-Test the [supported operating model](../../AGENTS.md#operator-responsibility-and-supported-workflows):
-interruptions, retries, and [task ownership](workflow-state.md). Test that
-competing mutations cannot overlap and an attached agent can record its
-observations after the supervisor persists the child PID. Do not assume
-two controllers can jointly advance a task.
+Test the [supported operating model](../../AGENTS.md#operator-responsibility-and-supported-workflows)
+through normal CLI workflows (or concrete adapter contracts where a host
+boundary is required): interruptions, retries, and [task ownership](workflow-state.md).
+Verify that competing mutations cannot overlap and that an attached agent can
+record its observations after the supervisor persists the child PID. Do not
+assume two controllers can jointly advance a task, and do not add unit tests
+to exercise concurrency or staleness guards that are unreachable under
+single-controller operation.
 
 ## Behavioral assertions
 
@@ -81,17 +92,27 @@ including messages, levels, structured fields, correlation IDs, timing, or redac
 
 ## Unit lane
 
-Units exercise package-owned logic, injecting collaborators as needed. They require
-only Go and may use isolated temporary files. They must not start Git, Beads,
-gh, Codex, Pi, or any other child executable.
+Keep the unit lane to a bare minimum of pure, package-owned logic (such as
+parsers, formatters, templates, calculations, or static validators) whose edge
+cases are cumbersome to express through CLI workflows. Do not add unit tests
+for service/phase orchestration, internal collaborator wiring, or unreachable
+defensive branches.
+
+Unit tests require only Go and must stay strictly free of production host I/O:
+they must **not** invoke production code that reads or writes the filesystem,
+create temporary directories (`testutil.CanonicalTempDir` or `t.TempDir`), open
+SQLite databases, inspect OS paths or session logs, or start Git, Beads, gh,
+Codex, Pi, or any other child executable. At most, test code itself may read
+static fixture or `testdata` files to construct in-memory inputs.
 
 ## Canonical temporary directories
 
-This guidance applies only to unit, adapter-contract, and binary E2E tests that
-legitimately touch the host filesystem. It does **not** apply to CLI workflow
-tests (`TestIntegrationWorkflow…` in `internal/cli/*_workflow_test.go`), which
-must remain purely in memory and use virtual `/fixture/...` roots instead of
-temporary directories.
+This guidance applies **only** to adapter-contract (`*_adapter_test.go`) and
+binary E2E (`*_binary_e2e_test.go`) tests that legitimately touch the host
+filesystem. It does **not** apply to unit tests or CLI workflow tests
+(`TestIntegrationWorkflow…` in `internal/cli/*_workflow_test.go`), neither of
+which should create temporary directories or invoke production filesystem code;
+use virtual `/fixture/...` roots instead.
 
 Use `testutil.CanonicalTempDir(t)` for per-test directories. It returns a clean
 absolute path after resolving
@@ -151,9 +172,9 @@ letting a workflow test touch the host:
 1. In `internal/cli/*_workflow_test.go`, use in-memory stores and collaborator
    seams to assert CLI orchestration, command output, persisted workflow state,
    and the exact inputs and outputs exchanged across the seam.
-2. In the owning package's unit tests or `*_adapter_test.go`, call the concrete
-   boundary directly to assert the disk, SQLite, session-log, OS-path, Git, or
-   process contract.
+2. In the owning package's `*_adapter_test.go` (`TestIntegrationAdapterContract…`),
+   call the concrete boundary directly to assert the disk, SQLite, session-log,
+   OS-path, Git, or process contract.
 
 For an example, see [retaining an agent’s edits for manual review](../../internal/cli/implementation_capture_workflow_test.go).
 See [CLI test isolation](../../internal/cli/TESTING.md) for setup and fixture choices.
@@ -161,15 +182,16 @@ See [CLI test isolation](../../internal/cli/TESTING.md) for setup and fixture ch
 ### Adapter contract
 
 Use `TestIntegrationAdapterContract…` in `*_adapter_test.go` in the owning
-package for concrete host boundaries (real filesystem, SQLite, session logs, OS
-XDG path resolution, Git, Beads, gh, terminal PTYs, or child processes) when a
-hermetic unit test cannot prove the contract. Ask which assertion would stop
-proving its claim if the real boundary were replaced by a fake. A recording
-runner can prove command translation; it cannot prove that Git preserved a
-staged edit or that a canceled child was reaped. Call the owning package's
-concrete boundary directly, not an unrelated CLI command or higher-level service
-to retest a downstream adapter. For example, test linked checkout creation and
-refusal against real Git; test which checkout Orpheus chooses through the CLI.
+package for any test that exercises production code against concrete host
+boundaries: real filesystem reads/writes, SQLite, session logs, OS XDG path
+resolution, Git, Beads, gh, terminal PTYs, or child processes. Ask which
+assertion would stop proving its claim if the real boundary were replaced by a
+fake. A recording runner can prove command translation; it cannot prove that
+Git preserved a staged edit or that a canceled child was reaped. Call the
+owning package's concrete boundary directly, not an unrelated CLI command or
+higher-level service to retest a downstream adapter. For example, test linked
+checkout creation and refusal against real Git; test which checkout Orpheus
+chooses through the CLI.
 Keep multi-step safety guarantees together at the boundary that owns them,
 rather than asserting an internal command sequence. The
 [attached launcher contract](../../internal/agentexec/launcher_cancellation_adapter_test.go)
@@ -184,8 +206,9 @@ does not need that process boundary belongs in a workflow test.
 
 ## Real Beads relationship contracts
 
-Beads unit and adapter-contract tests live with the implementation in
-`internal/tasksource/beads`. Cross-package workflows remain in `internal/cli`.
+Beads adapter-contract tests (and any minimal pure parsing unit tests) live
+with the implementation in `internal/tasksource/beads`. Cross-package workflows
+remain in `internal/cli`.
 
 `TestIntegrationAdapterContractBeadsRelationshipContracts` shares one initialized workspace
 across independent cases. Each case creates and checks its own task IDs, with
