@@ -8,6 +8,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -61,27 +62,30 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 	}, entry)
 }
 
-func reviewDriver(base ReviewContext, phase *review.Phase) phaseDriver {
-	return phaseDriver{execute: phase.Execute, next: func(ctx context.Context, current work.State) (phaseSelection, error) {
-		selected, err := phase.Next(ctx, current)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			return runPhase(op), nil
-		}
-		outcome, _ := selected.Outcome()
-		switch outcome := outcome.(type) {
-		case review.Stopped:
-			return endPhase(phaseStopped{}), nil
-		case review.RepairNeeded:
-			return endPhase(repairRequested{outcome}), nil
-		case review.PublicationReady:
-			return endPhase(publicationReady{review: reviewAttemptContext(base, outcome.Review)}), nil
-		default:
-			return phaseSelection{}, errors.New("review returned no operation or outcome")
-		}
-	}}
+func reviewDriver(base ReviewContext, phase *review.Phase, resumed bool) phaseDriver {
+	return phaseDriver{
+		phase:   progress.Phase{Kind: progress.PhaseReview, Resumed: resumed},
+		execute: phase.Execute,
+		next: func(ctx context.Context, current work.State) (phaseSelection, error) {
+			selected, err := phase.Next(ctx, current)
+			if err != nil {
+				return phaseSelection{}, err
+			}
+			if op, ok := selected.Operation(); ok {
+				return runPhase(op), nil
+			}
+			outcome, _ := selected.Outcome()
+			switch outcome := outcome.(type) {
+			case review.Stopped:
+				return endPhase(phaseStopped{}), nil
+			case review.RepairNeeded:
+				return endPhase(repairRequested{outcome}), nil
+			case review.PublicationReady:
+				return endPhase(publicationReady{review: reviewAttemptContext(base, outcome.Review)}), nil
+			default:
+				return phaseSelection{}, errors.New("review returned no operation or outcome")
+			}
+		}}
 }
 
 func lifecycleKind(status taskstate.ReviewStatus) ReviewLifecycleOutcomeKind {

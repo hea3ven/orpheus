@@ -23,6 +23,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -54,6 +55,7 @@ type Controller struct {
 	RunStore           ControllerStore
 	WorkStore          phaseexec.Store
 	Progress           func(Progress) error
+	Reporter           progress.Reporter
 	Logger             *slog.Logger
 	ProcessProbe       phaseexec.ProcessProbe
 	Parents            task.Getter
@@ -124,6 +126,7 @@ type advanceInvocation struct {
 type phaseSelection = phaseexec.Selection[struct{}, phaseOutcome]
 
 type phaseDriver struct {
+	phase   progress.Phase
 	next    func(context.Context, work.State) (phaseSelection, error)
 	execute phaseExecute
 }
@@ -182,12 +185,33 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 			return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
 		}
 	}
+	if err := s.announceTask(base); err != nil {
+		return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
+	}
 	inv := advanceInvocation{
 		options: opts,
 		base:    base,
 	}
 	err = s.advance(ctx, runner, current, &inv)
 	return s.inspectAdvanceResult(ctx, opts.TaskID, inv.result, err)
+}
+
+func (s Controller) reporter() progress.Reporter {
+	return progress.OrNop(s.Reporter)
+}
+
+func (s Controller) announceTask(base ReviewContext) error {
+	if err := s.reporter().Task(progress.Task{ID: base.TaskID(), Title: base.Task.Title}); err != nil {
+		return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
+	}
+	return nil
+}
+
+func (s Controller) announcePhase(phase progress.Phase) error {
+	if err := s.reporter().Phase(phase); err != nil {
+		return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
+	}
+	return nil
 }
 
 func (s Controller) autoStartTask(ctx context.Context, runner phaseexec.Runner, base ReviewContext, current work.State) (work.State, error) {
@@ -237,6 +261,9 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 
 	driver, err := s.driverFor(current, inv)
 	for err == nil && driver.next != nil {
+		if err = s.announcePhase(driver.phase); err != nil {
+			return err
+		}
 		var outcome phaseOutcome
 		current, outcome, err = driver.run(ctx, runner, current, inv)
 		if err != nil || inv.result.Finalization != nil {
@@ -314,18 +341,20 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 		return phaseDriver{}, errors.New("task has no active workflow")
 	}
 	if w.Context() == nil {
-		return s.preparationDriver(inv, nil)
+		_, resumed := w.LastPhase().(*work.PreparationPhase)
+		return s.preparationDriver(inv, nil, resumed)
 	}
 	switch phase := w.LastPhase().(type) {
 	case nil, *work.PreparationPhase:
-		return s.preparationDriver(inv, nil)
+		_, resumed := phase.(*work.PreparationPhase)
+		return s.preparationDriver(inv, nil, resumed)
 	case *work.ImplementationPhase:
-		return implementationDriver(implementation.NewPhase(s.implementationOptions(inv))), nil
+		return implementationDriver(implementation.NewPhase(s.implementationOptions(inv)), true), nil
 	case *work.ReviewPhase:
-		return reviewDriver(inv.base, s.reviewPhase(inv, nil)), nil
+		return reviewDriver(inv.base, s.reviewPhase(inv, nil), true), nil
 	case *work.PublicationPhase:
 		if _, direct := phase.Delivery.(*work.DirectDelivery); direct {
-			return s.finalizationDriver(inv, true)
+			return s.finalizationDriver(inv, false)
 		}
 		return s.publicationDriver(inv.base)
 	case *work.ExternalReviewPhase:
@@ -357,7 +386,7 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 			return phaseDriver{}, err
 		}
 		if !outcome.PipelineRanThisInvocation {
-			return s.preparationDriver(inv, &outcome.FollowUp)
+			return s.preparationDriver(inv, &outcome.FollowUp, false)
 		}
 		setup := preparation.SetupFromContext(*current.ActiveWorkflow().Context(), preparation.TaskWorktreeLifecycleReused)
 		return s.implementationEntry(ctx, inv, &outcome.FollowUp, setup)
@@ -367,7 +396,7 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 			return phaseDriver{}, err
 		}
 		inv.base = base
-		return reviewDriver(base, s.reviewPhase(inv, &outcome.owner)), nil
+		return reviewDriver(base, s.reviewPhase(inv, &outcome.owner), false), nil
 	case publicationReady:
 		return s.enterPublication(inv, outcome.review)
 	case publicationDelivered:

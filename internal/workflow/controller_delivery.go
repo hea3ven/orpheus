@@ -12,6 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // PublicationResult reports delivery, not task-source closure or worktree cleanup.
@@ -56,27 +57,30 @@ func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	return s.publicationPhaseDriver(base, phase), nil
+	return s.publicationPhaseDriver(base, phase, true), nil
 }
 
-func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.Service) phaseDriver {
+func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.Service, resumed bool) phaseDriver {
 	runner := s.runner(base.RepoID(), base.TaskID())
-	return phaseDriver{execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
-		return phase.Execute(ctx, current, op, runner.Execute)
-	}, next: func(ctx context.Context, snapshot work.State) (phaseSelection, error) {
-		selected, err := phase.Next(ctx, snapshot)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			return runPhase(op), nil
-		}
-		outcome, _ := selected.Outcome()
-		if _, stopped := outcome.(delivery.Stopped); stopped {
-			return endPhase(phaseStopped{}), nil
-		}
-		return endPhase(publicationDelivered{Outcome: outcome}), nil
-	}}
+	return phaseDriver{
+		phase: progress.Phase{Kind: progress.PhasePublication, Resumed: resumed},
+		execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
+			return phase.Execute(ctx, current, op, runner.Execute)
+		},
+		next: func(ctx context.Context, snapshot work.State) (phaseSelection, error) {
+			selected, err := phase.Next(ctx, snapshot)
+			if err != nil {
+				return phaseSelection{}, err
+			}
+			if op, ok := selected.Operation(); ok {
+				return runPhase(op), nil
+			}
+			outcome, _ := selected.Outcome()
+			if _, stopped := outcome.(delivery.Stopped); stopped {
+				return endPhase(phaseStopped{}), nil
+			}
+			return endPhase(publicationDelivered{Outcome: outcome}), nil
+		}}
 }
 
 func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
@@ -101,41 +105,43 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 		UpdatePolicy: inv.options.gitBranchUpdatePolicy(),
 		RecoveryOnly: base.Task.Status == task.StatusClosed,
 	}
-	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
-		selected, err := phase.Next(current, intent)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			return runPhase(op), nil
-		}
-		outcome, _ := selected.Outcome()
-		switch outcome := outcome.(type) {
-		case externalreview.Reconciled:
-			inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
-			return endPhase(phaseStopped{}), nil
-		case externalreview.Open:
-			inv.result.ExternalReview = &ExternalReviewResult{
-				TaskID:  base.TaskID(),
-				PRURL:   outcome.PRURL,
-				Updated: outcome.Updated,
-				Reason:  outcome.Reason,
-			}
-			return endPhase(phaseStopped{}), nil
-		case externalreview.Merged:
-			if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
+	return phaseDriver{
+		phase: progress.Phase{Kind: progress.PhaseExternalReview, Resumed: true},
+		next: func(_ context.Context, current work.State) (phaseSelection, error) {
+			selected, err := phase.Next(current, intent)
+			if err != nil {
 				return phaseSelection{}, err
 			}
-			return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
-		case externalreview.ClosedUnmerged:
-			if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
-				return phaseSelection{}, err
+			if op, ok := selected.Operation(); ok {
+				return runPhase(op), nil
 			}
-			return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
-		default:
-			return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
-		}
-	}}
+			outcome, _ := selected.Outcome()
+			switch outcome := outcome.(type) {
+			case externalreview.Reconciled:
+				inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
+				return endPhase(phaseStopped{}), nil
+			case externalreview.Open:
+				inv.result.ExternalReview = &ExternalReviewResult{
+					TaskID:  base.TaskID(),
+					PRURL:   outcome.PRURL,
+					Updated: outcome.Updated,
+					Reason:  outcome.Reason,
+				}
+				return endPhase(phaseStopped{}), nil
+			case externalreview.Merged:
+				if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
+					return phaseSelection{}, err
+				}
+				return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
+			case externalreview.ClosedUnmerged:
+				if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
+					return phaseSelection{}, err
+				}
+				return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
+			default:
+				return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
+			}
+		}}
 }
 
 func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
@@ -154,6 +160,7 @@ func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (ph
 	}
 	runner := s.runner(base.RepoID(), base.TaskID())
 	return phaseDriver{
+		phase: progress.Phase{Kind: progress.PhaseFinalization, Resumed: resumed},
 		execute: func(ctx context.Context, snapshot work.State, op phaseexec.Operation) (work.State, error) {
 			saved, outcome, err := phase.Execute(ctx, snapshot, op, runner.Execute)
 			inv.result.Finalization = outcome
@@ -188,12 +195,15 @@ func (s Controller) completeDelivery(current work.State, inv *advanceInvocation,
 }
 
 func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDriver {
-	return phaseDriver{next: func(_ context.Context, current work.State) (phaseSelection, error) {
-		if op, pending := externalreview.AdmitDelivery(current, delivered.Publication); pending {
-			return runPhase(op), nil
-		}
-		return endPhase(phaseStopped{}), s.notifySnapshot(delivered.Task, current, false, nil)
-	}}
+	return phaseDriver{
+		phase: progress.Phase{Kind: progress.PhaseExternalReview},
+		next: func(_ context.Context, current work.State) (phaseSelection, error) {
+			if op, pending := externalreview.AdmitDelivery(current, delivered.Publication); pending {
+				return runPhase(op), nil
+			}
+			return endPhase(phaseStopped{}), s.notifySnapshot(delivered.Task, current, false, nil)
+		},
+	}
 }
 
 func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemptContext) (phaseDriver, error) {
@@ -203,7 +213,7 @@ func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemp
 	}
 	phase.StartAfter(passed.Review.Address)
 	inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePassed, Context: passed}
-	return s.publicationPhaseDriver(inv.base, phase), nil
+	return s.publicationPhaseDriver(inv.base, phase, false), nil
 }
 
 func applyObservedPRState(prState pullrequest.State) func(*View) {

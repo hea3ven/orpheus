@@ -298,11 +298,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 
 			stdout, stderr, err := f.runError("", "task", "run", f.taskID)
 
-			if tc.moved || tc.closed {
-				assert.Empty(t, stderr)
-			} else {
-				assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			}
+			assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed")
 			state, _ = f.loadFinalTask(f.taskID)
 			switch {
 			case tc.moved:
@@ -563,7 +559,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 type stopAtFinalization struct{ err error }
 
 func (w stopAtFinalization) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte("FINALIZATION")) {
+	if bytes.Contains(p, []byte("== FINALIZATION")) {
 		return 0, w.err
 	}
 	return len(p), nil

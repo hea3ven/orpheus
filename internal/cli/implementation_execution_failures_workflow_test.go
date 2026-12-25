@@ -153,7 +153,7 @@ func TestIntegrationWorkflowTaskRunHeaderFailurePreventsLaunchAndRecordsFailedSt
 	command := cli.NewRootCommandWithOptions(fixture.options)
 	command.SetIn(bytes.NewReader(nil))
 	command.SetOut(new(bytes.Buffer))
-	command.SetErr(unavailableOutput{})
+	command.SetErr(failingReviewHeaderWriter{"implement", errors.New("output unavailable")})
 	command.SetArgs([]string{"task", "run", taskID})
 
 	err := command.Execute()
@@ -169,7 +169,3 @@ func TestIntegrationWorkflowTaskRunHeaderFailurePreventsLaunchAndRecordsFailedSt
 	assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
 	assert.Contains(t, final.Events[2].Error, "output unavailable")
 }
-
-type unavailableOutput struct{}
-
-func (unavailableOutput) Write([]byte) (int, error) { return 0, errors.New("output unavailable") }

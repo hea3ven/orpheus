@@ -66,7 +66,7 @@ func TestIntegrationWorkflowTaskReviewAdmissionPreventsReviewUntilCandidateIsRea
 
 			require.ErrorContains(t, err, failure.reason)
 			assert.Empty(t, stdout)
-			assert.Empty(t, stderr)
+			assert.Contains(t, stderr, "◆ REVIEW")
 			after, item := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, beforeTask, item)
