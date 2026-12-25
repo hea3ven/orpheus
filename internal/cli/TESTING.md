@@ -70,11 +70,11 @@ observed at an in-memory collaborator seam. When a behavior spans CLI
 orchestration and a concrete disk, SQLite, session-log, OS-path, Git, or
 process boundary, assert the CLI orchestration and seam inputs/outputs in
 `*_workflow_test.go` and assert the concrete boundary directly in the owning
-package's unit or `*_adapter_test.go` tests. For example, a launch or doctor
-workflow can assert the options passed to `CaptureUsage`,
+package's `*_adapter_test.go` adapter-contract tests. For example, a launch or
+doctor workflow can assert the options passed to `CaptureUsage`,
 `InspectResumeSession`, or `DoctorEffects.SameSession` and whose usage was
 saved; real session-file, SQLite, or canonical-path inspection belongs in
-`internal/agent`, and real OS XDG path resolution belongs in
+`internal/agent/*_adapter_test.go`, and real OS XDG path resolution belongs in
 `*_adapter_test.go`. Two other useful patterns:
 
 - **Interruption and retry:** Inject the fault at the fact being saved or
