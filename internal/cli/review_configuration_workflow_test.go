@@ -230,7 +230,12 @@ func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshA
 
 			require.ErrorContains(t, err, "load agent profiles")
 			assert.Empty(t, stdout)
-			assert.Empty(t, stderr)
+			if waiting {
+				assert.Contains(t, stderr, "◆ REVIEW · resumed\n")
+			} else {
+				assert.Contains(t, stderr, "◆ REVIEW\n")
+				assert.NotContains(t, stderr, "◆ REVIEW · resumed")
+			}
 			after, got := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)

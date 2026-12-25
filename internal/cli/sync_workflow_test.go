@@ -283,11 +283,7 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				assert.ErrorIs(t, err, f.pr.statusError)
 			}
 			assert.Empty(t, stdout)
-			if f.pr.statusError != nil || message == "unsupported provider state" {
-				assert.Empty(t, stderr)
-			} else {
-				assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			}
+			assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed")
 			assert.Equal(t, reads+1, f.pr.statusReads)
 			assert.Len(t, f.syncGit.calls, syncCalls, "provider failure or closure must not start another branch sync")
 			if message == "closed without merge" {

@@ -189,6 +189,7 @@ func newTaskWorkflowController(
 		RunStore:     deps.taskStateStore,
 		WorkStore:    deps.taskStateStore.Workflows,
 		Progress:     newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
+		Reporter:     newProgressRenderer(command, deps.terminal, deps.noColor(), logger),
 		Logger:       logger,
 		ProcessProbe: deps.processProbe,
 		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
@@ -217,16 +218,24 @@ func newTaskWorkflowController(
 		DirectGit:         deps.directPublicationGit,
 		ExternalReviewGit: deps.syncGit,
 		CleanupGit:        deps.cleanupGit,
-		ConflictResolver: syncConflictAgentResolver{
-			paths:            deps.paths,
-			stdout:           command.OutOrStdout(),
-			stderr:           command.ErrOrStderr(),
-			launcher:         deps.agentLauncher,
-			usageEnvironment: deps.usageCaptureEnvironment(),
-			captureUsage:     deps.captureUsage,
-			logger:           logger,
-		},
-		PRProvider: newInvocationGHProvider(deps, logger),
+		ConflictResolver:  newSyncConflictAgentResolver(command, deps, logger),
+		PRProvider:        newInvocationGHProvider(deps, logger),
+	}
+}
+
+func newSyncConflictAgentResolver(
+	command *cobra.Command,
+	deps *invocationDependencies,
+	logger *slog.Logger,
+) syncConflictAgentResolver {
+	return syncConflictAgentResolver{
+		paths:            deps.paths,
+		stdout:           command.OutOrStdout(),
+		stderr:           command.ErrOrStderr(),
+		launcher:         deps.agentLauncher,
+		usageEnvironment: deps.usageCaptureEnvironment(),
+		captureUsage:     deps.captureUsage,
+		logger:           logger,
 	}
 }
 

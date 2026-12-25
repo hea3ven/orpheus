@@ -8,6 +8,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/spf13/cobra"
 )
 
@@ -65,8 +66,9 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 		return err
 	}
 
+	reporter := newProgressRenderer(command, deps.terminal, deps.noColor(), opts.log())
 	for _, candidate := range candidates {
-		failure, err := syncBatchCandidate(command, opts, candidate)
+		failure, err := syncBatchCandidate(command, opts, candidate, reporter)
 		if err != nil {
 			span.FinishError(ctx, err)
 			return err
@@ -89,9 +91,11 @@ func syncBatchCandidate(
 	command *cobra.Command,
 	opts *rootOptions,
 	candidate workflow.SyncCandidate,
+	reporter progress.Reporter,
 ) (*workflow.SyncFailure, error) {
 	var result workflow.AdvanceResult
 	advanceErr := withWorkflowController(command, opts, candidate.TaskID, func(controller workflow.Controller) error {
+		controller.Reporter = reporter
 		var err error
 		result, err = controller.Advance(command.Context(), workflow.AdvanceOptions{
 			TaskID:    candidate.TaskID,

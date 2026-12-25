@@ -11,18 +11,19 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // PhaseKind identifies a built-in purpose, independently of a terminal label.
-type PhaseKind string
+type PhaseKind = progress.PhaseKind
 
 const (
-	PhasePreparation    PhaseKind = "preparation"
-	PhaseImplementation PhaseKind = "implementation"
-	PhaseReview         PhaseKind = "review"
-	PhasePublication    PhaseKind = "publication"
-	PhaseExternalReview PhaseKind = "external_review"
-	PhaseFinalization   PhaseKind = "finalization"
+	PhasePreparation    = progress.PhasePreparation
+	PhaseImplementation = progress.PhaseImplementation
+	PhaseReview         = progress.PhaseReview
+	PhasePublication    = progress.PhasePublication
+	PhaseExternalReview = progress.PhaseExternalReview
+	PhaseFinalization   = progress.PhaseFinalization
 )
 
 // View is a read-only projection of facts and legal continuation. It is not a

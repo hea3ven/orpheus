@@ -284,7 +284,7 @@ func TestIntegrationWorkflowTaskRunOtherRepoRootOwnerDoesNotBlockWorktreeDispatc
 
 	require.ErrorContains(t, err, "already has non-closed task "+owner+" owning repo-root metadata")
 	assert.Empty(t, stdout)
-	assert.Empty(t, stderr)
+	assert.Contains(t, stderr, "◆ PREPARATION")
 	refused, refusedItem := fixture.loadFinalTask(taskID)
 	assert.Equal(t, before, refused)
 	assert.Equal(t, item, refusedItem)
@@ -328,7 +328,7 @@ func TestIntegrationWorkflowTaskRunDirtyRepoRootDoesNotBlockWorktreeDispatch(t *
 
 	require.ErrorContains(t, err, "uncommitted changes")
 	assert.Empty(t, stdout)
-	assert.Empty(t, stderr)
+	assert.Contains(t, stderr, "◆ PREPARATION")
 	assertPreparationRefused(t, fixture, repo, taskID, before, item)
 
 	withTarget := fixture.createOpenTask("Resume a task without local history")
@@ -447,7 +447,7 @@ func TestIntegrationWorkflowTaskRunMutationConflictPreventsAttemptAndLaunch(t *t
 			assert.ErrorContains(t, err, "mark task in progress")
 			assert.ErrorContains(t, err, "orpheus.branch is missing")
 			assert.Empty(t, stdout)
-			assert.Empty(t, stderr)
+			assert.Contains(t, stderr, "◆ PREPARATION")
 			checkout, checkoutErr := repo.checkout(dir)
 			require.NoError(t, checkoutErr)
 			assert.Equal(t, branch, checkout.branch)
@@ -500,7 +500,7 @@ func TestIntegrationWorkflowTaskRunHeldMutationLockPreventsSetup(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrExist)
 	assert.ErrorContains(t, err, "failed to acquire lock")
 	assert.Empty(t, stdout)
-	assert.Empty(t, stderr)
+	assert.Contains(t, stderr, "◆ PREPARATION")
 	assertPreparationRefused(t, fixture, repo, taskID, before, item)
 	assert.Len(t, repo.refs, 1, "only the original default branch exists")
 }

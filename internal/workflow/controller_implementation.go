@@ -10,6 +10,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
@@ -35,10 +36,10 @@ func (s Controller) retryImplementation(current work.State, inv *advanceInvocati
 			return phaseDriver{}, err
 		}
 	}
-	return s.preparationDriver(inv, retry.FollowUp)
+	return s.preparationDriver(inv, retry.FollowUp, false)
 }
 
-func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp) (phaseDriver, error) {
+func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, resumed bool) (phaseDriver, error) {
 	base := inv.base
 	backend, err := s.BackendFactory(base.Source)
 	if err != nil {
@@ -54,17 +55,20 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 		FollowUp:   followUp,
 		Logger:     s.Logger,
 	}
-	return phaseDriver{next: func(ctx context.Context, current work.State) (phaseSelection, error) {
-		selected, err := phase.Next(ctx, current)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			return runPhase(op), nil
-		}
-		outcome, _ := selected.Outcome()
-		return endPhase(preparationCompleted{ContextEstablished: outcome, followUp: followUp}), nil
-	}}, nil
+	return phaseDriver{
+		phase: progress.Phase{Kind: progress.PhasePreparation, Resumed: resumed},
+		next: func(ctx context.Context, current work.State) (phaseSelection, error) {
+			selected, err := phase.Next(ctx, current)
+			if err != nil {
+				return phaseSelection{}, err
+			}
+			if op, ok := selected.Operation(); ok {
+				return runPhase(op), nil
+			}
+			outcome, _ := selected.Outcome()
+			return endPhase(preparationCompleted{ContextEstablished: outcome, followUp: followUp}), nil
+		},
+	}, nil
 }
 
 func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup preparation.Setup) (phaseDriver, error) {
@@ -91,7 +95,7 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 		Setup:          setup,
 		ReviewFollowUp: followUp,
 	}
-	return implementationDriver(implementation.NewEntry(s.implementationOptions(inv), dispatch, opts)), nil
+	return implementationDriver(implementation.NewEntry(s.implementationOptions(inv), dispatch, opts), false), nil
 }
 
 func (s Controller) implementationOptions(inv *advanceInvocation) implementation.PhaseOptions {
@@ -126,27 +130,30 @@ func (s Controller) implementationOptions(inv *advanceInvocation) implementation
 	}
 }
 
-func implementationDriver(phase *implementation.Phase) phaseDriver {
-	return phaseDriver{execute: phase.Execute, next: func(ctx context.Context, current work.State) (phaseSelection, error) {
-		selected, err := phase.Next(ctx, current)
-		if err != nil {
-			return phaseSelection{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			return runPhase(op), nil
-		}
-		outcome, _ := selected.Outcome()
-		switch outcome := outcome.(type) {
-		case implementation.Stopped:
-			return endPhase(phaseStopped{}), nil
-		case implementation.OutputCaptured:
-			return endPhase(implementationCaptured{owner: outcome.Owner}), nil
-		case implementation.RetryRequested:
-			return endPhase(implementationRetry{outcome}), nil
-		default:
-			return phaseSelection{}, errors.New("implementation returned no operation or outcome")
-		}
-	}}
+func implementationDriver(phase *implementation.Phase, resumed bool) phaseDriver {
+	return phaseDriver{
+		phase:   progress.Phase{Kind: progress.PhaseImplementation, Resumed: resumed},
+		execute: phase.Execute,
+		next: func(ctx context.Context, current work.State) (phaseSelection, error) {
+			selected, err := phase.Next(ctx, current)
+			if err != nil {
+				return phaseSelection{}, err
+			}
+			if op, ok := selected.Operation(); ok {
+				return runPhase(op), nil
+			}
+			outcome, _ := selected.Outcome()
+			switch outcome := outcome.(type) {
+			case implementation.Stopped:
+				return endPhase(phaseStopped{}), nil
+			case implementation.OutputCaptured:
+				return endPhase(implementationCaptured{owner: outcome.Owner}), nil
+			case implementation.RetryRequested:
+				return endPhase(implementationRetry{outcome}), nil
+			default:
+				return phaseSelection{}, errors.New("implementation returned no operation or outcome")
+			}
+		}}
 }
 
 func (s Controller) notifyImplementation(base ReviewContext) error {
