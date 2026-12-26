@@ -9,6 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // PipelineExecution selects one operation or attached conversation at a time.
@@ -24,25 +25,41 @@ type PipelineExecution struct {
 }
 
 type pipelineStep struct {
-	step            Step
-	index           int
-	check           CandidateCheck
-	resumedDecision bool
-	notified        bool
-	opened          bool
-	commandChecked  bool
-	prompt          *ManualStepPrompt
-	route           work.LimitRoute
-	inputID         phaseexec.InputID
-	checkCommand    *checkCommand
-	reviewer        *reviewerCommand
-	ran             bool
-	decisionDone    bool
-	terminal        *stepOutcome
-	submitted       *ManualSubmission
-	safetyVersion   *work.StateVersion
-	verified        bool
-	outputFinished  bool
+	step                Step
+	index               int
+	check               CandidateCheck
+	resumedDecision     bool
+	notified            bool
+	opened              bool
+	commandChecked      bool
+	prompt              *ManualStepPrompt
+	route               work.LimitRoute
+	inputID             phaseexec.InputID
+	checkCommand        *checkCommand
+	reviewer            *reviewerCommand
+	ran                 bool
+	decisionDone        bool
+	checkResultReported bool
+	answeredFindings    []answeredFinding
+	terminal            *stepOutcome
+	submitted           *ManualSubmission
+	safetyVersion       *work.StateVersion
+	verified            bool
+	outputFinished      bool
+}
+
+func (s *PipelineExecution) reporter() progress.Reporter {
+	return progress.OrNop(s.opts.Reporter)
+}
+
+func (s *PipelineExecution) reportCheckFailure(c *checkCommand) {
+	if s.active == nil || s.active.checkResultReported {
+		return
+	}
+	if outcome, ok := checkFailureOutcome(s.opts.TaskID, c); ok {
+		s.active.checkResultReported = true
+		s.reporter().Outcome(outcome)
+	}
 }
 
 // PipelineRequest keeps the existing specialized conversations distinct.
@@ -205,7 +222,13 @@ func (s *PipelineExecution) nextCheck(current work.State) (phaseexec.Selection[P
 		if c.err == nil {
 			mode = OutputClear
 		}
-		return pipelineOperation(s.noticeOperation(func() error { c.output.finish(mode); return nil }, func() { a.outputFinished = true })), nil
+		return pipelineOperation(s.noticeOperation(func() error {
+			c.finishOutput(mode)
+			if c.err != nil {
+				s.reportCheckFailure(c)
+			}
+			return nil
+		}, func() { a.outputFinished = true })), nil
 	}
 	if c.err == nil {
 		a.terminal = &stepOutcome{}
@@ -269,6 +292,14 @@ func (s *PipelineExecution) nextAutomatedDecision(current work.State) (phaseexec
 		return pipelineOperation(s.noticeOperation(func() error { return notifyStepStarted(s.opts, a.step) }, func() { a.notified = true })), nil
 	}
 	if a.decisionDone {
+		if len(a.answeredFindings) > 0 {
+			answered := a.answeredFindings
+			a.answeredFindings = nil
+			ambiguous := a.resumedDecision || len(answered) > 1
+			for _, outcome := range automatedDecisionOutcomes(answered, ambiguous) {
+				s.reporter().Outcome(outcome)
+			}
+		}
 		latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
 		if err != nil {
 			return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
@@ -439,6 +470,10 @@ func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[
 	if a.check != nil && !a.verified {
 		return pipelineOperation(s.verifyOperation(func() { a.verified = true }, true)), nil
 	}
+	if a.checkCommand != nil && a.checkCommand.err == nil && !a.checkResultReported {
+		a.checkResultReported = true
+		s.reporter().Outcome(checkPassOutcome(a.checkCommand))
+	}
 	if (a.submitted != nil || a.route != "") && s.opts.ManualSubmitted != nil {
 		receipt := a.prompt.receipt(current.ActiveWorkflow(), a.submitted, a.route)
 		return pipelineOperation(s.noticeOperation(func() error {
@@ -531,7 +566,7 @@ func (s *PipelineExecution) manualAnswer(id phaseexec.InputID, answer ManualAsse
 	}
 	result := answer.Result
 	if id.Kind == LimitInputKind && result.Submission == nil && result.Route != "" {
-		return s.responseOperation(id, RouteAnswer{Route: result.Route}, stepOutcome{stop: true})
+		return s.responseOperation(id, RouteAnswer{Route: result.Route}, nil, stepOutcome{stop: true})
 	}
 	if result.Submission == nil {
 		return s.noticeOperation(s.pendingNotice, func() {
@@ -548,10 +583,10 @@ func (s *PipelineExecution) manualAnswer(id phaseexec.InputID, answer ManualAsse
 	case ManualAbort:
 		outcome = stepOutcome{status: taskstate.ReviewStatusAborted, stop: true}
 	}
-	return s.responseOperation(id, *result.Submission, outcome)
+	return s.responseOperation(id, *result.Submission, nil, outcome)
 }
 
-func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answer, outcome stepOutcome) (phaseexec.Operation, error) {
+func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answer, answered []answeredFinding, outcome stepOutcome) (phaseexec.Operation, error) {
 	a, opts := s.active, s.opts
 	if opts.ValidateAnswer == nil {
 		return phaseexec.Operation{}, errors.New("review response boundary is required")
@@ -586,6 +621,7 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 			}
 			if _, automated := answer.(FindingsAnswer); automated {
 				a.decisionDone = true
+				a.answeredFindings = answered
 			} else {
 				a.terminal = &outcome
 				if route, ok := answer.(RouteAnswer); ok {
@@ -606,9 +642,15 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 
 func (s *PipelineExecution) automatedAnswer(current work.State, id phaseexec.InputID, answer AutomatedAssessmentAnswer) (phaseexec.Operation, error) {
 	if errors.Is(answer.Err, ErrInteractionRequired) {
+		if errors.Is(answer.Err, context.Canceled) || errors.Is(answer.Err, context.DeadlineExceeded) || s.opts.Context.Err() != nil {
+			s.reporter().Outcome(automatedCanceledOutcome(s.opts.TaskID))
+		} else {
+			s.reporter().Outcome(automatedPauseOutcome(s.opts.TaskID, work.DecisionInputUnavailable))
+		}
 		return phaseexec.Operation{}, answer.Err
 	}
 	if s.opts.Context.Err() != nil || errors.Is(answer.Err, context.Canceled) || errors.Is(answer.Err, context.DeadlineExceeded) {
+		s.reporter().Outcome(automatedCanceledOutcome(s.opts.TaskID))
 		return s.waitForAutomatedDecision()
 	}
 	if answer.Unavailable || errors.Is(answer.Err, ErrAutomatedBlockerInputUnavailable) {
@@ -638,7 +680,11 @@ func (s *PipelineExecution) automatedAnswer(current work.State, id phaseexec.Inp
 	if err != nil {
 		return phaseexec.Operation{}, err
 	}
-	return s.responseOperation(id, decisions, stepOutcome{})
+	var answered []answeredFinding
+	if req, ok := s.pending.(AutomatedAssessmentRequest); ok {
+		answered = answeredFindingsFromReview(req, answer.Decisions)
+	}
+	return s.responseOperation(id, decisions, answered, stepOutcome{})
 }
 
 func (s *PipelineExecution) waitForAutomatedDecision() (phaseexec.Operation, error) {
@@ -654,6 +700,7 @@ func (s *PipelineExecution) pauseAutomatedOperation(owner work.AttemptRef, kind 
 			return prepared, err
 		}
 		prepared.Run = func(context.Context) phaseexec.Result {
+			s.reporter().Outcome(automatedPauseOutcome(s.opts.TaskID, kind))
 			err := reportNotice(s.opts, notice, step)
 			if err == nil {
 				s.active.terminal = &stepOutcome{status: taskstate.ReviewStatusWaitingForAutomatedDecision, stop: true}
