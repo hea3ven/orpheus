@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
@@ -50,9 +52,17 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 	taskID, checkout := fixture.withCapturedImplementation()
 	head := checkout.head[:7]
 	check := fixture.withReviewCommands().check("lint", checkResult{stdout: "lint ran\n"})
+	fixture.reviewers(semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+		return recordThreadFixture(opts, "Document the architecture boundary.")
+	}}, semanticAgentOutcome{})
+	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		return aCapturedPiUsage()
+	}
 	fixture.pipelines("standard", map[string][]map[string]any{
 		"standard": {
 			{"kind": "check", "name": "lint", "command": check},
+			{"kind": "agent_review", "name": "architecture"},
+			{"kind": "agent_review", "name": "security"},
 			{"kind": "manual", "name": "inspect"},
 		},
 	})
@@ -61,11 +71,18 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 		"◆ IMPLEMENTATION · resumed",
 		"◆ REVIEW",
 	}, extractPhaseHeadings(firstStderr))
-	is.Contains(firstStderr, "◆ REVIEW\n  Pipeline: standard\n  Full task: base → R1 ("+head+")\n\n  ◇ 1/2 · lint · check\n")
-	is.Equal([]string{
-		"  ◇ 1/2 · lint · check",
-		"  ◇ 2/2 · inspect · manual",
+	is.Contains(firstStderr, "◆ REVIEW\n  Pipeline: standard\n  Full task: base → R1 ("+head+")\n\n  ◇ 1/4 · lint · check\n")
+	must.Equal([]string{
+		"  ◇ 1/4 · lint · check",
+		"  ◇ 2/4 · architecture · agent review · reviewer",
+		"  ◇ 3/4 · security · agent review · reviewer",
+		"  ◇ 4/4 · inspect · manual",
 	}, extractStepHeadings(firstStderr))
+	steps := strings.Split(firstStderr, "\n  ◇ ")
+	must.Len(steps, 5)
+	is.Regexp(`    ✓ Approved \(.+\)\n    Threads: 1 opened\n    ✓ Captured agent usage and costs\n`, steps[2])
+	is.Regexp(`    ✓ Approved \(.+\)\n    ✓ Captured agent usage and costs\n`, steps[3])
+	is.NotContains(steps[3], "Threads:")
 	paused := loadLatestReview(t, fixture, taskID)
 	must.Equal(taskstate.ReviewStatusWaitingForManual, paused.Status)
 
@@ -81,18 +98,23 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 	}, extractPhaseHeadings(stderr))
 	resumedScope := "◆ REVIEW · resumed\n  Pipeline: standard\n  Full task: base → R1 (" + head + ")\n"
 	is.Contains(stderr, resumedScope)
-	is.Less(strings.Index(stderr, resumedScope), strings.Index(stderr, "  ◇ 2/2 · inspect · manual\n"))
+	is.Less(strings.Index(stderr, resumedScope), strings.Index(stderr, "  ◇ 4/4 · inspect · manual\n"))
 	is.Equal([]string{
-		"  ◇ 2/2 · inspect · manual",
+		"  ◇ 4/4 · inspect · manual",
 	}, extractStepHeadings(stderr), "resumed manual step re-emits heading without replaying earlier slots")
+	is.NotContains(stderr, "    ✓ Approved (")
+	is.NotContains(stderr, "    Threads:")
+	is.NotContains(stderr, "Captured agent usage")
 	is.NotContains(stdout, "lint ran")
 	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(paused.Attempt, latest.Attempt)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-	is.Equal(paused.Steps[0], latest.Steps[0])
-	is.Equal(paused.Steps[1].Address, latest.Steps[1].Address)
+	must.Len(paused.Steps, 4)
+	must.Len(latest.Steps, 4)
+	is.Equal(paused.Steps[:3], latest.Steps[:3])
+	is.Equal(paused.Steps[3].Address, latest.Steps[3].Address)
 }
 
 func TestIntegrationWorkflowTaskReviewRejectsConflictingPipelineForManualWaitingAttempt(t *testing.T) {
