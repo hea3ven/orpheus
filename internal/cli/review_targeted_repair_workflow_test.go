@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
@@ -71,8 +72,11 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 	dispatchGit := f.options.Dependencies.DispatchGit
 	unavailable := errors.New("checkout setup unavailable")
 	f.options.Dependencies.DispatchGit = unavailablePreparation{Git: dispatchGit, err: unavailable}
-	_, _, err := f.runError("", "task", "run", id)
+	_, stderr1, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, interrupted)
+	assert.Contains(t, stderr1, "    ↩ Sent back for changes (")
+	assert.Contains(t, stderr1, "    Threads: 1 opened · 1 resolved\n")
+	assert.NotContains(t, stderr1, "T-01")
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	sentBack, _ := f.loadFinalTask(id)
 	require.Len(t, sentBack.Runs, 1)
@@ -97,8 +101,10 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 	assert.Len(t, f.agent.launches, 2)
 
 	f.options.Dependencies.DispatchGit = dispatchGit
-	_, _, err = f.runError("", "task", "run", id)
+	_, stderrRetry, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, crash)
+	assert.NotContains(t, stderrRetry, "    ↩ Sent back for changes")
+	assert.NotContains(t, stderrRetry, "    Threads:")
 	failed, _ := f.loadFinalTask(id)
 	assertGenericFollowUpInspection(t, f, id)
 	require.Len(t, failed.Reviews, 1)
@@ -130,6 +136,19 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 	assert.Contains(t, stderr, "  ✓ No changes; reused R1 ("+commit[:7]+")\n")
 	assert.NotContains(t, stderr, "Committed R2", "reply-only follow-up must reuse R1 without creating a new commit")
 	assert.NotContains(t, stderr, "Retained output:", "in-visit unchanged capture must not also emit pre-existing output context")
+	correctnessIdx := strings.Index(stderr, "  ◇ 2/4 · correctness · agent review · reviewer\n")
+	usabilityIdx := strings.Index(stderr, "  ◇ 3/4 · usability · agent review · reviewer\n")
+	manualIdx := strings.Index(stderr, "  ◇ 4/4 · local-review · manual\n")
+	require.NotEqual(t, -1, correctnessIdx)
+	require.NotEqual(t, -1, usabilityIdx)
+	require.NotEqual(t, -1, manualIdx)
+	correctnessSection := stderr[correctnessIdx:usabilityIdx]
+	usabilitySection := stderr[usabilityIdx:manualIdx]
+	assert.Contains(t, correctnessSection, "    ✓ Approved (")
+	assert.Contains(t, correctnessSection, "    Threads: 1 reopened\n")
+	assert.NotContains(t, correctnessSection, "reply", "implementer replies must not be attributed to the reviewer")
+	assert.Contains(t, usabilitySection, "    ✓ Approved (")
+	assert.NotContains(t, usabilitySection, "    Threads:", "clean approval with no thread activity must omit empty summary despite open threads")
 	assert.Contains(t, stderr, `Submitted manual review "local-review": Approve. Opened: T-02; updated: T-01; 0 replies, 1 status changes.`)
 	final, item := f.loadFinalTask(id)
 	assert.Equal(t, []string{"checks", "checks"}, check.checkCalls)

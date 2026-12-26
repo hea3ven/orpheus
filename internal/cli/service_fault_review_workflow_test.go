@@ -376,11 +376,13 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 
 func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependentRecords(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		failProcess bool
-		failUsage   bool
+		name         string
+		cleanApprove bool
+		failProcess  bool
+		failUsage    bool
 	}{
 		{name: "usage write fails", failUsage: true},
+		{name: "clean exit usage write fails", cleanApprove: true, failUsage: true},
 		{name: "process write fails", failProcess: true},
 		{name: "both writes fail", failProcess: true, failUsage: true},
 	} {
@@ -390,7 +392,17 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 			reviewerErr := errors.New("reviewer failed")
 			usageErr := errors.New("reviewer usage write failed")
 			processErr := errors.New("reviewer process write failed")
-			fixture.reviewers(semanticAgentOutcome{err: reviewerErr})
+			outcome := semanticAgentOutcome{
+				runCommands: func(opts cli.CommandOptions) error {
+					return recordThreadFixture(opts, "Review note.")
+				},
+			}
+			if tc.cleanApprove {
+				outcome.verdict = "approve"
+			} else {
+				outcome.err = reviewerErr
+			}
+			fixture.reviewers(outcome)
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}}})
 			captures := 0
 			fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
@@ -440,14 +452,45 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 			}))
 			t.Cleanup(func() { require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, nil)) })
 
-			_, _, err := fixture.runError("", "task", "run", taskID)
+			_, stderr, err := fixture.runError("", "task", "run", taskID)
 
-			require.ErrorIs(t, err, reviewerErr)
+			if !tc.cleanApprove {
+				require.ErrorIs(t, err, reviewerErr)
+			}
 			if tc.failProcess {
 				assert.ErrorIs(t, err, processErr)
 			}
 			if tc.failUsage {
 				assert.ErrorIs(t, err, usageErr)
+			}
+			assert.NotContains(t, stderr, "✓ Approved")
+			assert.NotContains(t, stderr, "↩ Sent back")
+			switch {
+			case tc.failProcess:
+				assert.Contains(t, stderr, "    ! Reviewer result not saved; outcome unknown\n")
+				assert.Contains(t, stderr, "      Next: confirm the reviewer has stopped, then inspect `orpheus task show review "+taskID+"` before retrying `orpheus task run "+taskID+"`")
+				assert.NotContains(t, stderr, "Reviewer exited with error")
+				if tc.failUsage {
+					assert.NotContains(t, stderr, "Captured agent usage")
+				} else {
+					threadsIdx := strings.Index(stderr, "    Threads: 1 opened\n")
+					usageIdx := strings.Index(stderr, "    ✓ Captured agent usage and costs\n")
+					require.NotEqual(t, -1, threadsIdx)
+					require.NotEqual(t, -1, usageIdx)
+					assert.Less(t, threadsIdx, usageIdx)
+				}
+			case tc.cleanApprove:
+				assert.Contains(t, stderr, "    ! Reviewer usage not saved; review stopped (")
+				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
+				assert.Contains(t, stderr, "    Threads: 1 opened\n")
+				assert.NotContains(t, stderr, "Captured agent usage")
+				assert.NotContains(t, stderr, "Reviewer exited with error")
+			default:
+				assert.Contains(t, stderr, "    ✗ Reviewer exited with error (")
+				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
+				assert.Contains(t, stderr, "    Threads: 1 opened\n")
+				assert.NotContains(t, stderr, "Reviewer usage not saved")
+				assert.NotContains(t, stderr, "Captured agent usage")
 			}
 			assert.False(t, failureAttempted, "a save failure must not trigger a general review failure write")
 			assert.Equal(t, 1, checkoutChecks, "keep the normal reviewer checkout check but skip error-path verification")
@@ -457,9 +500,12 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 			require.Len(t, loaded.Reviews[0].Steps, 1)
 			execution := loaded.Reviews[0].Steps[0].Execution
 			require.NotNil(t, execution)
-			if tc.failProcess {
+			switch {
+			case tc.failProcess:
 				assert.Equal(t, taskstate.RunStatusRunning, execution.Status)
-			} else {
+			case tc.cleanApprove:
+				assert.Equal(t, taskstate.RunStatusSucceeded, execution.Status)
+			default:
 				assert.Equal(t, taskstate.RunStatusFailed, execution.Status)
 			}
 			if tc.failUsage {

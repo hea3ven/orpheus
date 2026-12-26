@@ -239,6 +239,7 @@ func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshA
 			assert.Empty(t, stdout)
 			if waiting {
 				assert.Equal(t, []string{"◆ REVIEW · resumed"}, extractPhaseHeadings(stderr))
+				assert.NotContains(t, stderr, "✓ Approved", "resumed review must not replay prior verdict")
 			} else {
 				assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed", "◆ REVIEW"}, extractPhaseHeadings(stderr))
 				assert.NotContains(t, stderr, "Pipeline: standard", "unreserved review must not emit saved scope")

@@ -11,16 +11,30 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 type reviewerCommand struct {
-	output        StepOutput
-	harness       string
-	usage         taskstate.RecordRunUsageOptions
-	usageReported bool
+	output         StepOutput
+	outputFinished bool
+	launched       bool
+	address        work.AttemptRef
+	startedAt      time.Time
+	harness        string
+	result         agent.ExecutionResult
+	canceled       bool
+	processErr     error
+	mutationErr    error
+	record         reviewerExecutionRecord
+	usage          taskstate.RecordRunUsageOptions
+	usageReported  bool
 }
 
 func (c *reviewerCommand) finishOutput(disposition OutputDisposition, report func(string, taskstate.RecordRunUsageOptions)) {
+	if c.outputFinished {
+		return
+	}
+	c.outputFinished = true
 	c.output.finish(disposition)
 	if c.usageReported || report == nil || c.usage.UsageCapture.Status != taskstate.UsageCaptureAmbiguous {
 		return
@@ -45,35 +59,55 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Changed: changed, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			if err := announceStepStarted(opts, step, heading); err != nil {
-				_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(opts.Attempt.Attempt, step.Name, ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
-				return phaseexec.Result{Err: fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, errors.Join(err, recordErr))}
-			}
-			c.output = openStepOutput(opts)
-			runOpts := opts
-			runOpts.Context = ctx
-			result := launchAgentReview(runOpts, step, prepared, execution, c.output)
-			c.harness = execution.Harness
-			c.usage = result.Usage
-			// A failed PID checkpoint still leaves process and usage facts to
-			// record, but must not trigger a checkout check.
-			var mutationErr error
-			if !phaseexec.IsSaveError(result.Err) {
-				mutationErr = checkCandidate()
-			}
-			recordErr := finishAgentReviewExecution(runOpts, step, execution.Address, result, mutationErr)
-			processErr := result.Err
-			if result.Started && result.Exit != nil && result.Exit.Code > 0 && ctx.Err() == nil {
-				var exitError interface{ ExitCode() int }
-				if errors.As(processErr, &exitError) && exitError.ExitCode() == result.Exit.Code && !phaseexec.IsSaveError(processErr) {
-					processErr = nil // The pipeline evaluates the retained verdict after verification.
-				}
-			}
-			err := errors.Join(processErr, mutationErr, recordErr)
-			if err != nil {
-				err = fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, err)
-			}
-			return phaseexec.Result{Err: err}
+			return c.run(ctx, opts, step, prepared, execution, heading, checkCandidate)
 		}}, nil
 	}}
+}
+
+func (c *reviewerCommand) run(
+	ctx context.Context,
+	opts PipelineRunOptions,
+	step Step,
+	prepared agent.PreparedExecution,
+	execution taskstate.AgentExecution,
+	heading progress.Step,
+	checkCandidate CandidateCheck,
+) phaseexec.Result {
+	if err := announceStepStarted(opts, step, heading); err != nil {
+		_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(opts.Attempt.Attempt, step.Name, ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
+		return phaseexec.Result{Err: fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, errors.Join(err, recordErr))}
+	}
+	c.output = openStepOutput(opts)
+	c.launched = true
+	c.address = execution.Address
+	c.startedAt = execution.StartedAt
+	runOpts := opts
+	runOpts.Context = ctx
+	result := launchAgentReview(runOpts, step, prepared, execution, c.output)
+	c.harness = execution.Harness
+	c.result = result
+	c.usage = result.Usage
+	c.canceled = ctx.Err() != nil || errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded)
+	// A failed PID checkpoint still leaves process and usage facts to
+	// record, but must not trigger a checkout check.
+	var mutationErr error
+	if !phaseexec.IsSaveError(result.Err) {
+		mutationErr = checkCandidate()
+	}
+	c.mutationErr = mutationErr
+	rec := recordAgentReviewExecution(runOpts, step, execution.Address, result, mutationErr)
+	c.record = rec
+	processErr := result.Err
+	if result.Started && result.Exit != nil && result.Exit.Code > 0 && ctx.Err() == nil {
+		var exitError interface{ ExitCode() int }
+		if errors.As(processErr, &exitError) && exitError.ExitCode() == result.Exit.Code && !phaseexec.IsSaveError(processErr) {
+			processErr = nil // The pipeline evaluates the retained verdict after verification.
+		}
+	}
+	c.processErr = processErr
+	err := errors.Join(processErr, mutationErr, rec.err)
+	if err != nil {
+		err = fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, err)
+	}
+	return phaseexec.Result{Err: err}
 }

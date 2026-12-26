@@ -19,26 +19,65 @@ import (
 )
 
 func TestIntegrationWorkflowCleanReviewerExitWithoutVerdictCannotAdvance(t *testing.T) {
-	f := newCommandWorkflow(t).withTaskRunner()
-	id, _ := f.withCapturedImplementation()
-	f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}, {"kind": "manual", "name": "inspect"}}})
-	f.reviewers(semanticAgentOutcome{noVerdict: true, runCommands: func(opts cli.CommandOptions) error {
-		opts.Dependencies.ReadAgentInputFile = func(string) ([]byte, error) { return []byte(" \n"), nil }
-		_, err := agentSubcommand(opts, "agent", "thread", "open", "--body-file", "/fixture/report/blank.md")
-		require.ErrorContains(t, err, "file is empty")
-		return recordThreadFixture(opts, "Posted, but not a verdict.")
-	}})
-	_, _, err := f.runError("a\n", "task", "run", id)
-	require.ErrorContains(t, err, "did not complete with a usable verdict")
-	state, item := f.loadFinalTask(id)
-	require.Len(t, state.Reviews, 1)
-	attempt := state.Reviews[0]
-	require.Len(t, attempt.Steps, 1)
-	assert.Equal(t, taskstate.ReviewStatusFailed, attempt.Status)
-	assert.Equal(t, taskstate.RunStatusSucceeded, attempt.Steps[0].Execution.Status)
-	assert.Nil(t, attempt.Steps[0].Verdict)
-	assert.Equal(t, "Posted, but not a verdict.", readThreadFixture(t, f, id).Comments[0].Body)
-	assertTaskNotPublished(t, state, item)
+	for _, tc := range []struct {
+		name         string
+		exitErr      error
+		wantStatus   taskstate.RunStatus
+		wantOutcome  string
+		writeComment bool
+	}{
+		{
+			name:         "exit 0 with comment only",
+			wantStatus:   taskstate.RunStatusSucceeded,
+			wantOutcome:  "    ✗ Reviewer submitted no usable verdict (",
+			writeComment: true,
+		},
+		{
+			name:        "nonzero exit without verdict",
+			exitErr:     checkExit(3),
+			wantStatus:  taskstate.RunStatusFailed,
+			wantOutcome: "    ✗ Reviewer exited with exit code 3 without a usable verdict (",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, _ := f.withCapturedImplementation()
+			f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}, {"kind": "manual", "name": "inspect"}}})
+			outcome := semanticAgentOutcome{noVerdict: true, err: tc.exitErr}
+			if tc.writeComment {
+				outcome.runCommands = func(opts cli.CommandOptions) error {
+					opts.Dependencies.ReadAgentInputFile = func(string) ([]byte, error) { return []byte(" \n"), nil }
+					_, err := agentSubcommand(opts, "agent", "thread", "open", "--body-file", "/fixture/report/blank.md")
+					require.ErrorContains(t, err, "file is empty")
+					return recordThreadFixture(opts, "Posted, but not a verdict.")
+				}
+			}
+			f.reviewers(outcome)
+			_, stderr, err := f.runError("a\n", "task", "run", id)
+			require.ErrorContains(t, err, "did not complete with a usable verdict")
+			assert.Contains(t, stderr, tc.wantOutcome)
+			assert.Contains(t, stderr, "      Retry with: orpheus task run "+id)
+			if tc.writeComment {
+				assert.Contains(t, stderr, "    Threads: 1 opened\n")
+			} else {
+				assert.NotContains(t, stderr, "    Threads:")
+			}
+			assert.NotContains(t, stderr, "✓ Approved")
+			assert.NotContains(t, stderr, "↩ Sent back")
+			assert.NotContains(t, stderr, "T-01")
+			state, item := f.loadFinalTask(id)
+			require.Len(t, state.Reviews, 1)
+			attempt := state.Reviews[0]
+			require.Len(t, attempt.Steps, 1)
+			assert.Equal(t, taskstate.ReviewStatusFailed, attempt.Status)
+			assert.Equal(t, tc.wantStatus, attempt.Steps[0].Execution.Status)
+			assert.Nil(t, attempt.Steps[0].Verdict)
+			if tc.writeComment {
+				assert.Equal(t, "Posted, but not a verdict.", readThreadFixture(t, f, id).Comments[0].Body)
+			}
+			assertTaskNotPublished(t, state, item)
+		})
+	}
 }
 
 func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualStep(t *testing.T) {
@@ -104,6 +143,7 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
 	assert.Contains(t, stderr, "◆ REVIEW · resumed\n  Attempt: 2\n  Pipeline: standard\n  Full task: base → R1 ("+startingCommit[:7]+")\n")
 	assert.NotContains(t, stderr, "Repair delta:")
+	assert.NotContains(t, stderr, "Sent back for changes", "resumed review must not replay prior agent verdict or timing")
 	assert.Equal(t, []string{
 		"  ◇ 5/7 · inspect · manual",
 	}, extractStepHeadings(stderr), "resumed repair-limit route and skipped slots must not emit step headings")

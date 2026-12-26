@@ -429,6 +429,52 @@ func TestIntegrationWorkflowZeroExitCheckFailingFinalVerificationNeverClaimsPass
 	assertTaskNotPublished(t, saved, item)
 }
 
+func TestIntegrationWorkflowAgentReviewFailingFinalVerificationNeverClaimsVerdict(t *testing.T) {
+	for _, verdict := range []string{"approve", "send-back"} {
+		t.Run(verdict, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID, checkout := f.withCapturedImplementation()
+			f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
+			f.reviewers(semanticAgentOutcome{verdict: verdict})
+
+			verifyCalls := 0
+			baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
+			f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
+				}
+				return func() error {
+					verifyCalls++
+					if verifyCalls == 2 {
+						checkout.write("late.txt", "mutated before final verification\n")
+					}
+					return check()
+				}, nil
+			}
+
+			_, stderr, err := f.runError("q\n", "task", "run", taskID)
+			require.ErrorContains(t, err, "changes preserved")
+			assert.Equal(t, 2, verifyCalls)
+			assert.Contains(t, stderr, "    ✗ Reviewer modified read-only checkout (")
+			assert.NotContains(t, stderr, "✓ Approved", "approval must not be claimed before final verification succeeds")
+			assert.NotContains(t, stderr, "↩ Sent back for changes", "send-back must not be claimed before final verification succeeds")
+			assert.NotContains(t, stderr, "Review blocked for "+taskID)
+
+			saved, item := f.loadFinalTask(taskID)
+			latest, ok := taskstate.LatestReview(saved)
+			require.True(t, ok)
+			assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+			phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+			require.NotNil(t, phase.CheckoutRecovery)
+			assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 1)
+			assert.Equal(t, "mutated before final verification\n", checkout.files["late.txt"])
+			assertTaskNotPublished(t, saved, item)
+		})
+	}
+}
+
 // Model cancellation as a complete affirmative answer is returned by the terminal.
 type cancelingAnswer struct {
 	io.Reader
@@ -476,6 +522,10 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 
 			_, stderr, err := fixture.runError(tc.input, "task", "run", taskID)
 			require.ErrorContains(t, err, "changes preserved")
+			assert.Contains(t, stderr, "    ✗ Reviewer modified read-only checkout (")
+			assert.NotContains(t, stderr, "✓ Approved")
+			assert.NotContains(t, stderr, "↩ Sent back for changes")
+			assert.NotContains(t, stderr, "Review blocked for "+taskID)
 			assert.Contains(t, stderr, "staged, unstaged, and non-ignored untracked")
 			assert.Contains(t, stderr, "Ignored files and unrelated branches are preserved")
 			assert.Contains(t, stderr, reviewed)

@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +145,11 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 			"  ◇ 1/2 · correctness · agent review · pi-reviewer",
 			"  ◇ 2/2 · architecture · agent review · pi-reviewer",
 		}, extractStepHeadings(stderr))
+		beforeRepair, afterRepair, found := strings.Cut(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
+		must.True(found)
+		is.Regexp(`    ↩ Sent back for changes \(.+\)\n    Threads: 1 opened\n`, beforeRepair)
+		is.Equal(2, strings.Count(afterRepair, "    ✓ Approved ("))
+		is.NotContains(afterRepair, "    Threads:", "clean approvals must not repeat the prior attempt's thread activity")
 
 		_, listErr := fixture.paths.ListDataFiles(filepath.Join("repos", "alpha", "sessions", taskID))
 		must.NoError(listErr, "per-repo Pi sessions directory must exist")

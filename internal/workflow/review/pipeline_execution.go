@@ -25,27 +25,29 @@ type PipelineExecution struct {
 }
 
 type pipelineStep struct {
-	step                Step
-	index               int
-	check               CandidateCheck
-	resumedDecision     bool
-	notified            bool
-	opened              bool
-	commandChecked      bool
-	prompt              *ManualStepPrompt
-	route               work.LimitRoute
-	inputID             phaseexec.InputID
-	checkCommand        *checkCommand
-	reviewer            *reviewerCommand
-	ran                 bool
-	decisionDone        bool
-	checkResultReported bool
-	answeredFindings    []answeredFinding
-	terminal            *stepOutcome
-	submitted           *ManualSubmission
-	safetyVersion       *work.StateVersion
-	verified            bool
-	outputFinished      bool
+	step                   Step
+	index                  int
+	check                  CandidateCheck
+	resumedDecision        bool
+	notified               bool
+	opened                 bool
+	commandChecked         bool
+	prompt                 *ManualStepPrompt
+	route                  work.LimitRoute
+	inputID                phaseexec.InputID
+	checkCommand           *checkCommand
+	reviewer               *reviewerCommand
+	ran                    bool
+	decisionDone           bool
+	checkResultReported    bool
+	reviewerResultReported bool
+	blockedNoticePending   bool
+	answeredFindings       []answeredFinding
+	terminal               *stepOutcome
+	submitted              *ManualSubmission
+	safetyVersion          *work.StateVersion
+	verified               bool
+	outputFinished         bool
 }
 
 func (s *PipelineExecution) reporter() progress.Reporter {
@@ -58,6 +60,67 @@ func (s *PipelineExecution) reportCheckFailure(c *checkCommand) {
 	}
 	if outcome, ok := checkFailureOutcome(s.opts.TaskID, c); ok {
 		s.active.checkResultReported = true
+		s.reporter().Outcome(outcome)
+	}
+}
+
+func (s *PipelineExecution) reportReviewerVerifiedOutcome(current work.State) {
+	a := s.active
+	if a == nil || a.reviewer == nil || !a.reviewer.launched || a.reviewerResultReported {
+		return
+	}
+	outcome, ok := reviewerVerifiedOutcome(current, a.reviewer)
+	if !ok {
+		return
+	}
+	a.reviewerResultReported = true
+	s.reporter().Outcome(outcome)
+	s.reportReviewerActivityAndUsage(current, a.reviewer)
+}
+
+func (s *PipelineExecution) reportReviewerMissingVerdict(current work.State) {
+	a := s.active
+	if a == nil || a.reviewer == nil || !a.reviewer.launched || a.reviewerResultReported {
+		return
+	}
+	outcome, ok := reviewerMissingVerdictOutcome(s.opts.TaskID, a.reviewer)
+	if !ok {
+		return
+	}
+	a.reviewerResultReported = true
+	s.reporter().Outcome(outcome)
+	s.reportReviewerActivityAndUsage(current, a.reviewer)
+}
+
+func (s *PipelineExecution) reportReviewerFailure(current work.State, cause error) {
+	a := s.active
+	if a == nil || a.reviewer == nil || !a.reviewer.launched || a.reviewerResultReported {
+		return
+	}
+	contextCanceled := s.opts.Context != nil && s.opts.Context.Err() != nil
+	outcome, ok := reviewerFailureOutcome(s.opts.TaskID, a.reviewer, a.safetyVersion != nil, contextCanceled, cause)
+	if !ok {
+		return
+	}
+	a.reviewerResultReported = true
+	s.reporter().Outcome(outcome)
+	state := current
+	if state.RepositoryID == "" {
+		state = a.reviewer.record.committed
+	}
+	s.reportReviewerActivityAndUsage(state, a.reviewer)
+}
+
+func (s *PipelineExecution) reportReviewerActivityAndUsage(current work.State, c *reviewerCommand) {
+	if c == nil {
+		return
+	}
+	if w := workflowAt(current, c.address); w != nil {
+		if outcome, ok := StepThreadActivity(w, c.address).Outcome(); ok {
+			s.reporter().Outcome(outcome)
+		}
+	}
+	if outcome, ok := reviewerUsageOutcome(c.record); ok {
 		s.reporter().Outcome(outcome)
 	}
 }
@@ -276,11 +339,13 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 		}, func() { a.outputFinished = true })), nil
 	}
 	if failed {
+		s.reportReviewerMissingVerdict(current)
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, fmt.Errorf("reviewer %q did not complete with a usable verdict; submit one with `orpheus agent review verdict`", a.step.Name)
 	}
 	if blocked {
 		a.terminal = &stepOutcome{status: taskstate.ReviewStatusBlocked, stop: true}
-		return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeBlocked, a.step) }, nil)), nil
+		a.blockedNoticePending = true
+		return s.finishStep(current)
 	}
 	a.terminal = &stepOutcome{}
 	return s.finishStep(current)
@@ -473,6 +538,12 @@ func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[
 	if a.checkCommand != nil && a.checkCommand.err == nil && !a.checkResultReported {
 		a.checkResultReported = true
 		s.reporter().Outcome(checkPassOutcome(a.checkCommand))
+	}
+	if a.reviewer != nil && !a.reviewerResultReported {
+		s.reportReviewerVerifiedOutcome(current)
+	}
+	if a.blockedNoticePending {
+		return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeBlocked, a.step) }, func() { a.blockedNoticePending = false })), nil
 	}
 	if (a.submitted != nil || a.route != "") && s.opts.ManualSubmitted != nil {
 		receipt := a.prompt.receipt(current.ActiveWorkflow(), a.submitted, a.route)

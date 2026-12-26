@@ -243,6 +243,9 @@ func pipelineInteraction(opts PipelineRunOptions, request PipelineRequest) (phas
 
 func (s *PipelineExecution) finishSaveError(cause error) error {
 	s.expandFailedStepOutput()
+	if a := s.active; a != nil && a.reviewer != nil {
+		s.reportReviewerFailure(work.State{}, cause)
+	}
 	// Ordinary check errors are interpreted after saving the result. If that
 	// save fails, report the observed command error without advancing to that step.
 	if a := s.active; a != nil && !a.commandChecked && a.checkCommand != nil {
@@ -255,6 +258,13 @@ func (s *PipelineExecution) finishSaveError(cause error) error {
 		}
 	}
 	return cause
+}
+
+func (s *PipelineExecution) finishEmptyStateError(cause error) {
+	s.expandFailedStepOutput()
+	if a := s.active; a != nil && a.reviewer != nil {
+		s.reportReviewerFailure(work.State{}, cause)
+	}
 }
 
 func (s *PipelineExecution) expandFailedStepOutput() {
@@ -273,10 +283,13 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 // VerifyAfterError selects the final read-only check after a failed step,
 // including a failed response or presentation. A previously attempted safety
 // receipt is never retried in this invocation.
-func (s *PipelineExecution) VerifyAfterError(current work.State) (phaseexec.Operation, bool) {
+func (s *PipelineExecution) VerifyAfterError(current work.State, cause error) (phaseexec.Operation, bool) {
 	s.expandFailedStepOutput()
 	if a := s.active; a != nil && a.checkCommand != nil && a.ran && a.checkCommand.err != nil {
 		s.reportCheckFailure(a.checkCommand)
+	}
+	if a := s.active; a != nil && a.reviewer != nil {
+		s.reportReviewerFailure(current, cause)
 	}
 	a := s.active
 	if a == nil || a.check == nil || a.safetyVersion != nil {
@@ -301,11 +314,11 @@ func (s *PipelineExecution) FinishError(current work.State, cause error) (Pipeli
 		return PipelineOutcome{}, s.finishSaveError(cause)
 	}
 	if current.RepositoryID == "" {
-		s.expandFailedStepOutput()
+		s.finishEmptyStateError(cause)
 		return PipelineOutcome{}, cause
 	}
 	var verificationErr error
-	if op, ok := s.VerifyAfterError(current); ok {
+	if op, ok := s.VerifyAfterError(current, cause); ok {
 		current, verificationErr = s.opts.Runner.Execute(context.WithoutCancel(s.opts.Context), current, op)
 		if phaseexec.IsSaveError(verificationErr) || current.RepositoryID == "" {
 			return PipelineOutcome{}, errors.Join(cause, verificationErr)
@@ -424,7 +437,20 @@ func agentReviewCommandExitAttrs(err error) []slog.Attr {
 	return nil
 }
 
+type reviewerExecutionRecord struct {
+	committed   work.State
+	terminalErr error
+	usageErr    error
+	usageSaved  bool
+	costSaved   bool
+	err         error
+}
+
 func finishAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, mutationErr error) error {
+	return recordAgentReviewExecution(opts, step, address, result, mutationErr).err
+}
+
+func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, mutationErr error) reviewerExecutionRecord {
 	var process work.ProcessResult
 	childPID := 0
 	switch {
@@ -445,7 +471,7 @@ func finishAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 	default:
 		// Leave the execution unresolved/running. Missing exit observations do
 		// not prove absence of a child or authorize another reviewer/capture.
-		return errors.Join(result.Err, errors.New("reviewer exit is unresolved; inspect execution recovery before retrying"))
+		return reviewerExecutionRecord{err: errors.Join(result.Err, errors.New("reviewer exit is unresolved; inspect execution recovery before retrying"))}
 	}
 	observation := ProcessObservation{Address: address, Process: process, ChildPID: childPID}
 	if _, exited := process.(*work.ExitedProcess); exited && mutationErr == nil && !phaseexec.IsSaveError(result.Err) {
@@ -457,15 +483,19 @@ func finishAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 	if result.Err != nil && result.Exit != nil && result.Exit.Code == 0 {
 		observation.ExecutionFailure = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: result.Err.Error()}
 	}
-	_, terminalErr, usageErr := opts.AgentResults.ProcessThenUsage(opts.Context,
+	committed, terminalErr, usageErr := opts.AgentResults.ProcessThenUsage(opts.Context,
 		ProcessChange(opts.Attempt.Attempt, step.Name, observation), UsageChange(address, result.Usage))
+	rec := reviewerExecutionRecord{committed: committed}
 	if terminalErr != nil {
-		terminalErr = fmt.Errorf("task run %s: record reviewer %q outcome: %w", opts.TaskID, step.Name, terminalErr)
+		rec.terminalErr = fmt.Errorf("task run %s: record reviewer %q outcome: %w", opts.TaskID, step.Name, terminalErr)
 	}
 	if usageErr != nil {
-		usageErr = fmt.Errorf("task run %s: record reviewer %q usage: %w", opts.TaskID, step.Name, usageErr)
+		rec.usageErr = fmt.Errorf("task run %s: record reviewer %q usage: %w", opts.TaskID, step.Name, usageErr)
+	} else if result.Started {
+		rec.usageSaved, rec.costSaved = usageRecordSaved(result.Usage)
 	}
-	return errors.Join(terminalErr, usageErr)
+	rec.err = errors.Join(rec.terminalErr, rec.usageErr)
+	return rec
 }
 
 func usageCaptureEnvironment(opts PipelineRunOptions) map[string]string {

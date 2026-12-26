@@ -44,6 +44,13 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
 	is.Contains(stdout, "Review passed for "+taskID)
+	approvedIdx := strings.Index(stderr, "    ✓ Approved (")
+	usageIdx := strings.Index(stderr, "    ✓ Captured agent usage\n")
+	must.NotEqual(-1, approvedIdx)
+	must.NotEqual(-1, usageIdx)
+	is.Less(approvedIdx, usageIdx)
+	is.NotContains(stderr, "Captured agent usage and costs")
+	is.NotContains(stderr, "total=42")
 	is.Equal([]string{
 		"  ◇ 1/2 · inspect · manual",
 		"  ◇ 2/2 · ai-review · agent review · reviewer",
@@ -127,6 +134,13 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 
 		is.Contains(stdout, "Review passed for "+taskID)
 		is.NotContains(stderr, "session attribution is ambiguous")
+		approvedIdx := strings.Index(stderr, "    ✓ Approved (")
+		usageIdx := strings.Index(stderr, "    ✓ Captured agent usage and costs\n")
+		must.NotEqual(-1, approvedIdx)
+		must.NotEqual(-1, usageIdx)
+		is.Less(approvedIdx, usageIdx)
+		is.NotContains(stderr, "49500")
+		is.NotContains(stderr, "22800")
 		must.Len(fixture.agent.launches, 2)
 		launch := fixture.agent.launches[1]
 		wantPrompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
@@ -202,6 +216,8 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 		stdout, stderr := fixture.run("", "task", "run", taskID)
 
 		is.Contains(stdout, "Review passed for "+taskID)
+		is.Contains(stderr, "    ✓ Approved (")
+		is.NotContains(stderr, "Captured agent usage")
 		must.Len(fixture.agent.launches, 2)
 		launch := fixture.agent.launches[1]
 		sessionName := "Reviewing " + taskID + " An open task"
