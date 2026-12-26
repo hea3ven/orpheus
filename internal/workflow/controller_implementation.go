@@ -83,6 +83,7 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 	dispatch := &implementation.Dispatch{
 		Paths:                s.Paths,
 		Logger:               s.Logger,
+		Reporter:             s.reporter(),
 		UsageCaptureEnv:      s.UsageCaptureEnv,
 		InspectResumeSession: s.InspectResumeSession,
 		Run:                  s.AgentRunner.RunImplementation,
@@ -103,6 +104,7 @@ func (s Controller) implementationOptions(inv *advanceInvocation) implementation
 	base := inv.base
 	return implementation.PhaseOptions{
 		Runner: s.runner(base.RepoID(), base.TaskID()), OutputGit: s.OutputGit, Probe: s.ProcessProbe,
+		Reporter: s.reporter(),
 		BeforeCapture: func() error {
 			return s.notify(base.RepoID(), base.Task, false, func(view *View) {
 				view.Step = &StepView{Name: "record-revision", Kind: "system", Attempt: 1}
@@ -120,9 +122,6 @@ func (s Controller) implementationOptions(inv *advanceInvocation) implementation
 			}
 			latest, _ := taskstate.LatestReview(view)
 			review := ReviewAttemptContext{ReviewContext: base, Review: latest}
-			if err := s.Frontend.FollowUpRunIncomplete(review, attempt.Attempt); err != nil {
-				return err
-			}
 			inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeBlocked, Context: review}
 			return nil
 		},
