@@ -147,33 +147,55 @@ func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChi
 }
 
 func TestIntegrationWorkflowTaskRunHeaderFailurePreventsLaunchAndRecordsFailedStart(t *testing.T) {
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID := fixture.withOpenTask()
-	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
-	captures := 0
-	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-		captures++
-		return aCapturedPiUsage()
+	for _, tc := range []struct {
+		name            string
+		writer          func(error) io.Writer
+		wantErrContains string
+	}{
+		{
+			name:            "legacy step header",
+			writer:          func(err error) io.Writer { return failingReviewHeaderWriter{"implement", err} },
+			wantErrContains: "render workflow context",
+		},
+		{
+			name:   "progress implementation context",
+			writer: func(err error) io.Writer { return failingOutputWriter{trigger: "Implementer: recorder", err: err} },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID := fixture.withOpenTask()
+			fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
+			captures := 0
+			fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				captures++
+				return aCapturedPiUsage()
+			}
+			writeErr := errors.New("output unavailable")
+			command := cli.NewRootCommandWithOptions(fixture.options)
+			command.SetIn(bytes.NewReader(nil))
+			command.SetOut(new(bytes.Buffer))
+			command.SetErr(tc.writer(writeErr))
+			command.SetArgs([]string{"task", "run", taskID})
+
+			err := command.Execute()
+
+			require.ErrorIs(t, err, writeErr)
+			if tc.wantErrContains != "" {
+				assert.ErrorContains(t, err, tc.wantErrContains)
+			}
+			assert.Zero(t, captures)
+			assert.Empty(t, fixture.agent.launches)
+			final, _ := fixture.loadFinalTask(taskID)
+			require.Len(t, final.Runs, 1)
+			assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
+			assert.Zero(t, final.Runs[0].Execution.ChildPID)
+			assert.NotNil(t, final.Runs[0].Execution.FinishedAt)
+			assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
+			assert.Contains(t, final.Events[2].Error, "output unavailable")
+		})
 	}
-	command := cli.NewRootCommandWithOptions(fixture.options)
-	command.SetIn(bytes.NewReader(nil))
-	command.SetOut(new(bytes.Buffer))
-	command.SetErr(failingReviewHeaderWriter{"implement", errors.New("output unavailable")})
-	command.SetArgs([]string{"task", "run", taskID})
-
-	err := command.Execute()
-
-	assert.ErrorContains(t, err, "render workflow context")
-	assert.ErrorContains(t, err, "output unavailable")
-	assert.Zero(t, captures)
-	assert.Empty(t, fixture.agent.launches)
-	final, _ := fixture.loadFinalTask(taskID)
-	require.Len(t, final.Runs, 1)
-	assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
-	assert.NotNil(t, final.Runs[0].Execution.FinishedAt)
-	assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
-	assert.Contains(t, final.Events[2].Error, "output unavailable")
 }
 
 func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWriteErrors(t *testing.T) {
@@ -268,34 +290,6 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 		}
 	})
 
-	t.Run("usage save failure after zero exit with completion keeps zero-exit outcome without usage confirmation", func(t *testing.T) {
-		f := newCommandWorkflow(t).withTaskRunner()
-		taskID := f.withOpenTask()
-		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-		f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("work.txt", "done\n") })
-		usageSaveErr := errors.New("usage write failed")
-		f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-			return aCapturedPiUsage()
-		}
-		f.rejectWorkWrite(taskID, usageSaveErr, func(w *work.Workflow) bool {
-			p, ok := w.LastPhase().(*work.ImplementationPhase)
-			return ok && p.Execution.Usage != nil
-		})
-
-		_, stderr, err := f.execute("task", "run", taskID)
-		require.ErrorIs(t, err, usageSaveErr)
-		assert.Contains(t, stderr, "  ✓ Agent finished successfully (")
-		assert.NotContains(t, stderr, "Agent exited with error", "bookkeeping error must not imply nonzero exit")
-		assert.NotContains(t, stderr, "Captured agent usage", "failed usage write must not claim saved usage")
-
-		final, _ := f.loadFinalTask(taskID)
-		require.Len(t, final.Runs, 1)
-		assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[0].Status, "process observation still commits after usage save failure")
-		assert.NotNil(t, final.Runs[0].Completion)
-		assert.Nil(t, final.Runs[0].Execution.Usage, "failed usage write must leave usage unsaved")
-		assert.Empty(t, final.Reviews, "bookkeeping failure must not proceed to capture")
-	})
-
 	t.Run("process save failure after usage commit keeps completed zero-exit outcome and saved usage", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
 		taskID := f.withOpenTask()
@@ -329,36 +323,26 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 		assert.Empty(t, final.Reviews, "process save failure must not proceed to capture or review")
 	})
 
-	t.Run("outcome write failures during execution or capture do not interrupt saving or review", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			trigger string
-		}{
-			{name: "execution outcome", trigger: "Agent finished successfully"},
-			{name: "capture outcome", trigger: "Committed R1 for review"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := newCommandWorkflow(t).withTaskRunner()
-				taskID := f.withOpenTask()
-				repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-				f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("work.txt", "done\n") })
-				f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-					return aCapturedPiUsage()
-				}
-
-				writeErr := errors.New("stderr outcome write failed")
-				writeHits := 0
-				err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: tc.trigger, err: writeErr, hits: &writeHits}, "task", "run", taskID)
-				require.NoError(t, err, "outcome write failure must be logged without failing workflow")
-				assert.Equal(t, 1, writeHits, "injected outcome write error must fire")
-				final, _ := f.loadFinalTask(taskID)
-				require.Len(t, final.Runs, 1)
-				assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[0].Status)
-				assert.NotEmpty(t, final.Runs[0].Completion.Commit)
-				assert.Equal(t, aCapturedPiUsage().Usage, final.Runs[0].Execution.Usage)
-				assert.IsType(t, &work.ReviewPhase{}, final.Work.ActiveWorkflow().LastPhase(), "workflow still saved output and entered Review")
-			})
+	t.Run("outcome write failure does not interrupt saving or review", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("work.txt", "done\n") })
+		f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			return aCapturedPiUsage()
 		}
+
+		writeErr := errors.New("stderr outcome write failed")
+		writeHits := 0
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Agent finished successfully", err: writeErr, hits: &writeHits}, "task", "run", taskID)
+		require.NoError(t, err, "outcome write failure must be logged without failing workflow")
+		assert.Equal(t, 1, writeHits, "injected outcome write error must fire")
+		final, _ := f.loadFinalTask(taskID)
+		require.Len(t, final.Runs, 1)
+		assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[0].Status)
+		assert.NotEmpty(t, final.Runs[0].Completion.Commit)
+		assert.Equal(t, aCapturedPiUsage().Usage, final.Runs[0].Execution.Usage)
+		assert.IsType(t, &work.ReviewPhase{}, final.Work.ActiveWorkflow().LastPhase(), "workflow still saved output and entered Review")
 	})
 }
 

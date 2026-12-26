@@ -16,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -273,64 +274,127 @@ func TestIntegrationWorkflowTaskReviewFollowUpHeaderWriteFailureRecordsStartFail
 
 func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessment(t *testing.T) {
 	for _, kind := range []string{review.KindManual, review.KindCheck, review.KindAgentReview} {
-		t.Run(kind, func(t *testing.T) {
-			f := newCommandWorkflow(t).withTaskRunner()
-			id, _ := f.withCapturedImplementation()
-			step := review.Step{Kind: kind, Name: "inspect"}
-			if kind == review.KindCheck {
-				step.Command = "lint"
-			} else if kind == review.KindAgentReview {
-				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "inspector", Reviewer: "inspector"}, map[string]agent.Profile{"inspector": {Command: "reviewer"}})
-			}
-			f.configureReviewPipeline("standard", []review.Step{step})
-			if kind == review.KindManual {
-				f.run("q\n", "task", "run", id)
-			}
-			before, item := f.loadFinalTask(id)
-			f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
-				t.Fatal("check ran despite the failed review header")
-				return nil, nil
-			}
-			failure := errors.New("review terminal disconnected")
-			err := f.runWithWriters("a\n", io.Discard, failingReviewHeaderWriter{"inspect", failure}, "task", "run", id)
-			require.ErrorIs(t, err, failure)
-			after, got := f.loadFinalTask(id)
-			assert.Equal(t, item, got)
-			assert.Len(t, f.agent.launches, 1, "only the completed implementer was launched")
-			if kind == review.KindManual {
-				assert.Equal(t, before, after, "the unanswered assessment remains available to the next invocation")
-
-				// The header worked on this invocation, but the assessment frontend failed.
-				f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
-					return review.ManualResult{}, failure
+		for _, surface := range []string{"legacy_header", "progress_step"} {
+			t.Run(kind+"/"+surface, func(t *testing.T) {
+				f := newCommandWorkflow(t).withTaskRunner()
+				id, _ := f.withCapturedImplementation()
+				step := review.Step{Kind: kind, Name: "inspect"}
+				if kind == review.KindCheck {
+					step.Command = "lint"
+				} else if kind == review.KindAgentReview {
+					f.configureAgentProfiles(agent.AgentDefaults{Implementer: "inspector", Reviewer: "inspector"}, map[string]agent.Profile{"inspector": {Command: "reviewer"}})
 				}
-				_, stderr, err := f.runError("", "task", "run", id)
+				f.configureReviewPipeline("standard", []review.Step{step})
+				if kind == review.KindManual {
+					f.run("q\n", "task", "run", id)
+				}
+				before, item := f.loadFinalTask(id)
+				f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+					t.Fatal("check ran despite the failed review header")
+					return nil, nil
+				}
+				failure := errors.New("review terminal disconnected")
+				var writer io.Writer = failingReviewHeaderWriter{"inspect", failure}
+				if surface == "progress_step" {
+					writer = failingOutputWriter{trigger: "  ◇ 1/1 · inspect · ", err: failure}
+				}
+				if kind == review.KindManual && surface == "progress_step" {
+					f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+						t.Fatal("manual screen opened despite failed step heading write")
+						return review.ManualResult{}, nil
+					}
+				}
+				err := f.runWithWriters("a\n", io.Discard, writer, "task", "run", id)
 				require.ErrorIs(t, err, failure)
-				assert.NotContains(t, stderr, "Submitted manual review")
-				retained, _ := f.loadFinalTask(id)
-				assert.Equal(t, before, retained, "presentation failure must not save a decision or mark the review failed")
+				if surface == "progress_step" {
+					require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+				}
+				after, got := f.loadFinalTask(id)
+				assert.Equal(t, item, got)
+				assert.Len(t, f.agent.launches, 1, "only the completed implementer was launched")
+				if kind == review.KindManual {
+					assert.Equal(t, before, after, "the unanswered assessment remains available to the next invocation")
+					if surface == "progress_step" {
+						return
+					}
 
-				f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
-				f.run("a\n", "task", "run", id)
-				assert.Equal(t, taskstate.ReviewStatusPassed, loadLatestReview(t, f, id).Status)
-				return
-			}
-			phase := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
-			assert.Nil(t, phase.ExecutionFailure)
-			require.Len(t, phase.Steps, 1)
-			if kind == review.KindCheck {
-				check := phase.Steps[0].(*work.CheckStep)
-				require.NotNil(t, check.StartFailure)
-				assert.Contains(t, check.StartFailure.Reason, failure.Error())
-				assert.Nil(t, check.Result)
-			} else {
-				execution := phase.Steps[0].(*work.AgentReviewStep).Execution
-				require.IsType(t, &work.StartFailedProcess{}, execution.Process)
-				assert.Contains(t, execution.Process.(*work.StartFailedProcess).Reason, failure.Error())
-			}
-			assert.Equal(t, taskstate.ReviewStatusFailed, loadLatestReview(t, f, id).Status)
-		})
+					// The header worked on this invocation, but the assessment frontend failed.
+					f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+						return review.ManualResult{}, failure
+					}
+					_, stderr, err := f.runError("", "task", "run", id)
+					require.ErrorIs(t, err, failure)
+					assert.NotContains(t, stderr, "Submitted manual review")
+					retained, _ := f.loadFinalTask(id)
+					assert.Equal(t, before, retained, "presentation failure must not save a decision or mark the review failed")
+
+					f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
+					f.run("a\n", "task", "run", id)
+					assert.Equal(t, taskstate.ReviewStatusPassed, loadLatestReview(t, f, id).Status)
+					return
+				}
+				phase := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+				assert.Nil(t, phase.ExecutionFailure)
+				require.Len(t, phase.Steps, 1)
+				if kind == review.KindCheck {
+					check := phase.Steps[0].(*work.CheckStep)
+					require.NotNil(t, check.StartFailure)
+					assert.Contains(t, check.StartFailure.Reason, failure.Error())
+					assert.Nil(t, check.Result)
+				} else {
+					execution := phase.Steps[0].(*work.AgentReviewStep).Execution
+					require.IsType(t, &work.StartFailedProcess{}, execution.Process)
+					assert.Contains(t, execution.Process.(*work.StartFailedProcess).Reason, failure.Error())
+				}
+				assert.Equal(t, taskstate.ReviewStatusFailed, loadLatestReview(t, f, id).Status)
+			})
+		}
 	}
+}
+
+func TestIntegrationWorkflowReviewProgressWriteFailureStopsBeforeSteps(t *testing.T) {
+	t.Run("failed phase heading write stops before review reservation", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		f.configureReviewPipeline("standard", []review.Step{{Kind: review.KindCheck, Name: "unit", Command: "go test"}})
+		checkRan := false
+		f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+			checkRan = true
+			return nil, nil
+		}
+
+		writeErr := errors.New("stderr closed before review")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "◆ REVIEW", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, workflow.ErrProgressUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		assert.False(t, checkRan, "review check must not run after failed phase heading write")
+		final, _ := f.loadFinalTask(id)
+		assert.Empty(t, final.Reviews, "review phase must not be reserved after failed heading write")
+		assert.IsType(t, &work.ImplementationPhase{}, final.Work.ActiveWorkflow().LastPhase())
+	})
+
+	t.Run("failed review scope write stops before starting steps and leaves review resumable", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		script := f.withReviewCommands()
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "unit", Command: script.check("unit", checkResult{})},
+		})
+
+		writeErr := errors.New("stderr closed before review scope")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Pipeline: standard", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		assert.Empty(t, script.checkCalls, "check must not run after failed review scope write")
+		state, _ := f.loadFinalTask(id)
+		require.Len(t, state.Reviews, 1)
+		assert.Equal(t, taskstate.ReviewStatusRunning, state.Reviews[0].Status)
+		assert.Empty(t, state.Reviews[0].Steps)
+
+		_, stderr := f.run("", "task", "run", id)
+		assert.Equal(t, []string{"  ◇ 1/1 · unit · check"}, extractStepHeadings(stderr))
+		assert.Equal(t, []string{"unit"}, script.checkCalls)
+	})
 }
 
 type failingReviewHeaderWriter struct {

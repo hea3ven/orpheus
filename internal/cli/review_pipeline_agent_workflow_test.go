@@ -41,9 +41,13 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	}})
 	fixture.run("q\n", "task", "run", taskID)
 
-	stdout, _ := fixture.run("a\n", "task", "run", taskID)
+	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
 	is.Contains(stdout, "Review passed for "+taskID)
+	is.Equal([]string{
+		"  ◇ 1/2 · inspect · manual",
+		"  ◇ 2/2 · ai-review · agent review · reviewer",
+	}, extractStepHeadings(stderr))
 	must.Len(fixture.agent.contexts, 2)
 	is.Contains(fixture.agent.contexts[1], "- **Interaction:** non-interactive")
 	is.Contains(fixture.agent.contexts[1], "- **Step occurrence:** 2 (`ai-review`)")

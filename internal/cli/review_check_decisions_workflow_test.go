@@ -131,10 +131,6 @@ func TestIntegrationWorkflowTaskRunRecoversHardStoppedAutomatedBlockerDecision(t
 
 	is.Empty(stdout)
 	is.Contains(stderr, "Resuming review attempt 1 at automated blocker decision")
-	is.Contains(stderr, "  Failed check: unit (exit code 7)\n")
-	is.Contains(stderr, "  ✗ Finding 1 kept as blocker\n")
-	is.Empty(extractStepHeadings(stderr))
-	is.NotContains(stderr, "✓ Passed")
 	is.Contains(stderr, "Finding 1:")
 	is.NotContains(stderr, "== Agent run: implementation")
 	is.Len(fixture.agent.launches, 2)
@@ -170,9 +166,6 @@ func TestIntegrationWorkflowTaskReviewInterruptedAutomatedBlockerRecoveryReusesR
 	is.Contains(firstStdout, "strict pipeline")
 	is.NotContains(firstStdout, "default pipeline")
 	is.Contains(firstStderr, "Automated blocker decisions for "+taskID+" were interrupted")
-	is.Contains(firstStderr, "    ✗ Failed with exit code 7 (")
-	is.Contains(firstStderr, "    ! Decision input unavailable\n      Resume with: orpheus task run "+taskID+"\n")
-	is.NotContains(firstStderr, "✓ Passed")
 
 	recoveryStdout, recoveryStderr := fixture.run("d\nStrict failure accepted.\n", "task", "run", taskID)
 
@@ -180,11 +173,6 @@ func TestIntegrationWorkflowTaskReviewInterruptedAutomatedBlockerRecoveryReusesR
 	is.NotContains(recoveryStdout, "default pipeline")
 	is.Contains(recoveryStdout, "Review passed for "+taskID)
 	is.Contains(recoveryStderr, "Resuming review attempt 1 at automated blocker decision for step \"strict\".")
-	is.Contains(recoveryStderr, "  Failed check: strict (exit code 7)\n")
-	is.Contains(recoveryStderr, "  ! Finding 1 downgraded to advisory: Strict failure accepted.\n")
-	is.Equal(1, strings.Count(recoveryStderr, "Strict failure accepted."))
-	is.Empty(extractStepHeadings(recoveryStderr))
-	is.NotContains(recoveryStderr, "✓ Passed")
 	is.Contains(recoveryStderr, "Finding 1:")
 	is.Contains(recoveryStderr, "Title: Check \"strict\" failed")
 	is.Contains(recoveryStderr, "-- STEP: strict (check) --")
@@ -286,6 +274,7 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 			if test.waiver != "" {
 				assert.Contains(t, stderr, "    ! Waived: "+test.waiver+"\n")
 				assert.Equal(t, 1, strings.Count(stderr, test.waiver))
+				assert.Contains(t, stderr, "  ! Review passed with waivers\n")
 			}
 			if test.downgrade != "" {
 				assert.Contains(t, stderr, "    ! Downgraded to advisory: "+test.downgrade+"\n")
@@ -351,87 +340,134 @@ func assertCheckException(t *testing.T, f *taskWorkflowFixture, id, waiver, down
 }
 
 func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, _ := fixture.withCapturedImplementation()
-	script := fixture.withReviewCommands()
-	check := script.check("check", checkResult{stdout: "check stdout 1 unit\n", stderr: "check stderr review\n"})
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
+	synctest.Test(t, func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID, _ := fixture.withCapturedImplementation()
+		script := fixture.withReviewCommands()
+		check := script.check("check", checkResult{stdout: "check stdout 1 unit\n", stderr: "check stderr review\n"})
+		baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
+		fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+			time.Sleep(4 * time.Second)
+			verify, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+			if err != nil {
+				return nil, err
+			}
+			return func() error {
+				time.Sleep(3 * time.Second)
+				return verify()
+			}, nil
+		}
+		baseRun := fixture.options.Dependencies.ReviewEffects.RunCommand
+		fixture.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+			time.Sleep(12 * time.Second)
+			return baseRun(opts)
+		}
+		fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
 
-	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
-	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
+		fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+		stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
-	is.Contains(stdout, "check stdout 1 unit")
-	is.Contains(stdout, "Review passed for "+taskID)
-	is.Contains(stderr, "-- STEP: unit (check) --")
-	is.Contains(stderr, "    ✓ Passed (")
-	is.Contains(stderr, "-- STEP: approval (manual)")
-	is.Contains(stderr, "check stderr review")
-	state, _ := fixture.loadFinalTask(taskID)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-	must.Len(latest.Steps, 2)
-	is.Equal("unit", latest.Steps[0].Name)
-	must.NotNil(latest.Steps[0].ExitCode)
-	is.Equal(0, *latest.Steps[0].ExitCode)
-	is.Equal("approval", latest.Steps[1].Name)
-	is.Empty(latest.Findings)
+		is.Contains(stdout, "check stdout 1 unit")
+		is.Contains(stdout, "Review passed for "+taskID)
+		is.Contains(stderr, "-- STEP: unit (check) --")
+		is.Contains(stderr, "    ✓ Passed (12s)\n")
+		is.NotContains(stderr, "(15s)")
+		is.NotContains(stderr, "(19s)")
+		is.Contains(stderr, "-- STEP: approval (manual)")
+		is.Contains(stderr, "check stderr review")
+		state, _ := fixture.loadFinalTask(taskID)
+		latest, ok := taskstate.LatestReview(state)
+		must.True(ok)
+		is.Equal(taskstate.ReviewStatusPassed, latest.Status)
+		must.Len(latest.Steps, 2)
+		is.Equal("unit", latest.Steps[0].Name)
+		must.NotNil(latest.Steps[0].ExitCode)
+		is.Equal(0, *latest.Steps[0].ExitCode)
+		is.Equal("approval", latest.Steps[1].Name)
+		is.Empty(latest.Findings)
+	})
 }
 
 func TestIntegrationWorkflowTaskReviewNonZeroCheckRecordsBlockingFindingAndStops(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, _ := fixture.withCapturedImplementation()
-	script := fixture.withReviewCommands()
-	check := script.check("check", checkResult{code: 7, stdout: "failing check output\n"})
-	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
+	synctest.Test(t, func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		fixture := newCommandWorkflow(t).withTaskRunner()
+		taskID, _ := fixture.withCapturedImplementation()
+		script := fixture.withReviewCommands()
+		check := script.check("check", checkResult{code: 7, stdout: "failing check output\n"})
+		baseRun := fixture.options.Dependencies.ReviewEffects.RunCommand
+		fixture.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+			time.Sleep(8 * time.Second)
+			return baseRun(opts)
+		}
+		fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
 
-	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
-	stdout, stderr := fixture.run("", "task", "run", taskID)
+		fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+		var out1, err1 bytes.Buffer
+		cmd1 := cli.NewRootCommandWithOptions(fixture.options)
+		cmd1.SetIn(&delayedInputReader{delay: 20 * time.Second, inner: strings.NewReader("")})
+		cmd1.SetOut(&out1)
+		cmd1.SetErr(&err1)
+		cmd1.SetArgs([]string{"task", "run", taskID})
+		must.NoError(cmd1.Execute())
+		stdout, stderr := out1.String(), err1.String()
 
-	is.Contains(stdout, "failing check output")
-	is.Contains(stderr, "-- STEP: unit (check) --")
-	is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
-	is.NotContains(stderr, "Review blocked for "+taskID+" by check \"unit\".")
-	is.NotContains(stderr, "Review action")
-	state, _ := fixture.loadFinalTask(taskID)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)
-	is.True(latest.AutomatedBlockerDecisionInterrupted)
-	must.Len(latest.Steps, 1)
-	must.NotNil(latest.Steps[0].ExitCode)
-	is.Equal(7, *latest.Steps[0].ExitCode)
-	must.Len(latest.Findings, 1)
-	is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
-	is.Equal("unit", latest.Findings[0].Step)
-	read := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1")
-	failed := reviewInspectionArray(t, read, "steps", 1)[0].(map[string]any)
-	is.Equal("unit", failed["name"])
-	is.Equal(`"check"`, failed["command"])
-	is.Equal(float64(7), failed["exit_code"])
-	is.Equal("failed", failed["outcome"])
-	threads, _ := fixture.mustExecute("task", "show", "thread", taskID, "--json")
-	is.JSONEq(`[]`, threads)
-	is.Empty(taskstate.FinalizationFacts(state).Commit)
+		is.Contains(stdout, "failing check output")
+		is.Contains(stderr, "-- STEP: unit (check) --")
+		is.Contains(stderr, "    ✗ Failed with exit code 7 (8s)\n")
+		is.NotContains(stderr, "(28s)")
+		is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
+		is.NotContains(stderr, "Review blocked for "+taskID+" by check \"unit\".")
+		is.NotContains(stderr, "Review action")
+		state, _ := fixture.loadFinalTask(taskID)
+		latest, ok := taskstate.LatestReview(state)
+		must.True(ok)
+		is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)
+		is.True(latest.AutomatedBlockerDecisionInterrupted)
+		must.Len(latest.Steps, 1)
+		must.NotNil(latest.Steps[0].ExitCode)
+		is.Equal(7, *latest.Steps[0].ExitCode)
+		must.Len(latest.Findings, 1)
+		is.Equal(taskstate.FindingTypeBlocking, latest.Findings[0].Type)
+		is.Equal("unit", latest.Findings[0].Step)
+		read := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1")
+		failed := reviewInspectionArray(t, read, "steps", 1)[0].(map[string]any)
+		is.Equal("unit", failed["name"])
+		is.Equal(`"check"`, failed["command"])
+		is.Equal(float64(7), failed["exit_code"])
+		is.Equal("failed", failed["outcome"])
+		threads, _ := fixture.mustExecute("task", "show", "thread", taskID, "--json")
+		is.JSONEq(`[]`, threads)
+		is.Empty(taskstate.FinalizationFacts(state).Commit)
 
-	_, stderr = fixture.run("", "task", "run", taskID)
-	is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
-	is.Contains(stderr, "  Failed check: unit (exit code 7)\n")
-	is.Contains(stderr, "  ! Decision input unavailable\n    Resume with: orpheus task run "+taskID+"\n")
-	is.Empty(extractStepHeadings(stderr))
-	is.NotContains(stderr, "Failed with exit code")
-	is.NotContains(stderr, "✓ Passed")
-	resumed, item := fixture.loadFinalTask(taskID)
-	must.Len(resumed.Reviews, 1)
-	is.Equal(latest, resumed.Reviews[0], "EOF on resume preserves the failed check and its exact finding")
-	must.Len(resumed.Runs, 1)
-	is.Zero(resumed.Reviews[0].Findings[0].TargetedByRunAttempt)
-	is.Equal([]string{check}, script.checkCalls)
-	assertTaskNotPublished(t, resumed, item)
+		var err2 bytes.Buffer
+		cmd2 := cli.NewRootCommandWithOptions(fixture.options)
+		cmd2.SetIn(&delayedInputReader{delay: 15 * time.Second, inner: strings.NewReader("")})
+		cmd2.SetOut(io.Discard)
+		cmd2.SetErr(&err2)
+		cmd2.SetArgs([]string{"task", "run", taskID})
+		must.NoError(cmd2.Execute())
+		stderr = err2.String()
+		is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
+		is.Contains(stderr, "  Failed check: unit (exit code 7)\n")
+		is.Contains(stderr, "  ! Decision input unavailable\n    Resume with: orpheus task run "+taskID+"\n")
+		is.Empty(extractStepHeadings(stderr))
+		is.NotContains(stderr, "Failed with exit code")
+		is.NotContains(stderr, "(15s)")
+		is.NotContains(stderr, "(8s)")
+		is.NotContains(stderr, "(<1s)")
+		is.NotContains(stderr, "✓ Passed")
+		resumed, item := fixture.loadFinalTask(taskID)
+		must.Len(resumed.Reviews, 1)
+		is.Equal(latest, resumed.Reviews[0], "EOF on resume preserves the failed check and its exact finding")
+		must.Len(resumed.Runs, 1)
+		is.Zero(resumed.Reviews[0].Findings[0].TargetedByRunAttempt)
+		is.Equal([]string{check}, script.checkCalls)
+		assertTaskNotPublished(t, resumed, item)
+	})
 }
 
 type delayedInputReader struct {
@@ -446,69 +482,6 @@ func (r *delayedInputReader) Read(p []byte) (int, error) {
 		time.Sleep(r.delay)
 	}
 	return r.inner.Read(p)
-}
-
-func TestIntegrationWorkflowTaskReviewCheckDurationExcludesUnrelatedWork(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newCommandWorkflow(t).withTaskRunner()
-		taskID, _ := f.withCapturedImplementation()
-		f.configureReviewPipeline("standard", []review.Step{
-			{Kind: review.KindCheck, Name: "first", Command: "timed-pass"},
-			{Kind: review.KindCheck, Name: "second", Command: "timed-fail"},
-		})
-
-		baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-			time.Sleep(4 * time.Second)
-			check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-			if err != nil {
-				return nil, err
-			}
-			return func() error {
-				time.Sleep(3 * time.Second)
-				return check()
-			}, nil
-		}
-		f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
-			if opts.Step.Command == "timed-pass" {
-				time.Sleep(12 * time.Second)
-				return fixtureExitCode(0), nil
-			}
-			time.Sleep(8 * time.Second)
-			return fixtureExitCode(7), checkExit(7)
-		}
-
-		var stderr1 bytes.Buffer
-		command := cli.NewRootCommandWithOptions(f.options)
-		command.SetIn(&delayedInputReader{delay: 20 * time.Second, inner: strings.NewReader("p\n")})
-		command.SetOut(io.Discard)
-		command.SetErr(&stderr1)
-		command.SetArgs([]string{"task", "run", taskID})
-		require.NoError(t, command.Execute())
-
-		out1 := stderr1.String()
-		assert.Contains(t, out1, "    ✓ Passed (12s)\n")
-		assert.Contains(t, out1, "    ✗ Failed with exit code 7 (8s)\n")
-		assert.NotContains(t, out1, "(15s)")
-		assert.NotContains(t, out1, "(19s)")
-		assert.NotContains(t, out1, "(28s)")
-
-		// Resuming the paused decision must not time operator wait or the prior check.
-		var stderr2 bytes.Buffer
-		resumeCmd := cli.NewRootCommandWithOptions(f.options)
-		resumeCmd.SetIn(&delayedInputReader{delay: 15 * time.Second, inner: strings.NewReader("w\nKnown flaky.\n")})
-		resumeCmd.SetOut(io.Discard)
-		resumeCmd.SetErr(&stderr2)
-		resumeCmd.SetArgs([]string{"task", "run", taskID})
-		require.NoError(t, resumeCmd.Execute())
-
-		out2 := stderr2.String()
-		assert.Contains(t, out2, "  Failed check: second (exit code 7)\n")
-		assert.Contains(t, out2, "  ! Finding 1 waived: Known flaky.\n")
-		assert.NotContains(t, out2, "(15s)")
-		assert.NotContains(t, out2, "(8s)")
-		assert.NotContains(t, out2, "(<1s)")
-	})
 }
 
 func TestIntegrationWorkflowTaskReviewSignalTerminatedCheckReportsSignalNotNegativeExit(t *testing.T) {

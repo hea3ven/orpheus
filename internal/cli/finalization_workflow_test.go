@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -137,6 +138,18 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			require.ErrorIs(t, err, direct.pushError, "stdout: %s; stderr: %s", stdout, stderr)
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "TASK")
+			if !repoRoot {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"◆ PUBLICATION · resumed",
+					"  Flow: Direct merge",
+					"  Destination: origin/main",
+					"  Input: R1 (" + reviewed[:7] + ")",
+				}, "\n")+"\n")
+				assert.Equal(t, 1, strings.Count(stderr, "  ✓ Squashed changes into public commit "+public[:7]+"\n"))
+				assert.NotContains(t, stderr, "Destination changed since review")
+				assert.NotContains(t, stderr, "  Public commit: ")
+				assert.NotContains(t, stderr, "Packaging changed tree")
+			}
 			pending, item := f.loadFinalTask(id)
 			assert.Equal(t, before.Runs, pending.Runs)
 			assert.Equal(t, before.Reviews, pending.Reviews)
@@ -155,8 +168,18 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			direct.pushError = nil
 			direct.lostPushError = errors.New("lost destination push response")
 			git.observeError = direct.lostPushError
-			_, _, err = f.runError("", "task", "run", id)
+			_, resumedStderr, err := f.runError("", "task", "run", id)
 			require.ErrorContains(t, err, "lost destination push response")
+			if !repoRoot {
+				assert.Contains(t, resumedStderr, strings.Join([]string{
+					"◆ PUBLICATION · resumed",
+					"  Flow: Direct merge",
+					"  Destination: origin/main",
+					"  Input: R1 (" + reviewed[:7] + ")",
+					"  Public commit: " + public[:7],
+				}, "\n")+"\n")
+				assert.NotContains(t, resumedStderr, "Squashed changes into public commit", "resume must not replay an earlier squash")
+			}
 			assert.Equal(t, public, repo.originHeads["main"])
 			direct.lostPushError, git.observeError = nil, nil
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
@@ -291,7 +314,16 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				} else {
 					require.NoError(t, root.resetTo("main", baseline))
 				}
-				f.run("c\n", "task", "run", id)
+				_, contStderr := f.run("c\n", "task", "run", id)
+				if amend && !repoRoot {
+					assert.Contains(t, contStderr, "  Selected repaired input "+selectedCommit[:7]+"\n")
+					assert.NotContains(t, contStderr, "Restored destination")
+					assert.NotContains(t, contStderr, "Restored publication input")
+					assert.NotContains(t, contStderr, "Squashed changes into public commit", "direct recovery must not replay initial squash")
+					assert.Contains(t, contStderr, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+selectedCommit[:7]+"\n")
+					assert.NotContains(t, contStderr, "  Input: R1 ("+selectedCommit[:7]+")", "unreviewed repaired input must not receive the R1 label")
+					assert.Contains(t, contStderr, "  ! Operator input "+selectedCommit[:7]+" differs from reviewed "+reviewed[:7]+" (")
+				}
 				delivered, item := f.loadFinalTask(id)
 				plan := delivered.Work.Workflows[0].Phases[4].(*work.PublicationPhase)
 				require.NotNil(t, plan.Delivery)
@@ -370,7 +402,27 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 				})})
 			}
 
-			_, notice := f.run("a\n", "task", "run", id)
+			var notice string
+			if !conflict {
+				root := direct.memoryWorktreeRepo.worktrees[direct.memoryWorktreeRepo.root]
+				baseline := checkout.initial
+				writeErr := errors.New("stderr closed before synchronized disclosure")
+				err := f.runWithWriters("a\n", io.Discard, failingOutputWriter{trigger: "Synchronized input ", err: writeErr}, "task", "run", id)
+				require.ErrorIs(t, err, writeErr)
+				saved, openItem := f.loadFinalTask(id)
+				assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
+				blockedPlan := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+				assert.Equal(t, work.InputSynchronized, blockedPlan.Input.Provenance)
+				assert.Equal(t, checkout.head, blockedPlan.Input.Code.Commit)
+				assert.Nil(t, blockedPlan.Consent, "failed synchronized-input disclosure must stop before consent")
+				assert.Nil(t, blockedPlan.Integration, "failed synchronized-input disclosure must stop before local integration")
+				assert.Nil(t, blockedPlan.Delivery, "failed synchronized-input disclosure must stop before destination delivery")
+				assert.Equal(t, baseline, root.head, "local destination must stay at baseline")
+				assert.Equal(t, baseline, direct.memoryWorktreeRepo.originHeads["main"], "remote destination must stay at baseline")
+				_, notice = f.run("", "task", "run", id)
+			} else {
+				_, notice = f.run("a\n", "task", "run", id)
+			}
 			synced := checkout.head
 			reviewedCommit := reviewed.Runs[0].Completion.Commit
 			assert.NotContains(t, notice, "Publication decision")
@@ -541,7 +593,8 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					}
 
 					promptLockChecked, resetLockChecked := false, false
-					promptWriter := &publicationConsentMutation{Writer: io.Discard, trigger: "Recovery [", mutate: func() {
+					var restoreStderr bytes.Buffer
+					promptWriter := &publicationConsentMutation{Writer: &restoreStderr, trigger: "Recovery [", mutate: func() {
 						promptLockChecked = true
 						require.NoError(t, state.WithGlobalMutationLock(f.paths, "unrelated mutation during recovery prompt", func() error { return nil }))
 					}}
@@ -554,6 +607,11 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 						}
 					}
 					require.NoError(t, f.runWithWriters("r\n", io.Discard, promptWriter, "task", "run", id))
+					if !repoRoot && !tc.sync && !tc.sameCommit {
+						assert.Contains(t, restoreStderr.String(), "  ✓ Restored destination main to "+baseline[:7]+"\n")
+						assert.NotContains(t, restoreStderr.String(), "Selected repaired input")
+						assert.NotContains(t, restoreStderr.String(), "Squashed changes into public commit", "direct recovery must not replay initial squash")
+					}
 					git.beforeReset = nil
 					assert.True(t, promptLockChecked)
 					assert.True(t, resetLockChecked)

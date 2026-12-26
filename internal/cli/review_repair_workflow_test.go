@@ -122,7 +122,43 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *
 	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Runs, 2)
 	must.Len(state.Reviews, 2)
-	is.Contains(stderr, "R2 ("+state.Runs[1].Completion.Commit[:7]+")")
+	r1Short := state.Runs[0].Completion.Commit[:7]
+	r2Short := state.Runs[1].Completion.Commit[:7]
+	banner := taskID + "  An open task"
+	is.Equal(1, strings.Count(stderr, banner), "admitted task banner appears once per invocation")
+	is.Less(strings.Index(stderr, banner), strings.Index(stderr, "◆ PREPARATION"), "task banner precedes first phase")
+	is.Equal([]string{
+		"◆ PREPARATION",
+		"◆ IMPLEMENTATION",
+		"◆ REVIEW",
+		"◆ IMPLEMENTATION",
+		"◆ REVIEW",
+		"◆ PUBLICATION",
+		"◆ EXTERNAL REVIEW",
+	}, extractPhaseHeadings(stderr))
+	is.Contains(stderr, "  ✓ Committed R1 for review ("+r1Short+")\n")
+	is.Contains(stderr, "  ✓ Committed R2 for review ("+r2Short+")\n")
+	is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: recorder\n  Follow-up: R1\n")
+	is.Contains(stderr, "◆ REVIEW\n  Pipeline: standard\n  Full task: base → R1 ("+r1Short+")\n\n  ◇ 1/2 · scope-check · check\n")
+	is.Contains(stderr, "◆ REVIEW\n  Attempt: 2\n  Pipeline: standard\n  Full task: base → R2 ("+r2Short+")\n  Repair delta: R1 → R2\n\n  ◇ 1/2 · scope-check · check\n")
+	is.Equal([]string{
+		"  ◇ 1/2 · scope-check · check",
+		"  ◇ 2/2 · approval · manual",
+		"  ◇ 1/2 · scope-check · check",
+		"  ◇ 2/2 · approval · manual",
+	}, extractStepHeadings(stderr))
+	pubPhase := state.Work.ActiveWorkflow().Phases[5].(*work.PublicationPhase)
+	is.Contains(stderr, strings.Join([]string{
+		"◆ PUBLICATION",
+		"  Flow: Pull request (ready for review)",
+		"  Destination: origin/main",
+		"  Input: R2 (" + r2Short + ")",
+	}, "\n")+"\n")
+	is.Equal(1, strings.Count(stderr, "  ✓ Squashed changes into public commit "+pubPhase.Operation.Public.Commit[:7]+"\n"))
+	is.NotContains(stderr, "  Reviewed: ")
+	is.NotContains(stderr, "  Public commit: ")
+	is.NotContains(stderr, "Destination changed since review")
+	is.NotContains(stderr, "Packaging changed tree")
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(1, state.Runs[1].ReviewFollowUp.ReviewAttempt)
 	is.Empty(state.Runs[1].ReviewFollowUp.FindingIndexes)

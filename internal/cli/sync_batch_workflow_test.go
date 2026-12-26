@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/pullrequest"
@@ -60,10 +61,12 @@ func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMet
 	stdout, stderr := f.run("", "task", "sync")
 	require.NoError(t, state.WithGlobalMutationLock(f.paths, "next mutation", func() error { return nil }))
 
-	assert.Contains(t, stderr, "EXTERNAL REVIEW")
+	assert.Equal(t, 1, strings.Count(stderr, f.taskID+"  An open task"))
+	assert.Contains(t, stderr, f.taskID+"  An open task\n\n◆ EXTERNAL REVIEW · resumed\n")
 	assert.Contains(t, stdout, "Synced "+f.taskID+": PR "+fixturePRURL+" is still open for review")
 	for _, omitted := range []string{unpublished, unexpectedPROpen, unexpectedPRInProgress, epic, closed} {
 		assert.NotContains(t, stdout, omitted)
+		assert.NotContains(t, stderr, omitted, "skipped batch candidate must get no progress banner")
 	}
 	assert.Equal(t, reads+1, f.pr.statusReads)
 	after, got := f.loadFinalTask(unpublished)
@@ -206,7 +209,32 @@ func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfte
 			stdout, stderr, err := f.runError("", "task", "sync")
 
 			require.ErrorContains(t, err, "task sync failed for 2 item")
-			assert.Contains(t, stderr, "EXTERNAL REVIEW")
+			if !factoryFailure {
+				openBanner := openID + "  Task " + openID
+				closedBanner := "beta-closed  Task beta-closed"
+				mergedBanner := "beta-merged  Task beta-merged"
+				assert.Equal(t, 1, strings.Count(stderr, openBanner))
+				assert.Equal(t, 1, strings.Count(stderr, closedBanner))
+				assert.Equal(t, 1, strings.Count(stderr, mergedBanner))
+				assert.NotContains(t, stderr, unpublished, "skipped batch candidate must get no banner")
+				assert.Equal(t, []string{
+					"◆ EXTERNAL REVIEW · resumed",
+					"◆ EXTERNAL REVIEW · resumed",
+					"◆ EXTERNAL REVIEW · resumed",
+					"◆ FINALIZATION",
+				}, extractPhaseHeadings(stderr))
+				openIdx := strings.Index(stderr, openBanner+"\n\n◆ EXTERNAL REVIEW · resumed\n")
+				closedIdx := strings.Index(stderr, "\n\n"+closedBanner+"\n\n◆ EXTERNAL REVIEW · resumed\n")
+				mergedIdx := strings.Index(stderr, "\n\n"+mergedBanner+"\n\n◆ EXTERNAL REVIEW · resumed\n")
+				finalizationIdx := strings.Index(stderr, "◆ FINALIZATION\n")
+				require.NotEqual(t, -1, openIdx)
+				require.NotEqual(t, -1, closedIdx, "shared batch reporter must separate admitted task banners")
+				require.NotEqual(t, -1, mergedIdx, "shared batch reporter must separate admitted task banners")
+				require.NotEqual(t, -1, finalizationIdx)
+				assert.Less(t, openIdx, closedIdx)
+				assert.Less(t, closedIdx, mergedIdx)
+				assert.Less(t, mergedIdx, finalizationIdx)
+			}
 			assert.Contains(t, stdout, "Synced "+openID+": PR "+fixturePRURL+" is still open for review")
 			assert.Contains(t, stdout, "Finalized beta-merged: PR "+mergedURL+" is merged. Backend task was closed.")
 			assert.NotContains(t, stdout, unpublished)
