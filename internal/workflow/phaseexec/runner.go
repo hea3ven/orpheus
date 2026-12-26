@@ -167,7 +167,11 @@ func (r AgentResults) UsageThenProcess(ctx context.Context, usage, process Chang
 }
 func (r AgentResults) ProcessThenUsage(ctx context.Context, process, usage Change) (work.State, error, error) {
 	ctx = context.WithoutCancel(ctx)
-	_, first := r.Commit(ctx, process)
-	current, second := r.Commit(ctx, usage)
+	firstState, first := r.Commit(ctx, process)
+	secondState, second := r.Commit(ctx, usage)
+	current := secondState
+	if second != nil && first == nil {
+		current = firstState
+	}
 	return current, first, second
 }

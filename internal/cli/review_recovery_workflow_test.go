@@ -86,12 +86,16 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdic
 
 			assert.Contains(t, stdout+stderr, test.guidance)
 			for _, want := range map[agentexec.ProcessLiveness][]string{
-				agentexec.ProcessAbsent:  {"orpheus task dir " + taskID, "git status --short", "git diff", "task show review " + taskID},
-				agentexec.ProcessLive:    {"wait for it to finish", "task show review " + taskID},
-				agentexec.ProcessUnknown: {"orpheus doctor", "task show review " + taskID},
+				agentexec.ProcessAbsent:  {"! Reviewer ai-review interrupted (", "outcome unknown", "candidate may contain reviewer mutations", "orpheus task dir " + taskID, "git status --short", "git diff", "task show review " + taskID},
+				agentexec.ProcessLive:    {"! Reviewer ai-review still active (", "wait for it to finish", "task show review " + taskID},
+				agentexec.ProcessUnknown: {"! Reviewer ai-review process state unverifiable (", "orpheus doctor", "task show review " + taskID},
 			}[test.liveness] {
-				assert.Contains(t, stdout+stderr, want)
+				assert.Contains(t, stderr, want)
 			}
+			assert.NotContains(t, stderr, "✓ Approved")
+			assert.NotContains(t, stderr, "↩ Sent back")
+			assert.NotContains(t, stderr, "Threads:")
+			assert.NotContains(t, stderr, "Captured agent usage")
 			loaded, task := fixture.loadFinalTask(taskID)
 			require.Len(t, loaded.Reviews, 1)
 			latest := loaded.Reviews[0]

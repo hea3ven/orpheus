@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -157,6 +158,18 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 		"  ◇ 2/3 · architecture · agent review · scout",
 		"  ◇ 3/3 · approval · manual",
 	}, extractStepHeadings(stderr1))
+	sendBackIdx := strings.Index(stderr1, "    ↩ Sent back for changes (")
+	threadsIdx := strings.Index(stderr1, "    Threads: 1 opened\n")
+	approvedIdx := strings.Index(stderr1, "    ✓ Approved (")
+	manualHeadingIdx := strings.Index(stderr1, "  ◇ 3/3 · approval · manual\n")
+	require.NotEqual(t, -1, sendBackIdx, "review 1 agent send-back must be reported with elapsed duration")
+	require.NotEqual(t, -1, threadsIdx, "review 1 agent thread opening must be summarized")
+	require.NotEqual(t, -1, approvedIdx, "review 2 agent approval must be reported with elapsed duration")
+	require.NotEqual(t, -1, manualHeadingIdx)
+	assert.Less(t, sendBackIdx, threadsIdx, "thread summary must follow send-back verdict")
+	assert.Less(t, threadsIdx, approvedIdx, "review 1 outcomes must precede review 2 approval")
+	assert.Less(t, approvedIdx, manualHeadingIdx, "review 2 agent approval must precede manual step")
+	assert.NotContains(t, stderr1[approvedIdx:manualHeadingIdx], "Threads:", "clean approval with no thread activity must omit empty thread summary")
 
 	// Existing inspection text and JSON remain intact on stdout.
 	showText, showErr := f.run("", "task", "show", "workflow", taskID)
@@ -522,7 +535,15 @@ func TestIntegrationWorkflowProgressReviewScopeStepHeadingsRetriesAndPreReservat
 		id, checkout := f.withCapturedImplementation()
 		head := checkout.head[:7]
 		script := f.withReviewCommands()
-		f.reviewers(semanticAgentOutcome{}, semanticAgentOutcome{})
+		f.reviewers(
+			semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+				return recordThreadFixture(opts, "Document the architecture boundary.")
+			}},
+			semanticAgentOutcome{},
+		)
+		f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			return aCapturedPiUsage()
+		}
 		f.configureAgentProfiles(
 			agent.AgentDefaults{Implementer: "builder", Reviewer: "auditor"},
 			map[string]agent.Profile{
@@ -552,6 +573,28 @@ func TestIntegrationWorkflowProgressReviewScopeStepHeadingsRetriesAndPreReservat
 			"  ◇ 3/4 · security · agent review · auditor",
 			"  ◇ 4/4 · approval · manual",
 		}, extractStepHeadings(stderr1))
+		archIdx := strings.Index(stderr1, "  ◇ 2/4 · architecture · agent review · scout\n")
+		secIdx := strings.Index(stderr1, "  ◇ 3/4 · security · agent review · auditor\n")
+		manualIdx := strings.Index(stderr1, "  ◇ 4/4 · approval · manual\n")
+		require.NotEqual(t, -1, archIdx)
+		require.NotEqual(t, -1, secIdx)
+		require.NotEqual(t, -1, manualIdx)
+		archSection := stderr1[archIdx:secIdx]
+		archApproved := strings.Index(archSection, "    ✓ Approved (")
+		archThreads := strings.Index(archSection, "    Threads: 1 opened\n")
+		archUsage := strings.Index(archSection, "    ✓ Captured agent usage and costs\n")
+		require.NotEqual(t, -1, archApproved)
+		require.NotEqual(t, -1, archThreads)
+		require.NotEqual(t, -1, archUsage)
+		assert.Less(t, archApproved, archThreads, "verified approval must precede thread activity summary")
+		assert.Less(t, archThreads, archUsage, "fresh usage confirmation must follow thread activity summary")
+		secSection := stderr1[secIdx:manualIdx]
+		secApproved := strings.Index(secSection, "    ✓ Approved (")
+		secUsage := strings.Index(secSection, "    ✓ Captured agent usage and costs\n")
+		require.NotEqual(t, -1, secApproved)
+		require.NotEqual(t, -1, secUsage)
+		assert.Less(t, secApproved, secUsage)
+		assert.NotContains(t, secSection, "    Threads:", "clean approval with no thread activity must omit empty summary")
 
 		// Re-presenting the pending manual step in a later invocation gets its heading without replaying earlier steps.
 		_, stderr2 := f.run("a\n", "task", "run", id)
@@ -566,6 +609,9 @@ func TestIntegrationWorkflowProgressReviewScopeStepHeadingsRetriesAndPreReservat
 		assert.Equal(t, []string{
 			"  ◇ 4/4 · approval · manual",
 		}, extractStepHeadings(stderr2), "resumed manual step re-emits attempt 1 heading without replaying earlier slots")
+		assert.NotContains(t, stderr2, "    ✓ Approved (", "resumed review must not replay prior agent verdicts or timing")
+		assert.NotContains(t, stderr2, "    Threads:", "resumed review must not replay prior agent thread summaries")
+		assert.NotContains(t, stderr2, "Captured agent usage", "resumed review must not replay prior agent usage")
 		assert.Equal(t, []string{"unit"}, script.checkCalls)
 	})
 

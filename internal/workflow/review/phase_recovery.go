@@ -31,6 +31,9 @@ func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelecti
 		if err := s.reportScope(current, latest.Address); err != nil {
 			return PhaseSelection{}, false, err
 		}
+		if outcome, ok := reviewerRecoveryOutcome(current.TaskID, latest, inspection); ok {
+			s.reporter().Outcome(outcome)
+		}
 		if inspection.Condition == phaseexec.AttachedExecutionRecoverable {
 			s.reportReviewOutcome(ctx, latest)
 		}
@@ -98,7 +101,7 @@ func (s *Phase) startPipelineRecovery(ctx context.Context, current work.State, c
 func (s *Phase) nextPipelineRecovery(ctx context.Context, current work.State) (PhaseSelection, error) {
 	failure := s.failure
 	if !failure.verifying {
-		if op, ok := s.pipeline.VerifyAfterError(current); ok {
+		if op, ok := s.pipeline.VerifyAfterError(current, failure.cause); ok {
 			failure.verifying = true
 			return run(op), nil
 		}

@@ -232,6 +232,7 @@ func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshA
 			assert.Empty(t, stdout)
 			if waiting {
 				assert.Contains(t, stderr, "◆ REVIEW · resumed\n")
+				assert.NotContains(t, stderr, "✓ Approved")
 			} else {
 				assert.Contains(t, stderr, "◆ REVIEW\n")
 				assert.NotContains(t, stderr, "◆ REVIEW · resumed")

@@ -376,7 +376,7 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 			return saved, s.recordFailure(ctx, saved, s.pipeline.finishSaveError(err))
 		}
 		if saved.RepositoryID == "" {
-			s.pipeline.expandFailedStepOutput()
+			s.pipeline.finishEmptyStateError(err)
 			return saved, s.recordFailure(ctx, saved, err)
 		}
 		s.failure = &phaseFailure{cause: err}
