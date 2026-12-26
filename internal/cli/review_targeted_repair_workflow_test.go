@@ -127,6 +127,9 @@ func TestIntegrationWorkflowThreadedReviewRetainsReplyOnlyFollowUp(t *testing.T)
 		return threadAssessment(review.ManualApprove, review.ThreadEdits{Openings: [][]string{{"Keep this other thread open."}}, Updates: []review.ThreadUpdate{{ID: "T-01", Resolved: new(true)}}}), nil
 	}
 	_, stderr := f.run("", "task", "run", id)
+	assert.Contains(t, stderr, "  ✓ No changes; reused R1 ("+commit[:7]+")\n")
+	assert.NotContains(t, stderr, "Committed R2", "reply-only follow-up must reuse R1 without creating a new commit")
+	assert.NotContains(t, stderr, "Retained output:", "in-visit unchanged capture must not also emit pre-existing output context")
 	assert.Contains(t, stderr, `Submitted manual review "local-review": Approve. Opened: T-02; updated: T-01; 0 replies, 1 status changes.`)
 	final, item := f.loadFinalTask(id)
 	assert.Equal(t, []string{"checks", "checks"}, check.checkCalls)

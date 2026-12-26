@@ -55,7 +55,7 @@ func followUpContextField(w *work.Workflow, p *work.ImplementationPhase, followU
 	target := ""
 	if p.Input != nil {
 		if number, ok := w.RevisionNumber(*p.Input); ok {
-			target = fmt.Sprintf("R%d", number)
+			target = formatRevisionNumber(number)
 		}
 	}
 	if target == "" {
@@ -72,6 +72,10 @@ func followUpContextField(w *work.Workflow, p *work.ImplementationPhase, followU
 	default:
 		return progress.Fieldf("Follow-up", "%s · findings %s", target, formatFindingIndexes(followUp.FindingIndexes)), true
 	}
+}
+
+func formatRevisionNumber(number int) string {
+	return fmt.Sprintf("R%d", number)
 }
 
 func formatFindingIndexes(indexes []int) string {
@@ -231,4 +235,61 @@ func implementationAttemptNumber(w *work.Workflow, phaseIndex int) int {
 		}
 	}
 	return attempt
+}
+
+func existingOutputContextFields(w *work.Workflow, phaseIndex int, rev work.Revision) []progress.Field {
+	fields := make([]progress.Field, 0, 2)
+	if attempt := implementationAttemptNumber(w, phaseIndex); attempt > 1 {
+		fields = append(fields, progress.Fieldf("Attempt", "%d", attempt))
+	}
+	fields = append(fields, progress.Fieldf("Retained output", "%s (%.7s)", formatRevisionNumber(rev.Number), rev.Code.Commit))
+	return fields
+}
+
+func reportCaptureSuccess(reporter progress.Reporter, saved work.State, obs captureObservation) {
+	w := &saved.Workflows[obs.owner.Workflow]
+	p := w.Phases[obs.owner.Phase].(*work.ImplementationPhase)
+	rev, err := w.Revision(work.OutputRef{Phase: obs.owner.Phase})
+	if err != nil {
+		return
+	}
+	label := formatRevisionNumber(rev.Number)
+	if _, reused := p.Output.(*work.ReusedOutput); reused {
+		reporter.Outcome(progress.Success("No changes; reused %s (%.7s)", label, rev.Code.Commit))
+		return
+	}
+	if obs.result.record.Reused {
+		reporter.Outcome(progress.Success("No changes; retained baseline as %s (%.7s)", label, rev.Code.Commit))
+		return
+	}
+	switch obs.result.disposition {
+	case captureCommitted:
+		reporter.Outcome(progress.Success("Committed %s for review (%.7s)", label, rev.Code.Commit))
+	case captureRecovered:
+		reporter.Outcome(progress.Success("Recovered %s for review (%.7s)", label, rev.Code.Commit))
+	default:
+		reporter.Outcome(progress.Success("Retained %s for review (%.7s)", label, rev.Code.Commit))
+	}
+}
+
+func reportCaptureFailure(reporter progress.Reporter, taskID string, obs captureObservation) {
+	retry := progress.Fieldf("Retry with", "orpheus task run %s (without changing its input)", taskID)
+	if obs.gitConfirmed {
+		commit := obs.result.record.Commit
+		switch {
+		case obs.result.record.Reused && obs.hasInput:
+			reporter.Outcome(progress.Success("Verified unchanged output in Git (%.7s)", commit))
+		case obs.result.record.Reused:
+			reporter.Outcome(progress.Success("Retained baseline in Git (%.7s)", commit))
+		case obs.result.disposition == captureCommitted:
+			reporter.Outcome(progress.Success("Committed %.7s in Git", commit))
+		case obs.result.disposition == captureRecovered:
+			reporter.Outcome(progress.Success("Recovered %.7s in Git", commit))
+		default:
+			reporter.Outcome(progress.Success("Retained %.7s in Git", commit))
+		}
+		reporter.Outcome(progress.Warning("Could not save retained output").WithDetails(retry))
+		return
+	}
+	reporter.Outcome(progress.Failure("Could not retain output for review").WithDetails(retry))
 }

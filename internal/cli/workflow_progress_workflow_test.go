@@ -110,6 +110,11 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	require.Len(t, savedAfterRun1.Runs, 2)
 	r1 := savedAfterRun1.Runs[0].Completion.Commit[:7]
 	r2 := savedAfterRun1.Runs[1].Completion.Commit[:7]
+	assert.Contains(t, stderr1, "  ✓ Committed R1 for review ("+r1+")\n", "first committed implementation identifies R1 and its supporting commit")
+	assert.Contains(t, stderr1, "  ✓ Committed R2 for review ("+r2+")\n", "follow-up committed implementation identifies R2 and its supporting commit")
+	assert.NotContains(t, stderr1, "Retained output:", "freshly captured output must not also be reported as pre-existing context")
+	assert.Less(t, strings.Index(stderr1, "  ✓ Committed R1 for review ("+r1+")\n"), strings.Index(stderr1, "◆ REVIEW\n  Pipeline: standard\n"), "R1 capture precedes Review 1")
+	assert.Less(t, strings.Index(stderr1, "  ✓ Committed R2 for review ("+r2+")\n"), strings.Index(stderr1, "◆ REVIEW\n  Attempt: 2\n"), "R2 capture precedes Review 2")
 	activeRun1 := savedAfterRun1.Work.ActiveWorkflow()
 	externalRun1, ok := activeRun1.LastPhase().(*work.ExternalReviewPhase)
 	require.True(t, ok)
@@ -403,6 +408,18 @@ func TestIntegrationWorkflowProgressHandlesEarlyFailureDependencyFailureAndHeadi
 		assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
 		assert.Zero(t, final.Runs[0].Execution.ChildPID)
 		assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
+	})
+
+	t.Run("failed existing output context write stops before review", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+
+		writeErr := errors.New("stderr closed before retained output context")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Retained output:", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, writeErr)
+		final, _ := f.loadFinalTask(id)
+		assert.Empty(t, final.Reviews, "context write failure must stop before Review")
+		assert.IsType(t, &work.ImplementationPhase{}, final.Work.ActiveWorkflow().LastPhase())
 	})
 }
 

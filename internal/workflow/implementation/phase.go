@@ -30,7 +30,10 @@ type Phase struct {
 	startOpts              *DispatchStartOptions
 	recovery               *ExecutionRecovery
 	reconciledInterruption bool
-	capturing              bool
+	launchedInVisit        bool
+	capturedInVisit        bool
+	resumedContextReported bool
+	pendingCapture         *captureObservation
 }
 
 func (s *Phase) reporter() progress.Reporter {
@@ -44,7 +47,7 @@ func NewPhase(opts PhaseOptions) *Phase {
 
 // NewEntry selects operations for a new implementation effort in a prepared checkout.
 func NewEntry(opts PhaseOptions, dispatch *Dispatch, entry DispatchStartOptions) *Phase {
-	return &Phase{opts: opts, dispatch: dispatch, startOpts: &entry}
+	return &Phase{opts: opts, dispatch: dispatch, startOpts: &entry, launchedInVisit: true}
 }
 
 // PhaseOutcome is a stop or a handoff for the workflow controller.
@@ -139,26 +142,69 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 
 func (s *Phase) capture(current work.State, owner work.AttemptRef) (PhaseSelection, error) {
 	output := Service{Git: s.opts.OutputGit}
-	selected, err := output.Next(current, Intent{Owner: owner})
+	obs := &captureObservation{}
+	selected, err := output.next(current, Intent{Owner: owner}, obs)
 	if err != nil {
 		return PhaseSelection{}, err
 	}
+	w := &current.Workflows[owner.Workflow]
 	if op, ok := selected.Operation(); ok {
-		if err := s.opts.BeforeCapture(); err != nil {
+		if err := s.prepareCapture(w, owner.Phase); err != nil {
 			return PhaseSelection{}, err
 		}
-		s.capturing = true
+		s.pendingCapture = obs
 		return phaseexec.Run[struct{}, PhaseOutcome](op), nil
 	}
-	s.capturing = false
+	s.pendingCapture = nil
+	if err := s.reportExistingOutput(w, owner.Phase); err != nil {
+		return PhaseSelection{}, err
+	}
 	outcome, _ := selected.Outcome()
 	return phaseexec.Return[struct{}, PhaseOutcome](outcome), nil
 }
 
+func (s *Phase) prepareCapture(w *work.Workflow, phaseIndex int) error {
+	if !s.launchedInVisit && !s.resumedContextReported {
+		if attempt := implementationAttemptNumber(w, phaseIndex); attempt > 1 {
+			if err := s.reporter().Context(progress.Fieldf("Attempt", "%d", attempt)); err != nil {
+				return err
+			}
+		}
+		s.resumedContextReported = true
+	}
+	if s.opts.BeforeCapture != nil {
+		return s.opts.BeforeCapture()
+	}
+	return nil
+}
+
+func (s *Phase) reportExistingOutput(w *work.Workflow, phaseIndex int) error {
+	if s.capturedInVisit {
+		return nil
+	}
+	rev, err := w.Revision(work.OutputRef{Phase: phaseIndex})
+	if err != nil {
+		return err
+	}
+	if err := s.reporter().Context(existingOutputContextFields(w, phaseIndex, rev)...); err != nil {
+		return err
+	}
+	s.resumedContextReported = true
+	return nil
+}
+
 // Execute applies Implementation's error policy to one selected operation.
 func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
-	if s.capturing {
-		return ExecuteCapture(ctx, current, op, s.opts.Runner.Execute)
+	if obs := s.pendingCapture; obs != nil {
+		s.pendingCapture = nil
+		saved, err := ExecuteCapture(ctx, current, op, s.opts.Runner.Execute)
+		if err != nil {
+			reportCaptureFailure(s.reporter(), current.TaskID, *obs)
+			return saved, err
+		}
+		s.capturedInVisit = true
+		reportCaptureSuccess(s.reporter(), saved, *obs)
+		return saved, nil
 	}
 	return s.opts.Runner.Execute(ctx, current, op)
 }

@@ -3,13 +3,18 @@
 package cli_test
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,16 +25,44 @@ func TestIntegrationWorkflowTaskRunRetainsAgentEditsForManualReview(t *testing.T
 
 	baseline := map[string]string{"filters.conf": "all\n", "obsolete.conf": "legacy\n"}
 	repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, baseline)
-	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) {
-		checkout.write("filters.conf", "alpha\n")
-		checkout.remove("obsolete.conf")
-		checkout.write("README.md", "Filter by repository.\n")
+	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
+	var stderrBuf bytes.Buffer
+	var stderrBeforeHandoff, stderrAfterHandoff string
+	fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{
+		runCommands: func(options cli.CommandOptions) error {
+			stderrBeforeHandoff = stderrBuf.String()
+			checkout, err := repo.checkout(options.AgentWorkingDirectory)
+			require.NoError(t, err)
+			checkout.write("filters.conf", "alpha\n")
+			checkout.remove("obsolete.conf")
+			checkout.write("README.md", "Filter by repository.\n")
+			completion := aCompletion()
+			_, doneErrOut, err := executeRootCommand(
+				cli.NewRootCommandWithOptions(options),
+				"agent", "done",
+				"--commit-subject", completion.CommitSubject,
+				"--commit-body", completion.CommitBody,
+				"--pr-description", completion.PRDescription,
+				"--technical-explanation", completion.TechnicalExplanation,
+			)
+			require.NoError(t, err)
+			assert.Empty(t, doneErrOut)
+			stderrAfterHandoff = stderrBuf.String()
+			return nil
+		},
 	})
 
-	fixture.mustExecute("task", "run", taskID)
+	require.NoError(t, fixture.runWithWriters("", io.Discard, &stderrBuf, "task", "run", taskID))
 
 	checkout := fixture.requireTaskWorktree(repo, taskID)
 	commit := checkout.head
+	stderr := stderrBuf.String()
+	assert.Contains(t, stderrBeforeHandoff, "◆ IMPLEMENTATION\n  Implementer: recorder\n")
+	assert.NotContains(t, stderrBeforeHandoff, "Attempt: 1\n")
+	assert.Equal(t, stderrBeforeHandoff, stderrAfterHandoff, "no progress emitted while agent runs or submits completion")
+	assert.Contains(t, stderr, "  ✓ Agent finished successfully (")
+	assert.Contains(t, stderr, "  ✓ Committed R1 for review ("+commit[:7]+")\n")
+	assert.NotContains(t, stderr, "Retained output:", "freshly captured output must not also be reported as pre-existing context")
 	assert.Equal(t, map[string]string{"filters.conf": "alpha\n", "README.md": "Filter by repository.\n"}, checkout.filesAt(commit))
 	assertReviewUsesRetainedOutput(t, fixture, taskID, checkout, commit)
 	assert.Equal(t, baseline, checkout.filesAt(checkout.initial), "the baseline is unchanged")
@@ -99,7 +132,7 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 				fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions { return captured }
 			}
 
-			_, _, err := fixture.execute("task", "run", taskID)
+			_, stderr1, err := fixture.execute("task", "run", taskID)
 
 			require.ErrorIs(t, err, lostResult)
 			assert.ErrorContains(t, err, "retry this effort without changing its input")
@@ -110,7 +143,27 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			checkout, err := repo.checkout(dir)
 			require.NoError(t, err)
 			originalCommit := checkout.head
+			commitShort := originalCommit[:7]
 			require.NotEqual(t, checkout.initial, originalCommit, "Git committed before the result was lost")
+			assert.Contains(t, stderr1, "  ✓ Agent finished successfully (")
+			assert.Contains(t, stderr1, "    Retry with: orpheus task run "+taskID+" (without changing its input)\n")
+			assert.NotContains(t, stderr1, "for review (", "failed capture must not claim review readiness")
+			switch {
+			case tc.loseReceipt:
+				assert.Contains(t, stderr1, "  ✓ Committed "+commitShort+" in Git\n")
+				assert.Contains(t, stderr1, "  ! Could not save retained output\n")
+				assert.NotContains(t, stderr1, "Committed R1", "save failure must not claim a saved revision")
+			case tc.loseObservation:
+				assert.Contains(t, stderr1, "  ✗ Could not retain output for review\n")
+				assert.NotContains(t, stderr1, "Committed ")
+				assert.NotContains(t, stderr1, "Retained ")
+				assert.NotContains(t, stderr1, "Recovered ")
+			default:
+				assert.Contains(t, stderr1, "  ✓ Captured agent usage and costs\n")
+				assert.Contains(t, stderr1, "  ✓ Retained "+commitShort+" in Git\n")
+				assert.Contains(t, stderr1, "  ! Could not save retained output\n")
+				assert.NotContains(t, stderr1, "Committed ")
+			}
 			assert.Equal(t, map[string]string{file: "all\n"}, checkout.filesAt(checkout.initial), "checkout starts from origin/main")
 			interrupted := inspectTaskRunWorkflow(t, fixture, taskID)
 			assert.Equal(t, "finish_implementation", interrupted.Next.Action)
@@ -131,9 +184,20 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 
 			checkout.write(file, operatorEdit)
 			checkout.stageWorkingFiles()
-			_, _, err = fixture.execute("task", "run", taskID)
+			_, stderr2, err := fixture.execute("task", "run", taskID)
 
 			require.ErrorContains(t, err, "uncommitted changes")
+			assert.Contains(t, stderr2, "◆ IMPLEMENTATION · resumed\n")
+			if tc.loseObservation {
+				assert.Contains(t, stderr2, "  ✓ Recovered R1 for review ("+commitShort+")\n")
+			} else {
+				assert.Contains(t, stderr2, "  ✓ Retained R1 for review ("+commitShort+")\n")
+			}
+			assert.NotContains(t, stderr2, "Committed R1", "recovery or adoption must not claim a fresh commit")
+			assert.NotContains(t, stderr2, "Retained output:", "in-visit resumed capture must not also emit pre-existing output context")
+			assert.NotContains(t, stderr2, "Agent finished successfully", "resumed capture must not replay prior execution")
+			assert.NotContains(t, stderr2, "Agent exited", "resumed capture must not replay prior exit")
+			assert.NotContains(t, stderr2, "Captured agent usage", "resumed capture must not replay prior usage")
 			recovered := inspectTaskRunWorkflow(t, fixture, taskID)
 			assert.Equal(t, originalCommit, assertCapturedFiles(t, recovered, checkout, map[string]string{file: implemented}))
 			assert.Equal(t, originalCommit, checkout.refs[namespace+"/output"])
@@ -143,7 +207,16 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 
 			checkout.write(file, implemented)
 			checkout.stageWorkingFiles()
-			review := runWithoutReviewDecision(t, fixture, taskID)
+			_, stderr3 := fixture.mustExecute("task", "run", taskID)
+			review := inspectTaskRunWorkflow(t, fixture, taskID)
+
+			assert.Contains(t, stderr3, "◆ IMPLEMENTATION · resumed\n  Retained output: R1 ("+commitShort+")\n")
+			assert.Contains(t, stderr3, "◆ REVIEW\n")
+			assert.NotContains(t, stderr3, "Committed R1", "existing saved output must not claim a fresh commit")
+			assert.NotContains(t, stderr3, "Retained R1", "existing saved output must be context, not a new accomplishment")
+			assert.NotContains(t, stderr3, "Recovered R1", "existing saved output must be context, not recovery")
+			assert.NotContains(t, stderr3, "Agent finished successfully", "resuming existing output must not replay execution")
+			assert.NotContains(t, stderr3, "Captured agent usage", "resuming existing output must not replay prior usage")
 
 			requirePendingManualReview(t, review)
 			assert.Equal(t, recovered.Revision, review.Revision, "review uses the recovered revision")
@@ -207,4 +280,167 @@ func assertReviewUsesRetainedOutput(t *testing.T, fixture *taskWorkflowFixture, 
 	output, err := active.Output(ref)
 	require.NoError(t, err)
 	assert.Equal(t, reviewCommit, checkout.refs[output.RetainedRef], "the pending review refers to retained output")
+}
+
+func TestIntegrationWorkflowTaskRunUnchangedFirstEffortRetainsBaselineAsFirstRevision(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"notes.md": "baseline\n"})
+	f.implementerEditsAndHandsOff(repo, func(*memoryWorktree) {})
+
+	saveErr := errors.New("baseline capture save failed")
+	f.rejectWorkWrite(taskID, saveErr, func(w *work.Workflow) bool {
+		p, ok := w.LastPhase().(*work.ImplementationPhase)
+		return ok && p.Output != nil
+	})
+
+	_, stderr1, err := f.execute("task", "run", taskID)
+	require.ErrorIs(t, err, saveErr)
+	checkout := f.requireTaskWorktree(repo, taskID)
+	baselineShort := checkout.initial[:7]
+	assert.Equal(t, checkout.initial, checkout.head, "unchanged first effort creates no new commit")
+	assert.Contains(t, stderr1, "  ✓ Retained baseline in Git ("+baselineShort+")\n")
+	assert.Contains(t, stderr1, "  ! Could not save retained output\n")
+	assert.Contains(t, stderr1, "    Retry with: orpheus task run "+taskID+" (without changing its input)\n")
+	assert.NotContains(t, stderr1, "Committed")
+	assert.NotContains(t, stderr1, "for review")
+
+	before, _ := f.loadFinalTask(taskID)
+	require.Len(t, before.Runs, 1)
+	assert.Equal(t, taskstate.RunStatusSucceeded, before.Runs[0].Status)
+	require.NotNil(t, before.Runs[0].Completion)
+	assert.Empty(t, before.Runs[0].Completion.Commit, "failed save must leave captured commit unsaved")
+	assert.Empty(t, before.Reviews, "failed save must not start Review")
+	beforeImpl, ok := before.Work.ActiveWorkflow().LastPhase().(*work.ImplementationPhase)
+	require.True(t, ok)
+	assert.Nil(t, beforeImpl.Output, "failed save must leave workflow output unsaved")
+	namespace := phaseexec.RevisionNamespace(before.Runs[0].Address)
+	assert.Equal(t, checkout.initial, checkout.refs[namespace+"/output"], "Git ref retains baseline before workflow save fails")
+
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+	_, stderr2, err := f.execute("task", "run", taskID)
+	require.NoError(t, err, "stderr: %s", stderr2)
+	assert.Contains(t, stderr2, "◆ IMPLEMENTATION · resumed\n")
+	assert.Contains(t, stderr2, "  ✓ No changes; retained baseline as R1 ("+baselineShort+")\n")
+	assert.Contains(t, stderr2, "◆ REVIEW\n")
+	assert.Contains(t, stderr2, "  Full task: base → R1 ("+baselineShort+")\n")
+	assert.NotContains(t, stderr2, "Retained output:", "in-visit resumed capture must not also emit pre-existing output context")
+	assert.NotContains(t, stderr2, "Committed", "unchanged baseline retention must not claim a new commit")
+	assert.NotContains(t, stderr2, "Agent finished successfully", "resumed capture must not replay prior execution")
+	assert.Len(t, f.agent.launches, 1, "capture retry must not relaunch agent")
+	assert.Len(t, checkout.commits, 1, "no new Git commit created")
+
+	after, _ := f.loadFinalTask(taskID)
+	require.Len(t, after.Runs, 1)
+	assert.Equal(t, checkout.initial, after.Runs[0].Completion.Commit)
+	assert.Len(t, after.Reviews, 1)
+	afterWorkflow := after.Work.ActiveWorkflow()
+	assert.IsType(t, &work.ReviewPhase{}, afterWorkflow.LastPhase())
+	afterImpl, ok := afterWorkflow.Phases[before.Runs[0].Address.Phase].(*work.ImplementationPhase)
+	require.True(t, ok)
+	savedCode, ok := afterImpl.Output.(*work.CodeOutput)
+	require.True(t, ok, "unchanged first effort persists baseline as CodeOutput")
+	assert.Equal(t, checkout.initial, savedCode.Commit)
+	assert.Equal(t, namespace+"/output", savedCode.RetainedRef)
+}
+
+func TestIntegrationWorkflowTaskRunUnchangedFollowUpReusesSelectedRevisionAcrossSaveAndReviewFailures(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID := f.withOpenTask()
+	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "v1\n") })
+	checkout := f.captureImplementationBeforeReview(taskID, repo)
+
+	// Operator commits on top of R1 before Review 1; Review 1 selects that commit as R2 and sends back.
+	checkout.write("filters.conf", "operator\n")
+	checkout.stageWorkingFiles()
+	require.NoError(t, checkout.commitIndex("operator adjustment", "commit"))
+	operatorCommit := checkout.head
+	operatorShort := operatorCommit[:7]
+
+	script := f.withReviewCommands()
+	f.configureReviewPipeline("checks", []review.Step{
+		{Kind: review.KindCheck, Name: "unit", Command: script.check("unit", checkResult{code: 1}, checkResult{code: 1}, checkResult{})},
+	})
+	f.budget(4)
+	f.withPRDelivery(repo)
+	f.queueRepair(repo, aRepairCompletion(), func(*memoryWorktree) {})
+	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "fixed\n") })
+
+	// Run 1: Review 1 sends back, Attempt 2 makes no changes, and saving ReusedOutput fails.
+	saveErr := errors.New("reused output save failed")
+	f.rejectWorkWrite(taskID, saveErr, func(w *work.Workflow) bool {
+		p, ok := w.LastPhase().(*work.ImplementationPhase)
+		if !ok {
+			return false
+		}
+		_, reused := p.Output.(*work.ReusedOutput)
+		return reused
+	})
+	_, stderr1, err := f.runError("k\n", "task", "run", taskID)
+	require.ErrorIs(t, err, saveErr)
+	assert.Contains(t, stderr1, "  ✓ Verified unchanged output in Git ("+operatorShort+")\n")
+	assert.Contains(t, stderr1, "  ! Could not save retained output\n")
+	assert.Contains(t, stderr1, "    Retry with: orpheus task run "+taskID+" (without changing its input)\n")
+	assert.NotContains(t, stderr1, "Committed "+operatorShort)
+	assert.NotContains(t, stderr1, "reused R2")
+
+	before, _ := f.loadFinalTask(taskID)
+	require.Len(t, before.Runs, 2)
+	require.Len(t, before.Reviews, 1, "failed save must not start Review 2")
+	beforeImpl, ok := before.Work.ActiveWorkflow().LastPhase().(*work.ImplementationPhase)
+	require.True(t, ok)
+	require.NotNil(t, beforeImpl.Input)
+	assert.Nil(t, beforeImpl.Output, "failed save must leave Attempt 2 output unsaved")
+	attempt2Phase := before.Runs[1].Address.Phase
+	expectedInput := *beforeImpl.Input
+
+	// Run 2: Retry saves Attempt 2's ReusedOutput for R2 without relaunching, then fails reserving Review 2
+	// so Attempt 2 remains the last saved phase with existing output.
+	stopReview2Err := errors.New("stop before review 2")
+	f.rejectWorkWrite(taskID, stopReview2Err, func(w *work.Workflow) bool {
+		reviews := 0
+		for _, phase := range w.Phases {
+			if _, ok := phase.(*work.ReviewPhase); ok {
+				reviews++
+			}
+		}
+		return reviews >= 2
+	})
+	_, stderr2, err := f.execute("task", "run", taskID)
+	require.ErrorIs(t, err, stopReview2Err)
+	assert.Contains(t, stderr2, "◆ IMPLEMENTATION · resumed\n  Attempt: 2\n")
+	assert.Contains(t, stderr2, "  ✓ No changes; reused R2 ("+operatorShort+")\n")
+	assert.NotContains(t, stderr2, "Retained output:", "in-visit resumed capture must not also emit pre-existing output context")
+	assert.NotContains(t, stderr2, "R3", "unchanged follow-up must reuse R2 without incrementing")
+	assert.NotContains(t, stderr2, "Committed", "unchanged follow-up must not claim a new commit")
+	assert.NotContains(t, stderr2, "Agent finished successfully", "resumed capture must not replay prior execution")
+	assert.Len(t, f.agent.launches, 2, "resumed capture must not launch a third agent")
+
+	mid, _ := f.loadFinalTask(taskID)
+	require.Len(t, mid.Reviews, 1, "Review 2 reservation must remain unsaved")
+	midWorkflow := mid.Work.ActiveWorkflow()
+	midImpl, ok := midWorkflow.LastPhase().(*work.ImplementationPhase)
+	require.True(t, ok)
+	assert.Equal(t, &work.ReusedOutput{Input: expectedInput}, midImpl.Output, "retry persists ReusedOutput referencing R2")
+	midRev, err := midWorkflow.Revision(work.OutputRef{Phase: attempt2Phase})
+	require.NoError(t, err)
+	assert.Equal(t, 2, midRev.Number)
+	assert.Equal(t, operatorCommit, midRev.Code.Commit)
+
+	// Run 3: Resuming Attempt 2 reports saved R2 as context (with Attempt: 2), Review 2 fails on R2,
+	// and Attempt 3 commits R3 (proving multiple review passes do not increment revision numbers).
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+	_, stderr3, err := f.runError("k\n", "task", "run", taskID)
+	require.NoError(t, err, "stderr: %s", stderr3)
+	final, _ := f.loadFinalTask(taskID)
+	require.Len(t, final.Runs, 3)
+	require.Len(t, final.Reviews, 3)
+	r3Short := final.Runs[2].Completion.Commit[:7]
+	assert.Contains(t, stderr3, "◆ IMPLEMENTATION · resumed\n  Attempt: 2\n  Retained output: R2 ("+operatorShort+")\n")
+	assert.Contains(t, stderr3, "  Full task: base → R2 ("+operatorShort+")\n")
+	assert.Contains(t, stderr3, "  ✓ Committed R3 for review ("+r3Short+")\n")
+	assert.NotContains(t, stderr3, "No changes; reused", "existing saved output must be context, not a new accomplishment")
+	assert.NotContains(t, stderr3, "R4", "review passes on reused R2 must not increment revision numbers")
+	assert.Len(t, f.agent.launches, 3)
 }

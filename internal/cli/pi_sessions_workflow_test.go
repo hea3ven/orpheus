@@ -125,6 +125,11 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 		stdout, stderr := fixture.run("", "task", "run", taskID)
 		is.Contains(stdout, "Review passed for "+taskID)
 		is.Contains(stderr, "sent "+taskID+" back for follow-up")
+		is.Contains(stderr, "◆ IMPLEMENTATION\n  Implementer: pi-impl\n")
+		is.NotContains(stderr, "Attempt: 1\n")
+		is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: pi-impl\n  Follow-up: R1\n  Session: reused from attempt 1 (pi-impl-1)\n")
+		is.NotContains(stderr, "◆ IMPLEMENTATION · resumed", "session reuse must not be presented as workflow resumption")
+		is.Contains(stderr, "  ✓ Captured agent usage and costs\n")
 
 		_, listErr := fixture.paths.ListDataFiles(filepath.Join("repos", "alpha", "sessions", taskID))
 		must.NoError(listErr, "per-repo Pi sessions directory must exist")

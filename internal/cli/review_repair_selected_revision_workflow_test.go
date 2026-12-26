@@ -37,7 +37,7 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 
 	f.mustExecute("task", "config", "--pipeline", "strict", taskID)
 	f.options.Dependencies.DispatchGit = unavailablePreparation{Git: f.options.Dependencies.DispatchGit, err: errors.New("repair repeated checkout setup")}
-	_, _, err := f.runError("k\n", "task", "run", taskID)
+	_, stderr1, err := f.runError("k\n", "task", "run", taskID)
 	require.ErrorIs(t, err, lostCapture)
 	interrupted, _ := f.loadFinalTask(taskID)
 	require.Len(t, interrupted.Runs, 2)
@@ -51,10 +51,19 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 	assert.Equal(t, taskstate.RunStatusSucceeded, interrupted.Runs[1].Status)
 	assert.Equal(t, "finish_implementation", inspectTaskRunWorkflow(t, f, taskID).Next.Action)
 	committed := checkout.head
+	assert.Contains(t, stderr1, "  ✓ Retained "+committed[:7]+" in Git\n")
+	assert.Contains(t, stderr1, "  ! Could not save retained output\n")
+	assert.Contains(t, stderr1, "    Retry with: orpheus task run "+taskID+" (without changing its input)\n")
+	assert.NotContains(t, stderr1, "Committed R3", "post-commit capture error must not claim a saved revision")
 
-	stdout, _ := f.run("", "task", "run", taskID)
+	stdout, stderr2 := f.run("", "task", "run", taskID)
 
 	assert.Contains(t, stdout, "Review passed for "+taskID)
+	assert.Contains(t, stderr2, "◆ IMPLEMENTATION · resumed\n  Attempt: 2\n")
+	assert.Contains(t, stderr2, "  ✓ Retained R3 for review ("+committed[:7]+")\n")
+	assert.NotContains(t, stderr2, "Committed R3", "adopting an existing retained ref must not claim a fresh commit")
+	assert.NotContains(t, stderr2, "Retained output:", "in-visit resumed capture must not also emit pre-existing output context")
+	assert.NotContains(t, stderr2, "Agent finished successfully", "resumed capture must not replay prior execution")
 	assert.Equal(t, []string{"strict-check", "strict-check"}, script.checkCalls)
 	assert.Len(t, f.agent.launches, 2, "capture recovery does not relaunch the repair")
 	state, _ := f.loadFinalTask(taskID)
