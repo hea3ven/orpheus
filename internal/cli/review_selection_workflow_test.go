@@ -32,7 +32,14 @@ func TestIntegrationWorkflowFreshReviewSelectsBranchTipAndPreparesPublication(t 
 
 	assert.Contains(t, stderr, "Implementation commit: "+implementation)
 	assert.Contains(t, stderr, "Selected review commit: "+selected)
-	assert.Contains(t, stderr, "\n  "+selected[:7]+" Update operator behavior\n")
+	assert.Contains(t, stderr, "\n    "+selected[:7]+" Update operator behavior\n")
+	assert.Contains(t, stderr, "  Pipeline: standard\n  Full task: base → R2 ("+selected[:7]+")\n")
+	assert.NotContains(t, stderr, "Repair delta:")
+	assert.Equal(t, []string{
+		"  ◇ 1/2 · reviewer · agent review · reviewer",
+		"  ◇ 2/2 · inspect · manual",
+	}, extractStepHeadings(stderr))
+	assert.Equal(t, 1, strings.Count(stderr, "◆ REVIEW\n"))
 	assert.NotContains(t, stderr, "operator-change.txt", "the file list is available on demand")
 	require.Len(t, f.agent.contexts, 2)
 	args := reviewScopeRead(t, f.agent.contexts[1], []string{"task", "show", "review", taskID, "1", "--workflow", "1", "--json"})
@@ -139,7 +146,7 @@ func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *test
 
 	assert.Contains(t, stderr, "Implementation commit: "+implementation)
 	assert.Contains(t, stderr, "Selected review commit: "+selected)
-	assert.Contains(t, stderr, "\n  "+selected[:7]+" Update operator behavior\n")
+	assert.Contains(t, stderr, "\n    "+selected[:7]+" Update operator behavior\n")
 	assert.Contains(t, stdout, "Review passed for "+taskID)
 	assert.Equal(t, []string{"check"}, script.checkCalls)
 }

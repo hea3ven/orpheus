@@ -31,6 +31,16 @@ func extractPhaseHeadings(stderr string) []string {
 	return headings
 }
 
+func extractStepHeadings(stderr string) []string {
+	var headings []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(line, "  ◇ ") {
+			headings = append(headings, line)
+		}
+	}
+	return headings
+}
+
 func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingRepairAndResume(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID := f.withOpenTask()
@@ -59,7 +69,10 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	f.agent.outcomes = append(f.agent.outcomes,
 		semanticAgentOutcome{review: true, findings: []taskstate.ReviewFinding{aBlockingFinding()}},
 	)
-	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "pass\n") })
+	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) {
+		w.write("filters.conf", "pass\n")
+		w.write("repair.txt", "fixed\n")
+	})
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true})
 
 	// Run 1: Preparation -> Implementation -> Review (send-back) -> Implementation -> Review (pass) -> Publication -> External Review.
@@ -94,6 +107,9 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	assert.Equal(t, 2, strings.Count(stderr1, "✓ Agent finished successfully ("), "each completed implementation emits one timed success result")
 
 	savedAfterRun1, _ := f.loadFinalTask(taskID)
+	require.Len(t, savedAfterRun1.Runs, 2)
+	r1 := savedAfterRun1.Runs[0].Completion.Commit[:7]
+	r2 := savedAfterRun1.Runs[1].Completion.Commit[:7]
 	activeRun1 := savedAfterRun1.Work.ActiveWorkflow()
 	externalRun1, ok := activeRun1.LastPhase().(*work.ExternalReviewPhase)
 	require.True(t, ok)
@@ -102,7 +118,7 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 		"◆ PUBLICATION",
 		"  Flow: Pull request (ready for review)",
 		"  Destination: origin/main",
-		"  Input: R1 (" + pubPhase1.Input.Code.Commit[:7] + ")",
+		"  Input: R2 (" + r2 + ")",
 	}, "\n")
 	assert.Contains(t, stderr1, pubContext+"\n")
 	assert.Equal(t, 1, strings.Count(stderr1, "  ✓ Squashed changes into public commit "+pubPhase1.Operation.Public.Commit[:7]+"\n"))
@@ -110,6 +126,32 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	assert.NotContains(t, stderr1, "  Public commit: ")
 	assert.NotContains(t, stderr1, "Destination changed since review")
 	assert.NotContains(t, stderr1, "Packaging changed tree")
+
+	review1Block := strings.Join([]string{
+		"◆ REVIEW",
+		"  Pipeline: standard",
+		"  Full task: base → R1 (" + r1 + ")",
+		"",
+		"  ◇ 1/3 · unit · check",
+	}, "\n")
+	review2Block := strings.Join([]string{
+		"◆ REVIEW",
+		"  Attempt: 2",
+		"  Pipeline: standard",
+		"  Full task: base → R2 (" + r2 + ")",
+		"  Repair delta: R1 → R2",
+		"",
+		"  ◇ 1/3 · unit · check",
+	}, "\n")
+	assert.Contains(t, stderr1, review1Block)
+	assert.Contains(t, stderr1, review2Block)
+	assert.Equal(t, []string{
+		"  ◇ 1/3 · unit · check",
+		"  ◇ 2/3 · architecture · agent review · scout",
+		"  ◇ 1/3 · unit · check",
+		"  ◇ 2/3 · architecture · agent review · scout",
+		"  ◇ 3/3 · approval · manual",
+	}, extractStepHeadings(stderr1))
 
 	// Existing inspection text and JSON remain intact on stdout.
 	showText, showErr := f.run("", "task", "show", "workflow", taskID)
@@ -455,4 +497,243 @@ func (w *onMatchOutputWriter) Write(p []byte) (int, error) {
 		w.onMatch()
 	}
 	return w.target.Write(p)
+}
+
+func TestIntegrationWorkflowProgressReviewScopeStepHeadingsRetriesAndPreReservationFailures(t *testing.T) {
+	t.Run("reviewer profile changes keep one phase heading and resumed manual step gets a heading", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout := f.withCapturedImplementation()
+		head := checkout.head[:7]
+		script := f.withReviewCommands()
+		f.reviewers(semanticAgentOutcome{}, semanticAgentOutcome{})
+		f.configureAgentProfiles(
+			agent.AgentDefaults{Implementer: "builder", Reviewer: "auditor"},
+			map[string]agent.Profile{
+				"builder": {Command: "implementer"},
+				"scout":   {Command: "reviewer-scout"},
+				"auditor": {Command: "reviewer-auditor"},
+			},
+		)
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "unit", Command: script.check("unit", checkResult{})},
+			{Kind: review.KindAgentReview, Name: "architecture", Agent: "scout"},
+			{Kind: review.KindAgentReview, Name: "security"},
+			{Kind: review.KindManual, Name: "approval"},
+		})
+
+		// Pause on the manual step after check and two distinct reviewers run.
+		_, stderr1 := f.run("q\n", "task", "run", id)
+		assert.Equal(t, []string{
+			"◆ IMPLEMENTATION · resumed",
+			"◆ REVIEW",
+		}, extractPhaseHeadings(stderr1), "reviewer profile changes must not repeat the Review phase heading")
+		assert.Equal(t, 1, strings.Count(stderr1, "  Pipeline: standard\n"), "review scope appears once per review visit")
+		assert.Contains(t, stderr1, "◆ REVIEW\n  Pipeline: standard\n  Full task: base → R1 ("+head+")\n\n  ◇ 1/4 · unit · check\n")
+		assert.Equal(t, []string{
+			"  ◇ 1/4 · unit · check",
+			"  ◇ 2/4 · architecture · agent review · scout",
+			"  ◇ 3/4 · security · agent review · auditor",
+			"  ◇ 4/4 · approval · manual",
+		}, extractStepHeadings(stderr1))
+
+		// Re-presenting the pending manual step in a later invocation gets its heading without replaying earlier steps.
+		_, stderr2 := f.run("a\n", "task", "run", id)
+		assert.Equal(t, []string{
+			"◆ REVIEW · resumed",
+			"◆ PUBLICATION",
+			"◆ EXTERNAL REVIEW",
+		}, extractPhaseHeadings(stderr2))
+		resumedScope := "◆ REVIEW · resumed\n  Pipeline: standard\n  Full task: base → R1 (" + head + ")\n"
+		assert.Contains(t, stderr2, resumedScope)
+		assert.Less(t, strings.Index(stderr2, resumedScope), strings.Index(stderr2, "  ◇ 4/4 · approval · manual\n"))
+		assert.Equal(t, []string{
+			"  ◇ 4/4 · approval · manual",
+		}, extractStepHeadings(stderr2), "resumed manual step re-emits attempt 1 heading without replaying earlier slots")
+		assert.Equal(t, []string{"unit"}, script.checkCalls)
+	})
+
+	t.Run("resumed automated decision emits no step heading while retry keeps slot and reflects forward contract", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout := f.withCapturedImplementation()
+		head := checkout.head[:7]
+		script := f.withReviewCommands()
+		first := script.check("first", checkResult{})
+		pending := script.check("pending", checkResult{code: 7}, checkResult{})
+		last := script.check("last", checkResult{})
+		extra := script.check("extra", checkResult{})
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "first", Command: first},
+			{Kind: review.KindCheck, Name: "pending", Command: pending},
+			{Kind: review.KindCheck, Name: "last", Command: last},
+		})
+
+		_, stderr1 := f.run("p\n", "task", "run", id)
+		assert.Equal(t, []string{
+			"  ◇ 1/3 · first · check",
+			"  ◇ 2/3 · pending · check",
+		}, extractStepHeadings(stderr1))
+
+		// Pausing the resumed disposition prompt does not replay completed work or invent a step heading.
+		_, stderr2 := f.run("p\n", "task", "run", id)
+		assert.Contains(t, stderr2, "◆ REVIEW · resumed\n  Pipeline: standard\n  Full task: base → R1 ("+head+")\n")
+		assert.Empty(t, extractStepHeadings(stderr2), "resumed automated blocker disposition prompt must not emit a step heading")
+		assert.Equal(t, []string{"first", "pending"}, script.checkCalls)
+
+		// Add a forward requirement before restarting: retry keeps slot 2 and uses the updated contract total (4).
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "first", Command: first},
+			{Kind: review.KindCheck, Name: "pending", Command: pending},
+			{Kind: review.KindCheck, Name: "last", Command: last},
+			{Kind: review.KindCheck, Name: "extra", Command: extra},
+		})
+		_, stderr3 := f.run("r\n", "task", "run", id)
+		assert.Equal(t, []string{
+			"  ◇ 2/4 · pending · check · attempt 2",
+			"  ◇ 3/4 · last · check",
+			"  ◇ 4/4 · extra · check",
+		}, extractStepHeadings(stderr3))
+		assert.Equal(t, []string{"first", "pending", "pending", "last", "extra"}, script.checkCalls)
+	})
+
+	t.Run("failed pre-reservation reviewer resolution emits no step heading", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindAgentReview, Name: "security", Agent: "missing-reviewer"},
+		})
+
+		_, stderr, err := f.runError("", "task", "run", id)
+		require.ErrorContains(t, err, "missing-reviewer")
+		assert.Contains(t, stderr, "◆ REVIEW\n")
+		assert.Empty(t, extractStepHeadings(stderr), "failed pre-reservation resolution must not announce a step")
+		assert.NotContains(t, stderr, "Pipeline: standard", "unreserved review must not emit saved scope")
+		state, _ := f.loadFinalTask(id)
+		assert.Empty(t, state.Reviews)
+	})
+}
+
+func TestIntegrationWorkflowProgressReviewDisclosureScopeAndStepWriteFailures(t *testing.T) {
+	t.Run("failed changed-candidate disclosure prevents aborting paused check replacement", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout := f.withCapturedImplementation()
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "unit", Command: "unit"},
+		})
+		f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+			return fixtureExitCode(7), checkExit(7)
+		}
+		f.run("p\n", "task", "run", id)
+		before, _ := f.loadFinalTask(id)
+		require.Len(t, before.Reviews, 1)
+		require.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, before.Reviews[0].Status)
+
+		checkout.write("fix.txt", "operator fix\n")
+		f.commitOperatorChanges(checkout, "Fix check")
+		f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+			t.Fatal("check ran despite failed replacement disclosure")
+			return nil, nil
+		}
+
+		writeErr := errors.New("stderr closed before replacement disclosure")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Selected review commit:", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		after, _ := f.loadFinalTask(id)
+		assert.Equal(t, before, after, "failed replacement disclosure must not abort the paused review or reserve a replacement")
+	})
+
+	t.Run("failed review scope write stops before starting steps and leaves review resumable", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		script := f.withReviewCommands()
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "unit", Command: script.check("unit", checkResult{})},
+		})
+
+		writeErr := errors.New("stderr closed before review scope")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Pipeline: standard", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		assert.Empty(t, script.checkCalls, "check must not run after failed review scope write")
+		state, _ := f.loadFinalTask(id)
+		require.Len(t, state.Reviews, 1)
+		assert.Equal(t, taskstate.ReviewStatusRunning, state.Reviews[0].Status)
+		assert.Empty(t, state.Reviews[0].Steps)
+
+		// Next invocation resumes the cleanly reserved review and runs step 1.
+		_, stderr := f.run("", "task", "run", id)
+		assert.Equal(t, []string{"  ◇ 1/1 · unit · check"}, extractStepHeadings(stderr))
+		assert.Equal(t, []string{"unit"}, script.checkCalls)
+	})
+
+	t.Run("failed check step heading write prevents command execution", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "inspect", Command: "lint"},
+		})
+		f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+			t.Fatal("check ran despite failed step heading write")
+			return nil, nil
+		}
+
+		writeErr := errors.New("stderr closed before check step heading")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "  ◇ 1/1 · inspect · check", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		after, _ := f.loadFinalTask(id)
+		phase := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		assert.Nil(t, phase.ExecutionFailure)
+		require.Len(t, phase.Steps, 1)
+		check := phase.Steps[0].(*work.CheckStep)
+		require.NotNil(t, check.StartFailure)
+		assert.Contains(t, check.StartFailure.Reason, writeErr.Error())
+		assert.Nil(t, check.Result)
+	})
+
+	t.Run("failed agent review step heading write prevents reviewer launch", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		f.configureAgentProfiles(
+			agent.AgentDefaults{Implementer: "inspector", Reviewer: "inspector"},
+			map[string]agent.Profile{"inspector": {Command: "reviewer"}},
+		)
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindAgentReview, Name: "inspect"},
+		})
+
+		writeErr := errors.New("stderr closed before agent review step heading")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "  ◇ 1/1 · inspect · agent review · inspector", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		assert.Len(t, f.agent.launches, 1, "only the completed implementer was launched")
+		after, _ := f.loadFinalTask(id)
+		phase := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		assert.Nil(t, phase.ExecutionFailure)
+		require.Len(t, phase.Steps, 1)
+		process := phase.Steps[0].(*work.AgentReviewStep).Execution.Process
+		require.IsType(t, &work.StartFailedProcess{}, process)
+		assert.Contains(t, process.(*work.StartFailedProcess).Reason, writeErr.Error())
+	})
+
+	t.Run("failed manual step heading write prevents manual screen and preserves pending assessment", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindManual, Name: "inspect"},
+		})
+		f.run("q\n", "task", "run", id)
+		before, _ := f.loadFinalTask(id)
+		f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+			t.Fatal("manual screen opened despite failed step heading write")
+			return review.ManualResult{}, nil
+		}
+
+		writeErr := errors.New("stderr closed before manual step heading")
+		err := f.runWithWriters("a\n", io.Discard, failingOutputWriter{trigger: "  ◇ 1/1 · inspect · manual", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+		require.ErrorIs(t, err, writeErr)
+		after, _ := f.loadFinalTask(id)
+		assert.Equal(t, before, after, "failed manual step heading write must leave the unanswered assessment intact")
+	})
 }

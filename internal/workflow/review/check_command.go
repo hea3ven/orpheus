@@ -8,6 +8,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // Native error and output handles are invocation-local presentation data. The
@@ -31,14 +32,18 @@ func (c *checkCommand) operation() phaseexec.Operation {
 		owner := c.opts.Attempt.Address
 		index := len(current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps) - 1
 		owner.Step = &index
+		heading, err := progressStep(*current, owner)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
 		return phaseexec.Prepared{Changed: changed, Run: func(ctx context.Context) phaseexec.Result {
-			return c.run(ctx, owner)
+			return c.run(ctx, owner, heading)
 		}}, nil
 	}}
 }
 
-func (c *checkCommand) run(ctx context.Context, owner work.AttemptRef) phaseexec.Result {
-	if err := notifyStepStarted(c.opts, c.step); err != nil {
+func (c *checkCommand) run(ctx context.Context, owner work.AttemptRef, heading progress.Step) phaseexec.Result {
+	if err := announceStepStarted(c.opts, c.step, heading); err != nil {
 		return phaseexec.Result{Update: checkResultChange(owner, nil, err, nil), Err: err}
 	}
 	c.output = openStepOutput(c.opts)

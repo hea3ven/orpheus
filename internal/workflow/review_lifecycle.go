@@ -41,7 +41,6 @@ type ReviewPipelinePresentation struct {
 // streams; workflow only consumes typed decisions and callbacks.
 type ReviewLifecycleFrontend interface {
 	PipelinePresentation(ReviewAttemptContext) (ReviewPipelinePresentation, error)
-	ReportReviewSelection(review.RevisionSelectionNotice) error
 	ReviewResumed(ReviewAttemptContext) error
 	AutonomousFollowUp(ReviewAttemptContext, int, []int) error
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
@@ -173,6 +172,7 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 		Stdout:               presentation.Stdout,
 		Stderr:               presentation.Stderr,
 		OpenOutput:           presentation.OpenOutput,
+		Reporter:             s.reporter(),
 		Report:               presentation.Report,
 		ReportAmbiguousUsage: presentation.ReportAmbiguousUsage,
 		StepStarted:          func(step review.Step) error { return s.notify(ctx.RepoID(), ctx.Task, ctx.Resumed(), nil) },

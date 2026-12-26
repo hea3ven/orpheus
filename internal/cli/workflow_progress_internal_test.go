@@ -203,6 +203,32 @@ func TestProgressRendererFormatsDurationsSanitizesAndWrapsVisibleWidth(t *testin
 			assert.Equal(t, token, reconstructed.String(), "wrapping must preserve complete identifiers")
 		}
 	}
+
+	// Nested context details stay indented at column 4 across wrapped lines on narrow terminals.
+	var detailOut bytes.Buffer
+	detailRenderer := newProgressRenderer(
+		newTestProgressCommand(&detailOut),
+		TerminalCapabilities{
+			OutputIsTerminal: func(io.Writer) bool { return false },
+			OutputWidth:      func(io.Writer) (int, bool) { return 24, true },
+		},
+		false,
+		nil,
+	)
+	commitSummary := "4c0b445 Update operator behavior beyond narrow width"
+	require.NoError(t, detailRenderer.Context(
+		progress.Fieldf("", "Added commits:").WithDetails(progress.Fieldf("", "%s", commitSummary)),
+	))
+	detailLines := strings.Split(strings.TrimSuffix(detailOut.String(), "\n"), "\n")
+	require.Greater(t, len(detailLines), 2, "expected nested detail to wrap on width 24")
+	assert.Equal(t, "  Added commits:", detailLines[0])
+	var wrappedDetail strings.Builder
+	for _, line := range detailLines[1:] {
+		assert.True(t, strings.HasPrefix(line, "    "), "wrapped nested detail line %q must keep 4-space indent", line)
+		assert.LessOrEqual(t, runewidth.StringWidth(line), 24)
+		wrappedDetail.WriteString(strings.TrimPrefix(line, "    "))
+	}
+	assert.Equal(t, commitSummary, wrappedDetail.String())
 }
 
 func TestProgressRendererPropagatesHeaderAndContextErrorsAndContinuesAfterOutcomeWriteError(t *testing.T) {

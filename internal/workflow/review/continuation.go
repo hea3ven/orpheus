@@ -72,16 +72,9 @@ func forwardContract(pipeline Pipeline, prior work.ReviewContract, steps []work.
 	// prefix. A restarted slot can have several actual attempts at one address.
 	prefix := 0
 	for _, step := range steps {
-		var slot int
-		switch step := step.(type) {
-		case *work.CheckStep:
-			slot = step.Slot
-		case *work.AgentReviewStep:
-			slot = step.Slot
-		case *work.ManualReviewStep:
-			slot = step.Slot
+		if slot, _, ok := work.StepSlot(step); ok {
+			prefix = max(prefix, slot+1)
 		}
-		prefix = max(prefix, slot+1)
 	}
 	contract := prior
 	contract.Slots = append([]work.ReviewSlot(nil), prior.Slots[:prefix]...)

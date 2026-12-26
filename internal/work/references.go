@@ -67,47 +67,66 @@ func phaseAs[T Phase](w *Workflow, index int) (T, error) {
 	return value, nil
 }
 
+// Revision identifies a retained workflow output with its one-based workflow
+// revision number. Explicit reuse resolves to the original retained output.
+type Revision struct {
+	Number int
+	Code   CodeOutput
+}
+
 // Output resolves a retained revision through the same tree, including explicit reuse.
 func (w *Workflow) Output(ref OutputRef) (*CodeOutput, error) {
 	output, _, _, err := w.resolveOutputWithOwner(ref)
 	return output, err
 }
 
-// RevisionNumber returns the one-based workflow revision number for ref by
-// counting retained implementation outputs and review-selected revisions up to
-// the producing phase. Explicit reuse keeps the reused revision's number.
+// Revision resolves a retained revision with its one-based workflow number.
+// Retained implementation outputs and review-selected tips increment the number;
+// explicit reuse resolves to the original retained revision without incrementing.
+func (w *Workflow) Revision(ref OutputRef) (Revision, error) {
+	output, ownerPhase, _, err := w.resolveOutputOwner(ref)
+	if err != nil {
+		return Revision{}, err
+	}
+	number := 0
+	for i := 0; i <= ownerPhase; i++ {
+		switch p := w.Phases[i].(type) {
+		case *ImplementationPhase:
+			if p != nil {
+				if _, captured := p.Output.(*CodeOutput); captured {
+					number++
+				}
+			}
+		case *ReviewPhase:
+			if p != nil && p.Scope.Selected != nil {
+				number++
+			}
+		}
+	}
+	return Revision{Number: number, Code: *output}, nil
+}
+
+// RevisionNumber returns the one-based workflow revision number for ref.
 func (w *Workflow) RevisionNumber(ref OutputRef) (int, bool) {
-	_, ownerPhase, _, err := w.resolveOutputWithOwner(ref)
+	revision, err := w.Revision(ref)
 	if err != nil {
 		return 0, false
 	}
-	number := 0
-	for i, p := range w.Phases {
-		if i > ownerPhase {
-			break
-		}
-		switch p := p.(type) {
-		case *ImplementationPhase:
-			if _, captured := p.Output.(*CodeOutput); captured {
-				number++
-			}
-		case *ReviewPhase:
-			if p.Scope.Selected != nil {
-				number++
-			}
-		}
-	}
-	return number, number > 0
+	return revision.Number, true
 }
 
 // resolveOutput retains the safe boundary of every effort along explicit reuse,
 // not just the original producer's older exit or the newest effort's handoff.
 func (w *Workflow) resolveOutput(ref OutputRef) (*CodeOutput, time.Time, error) {
-	output, _, boundary, err := w.resolveOutputWithOwner(ref)
+	output, _, boundary, err := w.resolveOutputOwner(ref)
 	return output, boundary, err
 }
 
 func (w *Workflow) resolveOutputWithOwner(ref OutputRef) (*CodeOutput, int, time.Time, error) {
+	return w.resolveOutputOwner(ref)
+}
+
+func (w *Workflow) resolveOutputOwner(ref OutputRef) (*CodeOutput, int, time.Time, error) {
 	var boundary time.Time
 	seen := make(map[int]bool)
 	for {

@@ -14,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
@@ -25,7 +26,7 @@ type Admission struct {
 	Task             task.Task
 	Git              AdmissionGit
 	HasAgentLauncher bool
-	ReportSelection  func(RevisionSelectionNotice) error
+	Reporter         progress.Reporter
 
 	checkout   *admittedCheckout
 	prior      PriorFindings
@@ -301,11 +302,11 @@ func (s *Admission) reportSelection() error {
 	if s.checkout.notice == nil {
 		return nil
 	}
-	if s.ReportSelection == nil {
-		return errors.New("review revision selection requires a notice writer")
+	if s.Reporter == nil {
+		return errors.New("review revision selection requires a progress reporter")
 	}
-	if err := s.ReportSelection(*s.checkout.notice); err != nil {
-		return fmt.Errorf("report selected review revision: %w", err)
+	if err := s.Reporter.Context(selectionDisclosureFields(*s.checkout.notice)...); err != nil {
+		return fmt.Errorf("%w: report selected review revision: %w", ErrPresentationUnavailable, err)
 	}
 	return nil
 }

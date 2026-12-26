@@ -68,7 +68,15 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair})
 	f.reviewers(semanticAgentOutcome{verdict: "send-back"})
 
-	f.run("p\n", "task", "run", id)
+	_, firstStderr := f.run("p\n", "task", "run", id)
+	assert.Contains(t, firstStderr, "  Attempt: 2\n  Pipeline: standard\n  Full task: base → R1 ("+startingCommit[:7]+")\n")
+	assert.NotContains(t, firstStderr, "Repair delta:", "unchanged follow-up must not report a repair delta")
+	assert.Equal(t, []string{
+		"  ◇ 1/7 · preflight · check",
+		"  ◇ 2/7 · correctness · agent review · reviewer",
+		"  ◇ 1/7 · preflight · check",
+		"  ◇ 2/7 · correctness · agent review · reviewer",
+	}, extractStepHeadings(firstStderr), "repair-limit route prompt must not emit a step heading")
 	before, _ := f.loadFinalTask(id)
 	require.Len(t, before.Reviews, 2)
 	require.Len(t, before.Reviews[1].Steps, 2)
@@ -94,6 +102,11 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	}
 	_, stderr := f.run("to_manual\np\n", "task", "run", id)
 	f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
+	assert.Contains(t, stderr, "◆ REVIEW · resumed\n  Attempt: 2\n  Pipeline: standard\n  Full task: base → R1 ("+startingCommit[:7]+")\n")
+	assert.NotContains(t, stderr, "Repair delta:")
+	assert.Equal(t, []string{
+		"  ◇ 5/7 · inspect · manual",
+	}, extractStepHeadings(stderr), "resumed repair-limit route and skipped slots must not emit step headings")
 	assert.Contains(t, stderr, "Skipped: usability, middle-check. No approval. Next: inspect")
 	paused, item := f.loadFinalTask(id)
 	require.Len(t, paused.Runs, 2, "unchanged follow-up consumes the budget")
@@ -136,6 +149,9 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	})
 	_, stderr, err := f.runError("a\n", "task", "run", id)
 	require.ErrorIs(t, err, reservationFault)
+	assert.Equal(t, []string{
+		"  ◇ 5/7 · inspect · manual",
+	}, extractStepHeadings(stderr), "re-presented manual step gets a heading; failed suffix check reservation does not")
 	assert.Contains(t, stderr, `Submitted manual review "inspect": Approve`)
 	assert.Contains(t, stderr, "2 skipped")
 	continued, item := f.loadFinalTask(id)
@@ -153,7 +169,10 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	assertTaskNotPublished(t, continued, item)
 
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-	f.run("p\n", "task", "run", id)
+	_, suffixStderr := f.run("p\n", "task", "run", id)
+	assert.Equal(t, []string{
+		"  ◇ 6/7 · final-check · check",
+	}, extractStepHeadings(suffixStderr))
 
 	view := inspectTaskRunWorkflow(t, f, id)
 	require.NotNil(t, view.Pending, "the suffix check must keep its ordinary decision path")

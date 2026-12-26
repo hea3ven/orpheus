@@ -154,6 +154,30 @@ func (p *ReviewPhase) aggregateReview(required int, cutoff time.Time) ReviewOutc
 	return ReviewPassed
 }
 
+// StepSlot returns the contract slot index and kind of a recorded ReviewStep.
+func StepSlot(step ReviewStep) (int, ReviewStepKind, bool) {
+	slot, kind := reviewSlot(step)
+	return slot, kind, kind != ""
+}
+
+// StepSlotAttempt returns the contract slot index and one-based per-slot attempt
+// number for the recorded step at index.
+func (p *ReviewPhase) StepSlotAttempt(index int) (slot int, attempt int, ok bool) {
+	if p == nil || index < 0 || index >= len(p.Steps) {
+		return 0, 0, false
+	}
+	slot, _, ok = StepSlot(p.Steps[index])
+	if !ok {
+		return 0, 0, false
+	}
+	for _, recorded := range p.Steps[:index+1] {
+		if recordedSlot, _, valid := StepSlot(recorded); valid && recordedSlot == slot {
+			attempt++
+		}
+	}
+	return slot, attempt, true
+}
+
 func reviewSlot(step ReviewStep) (int, ReviewStepKind) {
 	switch step := step.(type) {
 	case *CheckStep:

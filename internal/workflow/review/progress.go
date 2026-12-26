@@ -1,6 +1,12 @@
 package review
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
+)
 
 // Notice identifies a semantic stopping boundary; frontends supply prose.
 type Notice string
@@ -20,4 +26,119 @@ func reportNotice(opts PipelineRunOptions, notice Notice, step Step) error {
 		}
 	}
 	return nil
+}
+
+func announceStep(opts PipelineRunOptions, step progress.Step) error {
+	if opts.Reporter != nil {
+		if err := opts.Reporter.Step(step); err != nil {
+			return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
+		}
+	}
+	return nil
+}
+
+func announceStepStarted(opts PipelineRunOptions, step Step, heading progress.Step) error {
+	if err := announceStep(opts, heading); err != nil {
+		return err
+	}
+	return notifyStepStarted(opts, step)
+}
+
+func selectionDisclosureFields(notice RevisionSelectionNotice) []progress.Field {
+	label := "Implementation"
+	addedHeader := "Commits not in the implementation history:"
+	if notice.AfterFailedCheck {
+		label = "Previous review"
+		addedHeader = "Commits not in the previous review history:"
+	}
+	fields := make([]progress.Field, 0, 3)
+	fields = append(fields,
+		progress.Disclosure("Selected review commit: %s (%s)", notice.Selection.Revision.Commit, notice.Selection.Relationship),
+		progress.Fieldf(label+" commit", "%s", notice.ComparedTo),
+	)
+	if len(notice.Selection.AddedCommits) > 0 {
+		details := make([]progress.Field, 0, len(notice.Selection.AddedCommits))
+		for _, commit := range notice.Selection.AddedCommits {
+			details = append(details, progress.Fieldf("", "%s", commit))
+		}
+		fields = append(fields, progress.Fieldf("", addedHeader).WithDetails(details...))
+	}
+	return fields
+}
+
+func reviewScopeFields(current work.State, owner work.AttemptRef) ([]progress.Field, error) {
+	w, p, err := currentReview(&current, owner)
+	if err != nil {
+		return nil, err
+	}
+	attempt := 0
+	for i := 0; i <= owner.Phase; i++ {
+		if _, ok := w.Phases[i].(*work.ReviewPhase); ok {
+			attempt++
+		}
+	}
+	fields := make([]progress.Field, 0, 4)
+	if attempt > 1 {
+		fields = append(fields, progress.Fieldf("Attempt", "%d", attempt))
+	}
+	if name := w.ReviewContracts[p.Contract].PipelineKey; name != "" {
+		fields = append(fields, progress.Fieldf("Pipeline", "%s", name))
+	}
+	fields = append(fields, reviewRevisionScopeFields(w, p, owner.Phase)...)
+	return fields, nil
+}
+
+func reviewRevisionScopeFields(w *work.Workflow, p *work.ReviewPhase, reviewPhase int) []progress.Field {
+	ctx := w.Context()
+	if ctx == nil || ctx.Baseline.Commit == "" {
+		return nil
+	}
+	selected, err := w.Revision(p.Scope.RevisionRef(reviewPhase))
+	if err != nil {
+		return nil
+	}
+	fields := []progress.Field{
+		progress.Fieldf("Full task", "base → %s (%.7s)", formatRevisionNumber(selected.Number), selected.Code.Commit),
+	}
+	if p.Scope.DeltaFrom == nil {
+		return fields
+	}
+	deltaFrom, err := w.Revision(*p.Scope.DeltaFrom)
+	if err != nil || deltaFrom.Code.Commit == selected.Code.Commit {
+		return fields
+	}
+	return append(fields, progress.Fieldf("Repair delta", "%s → %s", formatRevisionNumber(deltaFrom.Number), formatRevisionNumber(selected.Number)))
+}
+
+func formatRevisionNumber(number int) string {
+	return fmt.Sprintf("R%d", number)
+}
+
+func progressStep(current work.State, owner work.AttemptRef) (progress.Step, error) {
+	w, p, err := currentReview(&current, owner)
+	if err != nil {
+		return progress.Step{}, err
+	}
+	if owner.Step == nil {
+		return progress.Step{}, errors.New("review step progress requires a recorded step")
+	}
+	stepIndex := *owner.Step
+	slot, attempt, ok := p.StepSlotAttempt(stepIndex)
+	if !ok {
+		return progress.Step{}, errors.New("review step progress requires a recorded step")
+	}
+	reviewer := ""
+	if agent, ok := p.Steps[stepIndex].(*work.AgentReviewStep); ok {
+		reviewer = agent.Execution.Profile
+	}
+	slots := w.ReviewContracts[p.Contract].Slots
+	required := slots[slot]
+	return progress.Step{
+		Name:     required.ConfigKey,
+		Kind:     required.Kind,
+		Position: slot + 1,
+		Total:    len(slots),
+		Attempt:  attempt,
+		Reviewer: reviewer,
+	}, nil
 }

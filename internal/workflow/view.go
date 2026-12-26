@@ -343,39 +343,20 @@ func phaseKind(p work.Phase) PhaseKind {
 }
 
 func revisionView(w *work.Workflow, ref work.OutputRef) *RevisionView {
-	output, err := w.Output(ref)
+	rev, err := w.Revision(ref)
 	if err != nil {
 		return nil
 	}
-	number, ok := w.RevisionNumber(ref)
-	if !ok {
-		return nil
-	}
-	return &RevisionView{Number: number, Code: output.CodeIdentity}
+	return &RevisionView{Number: rev.Number, Code: rev.Code.CodeIdentity}
 }
 
 func reviewStepView(w *work.Workflow, p *work.ReviewPhase, index int) *StepView {
-	slot := reviewSlotIndex(p.Steps[index])
+	slot, attempt, ok := p.StepSlotAttempt(index)
+	if !ok {
+		return nil
+	}
 	required := w.ReviewContracts[p.Contract].Slots[slot]
-	attempt := 0
-	for _, step := range p.Steps[:index+1] {
-		if reviewSlotIndex(step) == slot {
-			attempt++
-		}
-	}
 	return &StepView{Name: required.ConfigKey, Kind: string(required.Kind), Attempt: attempt, Number: index + 1}
-}
-
-func reviewSlotIndex(step work.ReviewStep) int {
-	switch p := step.(type) {
-	case *work.ManualReviewStep:
-		return p.Slot
-	case *work.CheckStep:
-		return p.Slot
-	case *work.AgentReviewStep:
-		return p.Slot
-	}
-	return 0
 }
 
 func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
