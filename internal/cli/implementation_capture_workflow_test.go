@@ -207,6 +207,14 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 
 			checkout.write(file, implemented)
 			checkout.stageWorkingFiles()
+			if !tc.loseReceipt && !tc.loseObservation {
+				writeErr := errors.New("stderr closed before retained output context")
+				err = fixture.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Retained output:", err: writeErr}, "task", "run", taskID)
+				require.ErrorIs(t, err, writeErr)
+				blocked, _ := fixture.loadFinalTask(taskID)
+				assert.Empty(t, blocked.Reviews, "context write failure must stop before Review")
+				assert.IsType(t, &work.ImplementationPhase{}, blocked.Work.ActiveWorkflow().LastPhase())
+			}
 			_, stderr3 := fixture.mustExecute("task", "run", taskID)
 			review := inspectTaskRunWorkflow(t, fixture, taskID)
 

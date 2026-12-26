@@ -324,6 +324,9 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 			is.Contains(err.Error(), "record implementation usage")
 			if test.runErr == nil {
 				is.Contains(stdout, "Recorded completion for "+taskID)
+				is.Contains(stderr, "  ✓ Agent finished successfully (")
+				is.NotContains(stderr, "Agent exited with error", "bookkeeping error must not imply nonzero exit")
+				is.NotContains(stderr, "Captured agent usage", "failed usage write must not claim saved usage")
 			} else {
 				is.ErrorIs(err, test.runErr)
 				is.NotContains(stdout, "Recorded completion for "+taskID)

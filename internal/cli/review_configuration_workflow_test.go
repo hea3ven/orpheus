@@ -82,12 +82,19 @@ func TestIntegrationWorkflowReviewContinuationUsesNamedLivePositionWithoutRetros
 				assert.Equal(t, paused, unchanged, "unknown flags must not capture a forward contract")
 			}
 			if !boundary.answered {
-				f.run("p\n", "task", "run", taskID)
+				_, pausedStderr := f.run("p\n", "task", "run", taskID)
+				if kind == "check" {
+					assert.Contains(t, pausedStderr, "◆ REVIEW · resumed\n  Pipeline: standard\n")
+					assert.Empty(t, extractStepHeadings(pausedStderr), "resumed automated blocker disposition prompt must not emit a step heading")
+				}
 				stillPending := loadLatestReview(t, f, taskID)
 				assert.Equal(t, paused.Reviews[0], stillPending, "configuration changes do not erase results, findings or the pending interaction")
 			}
 
-			f.run(answer, "task", "run", taskID)
+			_, contStderr := f.run(answer, "task", "run", taskID)
+			if kind == "check" {
+				assert.Equal(t, []string{"  ◇ 3/3 · later · check"}, extractStepHeadings(contStderr), "forward contract continuation announces newly reached slot")
+			}
 
 			final, item := f.loadFinalTask(taskID)
 			require.Len(t, final.Reviews, 1)
@@ -231,12 +238,13 @@ func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshA
 			require.ErrorContains(t, err, "load agent profiles")
 			assert.Empty(t, stdout)
 			if waiting {
-				assert.Contains(t, stderr, "◆ REVIEW · resumed\n")
-				assert.NotContains(t, stderr, "✓ Approved")
+				assert.Equal(t, []string{"◆ REVIEW · resumed"}, extractPhaseHeadings(stderr))
+				assert.NotContains(t, stderr, "✓ Approved", "resumed review must not replay prior verdict")
 			} else {
-				assert.Contains(t, stderr, "◆ REVIEW\n")
-				assert.NotContains(t, stderr, "◆ REVIEW · resumed")
+				assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed", "◆ REVIEW"}, extractPhaseHeadings(stderr))
+				assert.NotContains(t, stderr, "Pipeline: standard", "unreserved review must not emit saved scope")
 			}
+			assert.Empty(t, extractStepHeadings(stderr), "failed pre-reservation resolution must not announce a step")
 			after, got := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)

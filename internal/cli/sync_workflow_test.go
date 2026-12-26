@@ -225,7 +225,13 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 
 	stdout, stderr := f.run("", "task", "run", item.ID)
 
-	assert.Contains(t, stderr, "EXTERNAL REVIEW")
+	banner := f.taskID + "  An open task"
+	assert.Equal(t, 1, strings.Count(stderr, banner), "resumed invocation announces task once")
+	assert.Less(t, strings.Index(stderr, banner), strings.Index(stderr, "◆ EXTERNAL REVIEW · resumed"))
+	assert.Equal(t, []string{
+		"◆ EXTERNAL REVIEW · resumed",
+		"◆ FINALIZATION",
+	}, extractPhaseHeadings(stderr))
 	assert.Contains(t, stdout, "Finalized "+f.taskID)
 	assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
 	assert.Contains(t, stdout, "Backend task was closed")

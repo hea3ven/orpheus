@@ -246,6 +246,15 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				})
 				assertPausedCheckInspectionAndDirtyRefusal(t, f, taskID, checkout, before)
 
+				// Failed changed-candidate disclosure must prevent aborting the paused check or reserving a replacement.
+				writeErr := errors.New("stderr closed before replacement disclosure")
+				err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Selected review commit:", err: writeErr}, "task", "run", taskID)
+				require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+				require.ErrorIs(t, err, writeErr)
+				afterDisclosureErr, _ := f.loadFinalTask(taskID)
+				assert.Equal(t, before, afterDisclosureErr, "failed replacement disclosure must not abort the paused review or reserve a replacement")
+				assert.Len(t, observed, 2, "failed replacement disclosure must not run checks")
+
 				// Updating workflow pipeline config before replacement is allowed and
 				// does not mutate the paused review's contract.
 				f.mustExecute("task", "config", taskID, "--pipeline", "quick")
