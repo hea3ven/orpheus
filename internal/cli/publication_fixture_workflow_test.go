@@ -54,8 +54,18 @@ type worktreePublicationGit struct {
 	beforeReset   func()
 	hook          func(*memoryWorktree) error
 	observeError  error
+	diffError     error
+	diffCalls     int
 	losePush      bool
 	releaseError  error
+}
+
+func (g *worktreePublicationGit) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
+	g.diffCalls++
+	if g.diffError != nil {
+		return "", g.diffError
+	}
+	return g.memoryWorktreeRepo.PublicationDiff(ctx, dir, from, to)
 }
 
 func (g *worktreePublicationGit) ResetHard(ctx context.Context, dir, commit string) error {

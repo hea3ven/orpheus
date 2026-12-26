@@ -48,6 +48,7 @@ func (s Controller) newPublicationPhase(base ReviewContext, resumed bool) (*deli
 		Commit:           runner.Commit,
 		PromptRecovery:   s.PublicationPrompt,
 		Progress:         func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
+		Reporter:         s.reporter(),
 		Logger:           s.Logger,
 	}, nil
 }

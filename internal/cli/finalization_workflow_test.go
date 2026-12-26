@@ -372,7 +372,15 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 
 			_, notice := f.run("a\n", "task", "run", id)
 			synced := checkout.head
+			reviewedCommit := reviewed.Runs[0].Completion.Commit
 			assert.NotContains(t, notice, "Publication decision")
+			assert.Contains(t, notice, strings.Join([]string{
+				"  Reviewed: R1 (" + reviewedCommit[:7] + ")",
+				"  Input: " + synced[:7],
+				"  ! Synchronized input " + synced[:7] + " differs from reviewed " + reviewedCommit[:7] + " (changes not reviewed)",
+			}, "\n"))
+			assert.NotContains(t, notice, "  Input: R1 ("+synced[:7]+")")
+			assert.NotContains(t, notice, "Operator input "+synced[:7])
 			snapshot, item := f.loadFinalTask(id)
 			require.Len(t, snapshot.Reviews, 1, "neither clean sync nor resolver edits rerun task review")
 			assert.Equal(t, reviewed.Runs, snapshot.Runs, "sync must not fabricate an implementation handoff")
