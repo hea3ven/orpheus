@@ -347,22 +347,7 @@ func revisionView(w *work.Workflow, ref work.OutputRef) *RevisionView {
 	if err != nil {
 		return nil
 	}
-	number := 0
-	for i, p := range w.Phases {
-		if i > ref.Phase {
-			break
-		}
-		switch p := p.(type) {
-		case *work.ImplementationPhase:
-			if _, captured := p.Output.(*work.CodeOutput); captured {
-				number++
-			}
-		case *work.ReviewPhase:
-			if p.Scope.Selected != nil {
-				number++
-			}
-		}
-	}
+	number, _ := w.RevisionNumber(ref)
 	return &RevisionView{Number: number, Code: output.CodeIdentity}
 }
 

@@ -35,6 +35,8 @@ func publicationRecoveryPrompt(command *cobra.Command, reader *promptInput, term
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "c":
 			return delivery.ManualRepairAnswer{}, nil
+		case "m":
+			return delivery.LeaveUntouchedAnswer{}, nil
 		case "r":
 			return delivery.RestoreAnswer{}, nil
 		default:

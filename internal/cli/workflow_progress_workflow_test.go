@@ -89,6 +89,24 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	assert.Contains(t, stderr1, prepBlock+"\n\n◆ IMPLEMENTATION\n", "fresh dedicated preparation reports separate branch and worktree outcomes, activation, and saved baseline before Implementation")
 	assert.NotContains(t, stderr1, "Baseline: ", "fresh preparation establishes baseline as an outcome, not pre-existing context")
 
+	savedAfterRun1, _ := f.loadFinalTask(taskID)
+	activeRun1 := savedAfterRun1.Work.ActiveWorkflow()
+	externalRun1, ok := activeRun1.LastPhase().(*work.ExternalReviewPhase)
+	require.True(t, ok)
+	pubPhase1 := activeRun1.Phases[externalRun1.Publication.Phase].(*work.PublicationPhase)
+	pubContext := strings.Join([]string{
+		"◆ PUBLICATION",
+		"  Flow: Pull request (ready for review)",
+		"  Destination: origin/main",
+		"  Input: R1 (" + pubPhase1.Input.Code.Commit[:7] + ")",
+	}, "\n")
+	assert.Contains(t, stderr1, pubContext+"\n")
+	assert.Equal(t, 1, strings.Count(stderr1, "  ✓ Squashed changes into public commit "+pubPhase1.Operation.Public.Commit[:7]+"\n"))
+	assert.NotContains(t, stderr1, "  Reviewed: ")
+	assert.NotContains(t, stderr1, "  Public commit: ")
+	assert.NotContains(t, stderr1, "Destination changed since review")
+	assert.NotContains(t, stderr1, "Packaging changed tree")
+
 	// Existing inspection text and JSON remain intact on stdout.
 	showText, showErr := f.run("", "task", "show", "workflow", taskID)
 	assert.Empty(t, showErr)

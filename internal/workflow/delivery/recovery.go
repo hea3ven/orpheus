@@ -50,7 +50,7 @@ func (s *Service) validateRecoveryAnswer(ctx context.Context, owner work.Attempt
 	return s.verifyPublicationOwnership(ctx, w)
 }
 
-func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) phaseexec.Result {
+func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, manualSelect bool) phaseexec.Result {
 	if p.Integration != nil && w.Context().Directory == s.Source.Repository.Path {
 		if err := ResumeDirectTaskCheckout(ctx, s.DirectGit, w.Context().Directory, w.Context().TaskBranch); err != nil {
 			return phaseexec.Result{Err: err}
@@ -83,6 +83,9 @@ func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptR
 	plan, err := s.renewedDirectPlan(ctx, selected, work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}, destination, "Operator restored or manually repaired public history; result was not separately task reviewed", false)
 	if err != nil {
 		return phaseexec.Result{Err: err}
+	}
+	if manualSelect {
+		s.selectedRepairedCommit = plan.Input.Code.Commit
 	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
 		if interrupted != nil {

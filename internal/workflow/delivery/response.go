@@ -6,6 +6,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // RecoveryPrompt returns only a choice. Publication binds restoration to the
@@ -14,12 +15,14 @@ type RecoveryPrompt func(taskID string, disclosure PublicationRecovery) (Answer,
 
 type Answer interface{ deliveryAnswer() }
 type PauseAnswer struct{}
+type LeaveUntouchedAnswer struct{}
 type RestoreAnswer struct{}
 type ManualRepairAnswer struct{}
 
-func (PauseAnswer) deliveryAnswer()        {}
-func (RestoreAnswer) deliveryAnswer()      {}
-func (ManualRepairAnswer) deliveryAnswer() {}
+func (PauseAnswer) deliveryAnswer()          {}
+func (LeaveUntouchedAnswer) deliveryAnswer() {}
+func (RestoreAnswer) deliveryAnswer()        {}
+func (ManualRepairAnswer) deliveryAnswer()   {}
 
 // Pending reconstructs the typed unanswered decision from committed facts.
 func Pending(current work.State) *Request {
@@ -64,7 +67,15 @@ func (s *Service) recoverPublication(ctx context.Context, current work.State, se
 	}
 	owner := selected.owner(current)
 	switch answer.(type) {
+	case LeaveUntouchedAnswer:
+		s.reporter().Outcome(progress.Paused("Left checkout untouched for manual repair").WithDetails(
+			progress.Fieldf("Resume with", "orpheus task run %s", s.Task.ID),
+		))
+		return finish(Stopped{}), nil
 	case PauseAnswer:
+		s.reporter().Outcome(progress.Paused("Publication recovery paused").WithDetails(
+			progress.Fieldf("Resume with", "orpheus task run %s", s.Task.ID),
+		))
 		return finish(Stopped{}), nil
 	case RestoreAnswer, ManualRepairAnswer:
 		return run(s.responseOperation(owner, p, disclosure, answer)), nil
@@ -94,8 +105,13 @@ func (s *Service) restore(ctx context.Context, w *work.Workflow, p *work.Publica
 	if err := RestorePublicationInput(ctx, s.Git, req, disclosure); err != nil {
 		return phaseexec.Result{Err: err}
 	}
+	if p.Integration != nil {
+		s.reporter().Outcome(progress.Success("Restored destination %s to %.7s", req.Branch, req.Input.Commit))
+	} else {
+		s.reporter().Outcome(progress.Success("Restored publication input %.7s", req.Input.Commit))
+	}
 	if p.DirectSync != nil || p.Integration != nil {
-		return s.repairedPublicHistory(ctx, owner, w, p)
+		return s.repairedPublicHistory(ctx, owner, w, p, false)
 	}
 	public, err := PackagePublicCommit(ctx, s.Git, req)
 	if err != nil {
@@ -110,7 +126,7 @@ func (s *Service) restore(ctx context.Context, w *work.Workflow, p *work.Publica
 
 func (s *Service) manualRepair(ctx context.Context, w *work.Workflow, p *work.PublicationPhase, owner work.AttemptRef) phaseexec.Result {
 	if p.DirectSync != nil || p.Integration != nil {
-		return s.repairedPublicHistory(ctx, owner, w, p)
+		return s.repairedPublicHistory(ctx, owner, w, p, true)
 	}
 	plan := publicationContinuation(p)
 	nextOwner := owner
@@ -118,5 +134,6 @@ func (s *Service) manualRepair(ctx context.Context, w *work.Workflow, p *work.Pu
 	if err := s.observePublicationInput(ctx, w, nextOwner, &plan, nil); err != nil {
 		return phaseexec.Result{Err: err}
 	}
+	s.selectedRepairedCommit = plan.Input.Code.Commit
 	return phaseexec.Result{Update: appendPublication(owner, &plan)}
 }

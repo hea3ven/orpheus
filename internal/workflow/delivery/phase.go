@@ -13,6 +13,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 type Backend interface {
@@ -24,21 +25,25 @@ type Backend interface {
 // Service is scoped to one task and invocation. Its transient observations never
 // authorize recovery after restart; unresolved local effects still require input.
 type Service struct {
-	Paths            state.Paths
-	Source           task.RepositorySource
-	Task             task.Task
-	Backend          Backend
-	Git              Git
-	DirectGit        DirectGit
-	PRProvider       pullrequest.Provider
-	ConflictResolver phaseexec.ConflictResolver
-	ProcessProbe     phaseexec.ProcessProbe
-	Commit           func(context.Context, phaseexec.Change) (work.State, error)
-	Progress         func(work.State) error
-	PromptRecovery   RecoveryPrompt
-	Logger           *slog.Logger
-	reported         bool
-	entry            *work.AttemptRef
+	Paths                    state.Paths
+	Source                   task.RepositorySource
+	Task                     task.Task
+	Backend                  Backend
+	Git                      Git
+	DirectGit                DirectGit
+	PRProvider               pullrequest.Provider
+	ConflictResolver         phaseexec.ConflictResolver
+	ProcessProbe             phaseexec.ProcessProbe
+	Commit                   func(context.Context, phaseexec.Change) (work.State, error)
+	Progress                 func(work.State) error
+	Reporter                 progress.Reporter
+	PromptRecovery           RecoveryPrompt
+	Logger                   *slog.Logger
+	reported                 bool
+	reportedContext          *reportedPublicationContext
+	disclosedPackagingCommit string
+	selectedRepairedCommit   string
+	entry                    *work.AttemptRef
 
 	refreshed        bool
 	syncInput        *work.CodeIdentity
@@ -96,6 +101,9 @@ func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection,
 	if !s.refreshed {
 		return run(s.refresh(owner)), nil
 	}
+	if err := s.reportContext(selected, owner); err != nil {
+		return PhaseSelection{}, err
+	}
 	if request := Pending(current); request != nil && !s.canContinueLocal(p) {
 		return s.recoverPublication(ctx, current, selected)
 	}
@@ -112,6 +120,9 @@ func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection,
 		})), nil
 	}
 	if p.Delivery == nil {
+		if err := s.disclosePackagingChanges(p); err != nil {
+			return PhaseSelection{}, err
+		}
 		switch p.Target.(type) {
 		case *work.PullRequestTarget:
 			return s.nextPR(current, selected)
@@ -124,13 +135,39 @@ func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection,
 	return s.delivered(current, selected)
 }
 
-// Execute reports delivery when its independently verified receipt is first committed.
+// Execute reports confirmed packaging, recovery selections, and delivery when
+// their verified receipts are first committed.
 func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
-	before, _ := lastWorkflow(&current).LastPhase().(*work.PublicationPhase)
+	beforeWorkflow := lastWorkflow(&current)
+	beforePhaseCount := 0
+	var before *work.PublicationPhase
+	if beforeWorkflow != nil {
+		beforePhaseCount = len(beforeWorkflow.Phases)
+		before, _ = beforeWorkflow.LastPhase().(*work.PublicationPhase)
+	}
 	delivered := before != nil && before.Delivery != nil
+	hadPublic := before != nil && before.Operation != nil && before.Operation.Public != nil
+	s.selectedRepairedCommit = ""
 	saved, err := execute(ctx, current, op)
-	if err == nil && !delivered && s.Logger != nil {
-		s.logDelivery(ctx, saved)
+	selectedRepaired := s.selectedRepairedCommit
+	s.selectedRepairedCommit = ""
+	if err == nil {
+		afterWorkflow := lastWorkflow(&saved)
+		afterPhaseCount := 0
+		var after *work.PublicationPhase
+		if afterWorkflow != nil {
+			afterPhaseCount = len(afterWorkflow.Phases)
+			after, _ = afterWorkflow.LastPhase().(*work.PublicationPhase)
+		}
+		if after != nil && afterPhaseCount == beforePhaseCount && !hadPublic && after.Operation != nil && after.Operation.Public != nil {
+			s.reporter().Outcome(progress.Success("Squashed changes into public commit %.7s", after.Operation.Public.Commit))
+		}
+		if selectedRepaired != "" && afterPhaseCount > beforePhaseCount {
+			s.reporter().Outcome(progress.Info("Selected repaired input %.7s", selectedRepaired))
+		}
+		if !delivered && s.Logger != nil {
+			s.logDelivery(ctx, saved)
+		}
 	}
 	return saved, err
 }

@@ -73,6 +73,32 @@ func (w *Workflow) Output(ref OutputRef) (*CodeOutput, error) {
 	return output, err
 }
 
+// RevisionNumber returns the one-based retained workflow revision number for a
+// valid output reference, counting captured implementation outputs and
+// review-selected revisions without counting unchanged output reuse.
+func (w *Workflow) RevisionNumber(ref OutputRef) (int, bool) {
+	if _, err := w.Output(ref); err != nil {
+		return 0, false
+	}
+	number := 0
+	for i, p := range w.Phases {
+		if i > ref.Phase {
+			break
+		}
+		switch p := p.(type) {
+		case *ImplementationPhase:
+			if _, captured := p.Output.(*CodeOutput); captured {
+				number++
+			}
+		case *ReviewPhase:
+			if p.Scope.Selected != nil {
+				number++
+			}
+		}
+	}
+	return number, number > 0
+}
+
 // resolveOutput retains the safe boundary of every effort along explicit reuse,
 // not just the original producer's older exit or the newest effort's handoff.
 func (w *Workflow) resolveOutput(ref OutputRef) (*CodeOutput, time.Time, error) {
