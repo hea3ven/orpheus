@@ -32,20 +32,22 @@ type PhaseOptions struct {
 // A fresh entry can inspect the predecessor's output; pipeline execution starts
 // only after the controller commits the selected reservation operation.
 type Phase struct {
-	opts              PhaseOptions
-	initial           bool
-	initialReview     taskstate.ReviewAttempt
-	recovery          *ExecutionRecovery
-	attempt           AdmittedReview
-	admission         *Admission
-	intent            AdmissionIntent
-	pipeline          *PipelineExecution
-	finishDiagnostics func(PipelineOutcome, error)
-	failure           *phaseFailure
-	checkout          *phaseCheckoutRecovery
-	completed         bool
-	continueMode      *AdmissionMode
-	scopeReported     *work.AttemptRef
+	opts                    PhaseOptions
+	initial                 bool
+	initialReview           taskstate.ReviewAttempt
+	recovery                *ExecutionRecovery
+	attempt                 AdmittedReview
+	admission               *Admission
+	intent                  AdmissionIntent
+	pipeline                *PipelineExecution
+	finishDiagnostics       func(PipelineOutcome, error)
+	failure                 *phaseFailure
+	checkout                *phaseCheckoutRecovery
+	completed               bool
+	continueMode            *AdmissionMode
+	scopeReported           *work.AttemptRef
+	interruptedStepReported *work.AttemptRef
+	resumedCheckReported    *work.AttemptRef
 }
 
 func (s *Phase) reporter() progress.Reporter {
@@ -68,6 +70,46 @@ func (s *Phase) reportScope(current work.State, owner work.AttemptRef) error {
 		}
 	}
 	s.scopeReported = &phaseOwner
+	return nil
+}
+
+func (s *Phase) reportInterruptedCheckStep(owner work.AttemptRef, stepIndex int, name string) error {
+	stepOwner := owner
+	stepOwner.Step = &stepIndex
+	if s.interruptedStepReported != nil && s.interruptedStepReported.Equal(stepOwner) {
+		return nil
+	}
+	if err := s.reporter().Context(progress.Disclosure("Previous %s check interrupted; outcome unknown", name)); err != nil {
+		return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
+	}
+	s.interruptedStepReported = &stepOwner
+	return nil
+}
+
+func (s *Phase) reportInterruptedCheck(current work.State, owner work.AttemptRef) error {
+	name, stepIndex, ok := interruptedCheckStep(current, owner)
+	if !ok {
+		return nil
+	}
+	return s.reportInterruptedCheckStep(owner, stepIndex, name)
+}
+
+func (s *Phase) reportResumedAutomatedCheck(current work.State, owner work.AttemptRef) error {
+	phaseOwner := owner
+	phaseOwner.Step = nil
+	if s.resumedCheckReported != nil && s.resumedCheckReported.Equal(phaseOwner) {
+		return nil
+	}
+	fields, err := resumedAutomatedCheckFields(current, phaseOwner)
+	if err != nil {
+		return err
+	}
+	if len(fields) > 0 {
+		if err := s.reporter().Context(fields...); err != nil {
+			return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
+		}
+	}
+	s.resumedCheckReported = &phaseOwner
 	return nil
 }
 
@@ -253,6 +295,16 @@ func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt A
 	s.attempt = attempt
 	if err := s.reportScope(current, attempt.Review.Address); err != nil {
 		return PhaseSelection{}, s.recordFailure(ctx, current, err)
+	}
+	if attempt.Execution.kind == executionRetryCheck {
+		if err := s.reportInterruptedCheck(current, attempt.Review.Address); err != nil {
+			return PhaseSelection{}, s.recordFailure(ctx, current, err)
+		}
+	}
+	if attempt.Execution.ResumesAutomatedDecision() {
+		if err := s.reportResumedAutomatedCheck(current, attempt.Review.Address); err != nil {
+			return PhaseSelection{}, s.recordFailure(ctx, current, err)
+		}
 	}
 	opts, err := s.opts.PipelineOptions(ctx, attempt)
 	if err != nil {

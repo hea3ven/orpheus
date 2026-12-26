@@ -89,6 +89,13 @@ func TestIntegrationWorkflowMutatingCheckOrViewerStopsBeforeDecisions(t *testing
 				assert.Len(t, step.ReadOnlyFailures, 1, "the final safety boundary records the violation once")
 				assert.Nil(t, step.CommandResult)
 			case *work.CheckStep:
+				failIdx := strings.Index(stderr, "    ✗ Failed with exit code 1 (")
+				recoveryIdx := strings.Index(stderr, "[r] Roll back")
+				require.NotEqual(t, -1, failIdx)
+				require.NotEqual(t, -1, recoveryIdx)
+				assert.Less(t, failIdx, recoveryIdx, "failed mutating check outcome must precede checkout recovery prompt")
+				assert.Equal(t, 1, strings.Count(stderr, "Failed with exit code 1"))
+				assert.NotContains(t, stderr, "✓ Passed")
 				assert.Equal(t, movedCommit, checkout.head)
 				assert.Len(t, step.ReadOnlyFailures, 1, "an internal check must not duplicate the final safety receipt")
 				assert.Equal(t, 1, *step.Result.ExitCode)
@@ -309,16 +316,24 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 	fixture.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
 		checkout.write("filters.conf", "canceled mutation\n")
 		cancel()
-		return nil, context.Canceled
+		return fixtureExitCode(-1), checkExit(-1)
 	}
+	var canceledStderr bytes.Buffer
 	command := cli.NewRootCommandWithOptions(fixture.options)
 	command.SetIn(strings.NewReader("r\n"))
 	command.SetOut(io.Discard)
-	command.SetErr(io.Discard)
+	command.SetErr(&canceledStderr)
 	command.SetContext(ctx)
 	command.SetArgs([]string{"task", "run", taskID})
 	err := command.Execute()
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, canceledStderr.String(), "    ! Check canceled\n      Retry with: orpheus task run "+taskID+"\n")
+	assert.NotContains(t, canceledStderr.String(), "Check canceled (")
+	assert.Equal(t, 1, strings.Count(canceledStderr.String(), "Check canceled"))
+	assert.NotContains(t, canceledStderr.String(), "Terminated by signal")
+	assert.NotContains(t, canceledStderr.String(), "Failed to start")
+	assert.NotContains(t, canceledStderr.String(), "Failed with exit code")
+	assert.NotContains(t, canceledStderr.String(), "✓ Passed")
 	loaded, item := fixture.loadFinalTask(taskID)
 	phase := loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 	require.NotNil(t, phase.CheckoutRecovery)
@@ -370,6 +385,48 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 	assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
 	assert.Equal(t, checkout.files, checkout.index)
 	assert.Equal(t, taskstate.ReviewStatusFailed, loadLatestReview(t, fixture, taskID).Status)
+}
+
+func TestIntegrationWorkflowZeroExitCheckFailingFinalVerificationNeverClaimsPass(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID, checkout := f.withCapturedImplementation()
+	f.configureReviewPipeline("standard", []review.Step{
+		{Kind: review.KindCheck, Name: "unit", Command: "late-mutation"},
+	})
+
+	verifyCalls := 0
+	baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
+	f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+		check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+		if err != nil {
+			return nil, err
+		}
+		return func() error {
+			verifyCalls++
+			if verifyCalls == 2 {
+				checkout.write("late.txt", "mutated before final verification\n")
+			}
+			return check()
+		}, nil
+	}
+	f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+		return fixtureExitCode(0), nil
+	}
+
+	_, stderr, err := f.runError("q\n", "task", "run", taskID)
+	require.ErrorContains(t, err, "changes preserved")
+	assert.Equal(t, 2, verifyCalls)
+	assert.NotContains(t, stderr, "✓ Passed", "pass must not be claimed before required final verification succeeds")
+
+	saved, item := f.loadFinalTask(taskID)
+	latest, ok := taskstate.LatestReview(saved)
+	require.True(t, ok)
+	assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+	phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	require.NotNil(t, phase.CheckoutRecovery)
+	assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+	assert.Len(t, phase.Steps[0].(*work.CheckStep).ReadOnlyFailures, 1)
+	assertTaskNotPublished(t, saved, item)
 }
 
 // Model cancellation as a complete affirmative answer is returned by the terminal.

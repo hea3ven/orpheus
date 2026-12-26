@@ -3,10 +3,13 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,8 +147,11 @@ func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResul
 		return ok && check.Slot == 1 && check.Result != nil
 	})
 
-	_, _, err := f.runError("w\nAccepted lint exception.\n", "task", "run", id)
+	_, stderr1, err := f.runError("w\nAccepted lint exception.\n", "task", "run", id)
 	require.ErrorIs(t, err, writeErr)
+	assert.Contains(t, stderr1, "    ! Check result not saved; outcome unknown\n")
+	assert.Contains(t, stderr1, "confirm the command has stopped, then retry `orpheus task run "+id+"`")
+	assert.NotContains(t, stderr1, "✓ Passed", "unsaved check result must not claim pass")
 	assert.Equal(t, []string{"lint", "tests"}, script.checkCalls)
 	before, _ := f.loadFinalTask(id)
 	original := before.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
@@ -168,18 +174,27 @@ func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResul
 		cancel()
 		return check, nil
 	}
+	var canceledStderr bytes.Buffer
 	command := cli.NewRootCommandWithOptions(options)
 	command.SetContext(ctx)
-	_, _, err = executeRootCommand(command, "task", "run", id)
+	command.SetOut(io.Discard)
+	command.SetErr(&canceledStderr)
+	command.SetArgs([]string{"task", "run", id})
+	err = command.Execute()
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, canceledStderr.String(), "  ! Previous tests check interrupted; outcome unknown\n")
+	assert.Empty(t, extractStepHeadings(canceledStderr.String()))
 	assert.Equal(t, []string{"lint", "tests"}, script.checkCalls)
 	interrupted := loadLatestReview(t, f, id)
 	require.Len(t, interrupted.Steps, 2)
 	assert.Equal(t, work.StepInterrupted, interrupted.Steps[1].Outcome)
 	require.Equal(t, work.ReviewPending, interrupted.Outcome)
 
-	_, _, err = f.runError("", "task", "run", id)
+	_, stderr3, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, writeErr)
+	assert.Contains(t, stderr3, "  ! Previous tests check interrupted; outcome unknown\n")
+	assert.Equal(t, 1, strings.Count(stderr3, "Previous tests check interrupted; outcome unknown"))
+	assert.Contains(t, stderr3, "  ◇ 2/3 · tests · check · attempt 2\n")
 	assert.Equal(t, []string{"lint", "tests", "tests"}, script.checkCalls)
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
@@ -193,6 +208,11 @@ func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResul
 
 	_, stderr := f.run("", "task", "run", id)
 	assert.Contains(t, stderr, "retrying interrupted check \"tests\"")
+	assert.Contains(t, stderr, "  ! Previous tests check interrupted; outcome unknown\n")
+	assert.Equal(t, 1, strings.Count(stderr, "Previous tests check interrupted; outcome unknown"))
+	assert.Contains(t, stderr, "  ◇ 2/3 · tests · check · attempt 3\n")
+	assert.Contains(t, stderr, "    ✓ Passed (")
+	assert.NotContains(t, stderr, "Failed with exit code")
 	assert.Equal(t, []string{"lint", "tests", "tests", "tests"}, script.checkCalls)
 	after, item := f.loadFinalTask(id)
 	require.Len(t, after.Runs, 1)

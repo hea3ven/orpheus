@@ -40,14 +40,25 @@ func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelecti
 	// Only a new task-run controller reconciles a missing result. A check
 	// reserved by this invocation must never be replayed on a write error.
 	if current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).PendingCheck() != nil {
-		return run(interruptPendingCheck()), true, nil
+		w := current.ActiveWorkflow()
+		phaseOwner := work.AttemptRef{
+			RepositoryID: current.RepositoryID,
+			TaskID:       current.TaskID,
+			Workflow:     len(current.Workflows) - 1,
+			Phase:        len(w.Phases) - 1,
+		}
+		if err := s.reportScope(current, phaseOwner); err != nil {
+			return PhaseSelection{}, false, err
+		}
+		return run(s.interruptPendingCheck(phaseOwner)), true, nil
 	}
 	return PhaseSelection{}, false, nil
 }
 
-func interruptPendingCheck() phaseexec.Operation {
+func (s *Phase) interruptPendingCheck(phaseOwner work.AttemptRef) phaseexec.Operation {
 	return phaseexec.Operation{Name: "recover interrupted review check", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		phase := current.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		w := current.ActiveWorkflow()
+		phase := w.LastPhase().(*work.ReviewPhase)
 		check := phase.PendingCheck()
 		// If result recording lost the mutation lock, the error path may
 		// have saved the bookkeeping failure separately from the command.
@@ -56,7 +67,17 @@ func interruptPendingCheck() phaseexec.Operation {
 		if check.Interruption == nil {
 			check.Interruption = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: "No check result or start failure was recorded."}
 		}
-		return phaseexec.Prepared{Changed: true}, nil
+		stepIndex := len(phase.Steps) - 1
+		name := ""
+		if slots := w.ReviewContracts[phase.Contract].Slots; check.Slot >= 0 && check.Slot < len(slots) {
+			name = slots[check.Slot].ConfigKey
+		}
+		return phaseexec.Prepared{Changed: true, Run: func(context.Context) phaseexec.Result {
+			if name == "" {
+				return phaseexec.Result{}
+			}
+			return phaseexec.Result{Err: s.reportInterruptedCheckStep(phaseOwner, stepIndex, name)}
+		}}, nil
 	}}
 }
 

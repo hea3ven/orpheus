@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +36,9 @@ func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *
 			if action == "keep" {
 				fixture.agent.outcomes = append(fixture.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
 			}
-			fixture.run("p\n", "task", "run", taskID)
+			_, firstStderr := fixture.run("p\n", "task", "run", taskID)
+			assert.Contains(t, firstStderr, "    ✗ Failed with exit code 7 (")
+			assert.Contains(t, firstStderr, "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
 			paused := loadLatestReview(t, fixture, taskID)
 			require.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Status)
 			require.Len(t, paused.Findings, 1)
@@ -45,11 +48,41 @@ func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *
 
 			assert.Contains(t, stderr, "Resuming review attempt 1 at automated blocker decision for step \"pending\".")
 			assert.Contains(t, stderr, paused.Findings[0].Title)
+			assert.Contains(t, stderr, "  Failed check: pending (exit code 7)\n")
+			assert.Contains(t, stderr, "  ⏸ Decision paused\n    Resume with: orpheus task run "+taskID+"\n")
+			assert.Empty(t, extractStepHeadings(stderr))
+			assert.NotContains(t, stderr, "Failed with exit code")
+			assert.NotContains(t, stderr, "✓ Passed")
 			pausedAgain := loadLatestReview(t, fixture, taskID)
 			assert.Equal(t, paused, pausedAgain, "pausing the same decision must retain its execution and findings")
 			inputs := map[string]string{"keep": "k\n", "downgrade": "d\nNot blocking.\n", "waive": "w\nAccepted risk.\n", "restart": "r\n"}
 
-			fixture.run(inputs[action], "task", "run", taskID)
+			_, thirdStderr := fixture.run(inputs[action], "task", "run", taskID)
+			assert.Contains(t, thirdStderr, "  Failed check: pending (exit code 7)\n")
+			switch action {
+			case "keep":
+				assert.Contains(t, thirdStderr, "  ✗ Finding 1 kept as blocker\n")
+				assert.NotContains(t, thirdStderr, "✓ Passed")
+			case "downgrade":
+				assert.Contains(t, thirdStderr, "  ! Finding 1 downgraded to advisory: Not blocking.\n")
+				assert.Equal(t, 1, strings.Count(thirdStderr, "Not blocking."))
+				lastIdx := strings.Index(thirdStderr, "  ◇ 3/3 · last · check\n")
+				require.NotEqual(t, -1, lastIdx)
+				assert.NotContains(t, thirdStderr[:lastIdx], "✓ Passed")
+			case "waive":
+				assert.Contains(t, thirdStderr, "  ! Finding 1 waived: Accepted risk.\n")
+				assert.Equal(t, 1, strings.Count(thirdStderr, "Accepted risk."))
+				lastIdx := strings.Index(thirdStderr, "  ◇ 3/3 · last · check\n")
+				require.NotEqual(t, -1, lastIdx)
+				assert.NotContains(t, thirdStderr[:lastIdx], "✓ Passed")
+			case "restart":
+				retryIdx := strings.Index(thirdStderr, "  ◇ 2/3 · pending · check · attempt 2\n")
+				require.NotEqual(t, -1, retryIdx)
+				beforeRetry := strings.ToLower(thirdStderr[:retryIdx])
+				for _, forbidden := range []string{"kept as blocker", "waived:", "downgraded to advisory:", "decision paused", "decision input unavailable", "decision canceled", "✓ passed"} {
+					assert.NotContains(t, beforeRetry, forbidden)
+				}
+			}
 
 			latest := loadLatestReview(t, fixture, taskID)
 			assert.Equal(t, paused.Attempt, latest.Attempt)
@@ -128,6 +161,14 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	is.Contains(secondStderr, "Finding 1:")
 	is.Contains(secondStderr, "Decision for finding 1 [k=keep, d=downgrade advisory, w=waive/cancel, r=restart step, p=pause]:")
 	is.Contains(secondStderr, "Automated blocker decisions for "+taskID+" are paused; resume with `orpheus task run "+taskID+"`.")
+	retryIdx := strings.Index(secondStderr, "  ◇ 2/2 · blocked · check · attempt 2\n")
+	must.NotEqual(-1, retryIdx)
+	beforeRetry := strings.ToLower(secondStderr[:retryIdx])
+	for _, forbidden := range []string{"kept as blocker", "waived:", "downgraded to advisory:", "decision paused", "decision input unavailable", "decision canceled", "✓ passed"} {
+		is.NotContains(beforeRetry, forbidden)
+	}
+	is.Contains(secondStderr[retryIdx:], "    ✗ Failed with exit code 7 (")
+	is.Contains(secondStderr[retryIdx:], "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
 
 	state, err = stateStore.Load("alpha", taskID)
 	must.NoError(err)
@@ -150,6 +191,12 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	is.Contains(finalStdout, "Review passed for "+taskID)
 	is.Contains(finalStderr, "Resuming review attempt 1 at automated blocker decision for step \"blocked\".")
 	is.Contains(finalStderr, "Finding 1:")
+	is.Contains(finalStderr, "  Failed check: blocked (exit code 7)\n")
+	is.Contains(finalStderr, "  ! Finding 1 waived: Accepted for this task.\n")
+	is.NotContains(finalStderr, "Finding 2 waived", "receipt must use authoritative finding number after superseded retry")
+	is.Equal(1, strings.Count(finalStderr, "Accepted for this task."))
+	is.NotContains(finalStderr, "✓ Passed")
+	is.Empty(extractStepHeadings(finalStderr))
 
 	state, err = stateStore.Load("alpha", taskID)
 	must.NoError(err)

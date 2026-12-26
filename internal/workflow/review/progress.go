@@ -142,3 +142,159 @@ func progressStep(current work.State, owner work.AttemptRef) (progress.Step, err
 		Reviewer: reviewer,
 	}, nil
 }
+
+type answeredFinding struct {
+	Number int
+	Action DecisionAction
+	Reason string
+}
+
+func answeredFindingsFromReview(req AutomatedAssessmentRequest, decisions []AutomatedBlockerDecision) []answeredFinding {
+	numbersByIndex := make(map[int]int, len(req.Review.Blockers))
+	for _, blocker := range req.Review.Blockers {
+		number := blocker.Number
+		if number <= 0 {
+			number = blocker.Index + 1
+		}
+		numbersByIndex[blocker.Index] = number
+	}
+	answered := make([]answeredFinding, 0, len(decisions))
+	for _, decision := range decisions {
+		number := numbersByIndex[decision.FindingIndex]
+		if number <= 0 {
+			number = decision.FindingIndex + 1
+		}
+		answered = append(answered, answeredFinding{
+			Number: number,
+			Action: DecisionAction(decision.Action),
+			Reason: decision.Reason,
+		})
+	}
+	return answered
+}
+
+func interruptedCheckStep(current work.State, owner work.AttemptRef) (name string, stepIndex int, ok bool) {
+	w, p, err := currentReview(&current, owner)
+	if err != nil || len(p.Steps) == 0 {
+		return "", 0, false
+	}
+	stepIndex = len(p.Steps) - 1
+	step, isCheck := p.Steps[stepIndex].(*work.CheckStep)
+	if !isCheck || step.Interruption == nil {
+		return "", 0, false
+	}
+	slots := w.ReviewContracts[p.Contract].Slots
+	if step.Slot < 0 || step.Slot >= len(slots) {
+		return "", 0, false
+	}
+	return slots[step.Slot].ConfigKey, stepIndex, true
+}
+
+func resumedAutomatedCheckFields(current work.State, owner work.AttemptRef) ([]progress.Field, error) {
+	w, p, err := currentReview(&current, owner)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.Steps) == 0 {
+		return nil, nil
+	}
+	step, ok := p.Steps[len(p.Steps)-1].(*work.CheckStep)
+	if !ok || step.Result == nil || step.Result.ExitCode == nil {
+		return nil, nil
+	}
+	slots := w.ReviewContracts[p.Contract].Slots
+	if step.Slot < 0 || step.Slot >= len(slots) {
+		return nil, nil
+	}
+	name := slots[step.Slot].ConfigKey
+	code := *step.Result.ExitCode
+	if code < 0 {
+		return []progress.Field{progress.Fieldf("Failed check", "%s (terminated by signal)", name)}, nil
+	}
+	return []progress.Field{progress.Fieldf("Failed check", "%s (exit code %d)", name, code)}, nil
+}
+
+func checkPassOutcome(c *checkCommand) progress.Outcome {
+	outcome := progress.Success("Passed")
+	if c != nil && c.hasDuration {
+		outcome = outcome.WithDuration(c.elapsed)
+	}
+	return outcome
+}
+
+func checkFailureOutcome(taskID string, c *checkCommand) (progress.Outcome, bool) {
+	if c == nil || !c.ranCommand || c.err == nil {
+		return progress.Outcome{}, false
+	}
+	if c.canceled {
+		return progress.Warning("Check canceled").WithDetails(
+			progress.Fieldf("Retry with", "orpheus task run %s", taskID),
+		), true
+	}
+	if c.exitErr != nil {
+		code := c.exitErr.ExitCode()
+		var outcome progress.Outcome
+		if code < 0 {
+			outcome = progress.Failure("Terminated by signal")
+		} else {
+			outcome = progress.Failure("Failed with exit code %d", code)
+		}
+		if c.hasDuration {
+			outcome = outcome.WithDuration(c.elapsed)
+		}
+		return outcome, true
+	}
+	return progress.Failure("Failed to start").WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", taskID),
+	), true
+}
+
+func checkResultUnsavedOutcome(taskID string) progress.Outcome {
+	return progress.Warning("Check result not saved; outcome unknown").WithDetails(
+		progress.Fieldf("Next", "confirm the command has stopped, then retry `orpheus task run %s`", taskID),
+	)
+}
+
+func automatedDecisionOutcomes(answered []answeredFinding, ambiguous bool) []progress.Outcome {
+	outcomes := make([]progress.Outcome, 0, len(answered))
+	for _, decision := range answered {
+		switch decision.Action {
+		case DecisionWaive:
+			if ambiguous {
+				outcomes = append(outcomes, progress.Warning("Finding %d waived: %s", decision.Number, decision.Reason))
+			} else {
+				outcomes = append(outcomes, progress.Warning("Waived: %s", decision.Reason))
+			}
+		case DecisionDowngrade:
+			if ambiguous {
+				outcomes = append(outcomes, progress.Warning("Finding %d downgraded to advisory: %s", decision.Number, decision.Reason))
+			} else {
+				outcomes = append(outcomes, progress.Warning("Downgraded to advisory: %s", decision.Reason))
+			}
+		case DecisionKeep:
+			if ambiguous {
+				outcomes = append(outcomes, progress.Failure("Finding %d kept as blocker", decision.Number))
+			} else {
+				outcomes = append(outcomes, progress.Failure("Kept as blocker"))
+			}
+		}
+	}
+	return outcomes
+}
+
+func automatedPauseOutcome(taskID string, kind work.AutomatedDecisionPauseKind) progress.Outcome {
+	if kind == work.DecisionPaused {
+		return progress.Paused("Decision paused").WithDetails(
+			progress.Fieldf("Resume with", "orpheus task run %s", taskID),
+		)
+	}
+	return progress.Warning("Decision input unavailable").WithDetails(
+		progress.Fieldf("Resume with", "orpheus task run %s", taskID),
+	)
+}
+
+func automatedCanceledOutcome(taskID string) progress.Outcome {
+	return progress.Warning("Decision canceled").WithDetails(
+		progress.Fieldf("Resume with", "orpheus task run %s", taskID),
+	)
+}

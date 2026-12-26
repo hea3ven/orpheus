@@ -245,8 +245,14 @@ func (s *PipelineExecution) finishSaveError(cause error) error {
 	s.expandFailedStepOutput()
 	// Ordinary check errors are interpreted after saving the result. If that
 	// save fails, report the observed command error without advancing to that step.
-	if a := s.active; a != nil && !a.commandChecked && a.checkCommand != nil && a.checkCommand.err != nil {
-		return errors.Join(cause, a.checkCommand.err)
+	if a := s.active; a != nil && !a.commandChecked && a.checkCommand != nil {
+		if a.checkCommand.ranCommand && !a.checkResultReported {
+			a.checkResultReported = true
+			s.reporter().Outcome(checkResultUnsavedOutcome(s.opts.TaskID))
+		}
+		if a.checkCommand.err != nil {
+			return errors.Join(cause, a.checkCommand.err)
+		}
 	}
 	return cause
 }
@@ -257,7 +263,7 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 		return
 	}
 	if a.checkCommand != nil {
-		a.checkCommand.output.finish(OutputExpanded)
+		a.checkCommand.finishOutput(OutputExpanded)
 	}
 	if a.reviewer != nil {
 		a.reviewer.finishOutput(OutputExpanded, s.opts.ReportAmbiguousUsage)
@@ -269,6 +275,9 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 // receipt is never retried in this invocation.
 func (s *PipelineExecution) VerifyAfterError(current work.State) (phaseexec.Operation, bool) {
 	s.expandFailedStepOutput()
+	if a := s.active; a != nil && a.checkCommand != nil && a.ran && a.checkCommand.err != nil {
+		s.reportCheckFailure(a.checkCommand)
+	}
 	a := s.active
 	if a == nil || a.check == nil || a.safetyVersion != nil {
 		return phaseexec.Operation{}, false
