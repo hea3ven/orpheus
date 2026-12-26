@@ -916,10 +916,14 @@ func (b publicationSourceFault) SetPRURL(ctx context.Context, id, url string) er
 type failingOutputWriter struct {
 	trigger string
 	err     error
+	hits    *int
 }
 
 func (w failingOutputWriter) Write(p []byte) (int, error) {
 	if strings.Contains(string(p), w.trigger) {
+		if w.hits != nil {
+			*w.hits++
+		}
 		return 0, w.err
 	}
 	return len(p), nil

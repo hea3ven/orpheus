@@ -39,6 +39,7 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 
 	is.Contains(stdout, "Review passed for "+taskID)
 	is.Contains(stdout, "Published "+taskID)
+	is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: repairer\n  Follow-up: R1 · finding 1\n")
 	is.Contains(stderr, "Review blocked for "+taskID+" by check \"status\".")
 	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
 	is.NotContains(stderr, "repair-assessment")
@@ -453,8 +454,10 @@ func TestIntegrationWorkflowTaskReviewRepairAntigravityResumesAndFallsBack(t *te
 		runStdout, _ := fixture.run("", "task", "run", taskID)
 		is.Contains(runStdout, "Recorded completion for "+taskID)
 
-		reviewStdout, _ := fixture.run("b\na\n", "task", "run", taskID)
+		reviewStdout, reviewStderr := fixture.run("b\na\n", "task", "run", taskID)
 		is.Contains(reviewStdout, "Review passed for "+taskID)
+		is.Contains(reviewStderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: agy-impl\n  Follow-up: R1\n  Session: reused from attempt 1 (agy-conv-1)\n")
+		is.NotContains(reviewStderr, "◆ IMPLEMENTATION · resumed", "session reuse must not be presented as workflow resumption")
 
 		is.Equal(1, sessions.inspectCalls)
 		must.Len(sessions.captures, 2)
@@ -502,8 +505,12 @@ func TestIntegrationWorkflowTaskReviewRepairAntigravityResumesAndFallsBack(t *te
 		runStdout, _ := fixture.run("", "task", "run", taskID)
 		is.Contains(runStdout, "Recorded completion for "+taskID)
 
-		reviewStdout, _ := fixture.run("b\na\n", "task", "run", taskID)
+		reviewStdout, reviewStderr := fixture.run("b\na\n", "task", "run", taskID)
 		is.Contains(reviewStdout, "Review passed for "+taskID)
+		freshBlock := "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: agy-impl\n  Follow-up: R1\n"
+		is.Contains(reviewStderr, freshBlock)
+		is.NotContains(reviewStderr, freshBlock+"  Session:", "fresh fallback must not claim session reuse")
+		is.NotContains(reviewStderr, "Captured agent usage", "unknown usage capture must omit confirmation")
 
 		is.Equal(1, sessions.inspectCalls)
 		must.Len(sessions.captures, 2)

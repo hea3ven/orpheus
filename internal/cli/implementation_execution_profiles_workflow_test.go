@@ -69,6 +69,10 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 		require.NoError(t, err, "stderr: %s", stderr)
 		assert.Contains(t, stdout, "Recorded completion for "+taskID)
 		assert.NotContains(t, stderr, "session attribution is ambiguous")
+		assert.Contains(t, stderr, "  ✓ Captured agent usage and costs\n")
+		for _, forbidden := range []string{"22800", "12000", "49500", "$", "USD", "tokens"} {
+			assert.NotContains(t, stderr, forbidden, "progress usage confirmation must omit counts and amounts")
+		}
 		launch := fixture.onlyAgentLaunch()
 		_, worktree := fixture.expectedTarget(taskID)
 		sessionName := "Implementing " + taskID + " An open task"
@@ -131,6 +135,7 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 
 		require.NoError(t, err, "stderr: %s", stderr)
 		assert.Contains(t, stdout, "Recorded completion for "+taskID)
+		assert.NotContains(t, stderr, "Captured agent usage", "ambiguous usage capture must omit confirmation")
 		_, worktree := fixture.expectedTarget(taskID)
 		sessionName := "Implementing " + taskID + " An open task"
 		capture := sessions.onlyCapture(t)
@@ -152,14 +157,48 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 }
 
 func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStartedOutcome(t *testing.T) {
+	zeroCost := &taskstate.AgentUsageCost{Kind: "reported", Currency: "USD", AmountMicroUSD: 0}
 	for _, test := range []struct {
-		name   string
-		err    error
-		status taskstate.RunStatus
+		name           string
+		err            error
+		status         taskstate.RunStatus
+		adjustUsage    func(*taskstate.RecordRunUsageOptions)
+		wantUsageLine  string
+		forbidUsageSub string
 	}{
-		{"success without completion", nil, taskstate.RunStatusSucceeded},
-		{"runtime failure", errors.New("implementation failed"), taskstate.RunStatusFailed},
-		{"cancellation", context.Canceled, taskstate.RunStatusFailed},
+		{
+			name:          "success without completion",
+			status:        taskstate.RunStatusSucceeded,
+			wantUsageLine: "  ✓ Captured agent usage and costs\n",
+		},
+		{
+			name:   "runtime failure",
+			err:    errors.New("implementation failed"),
+			status: taskstate.RunStatusFailed,
+			adjustUsage: func(u *taskstate.RecordRunUsageOptions) {
+				u.UsageCost = nil
+			},
+			wantUsageLine:  "  ✓ Captured agent usage\n",
+			forbidUsageSub: "Captured agent usage and costs",
+		},
+		{
+			name:   "cancellation",
+			err:    context.Canceled,
+			status: taskstate.RunStatusFailed,
+			adjustUsage: func(u *taskstate.RecordRunUsageOptions) {
+				u.UsageCost = zeroCost
+			},
+			wantUsageLine: "  ✓ Captured agent usage and costs\n",
+		},
+		{
+			name:   "session match without token usage",
+			status: taskstate.RunStatusSucceeded,
+			adjustUsage: func(u *taskstate.RecordRunUsageOptions) {
+				u.Usage = nil
+				u.UsageCost = nil
+			},
+			forbidUsageSub: "Captured agent usage",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
@@ -169,6 +208,9 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 			fixture.agent.outcomes[0].err = test.err
 			fixture.configureImplementer("pi-medium", agent.Profile{Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"})
 			captured := aCapturedPiUsage()
+			if test.adjustUsage != nil {
+				test.adjustUsage(&captured)
+			}
 			var captures []agent.UsageCaptureOptions
 			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				captures = append(captures, opts)
@@ -185,8 +227,16 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 
 			if test.err == nil {
 				require.NoError(t, err, "stderr: %s", stderr)
+				assert.Contains(t, stderr, "✗ Agent exited successfully without completion (")
 			} else {
 				require.ErrorIs(t, err, test.err)
+				assert.Contains(t, stderr, "✗ Agent exited with error without completion (")
+			}
+			if test.wantUsageLine != "" {
+				assert.Contains(t, stderr, test.wantUsageLine)
+			}
+			if test.forbidUsageSub != "" {
+				assert.NotContains(t, stderr, test.forbidUsageSub)
 			}
 			final, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 1)

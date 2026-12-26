@@ -41,9 +41,20 @@ type OutputCaptured struct {
 	Output work.CodeOutput
 }
 
+type captureObservation struct {
+	owner        work.AttemptRef
+	hasInput     bool
+	gitConfirmed bool
+	result       captureResult
+}
+
 // Next selects capture or verification from committed facts. Handoff and an
 // observed successful process remain independent prerequisites for either.
 func (s Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, OutputCaptured], error) {
+	return s.next(current, intent, nil)
+}
+
+func (s Service) next(current work.State, intent Intent, obs *captureObservation) (phaseexec.Selection[Request, OutputCaptured], error) {
 	ref := intent.Owner
 	if err := current.CheckOutputCapture(ref); err != nil {
 		return phaseexec.Selection[Request, OutputCaptured]{}, err
@@ -57,10 +68,10 @@ func (s Service) Next(current work.State, intent Intent) (phaseexec.Selection[Re
 		}
 		return phaseexec.Return[Request](OutputCaptured{Owner: ref, Output: *output}), nil
 	}
-	return phaseexec.Run[Request, OutputCaptured](s.captureOperation(ref)), nil
+	return phaseexec.Run[Request, OutputCaptured](s.captureOperation(ref, obs)), nil
 }
 
-func (s Service) captureOperation(ref work.AttemptRef) phaseexec.Operation {
+func (s Service) captureOperation(ref work.AttemptRef, obs *captureObservation) phaseexec.Operation {
 	return phaseexec.Operation{Name: "capture implementation output", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		if err := current.CheckOutputCapture(ref); err != nil {
 			return phaseexec.Prepared{}, err
@@ -72,30 +83,55 @@ func (s Service) captureOperation(ref work.AttemptRef) phaseexec.Operation {
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
+		if obs != nil {
+			obs.owner = ref
+			obs.hasInput = p.Input != nil
+		}
 		request := RevisionCapture{Directory: prepared.Directory, Input: gitmeta.CheckoutIdentity{Commit: input.Commit, Ref: "refs/heads/" + prepared.TaskBranch}, Ref: phaseexec.RevisionNamespace(ref), Message: p.Completion.CommitSubject + "\n\n" + p.Completion.CommitBody}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			revision, err := CaptureRevision(ctx, s.Git, request)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			if revision.Reused && (revision.Commit != input.Commit || revision.Tree != input.Tree) {
-				return phaseexec.Result{Err: fmt.Errorf("unchanged output does not match this effort's exact input revision")}
-			}
-			// Reuse inherits the earlier owner's retained ref, not a new checkpoint.
-			retained := revision
-			if revision.Reused && p.Input != nil {
-				output, err := w.Output(*p.Input)
-				if err != nil {
-					return phaseexec.Result{Err: err}
-				}
-				retained = revisions.Record{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
-			}
-			if err := revisions.VerifyRetainedRevision(ctx, s.Git, request.Directory, retained); err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			return phaseexec.Result{Update: capturedOutput(ref, revision)}
+			return s.runCapture(ctx, w, p, input, ref, request, obs)
 		}}, nil
 	}}
+}
+
+func (s Service) runCapture(
+	ctx context.Context,
+	w *work.Workflow,
+	p *work.ImplementationPhase,
+	input work.CodeIdentity,
+	ref work.AttemptRef,
+	request RevisionCapture,
+	obs *captureObservation,
+) phaseexec.Result {
+	captured, err := captureRevision(ctx, s.Git, request)
+	if err != nil {
+		if obs != nil && captured.record.Commit != "" && captured.record.RetainedRef != "" {
+			obs.result = captured
+			obs.gitConfirmed = true
+		}
+		return phaseexec.Result{Err: err}
+	}
+	revision := captured.record
+	if revision.Reused && (revision.Commit != input.Commit || revision.Tree != input.Tree) {
+		return phaseexec.Result{Err: fmt.Errorf("unchanged output does not match this effort's exact input revision")}
+	}
+	// Reuse inherits the earlier owner's retained ref, not a new checkpoint.
+	retained := revision
+	if revision.Reused && p.Input != nil {
+		output, err := w.Output(*p.Input)
+		if err != nil {
+			return phaseexec.Result{Err: err}
+		}
+		retained = revisions.Record{Commit: output.Commit, Tree: output.Tree, RetainedRef: output.RetainedRef}
+	}
+	if err := revisions.VerifyRetainedRevision(ctx, s.Git, request.Directory, retained); err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	if obs != nil {
+		obs.result = captured
+		obs.gitConfirmed = true
+	}
+	return phaseexec.Result{Update: capturedOutput(ref, revision)}
 }
 
 func capturedOutput(ref work.AttemptRef, revision revisions.Record) phaseexec.Change {
