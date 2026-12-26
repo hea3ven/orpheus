@@ -107,6 +107,9 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	assert.Equal(t, 2, strings.Count(stderr1, "✓ Agent finished successfully ("), "each completed implementation emits one timed success result")
 
 	savedAfterRun1, _ := f.loadFinalTask(taskID)
+	require.Len(t, savedAfterRun1.Runs, 2)
+	r1 := savedAfterRun1.Runs[0].Completion.Commit[:7]
+	r2 := savedAfterRun1.Runs[1].Completion.Commit[:7]
 	activeRun1 := savedAfterRun1.Work.ActiveWorkflow()
 	externalRun1, ok := activeRun1.LastPhase().(*work.ExternalReviewPhase)
 	require.True(t, ok)
@@ -115,7 +118,7 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 		"◆ PUBLICATION",
 		"  Flow: Pull request (ready for review)",
 		"  Destination: origin/main",
-		"  Input: R1 (" + pubPhase1.Input.Code.Commit[:7] + ")",
+		"  Input: R2 (" + r2 + ")",
 	}, "\n")
 	assert.Contains(t, stderr1, pubContext+"\n")
 	assert.Equal(t, 1, strings.Count(stderr1, "  ✓ Squashed changes into public commit "+pubPhase1.Operation.Public.Commit[:7]+"\n"))
@@ -124,10 +127,6 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	assert.NotContains(t, stderr1, "Destination changed since review")
 	assert.NotContains(t, stderr1, "Packaging changed tree")
 
-	stateAfterRun1, _ := f.loadFinalTask(taskID)
-	require.Len(t, stateAfterRun1.Runs, 2)
-	r1 := stateAfterRun1.Runs[0].Completion.Commit[:7]
-	r2 := stateAfterRun1.Runs[1].Completion.Commit[:7]
 	review1Block := strings.Join([]string{
 		"◆ REVIEW",
 		"  Pipeline: standard",
