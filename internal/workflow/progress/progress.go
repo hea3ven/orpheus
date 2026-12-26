@@ -63,12 +63,14 @@ const (
 	FieldDisclosure
 )
 
-// Field carries a deferred-format context entry or mandatory disclosure.
+// Field carries a deferred-format context entry or mandatory disclosure, with
+// optional nested detail fields rendered indented beneath it by the CLI.
 type Field struct {
-	Kind   FieldKind
-	Label  string
-	Format string
-	Args   []any
+	Kind    FieldKind
+	Label   string
+	Format  string
+	Args    []any
+	Details []Field
 }
 
 // Fieldf constructs an ordinary context field without pre-formatting its arguments.
@@ -89,6 +91,18 @@ func Disclosure(format string, args ...any) Field {
 		Format: format,
 		Args:   args,
 	}
+}
+
+// WithDetails appends optional detail fields indented beneath the field.
+func (f Field) WithDetails(fields ...Field) Field {
+	if len(fields) == 0 {
+		return f
+	}
+	details := make([]Field, 0, len(f.Details)+len(fields))
+	details = append(details, f.Details...)
+	details = append(details, fields...)
+	f.Details = details
+	return f
 }
 
 // OutcomeKind classifies a reported workflow observation or result.

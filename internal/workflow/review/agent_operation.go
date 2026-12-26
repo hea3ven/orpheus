@@ -40,8 +40,12 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 		index := len(current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps) - 1
 		execution.Address = opts.Attempt.Address
 		execution.Address.Step = &index
+		heading, err := progressStep(*current, execution.Address)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
 		return phaseexec.Prepared{Changed: changed, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			if err := notifyStepStarted(opts, step); err != nil {
+			if err := announceStepStarted(opts, step, heading); err != nil {
 				_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(opts.Attempt.Attempt, step.Name, ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
 				return phaseexec.Result{Err: fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, errors.Join(err, recordErr))}
 			}

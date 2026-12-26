@@ -8,6 +8,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // PhaseOptions wires Review's effects and presentation. The phase owns when
@@ -44,6 +45,30 @@ type Phase struct {
 	checkout          *phaseCheckoutRecovery
 	completed         bool
 	continueMode      *AdmissionMode
+	scopeReported     *work.AttemptRef
+}
+
+func (s *Phase) reporter() progress.Reporter {
+	return progress.OrNop(s.opts.Reporter)
+}
+
+func (s *Phase) reportScope(current work.State, owner work.AttemptRef) error {
+	phaseOwner := owner
+	phaseOwner.Step = nil
+	if s.scopeReported != nil && s.scopeReported.Equal(phaseOwner) {
+		return nil
+	}
+	fields, err := reviewScopeFields(current, phaseOwner)
+	if err != nil {
+		return err
+	}
+	if len(fields) > 0 {
+		if err := s.reporter().Context(fields...); err != nil {
+			return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
+		}
+	}
+	s.scopeReported = &phaseOwner
+	return nil
 }
 
 // NewPhase resumes persisted Review work, or admits a fresh Review after an
@@ -107,8 +132,14 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 	}
 	switch next {
 	case ReviewActive:
+		if err := s.reportScope(current, latest.Address); err != nil {
+			return PhaseSelection{}, err
+		}
 		return finish(Stopped{}), s.opts.Progress()
 	case ReviewRecoverCheckout:
+		if err := s.reportScope(current, latest.Address); err != nil {
+			return PhaseSelection{}, err
+		}
 		return s.resumeCheckoutRecovery(ctx, current, latest)
 	case ReviewContinue, ReviewHandoff:
 		if s.continueMode == nil {
@@ -118,16 +149,25 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		return s.nextAdmission(ctx, current)
 
 	case ReviewRequestRepair:
+		if err := s.reportScope(current, latest.Address); err != nil {
+			return PhaseSelection{}, err
+		}
 		return s.nextRepair(current)
 	case ReviewPassed:
 		// An externally answered final step may have new forward requirements.
 		if s.initial && s.continueMode == nil {
 			return run(s.continuation(latest.Address)), nil
 		}
+		if err := s.reportScope(current, latest.Address); err != nil {
+			return PhaseSelection{}, err
+		}
 		// A forward contract can finish review without running another step.
 		s.reportReviewOutcome(ctx, latest)
 		return s.publicationReady(latest)
 	case ReviewBlocked:
+		if err := s.reportScope(current, latest.Address); err != nil {
+			return PhaseSelection{}, err
+		}
 		return finish(Stopped{}), nil
 	default:
 		s.beginAdmission(latest.Address, AdmissionFresh)
@@ -211,6 +251,9 @@ func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt A
 	s.continueMode = nil
 	s.initial = false
 	s.attempt = attempt
+	if err := s.reportScope(current, attempt.Review.Address); err != nil {
+		return PhaseSelection{}, s.recordFailure(ctx, current, err)
+	}
 	opts, err := s.opts.PipelineOptions(ctx, attempt)
 	if err != nil {
 		return PhaseSelection{}, s.recordFailure(ctx, current, err)

@@ -6,9 +6,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"io"
 	"log/slog"
-	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/experimentcatalog"
@@ -38,23 +36,6 @@ func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAt
 		f.logger,
 		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal, noColor: f.noColor, diagnostics: f.diagnostics},
 	), nil
-}
-
-func (f taskReviewLifecycleFrontend) ReportReviewSelection(notice review.RevisionSelectionNotice) error {
-	var text strings.Builder
-	label, history := "Implementation", "implementation history"
-	if notice.AfterFailedCheck {
-		label, history = "Previous review", "previous review history"
-	}
-	fmt.Fprintf(&text, "%s commit: %s\nSelected review commit: %s (%s)\n", label, notice.ComparedTo, notice.Selection.Revision.Commit, notice.Selection.Relationship)
-	if len(notice.Selection.AddedCommits) > 0 {
-		fmt.Fprintf(&text, "Commits not in the %s:\n", history)
-		for _, commit := range notice.Selection.AddedCommits {
-			fmt.Fprintf(&text, "  %s\n", commit)
-		}
-	}
-	_, err := io.WriteString(f.command.ErrOrStderr(), text.String())
-	return err
 }
 
 func (f taskReviewLifecycleFrontend) ReviewResumed(ctx workflow.ReviewAttemptContext) error {

@@ -322,7 +322,9 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	s.opts.Attempt = pending
 	s.opts.Attempt.Address = owner
 	if !a.notified {
-		return pipelineOperation(s.noticeOperation(func() error { return notifyStepStarted(s.opts, a.step) }, func() { a.notified = true })), nil
+		return pipelineOperation(s.noticeOperation(func() error {
+			return s.notifyManualStart(current, owner, a.step)
+		}, func() { a.notified = true })), nil
 	}
 	if s.opts.PauseBeforeManual {
 		a.terminal = &stepOutcome{status: pending.Status, stop: true}
@@ -338,6 +340,17 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	a.prompt = &prompt
 	a.inputID = id
 	return s.await(ManualAssessmentRequest{ID: id, Prompt: prompt}), nil
+}
+
+func (s *PipelineExecution) notifyManualStart(current work.State, owner work.AttemptRef, step Step) error {
+	if s.opts.Execution.kind == executionLimit {
+		return notifyStepStarted(s.opts, step)
+	}
+	heading, err := progressStep(current, owner)
+	if err != nil {
+		return err
+	}
+	return announceStepStarted(s.opts, step, heading)
 }
 
 func afterEffect(op phaseexec.Operation, done func()) phaseexec.Operation {

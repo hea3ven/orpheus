@@ -28,7 +28,7 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 	base := inv.base
 	return review.NewPhase(review.PhaseOptions{
 		Admission: review.Admission{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Git: s.CandidateGit,
-			HasAgentLauncher: s.AgentLauncher != nil, ReportSelection: s.Frontend.ReportReviewSelection},
+			HasAgentLauncher: s.AgentLauncher != nil, Reporter: s.Reporter},
 		CandidateGit: s.CandidateGit,
 		Runner:       s.runner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe,
 		PipelineOptions: func(ctx context.Context, admitted review.AdmittedReview) (review.PipelineRunOptions, error) {

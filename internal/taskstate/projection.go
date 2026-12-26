@@ -502,13 +502,8 @@ func workflowCompletionRuns(view TaskState) (CompletionRunHistory, error) {
 }
 
 func stepSlot(step work.ReviewStep) int {
-	switch step := step.(type) {
-	case *work.CheckStep:
-		return step.Slot
-	case *work.AgentReviewStep:
-		return step.Slot
-	case *work.ManualReviewStep:
-		return step.Slot
+	if slot, _, ok := work.StepSlot(step); ok {
+		return slot
 	}
 	return -1
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // PipelineRunOptions describes one local review pipeline execution.
@@ -49,6 +50,7 @@ type PipelineRunOptions struct {
 	Stderr io.Writer
 
 	OpenOutput           func() StepOutput
+	Reporter             progress.Reporter
 	StepStarted          func(Step) error
 	ValidateAnswer       func(context.Context, phaseexec.InputID) error
 	Report               func(Notice, Step) error

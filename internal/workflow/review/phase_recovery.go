@@ -28,6 +28,9 @@ func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelecti
 			return PhaseSelection{}, false, err
 		}
 		latest, _ := taskstate.LatestReview(view)
+		if err := s.reportScope(current, latest.Address); err != nil {
+			return PhaseSelection{}, false, err
+		}
 		if inspection.Condition == phaseexec.AttachedExecutionRecoverable {
 			s.reportReviewOutcome(ctx, latest)
 		}

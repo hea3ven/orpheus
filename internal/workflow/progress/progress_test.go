@@ -46,3 +46,26 @@ func TestOutcomeWithDetailsCopiesUnderlyingSlice(t *testing.T) {
 	assert.Equal(t, "Reason", branchB.Details[0].Label)
 	assert.Equal(t, "Next", branchB.Details[1].Label)
 }
+
+func TestFieldWithDetailsCopiesUnderlyingSlice(t *testing.T) {
+	base := progress.Fieldf("", "Commits not in the implementation history:")
+	base.Details = make([]progress.Field, 1, 2)
+	base.Details[0] = progress.Fieldf("", "%s", "abc1234 First commit")
+
+	same := base.WithDetails()
+	assert.Equal(t, base.Details, same.Details)
+
+	branchA := base.WithDetails(progress.Fieldf("", "%s", "def5678 Second commit"))
+	branchB := base.WithDetails(progress.Fieldf("", "%s", "9999999 Third commit"))
+
+	require.Len(t, branchA.Details, 2)
+	require.Len(t, branchB.Details, 2)
+
+	branchA.Details[0].Format = "mutated"
+	branchA.Details[1].Format = "mutated"
+
+	assert.Len(t, base.Details, 1)
+	assert.Equal(t, "%s", base.Details[0].Format)
+	assert.Equal(t, "%s", branchB.Details[0].Format)
+	assert.Equal(t, []any{"9999999 Third commit"}, branchB.Details[1].Args)
+}

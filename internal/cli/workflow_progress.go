@@ -223,6 +223,13 @@ func (r *progressRenderer) writeStyledHeading(buf *strings.Builder, prefix, text
 }
 
 func (r *progressRenderer) writeField(buf *strings.Builder, indent string, field progress.Field) {
+	r.writeFieldLine(buf, indent, field)
+	for _, detail := range field.Details {
+		r.writeField(buf, indent+"  ", detail)
+	}
+}
+
+func (r *progressRenderer) writeFieldLine(buf *strings.Builder, indent string, field progress.Field) {
 	spans := formatProgressSpans(field.Format, field.Args)
 	if field.Kind == progress.FieldDisclosure {
 		plainPrefix := indent + "! "
