@@ -121,24 +121,45 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
+		launchFields := buildLaunchContextFields(*current, p, start)
+		repoID, taskID := current.RepositoryID, current.TaskID
+		startedAt := start.Attempt.Execution.StartedAt
 		return phaseexec.Prepared{ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			var result agent.ExecutionResult
-			if s.BeforeRun != nil {
-				result.Err = s.BeforeRun()
+			var preLaunchErr error
+			if err := s.reporter().Context(launchFields...); err != nil {
+				preLaunchErr = err
+			} else if s.BeforeRun != nil {
+				preLaunchErr = s.BeforeRun()
 			}
-			if result.Err == nil {
-				result = s.Run(ctx, ImplementationRun{RepoID: current.RepositoryID, TaskID: current.TaskID, Start: start})
+			if preLaunchErr != nil {
+				err := RecordExecution(ctx, s.Results, start.Attempt.Address, agent.ExecutionResult{Err: preLaunchErr})
+				s.executed = true
+				return phaseexec.Result{Err: err}
 			}
-			err := RecordExecution(ctx, s.Results, start.Attempt.Address, result)
+			result := s.Run(ctx, ImplementationRun{RepoID: repoID, TaskID: taskID, Start: start})
+			recorded := recordExecution(ctx, s.Results, start.Attempt.Address, result)
 			s.executed = true
-			return phaseexec.Result{Err: err}
+			reportExecutionResult(s.reporter(), opts.TaskID, startedAt, result, recorded)
+			return phaseexec.Result{Err: recorded.err}
 		}}, nil
 	}}
+}
+
+type executionRecord struct {
+	completionKnown bool
+	completed       bool
+	usageSaved      bool
+	costSaved       bool
+	err             error
 }
 
 // RecordExecution preserves usage-before-process independent persistence, even
 // when usage or launch reporting fails. Completion is never inferred from exit.
 func RecordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner work.AttemptRef, result agent.ExecutionResult) error {
+	return recordExecution(ctx, recorder, owner, result).err
+}
+
+func recordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner work.AttemptRef, result agent.ExecutionResult) executionRecord {
 	process := func(current *work.State) (bool, error) {
 		var observed work.ProcessResult
 		pid := 0
@@ -159,11 +180,32 @@ func RecordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner
 	}
 	if !result.Started {
 		_, err := recorder.Commit(context.WithoutCancel(ctx), process)
-		return errors.Join(result.Err, err)
+		return executionRecord{err: errors.Join(result.Err, err)}
 	}
-	_, usageErr, processErr := recorder.UsageThenProcess(ctx, UsageChange(owner, result.Usage), process)
+	committed, usageErr, processErr := recorder.UsageThenProcess(ctx, UsageChange(owner, result.Usage), process)
+	rec := executionRecord{}
 	if usageErr != nil {
 		usageErr = fmt.Errorf("record implementation usage: %w", usageErr)
+	} else {
+		rec.usageSaved, rec.costSaved = usageRecordSaved(result.Usage)
 	}
-	return errors.Join(result.Err, usageErr, processErr)
+	if p, ok := implementationAt(&committed, owner); ok {
+		rec.completionKnown = true
+		rec.completed = p.Completion != nil
+	}
+	rec.err = errors.Join(result.Err, usageErr, processErr)
+	return rec
+}
+
+func implementationAt(current *work.State, owner work.AttemptRef) (*work.ImplementationPhase, bool) {
+	if current == nil || owner.RepositoryID != current.RepositoryID || owner.TaskID != current.TaskID ||
+		owner.Workflow < 0 || owner.Workflow >= len(current.Workflows) || owner.Step != nil || owner.BranchSync != nil {
+		return nil, false
+	}
+	w := &current.Workflows[owner.Workflow]
+	if owner.Phase < 0 || owner.Phase >= len(w.Phases) {
+		return nil, false
+	}
+	p, ok := w.Phases[owner.Phase].(*work.ImplementationPhase)
+	return p, ok && p != nil
 }
