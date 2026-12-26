@@ -130,6 +130,20 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 		is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: pi-impl\n  Follow-up: R1\n  Session: reused from attempt 1 (pi-impl-1)\n")
 		is.NotContains(stderr, "◆ IMPLEMENTATION · resumed", "session reuse must not be presented as workflow resumption")
 		is.Contains(stderr, "  ✓ Captured agent usage and costs\n")
+		is.Equal([]string{
+			"◆ PREPARATION",
+			"◆ IMPLEMENTATION",
+			"◆ REVIEW",
+			"◆ IMPLEMENTATION",
+			"◆ REVIEW",
+			"◆ PUBLICATION",
+			"◆ EXTERNAL REVIEW",
+		}, extractPhaseHeadings(stderr), "multiple agent reviewers in one review attempt share one Review phase heading")
+		is.Equal([]string{
+			"  ◇ 1/2 · correctness · agent review · pi-reviewer",
+			"  ◇ 1/2 · correctness · agent review · pi-reviewer",
+			"  ◇ 2/2 · architecture · agent review · pi-reviewer",
+		}, extractStepHeadings(stderr))
 
 		_, listErr := fixture.paths.ListDataFiles(filepath.Join("repos", "alpha", "sessions", taskID))
 		must.NoError(listErr, "per-repo Pi sessions directory must exist")

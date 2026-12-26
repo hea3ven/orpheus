@@ -3,11 +3,13 @@
 package cli_test
 
 import (
+	"strings"
+	"testing"
+
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptAndPublishes(t *testing.T) {
@@ -45,7 +47,8 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 	is := assert.New(t)
 	must := require.New(t)
 	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, _ := fixture.withCapturedImplementation()
+	taskID, checkout := fixture.withCapturedImplementation()
+	head := checkout.head[:7]
 	check := fixture.withReviewCommands().check("lint", checkResult{stdout: "lint ran\n"})
 	fixture.pipelines("standard", map[string][]map[string]any{
 		"standard": {
@@ -53,7 +56,16 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 			{"kind": "manual", "name": "inspect"},
 		},
 	})
-	fixture.run("q\n", "task", "run", taskID)
+	_, firstStderr := fixture.run("q\n", "task", "run", taskID)
+	is.Equal([]string{
+		"◆ IMPLEMENTATION · resumed",
+		"◆ REVIEW",
+	}, extractPhaseHeadings(firstStderr))
+	is.Contains(firstStderr, "◆ REVIEW\n  Pipeline: standard\n  Full task: base → R1 ("+head+")\n\n  ◇ 1/2 · lint · check\n")
+	is.Equal([]string{
+		"  ◇ 1/2 · lint · check",
+		"  ◇ 2/2 · inspect · manual",
+	}, extractStepHeadings(firstStderr))
 	paused := loadLatestReview(t, fixture, taskID)
 	must.Equal(taskstate.ReviewStatusWaitingForManual, paused.Status)
 
@@ -62,6 +74,17 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 	is.Contains(stdout, "Review passed for "+taskID)
 	is.Contains(stderr, "Resuming review attempt 1 at manual step \"inspect\".")
 	is.Contains(stderr, "-- STEP: inspect (manual)")
+	is.Equal([]string{
+		"◆ REVIEW · resumed",
+		"◆ PUBLICATION",
+		"◆ EXTERNAL REVIEW",
+	}, extractPhaseHeadings(stderr))
+	resumedScope := "◆ REVIEW · resumed\n  Pipeline: standard\n  Full task: base → R1 (" + head + ")\n"
+	is.Contains(stderr, resumedScope)
+	is.Less(strings.Index(stderr, resumedScope), strings.Index(stderr, "  ◇ 2/2 · inspect · manual\n"))
+	is.Equal([]string{
+		"  ◇ 2/2 · inspect · manual",
+	}, extractStepHeadings(stderr), "resumed manual step re-emits heading without replaying earlier slots")
 	is.NotContains(stdout, "lint ran")
 	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)

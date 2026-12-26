@@ -5,6 +5,7 @@ package cli_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -169,4 +170,24 @@ func anOpenEpic(id string) taskmodel.Task {
 	item := anOpenTask(id)
 	item.IssueType = taskmodel.IssueTypeEpic
 	return item
+}
+
+func extractPhaseHeadings(stderr string) []string {
+	var headings []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(line, "◆ ") {
+			headings = append(headings, line)
+		}
+	}
+	return headings
+}
+
+func extractStepHeadings(stderr string) []string {
+	var headings []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(line, "  ◇ ") {
+			headings = append(headings, line)
+		}
+	}
+	return headings
 }

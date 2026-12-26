@@ -436,6 +436,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 
 				before, _ := f.loadFinalTask(id)
+				var firstStderr string
 				var err error
 				if failure == "stop after intent" {
 					args := []string{"task", "run", id}
@@ -445,16 +446,24 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					}
 					err = f.runWithWriters(input, io.Discard, stopAtFinalization{injected}, args...)
 				} else if direct == nil {
-					_, _, err = f.runError("", "task", "run", id)
+					_, firstStderr, err = f.runError("", "task", "run", id)
 				} else {
 					var output string
-					output, _, err = f.runError("a\n", "task", "run", id)
+					output, firstStderr, err = f.runError("a\n", "task", "run", id)
 					assert.Contains(t, output, "Published "+id)
 					assert.NotContains(t, output, "task was closed", "closure was not yet recorded")
 					assert.ErrorContains(t, err, "task run "+id)
 				}
 
 				require.ErrorIs(t, err, injected)
+				if direct != nil && failure == "open finalization" {
+					assert.Contains(t, firstStderr, "◆ PUBLICATION")
+					assert.NotContains(t, firstStderr, "◆ FINALIZATION", "dependency construction failure must not announce unentered phase")
+				}
+				if direct != nil && failure == "close rejected" {
+					assert.Contains(t, firstStderr, "◆ FINALIZATION\n")
+					assert.NotContains(t, firstStderr, "◆ FINALIZATION · resumed", "first Finalization entry after direct delivery is not a resumption")
+				}
 				if failure != "terminal observation" {
 					assert.ErrorContains(t, err, "resume finalization")
 				}
@@ -519,7 +528,15 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					release()
 				}
 
-				f.run("", "task", "sync")
+				_, retryStderr := f.run("", "task", "sync")
+				if direct != nil {
+					switch failure {
+					case "open finalization":
+						assert.Equal(t, []string{"◆ FINALIZATION"}, extractPhaseHeadings(retryStderr), "first Finalization entry after open failure is not a resumption")
+					case "close rejected":
+						assert.Equal(t, []string{"◆ FINALIZATION · resumed"}, extractPhaseHeadings(retryStderr))
+					}
+				}
 
 				if inspection.ClosureIntentAt != nil {
 					assert.Equal(t, inspection.ClosureIntentAt, inspectTaskRunWorkflow(t, f, id).ClosureIntentAt, "retry reuses the saved intent")
