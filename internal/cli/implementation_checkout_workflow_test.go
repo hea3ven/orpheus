@@ -52,9 +52,16 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 				return nil
 			}))
 
-			_, _, err := fixture.execute("task", "run", taskID)
+			_, stderr1, err := fixture.execute("task", "run", taskID)
 			require.ErrorIs(t, err, persistErr)
 			require.False(t, failNextEstablish, "injected failure must trigger on preparation context persistence")
+			if mode == "repo-root" {
+				assert.Contains(t, stderr1, "  ✓ Created branch "+branch+" in "+dir+"\n  ✓ Marked task in progress\n")
+				assert.NotContains(t, stderr1, "Created worktree")
+			} else {
+				assert.Contains(t, stderr1, "  ✓ Created branch "+branch+"\n  ✓ Created worktree "+dir+"\n  ✓ Marked task in progress\n")
+			}
+			assert.NotContains(t, stderr1, "Established baseline", "baseline must not be reported when context persistence fails")
 			interrupted, interruptedItem := fixture.loadFinalTask(taskID)
 			require.NotNil(t, interrupted.Work)
 			require.NotNil(t, interrupted.Work.ActiveWorkflow())
@@ -75,7 +82,15 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			assert.Equal(t, interruptedItem, unchangedItemAfterReject)
 
 			fixture.mustExecute("task", "config", taskID, "--agent", "recovery-impl")
-			fixture.mustExecute("task", "run", taskID)
+			_, stderr2 := fixture.mustExecute("task", "run", taskID)
+			if mode == "repo-root" {
+				assert.Contains(t, stderr2, "◆ PREPARATION\n  ✓ Using "+branch+" in "+dir+"\n  ✓ Established baseline "+baseline[:7]+"\n")
+				assert.NotContains(t, stderr2, "worktree")
+			} else {
+				assert.Contains(t, stderr2, "◆ PREPARATION\n  ✓ Reused worktree "+dir+" on "+branch+"\n  ✓ Established baseline "+baseline[:7]+"\n")
+			}
+			assert.NotContains(t, stderr2, "Created branch")
+			assert.NotContains(t, stderr2, "Marked task in progress", "retry on an already in-progress task must not report activation")
 
 			checkout, err := repo.checkout(dir)
 			require.NoError(t, err)
@@ -122,7 +137,16 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			delete(repo.originHeads, "main")
 			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "changed/{{task_title}}")
 
-			fixture.mustExecute("task", "run", taskID)
+			_, stderr3 := fixture.mustExecute("task", "run", taskID)
+			assert.Contains(t, stderr3, "◆ PREPARATION\n  Baseline: "+baseline[:7]+"\n\n")
+			assert.NotContains(t, stderr3, "Baseline: "+laterHead[:7], "existing baseline context must not report later HEAD")
+			if mode == "repo-root" {
+				assert.Contains(t, stderr3, "  ✓ Using "+branch+" in "+dir+"\n")
+			} else {
+				assert.Contains(t, stderr3, "  ✓ Reused worktree "+dir+" on "+branch+"\n")
+			}
+			assert.NotContains(t, stderr3, "Marked task in progress")
+			assert.NotContains(t, stderr3, "Established baseline")
 
 			retried, retriedTask := fixture.loadFinalTask(taskID)
 			assertPersistedTaskTarget(t, retried, retriedTask, branch, dir)
@@ -138,9 +162,16 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 
 			baselineRef := retried.Work.ActiveWorkflow().Context().CheckpointRef
 			delete(repo.refs, baselineRef)
-			_, _, err = fixture.execute("task", "run", taskID)
+			_, stderr4, err := fixture.execute("task", "run", taskID)
 
 			require.ErrorContains(t, err, "revision retention ref no longer identifies the recorded commit")
+			assert.Contains(t, stderr4, "  Baseline: "+baseline[:7]+"\n")
+			if mode == "repo-root" {
+				assert.Contains(t, stderr4, "  ✓ Using "+branch+" in "+dir+"\n")
+			} else {
+				assert.Contains(t, stderr4, "  ✓ Reused worktree "+dir+" on "+branch+"\n")
+			}
+			assert.NotContains(t, stderr4, "Established baseline")
 			preserved, preservedTask := fixture.loadFinalTask(taskID)
 			assert.Equal(t, retried, preserved, "refusal must not invent a baseline or append run history")
 			assert.Equal(t, retriedTask, preservedTask)
@@ -178,7 +209,15 @@ func TestIntegrationWorkflowTaskRunBackendOwnedTargetWithoutLocalHistory(t *test
 			require.Empty(t, before.Runs)
 			fixture.withAgentExitingWithoutCompletion(1)
 
-			fixture.mustExecute("task", "run", taskID)
+			_, stderr := fixture.mustExecute("task", "run", taskID)
+			if mode == "repo-root" {
+				assert.Contains(t, stderr, "◆ PREPARATION\n  ✓ Using "+branch+" in "+dir+"\n  ✓ Established baseline "+tip[:7]+"\n")
+				assert.NotContains(t, stderr, "worktree")
+			} else {
+				assert.Contains(t, stderr, "◆ PREPARATION\n  ✓ Recreated worktree "+dir+" on "+branch+"\n  ✓ Established baseline "+tip[:7]+"\n")
+			}
+			assert.NotContains(t, stderr, "Created branch")
+			assert.NotContains(t, stderr, "Marked task in progress", "ownership metadata reconciliation alone must not report activation")
 
 			final, finalTask := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 1)
@@ -448,6 +487,14 @@ func TestIntegrationWorkflowTaskRunMutationConflictPreventsAttemptAndLaunch(t *t
 			assert.ErrorContains(t, err, "orpheus.branch is missing")
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "◆ PREPARATION")
+			if mode == "repo-root" {
+				assert.Contains(t, stderr, "  ✓ Created branch "+branch+" in "+dir+"\n")
+				assert.NotContains(t, stderr, "Created worktree")
+			} else {
+				assert.Contains(t, stderr, "  ✓ Created branch "+branch+"\n  ✓ Created worktree "+dir+"\n")
+			}
+			assert.NotContains(t, stderr, "Marked task in progress", "failed activation must not report task activation")
+			assert.NotContains(t, stderr, "Established baseline")
 			checkout, checkoutErr := repo.checkout(dir)
 			require.NoError(t, checkoutErr)
 			assert.Equal(t, branch, checkout.branch)
@@ -474,7 +521,14 @@ func TestIntegrationWorkflowTaskRunMutationConflictPreventsAttemptAndLaunch(t *t
 
 			fixture.mustExecute("task", "config", taskID, "--agent", "recovery-impl")
 			fixture.backend.markError = nil
-			fixture.mustExecute("task", "run", taskID)
+			_, retryStderr := fixture.mustExecute("task", "run", taskID)
+			baseline := repo.originHeads["main"]
+			if mode == "repo-root" {
+				assert.Contains(t, retryStderr, "◆ PREPARATION\n  ✓ Using "+branch+" in "+dir+"\n  ✓ Marked task in progress\n  ✓ Established baseline "+baseline[:7]+"\n")
+			} else {
+				assert.Contains(t, retryStderr, "◆ PREPARATION\n  ✓ Reused worktree "+dir+" on "+branch+"\n  ✓ Marked task in progress\n  ✓ Established baseline "+baseline[:7]+"\n")
+			}
+			assert.NotContains(t, retryStderr, "Created branch")
 
 			recovered, recoveredItem := fixture.loadFinalTask(taskID)
 			assertPersistedTaskTarget(t, recovered, recoveredItem, branch, dir)

@@ -109,8 +109,11 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 
 			fetchFailure := errors.New("fetch unavailable")
 			git.fetchError = fetchFailure
-			_, _, err = f.execute("task", "run", taskID)
+			_, fetchStderr, err := f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, fetchFailure)
+			assert.Contains(t, fetchStderr, "◆ PREPARATION\n")
+			assert.NotContains(t, fetchStderr, "Reset checkout")
+			assert.NotContains(t, fetchStderr, "Established baseline")
 			assert.Equal(t, workflowJSON, readWorkflowInspection(t, f.workflowFixture, taskID), "failed fetch leaves the restart pending")
 			assert.Equal(t, head, checkout.head)
 			assert.NotEqual(t, checkout.files, checkout.filesAt(checkout.head))
@@ -124,8 +127,10 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 				p, ok := w.LastPhase().(*work.PreparationPhase)
 				return ok && p.ResetTarget != nil
 			})
-			_, _, err = f.execute("task", "run", taskID)
+			_, targetWriteStderr, err := f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, fault)
+			assert.NotContains(t, targetWriteStderr, "Reset checkout", "reset intent resolution must not report a reset outcome")
+			assert.NotContains(t, targetWriteStderr, "Established baseline")
 			assert.Empty(t, git.applies)
 			assert.Equal(t, head, checkout.head)
 			assert.Equal(t, "staged before reset\n", checkout.index["reviewed.txt"])
@@ -135,8 +140,10 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			advanced := repo.advanceOriginMain("new default branch")
 			partial := errors.New("cleanup interrupted")
 			git.cleanError = partial
-			_, _, err = f.execute("task", "run", taskID)
+			_, cleanStderr, err := f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, partial)
+			assert.NotContains(t, cleanStderr, "Reset checkout", "failed checkout cleanup must not report reset success")
+			assert.NotContains(t, cleanStderr, "Established baseline")
 			partialView := readWorkflowInspection(t, f.workflowFixture, taskID)
 			assert.Nil(t, partialView["work"])
 			assert.Equal(t, true, partialView["reset_pending"])
@@ -153,8 +160,11 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			f.backend.tasks[taskID] = reopened
 			fault = errors.New("establishment write failed")
 			f.rejectWorkWrite(taskID, fault, func(w *work.Workflow) bool { return w.ResetRequestedAt == nil && w.Context() != nil })
-			_, _, err = f.execute("task", "run", taskID)
+			_, establishErrStderr, err := f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, fault)
+			assert.NotContains(t, establishErrStderr, "Reset checkout", "failed establishment save must not report confirmed reset")
+			assert.NotContains(t, establishErrStderr, "Marked task in progress")
+			assert.NotContains(t, establishErrStderr, "Established baseline")
 			assert.NotContains(t, checkout.files, "notes.txt", "retry must clean the checkout before recording establishment")
 			assert.Equal(t, checkout.filesAt(advanced), checkout.files)
 			assert.Equal(t, partialView, readWorkflowInspection(t, f.workflowFixture, taskID))
@@ -162,8 +172,11 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Equal(t, task.StatusOpen, f.backend.tasks[taskID].Status)
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 			f.backend.markError = errors.New("activation unavailable")
-			_, _, err = f.execute("task", "run", taskID)
+			_, activateErrStderr, err := f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, f.backend.markError)
+			assert.Contains(t, activateErrStderr, "◆ PREPARATION · resumed\n  ✓ Reset checkout to "+advanced[:7]+" in "+dir+"\n", "confirmed reset target stays visible if activation fails")
+			assert.NotContains(t, activateErrStderr, "Marked task in progress")
+			assert.NotContains(t, activateErrStderr, "Created branch")
 			saved, _ := f.loadFinalTask(taskID)
 			assert.Nil(t, saved.Work.ActiveWorkflow().ResetRequestedAt)
 			assert.Equal(t, advanced, saved.BaselineCommit)
@@ -174,6 +187,14 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			f.agent.outcomes[0].captureContext = true
 			_, stderr, err := f.execute("task", "run", taskID)
 			require.NoError(t, err, stderr)
+			assert.Contains(t, stderr, "◆ PREPARATION · resumed\n  Baseline: "+advanced[:7]+"\n\n")
+			if repoRoot {
+				assert.Contains(t, stderr, "  ✓ Using "+checkout.branch+" in "+dir+"\n  ✓ Marked task in progress\n")
+			} else {
+				assert.Contains(t, stderr, "  ✓ Reused worktree "+dir+" on "+checkout.branch+"\n  ✓ Marked task in progress\n")
+			}
+			assert.NotContains(t, stderr, "Reset checkout")
+			assert.NotContains(t, stderr, "Established baseline")
 			established, _ := f.loadFinalTask(taskID)
 			current := readWorkflowInspection(t, f.workflowFixture, taskID)
 			assert.Equal(t, false, current["reset_pending"])
@@ -201,6 +222,10 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			f.withAgentExitingWithoutCompletion(1)
 			_, stderr, err = f.execute("task", "run", taskID)
 			require.NoError(t, err, stderr)
+			assert.Contains(t, stderr, "◆ PREPARATION\n  Baseline: "+advanced[:7]+"\n\n")
+			assert.NotContains(t, stderr, "Marked task in progress")
+			assert.NotContains(t, stderr, "Reset checkout")
+			assert.NotContains(t, stderr, "Established baseline")
 			continued, _ := f.loadFinalTask(taskID)
 			assert.Equal(t, advanced, continued.BaselineCommit)
 			assert.Equal(t, "operator edit after reset\n", checkout.files["continue.txt"])
@@ -383,8 +408,11 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		advanced := repo.advanceOriginMain("reset target commit")
 		partialErr := errors.New("interrupted before worktree add")
 		git.partialMigrationError = partialErr
-		_, _, err = f.execute("task", "run", taskID)
+		_, partialStderr, err := f.execute("task", "run", taskID)
 		require.ErrorIs(t, err, partialErr)
+		assert.NotContains(t, partialStderr, "Reset checkout")
+		assert.NotContains(t, partialStderr, "Created branch")
+		assert.NotContains(t, partialStderr, "Created worktree")
 		assert.Equal(t, "main", rootCheckout.branch, "repo root already released task branch")
 		assert.Nil(t, repo.worktrees[expectedWT])
 		partialView := readWorkflowInspection(t, f.workflowFixture, taskID)
@@ -395,8 +423,12 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		git.partialMigrationError = nil
 		markErr := errors.New("task-source metadata update unavailable")
 		f.backend.markError = markErr
-		_, _, err = f.execute("task", "run", taskID)
+		_, markErrStderr, err := f.execute("task", "run", taskID)
 		require.ErrorIs(t, err, markErr)
+		assert.Contains(t, markErrStderr, "◆ PREPARATION · resumed\n  ✓ Reset checkout to "+advanced[:7]+" in "+expectedWT+"\n")
+		assert.NotContains(t, markErrStderr, "Created branch", "cross-mode reset migration must not infer branch creation")
+		assert.NotContains(t, markErrStderr, "Created worktree")
+		assert.NotContains(t, markErrStderr, "Marked task in progress")
 		// Authorization is consumed and worktree is established, while backend metadata still has repo root.
 		afterEstablish, staleTask := f.loadFinalTask(taskID)
 		assert.Nil(t, afterEstablish.Work.ActiveWorkflow().ResetRequestedAt)
@@ -409,7 +441,11 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		f.backend.markError = nil
 		completion2 := aCompletion()
 		f.agent.outcomes = []semanticAgentOutcome{{completion: &completion2, editWorktree: editFixtureCheckout(repo, func(w *memoryWorktree) { w.write("filters.conf", "v2\n") })}}
-		_, _ = f.run("p\n", "task", "run", taskID)
+		_, syncStderr := f.run("p\n", "task", "run", taskID)
+		assert.Contains(t, syncStderr, "◆ PREPARATION · resumed\n  Baseline: "+advanced[:7]+"\n\n  ✓ Reused worktree "+expectedWT+" on "+branch+"\n")
+		assert.NotContains(t, syncStderr, "Marked task in progress", "cross-mode metadata sync for an active task must not report activation")
+		assert.NotContains(t, syncStderr, "Reset checkout")
+		assert.NotContains(t, syncStderr, "Established baseline")
 
 		final, updatedTask := f.loadFinalTask(taskID)
 		assert.Equal(t, expectedWT, updatedTask.OrpheusMetadata().Worktree)
@@ -524,8 +560,10 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		advanced := repo.advanceOriginMain("reset target for root")
 		partialErr := errors.New("interrupted after worktree remove")
 		git.partialMigrationError = partialErr
-		_, _, err = f.execute("task", "run", taskID)
+		_, partialRootStderr, err := f.execute("task", "run", taskID)
 		require.ErrorIs(t, err, partialErr)
+		assert.NotContains(t, partialRootStderr, "Reset checkout")
+		assert.NotContains(t, partialRootStderr, "Created branch")
 		assert.Nil(t, repo.worktrees[wtDir], "old worktree was already removed")
 		assert.Equal(t, "main", rootCheckout.branch)
 
@@ -559,6 +597,10 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		}
 		_, stderr, err := f.execute("task", "run", taskID)
 		require.NoError(t, err, stderr)
+		assert.Contains(t, stderr, "◆ PREPARATION · resumed\n  ✓ Reset checkout to "+advanced[:7]+" in "+taskWorkflowRepoRoot+"\n")
+		assert.NotContains(t, stderr, "Created branch")
+		assert.NotContains(t, stderr, "Created worktree")
+		assert.NotContains(t, stderr, "Marked task in progress", "active task metadata migration must not report activation")
 		require.ErrorContains(t, publishErr, taskID+" owning repo-root metadata")
 		assert.Equal(t, newer, repo.originHeads["main"])
 		assert.NotContains(t, rootCheckout.files, "publish.txt")

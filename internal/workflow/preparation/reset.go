@@ -14,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
@@ -142,6 +143,7 @@ func (s *Service) applyResetSelection(ctx context.Context, git ResetGit, owner i
 			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Changed: changed, Run: func(ctx context.Context) phaseexec.Result {
+			s.reporter().Outcome(progress.Success("Reset checkout to %.7s in %s", target.Baseline.Commit, target.Directory))
 			setup := SetupFromContext(target, s.resetSetupLifecycle(previous.Directory, target.Directory))
 			return phaseexec.Result{Err: s.activate(ctx, *snapshot, setup, reuse)}
 		}}, nil

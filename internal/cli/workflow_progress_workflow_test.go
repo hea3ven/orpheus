@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -62,6 +63,8 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{review: true})
 
 	// Run 1: Preparation -> Implementation -> Review (send-back) -> Implementation -> Review (pass) -> Publication -> External Review.
+	branch, worktreeDir := f.expectedTarget(taskID)
+	baseline := repo.originHeads["main"]
 	_, stderr1 := f.run("a\n", "task", "run", taskID)
 
 	banner := taskID + "  An open task"
@@ -76,6 +79,15 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 		"◆ PUBLICATION",
 		"◆ EXTERNAL REVIEW",
 	}, extractPhaseHeadings(stderr1))
+	prepBlock := strings.Join([]string{
+		"◆ PREPARATION",
+		"  ✓ Created branch " + branch,
+		"  ✓ Created worktree " + worktreeDir,
+		"  ✓ Marked task in progress",
+		"  ✓ Established baseline " + baseline[:7],
+	}, "\n")
+	assert.Contains(t, stderr1, prepBlock+"\n\n◆ IMPLEMENTATION\n", "fresh dedicated preparation reports separate branch and worktree outcomes, activation, and saved baseline before Implementation")
+	assert.NotContains(t, stderr1, "Baseline: ", "fresh preparation establishes baseline as an outcome, not pre-existing context")
 
 	// Existing inspection text and JSON remain intact on stdout.
 	showText, showErr := f.run("", "task", "show", "workflow", taskID)
@@ -287,6 +299,104 @@ func TestIntegrationWorkflowProgressHandlesEarlyFailureDependencyFailureAndHeadi
 		assert.Empty(t, final.Reviews, "review phase must not be reserved after failed heading write")
 		assert.IsType(t, &work.ImplementationPhase{}, final.Work.ActiveWorkflow().LastPhase())
 	})
+
+	t.Run("failed preparation context write stops before checkout starts", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		f.withAgentExitingWithoutCompletion(1)
+		f.mustExecute("task", "run", id)
+
+		_, worktreeDir := f.expectedTarget(id)
+		delete(repo.worktrees, worktreeDir)
+		baseline := repo.originHeads["main"]
+
+		writeErr := errors.New("stderr closed before preparation baseline context")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Baseline: " + baseline[:7], err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, writeErr)
+		assert.Nil(t, repo.worktrees[worktreeDir], "failed baseline context write must stop before recreating worktree")
+		assert.Len(t, f.agent.launches, 1)
+	})
+}
+
+func TestIntegrationWorkflowProgressPreparationIncompleteFailureAndMissingWorktreeRecreation(t *testing.T) {
+	t.Run("incomplete checkout failure after branch creation does not manufacture successes", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		addErr := errors.New("directory already exists")
+		git := &failingAddWorktreeGit{memoryWorktreeRepo: repo, addErr: addErr}
+		f.options.Dependencies.DispatchGit = git
+		f.withAgentExitingWithoutCompletion(1)
+		branch, worktreeDir := f.expectedTarget(id)
+		baseline := repo.originHeads["main"]
+
+		_, stderr1, err := f.runError("", "task", "run", id)
+		require.ErrorIs(t, err, addErr)
+		assert.Contains(t, stderr1, "◆ PREPARATION\n")
+		assert.NotContains(t, stderr1, "Created branch", "incomplete checkout observation must not fabricate branch creation")
+		assert.NotContains(t, stderr1, "Created worktree")
+		assert.NotContains(t, stderr1, "Marked task in progress")
+		assert.NotContains(t, stderr1, "Established baseline")
+		assert.NotEmpty(t, repo.refs["refs/heads/"+branch], "branch already existed when AddWorktree failed")
+		assert.Nil(t, repo.worktrees[worktreeDir])
+
+		// Retry after resolving the worktree obstacle recreates on the existing branch without claiming branch creation.
+		git.addErr = nil
+		_, stderr2 := f.run("", "task", "run", id)
+		expected := strings.Join([]string{
+			"◆ PREPARATION",
+			"  ✓ Recreated worktree " + worktreeDir + " on " + branch,
+			"  ✓ Marked task in progress",
+			"  ✓ Established baseline " + baseline[:7],
+		}, "\n")
+		assert.Contains(t, stderr2, expected+"\n\n◆ IMPLEMENTATION\n")
+		assert.NotContains(t, stderr2, "Created branch")
+	})
+
+	t.Run("missing established worktree probes silently then reports recreation with baseline context", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		branch, worktreeDir := f.expectedTarget(id)
+		baseline := repo.originHeads["main"]
+		f.withAgentExitingWithoutCompletion(2)
+		f.mustExecute("task", "run", id)
+
+		// Advance HEAD beyond baseline and remove the worktree directory so reuseOnly probes and retries coordinated creation.
+		checkout, err := repo.checkout(worktreeDir)
+		require.NoError(t, err)
+		checkout.write("work.txt", "progress\n")
+		laterHead := f.commitOperatorChanges(checkout, "Later commit")
+		require.NotEqual(t, baseline, laterHead)
+		delete(repo.worktrees, worktreeDir)
+
+		_, stderr := f.run("", "task", "run", id)
+		expected := strings.Join([]string{
+			"◆ PREPARATION",
+			"  Baseline: " + baseline[:7],
+			"",
+			"  ✓ Recreated worktree " + worktreeDir + " on " + branch,
+		}, "\n")
+		assert.Contains(t, stderr, expected+"\n\n◆ IMPLEMENTATION\n")
+		assert.Equal(t, 1, strings.Count(stderr, "Baseline: "), "baseline context is not repeated after reuse probe")
+		assert.NotContains(t, stderr, "Baseline: "+laterHead[:7], "baseline context shows original baseline, not current HEAD")
+		assert.NotContains(t, stderr, "Created branch")
+		assert.NotContains(t, stderr, "Marked task in progress")
+		assert.NotContains(t, stderr, "Established baseline")
+	})
+}
+
+type failingAddWorktreeGit struct {
+	*memoryWorktreeRepo
+	addErr error
+}
+
+func (g *failingAddWorktreeGit) AddWorktree(ctx context.Context, repoRoot, worktreePath, branch string) error {
+	if g.addErr != nil {
+		return g.addErr
+	}
+	return g.memoryWorktreeRepo.AddWorktree(ctx, repoRoot, worktreePath, branch)
 }
 
 type onMatchOutputWriter struct {

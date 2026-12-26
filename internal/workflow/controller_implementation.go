@@ -53,6 +53,7 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 		Backend:    backend,
 		Parents:    s.Parents,
 		FollowUp:   followUp,
+		Reporter:   s.reporter(),
 		Logger:     s.Logger,
 	}
 	return phaseDriver{
