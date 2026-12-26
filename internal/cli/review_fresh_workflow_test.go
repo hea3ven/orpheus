@@ -117,7 +117,8 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 			wantChecks := []string{"first", "correctness"}
 
 			if !repairCase.completed {
-				assert.Contains(t, stderr, "exited without completion")
+				assert.Contains(t, stderr, "Agent exited successfully without completion")
+				assert.Contains(t, stderr, "Retry with: orpheus task run "+taskID)
 				require.Len(t, final.Reviews, 1)
 				assert.Nil(t, final.Runs[1].Completion)
 				assert.Equal(t, "https://example.test/pr/existing", item.OrpheusMetadata().PRURL)

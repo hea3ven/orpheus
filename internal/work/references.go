@@ -69,20 +69,21 @@ func phaseAs[T Phase](w *Workflow, index int) (T, error) {
 
 // Output resolves a retained revision through the same tree, including explicit reuse.
 func (w *Workflow) Output(ref OutputRef) (*CodeOutput, error) {
-	output, _, err := w.resolveOutput(ref)
+	output, _, _, err := w.resolveOutputWithOwner(ref)
 	return output, err
 }
 
-// RevisionNumber returns the one-based retained workflow revision number for a
-// valid output reference, counting captured implementation outputs and
-// review-selected revisions without counting unchanged output reuse.
+// RevisionNumber returns the one-based workflow revision number for ref by
+// counting retained implementation outputs and review-selected revisions up to
+// the producing phase. Explicit reuse keeps the reused revision's number.
 func (w *Workflow) RevisionNumber(ref OutputRef) (int, bool) {
-	if _, err := w.Output(ref); err != nil {
+	_, ownerPhase, _, err := w.resolveOutputWithOwner(ref)
+	if err != nil {
 		return 0, false
 	}
 	number := 0
 	for i, p := range w.Phases {
-		if i > ref.Phase {
+		if i > ownerPhase {
 			break
 		}
 		switch p := p.(type) {
@@ -102,39 +103,44 @@ func (w *Workflow) RevisionNumber(ref OutputRef) (int, bool) {
 // resolveOutput retains the safe boundary of every effort along explicit reuse,
 // not just the original producer's older exit or the newest effort's handoff.
 func (w *Workflow) resolveOutput(ref OutputRef) (*CodeOutput, time.Time, error) {
+	output, _, boundary, err := w.resolveOutputWithOwner(ref)
+	return output, boundary, err
+}
+
+func (w *Workflow) resolveOutputWithOwner(ref OutputRef) (*CodeOutput, int, time.Time, error) {
 	var boundary time.Time
 	seen := make(map[int]bool)
 	for {
 		if seen[ref.Phase] {
-			return nil, boundary, fmt.Errorf("cyclic output reuse")
+			return nil, -1, boundary, fmt.Errorf("cyclic output reuse")
 		}
 		seen[ref.Phase] = true
 		if review, err := phaseAs[*ReviewPhase](w, ref.Phase); err == nil && review != nil && review.Scope.Selected != nil {
 			if review.StartedAt.After(boundary) {
 				boundary = review.StartedAt
 			}
-			return review.Scope.Selected, boundary, validateCodeOutput(review.Scope.Selected)
+			return review.Scope.Selected, ref.Phase, boundary, validateCodeOutput(review.Scope.Selected)
 		}
 		phase, err := phaseAs[*ImplementationPhase](w, ref.Phase)
 		if err != nil || phase == nil || phase.Output == nil {
-			return nil, boundary, fmt.Errorf("output reference does not identify captured implementation output")
+			return nil, -1, boundary, fmt.Errorf("output reference does not identify captured implementation output")
 		}
 		if err := captureProblem(phase); err != nil {
-			return nil, boundary, err
+			return nil, -1, boundary, err
 		}
 		exit := phase.Execution.Process.(*ExitedProcess) // captureProblem requires an observed successful exit.
 		if exit.At.After(boundary) {
 			boundary = exit.At
 		}
 		if code, ok := phase.Output.(*CodeOutput); ok {
-			return code, boundary, validateCodeOutput(code)
+			return code, ref.Phase, boundary, validateCodeOutput(code)
 		}
 		reused, ok := phase.Output.(*ReusedOutput)
 		if !ok || reused == nil || phase.Input == nil || reused.Input != *phase.Input {
-			return nil, boundary, fmt.Errorf("unchanged output must reuse this effort's exact input")
+			return nil, -1, boundary, fmt.Errorf("unchanged output must reuse this effort's exact input")
 		}
 		if reused.Input.Phase < 0 || reused.Input.Phase >= ref.Phase {
-			return nil, boundary, fmt.Errorf("output reuse requires an earlier input")
+			return nil, -1, boundary, fmt.Errorf("output reuse requires an earlier input")
 		}
 		ref = reused.Input
 	}

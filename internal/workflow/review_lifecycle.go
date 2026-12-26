@@ -44,7 +44,6 @@ type ReviewLifecycleFrontend interface {
 	ReportReviewSelection(review.RevisionSelectionNotice) error
 	ReviewResumed(ReviewAttemptContext) error
 	AutonomousFollowUp(ReviewAttemptContext, int, []int) error
-	FollowUpRunIncomplete(ReviewAttemptContext, int) error
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
 }
 

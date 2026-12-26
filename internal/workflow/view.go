@@ -347,7 +347,10 @@ func revisionView(w *work.Workflow, ref work.OutputRef) *RevisionView {
 	if err != nil {
 		return nil
 	}
-	number, _ := w.RevisionNumber(ref)
+	number, ok := w.RevisionNumber(ref)
+	if !ok {
+		return nil
+	}
 	return &RevisionView{Number: number, Code: output.CodeIdentity}
 }
 

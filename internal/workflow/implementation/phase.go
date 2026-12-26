@@ -7,6 +7,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // PhaseOptions supplies Implementation's effects and reporting hooks.
@@ -14,6 +15,7 @@ type PhaseOptions struct {
 	Runner        phaseexec.Runner
 	OutputGit     OutputGit
 	Probe         phaseexec.ProcessProbe
+	Reporter      progress.Reporter
 	BeforeCapture func() error
 	Finished      func(ExecutionFinished) error
 	Inspected     func(phaseexec.AttachedExecutionInspection)
@@ -23,11 +25,16 @@ type PhaseOptions struct {
 // Phase selects Implementation work for both a new effort in a prepared checkout
 // and a saved effort. Next selects a durable reservation before it selects a launch.
 type Phase struct {
-	opts      PhaseOptions
-	dispatch  *Dispatch
-	startOpts *DispatchStartOptions
-	recovery  *ExecutionRecovery
-	capturing bool
+	opts                   PhaseOptions
+	dispatch               *Dispatch
+	startOpts              *DispatchStartOptions
+	recovery               *ExecutionRecovery
+	reconciledInterruption bool
+	capturing              bool
+}
+
+func (s *Phase) reporter() progress.Reporter {
+	return progress.OrNop(s.opts.Reporter)
 }
 
 // NewPhase resumes a saved implementation effort.
@@ -91,6 +98,13 @@ func (s *Phase) Next(_ context.Context, current work.State) (PhaseSelection, err
 		owner := work.AttemptRef{RepositoryID: current.RepositoryID, TaskID: current.TaskID, Workflow: len(current.Workflows) - 1, Phase: len(w.Phases) - 1}
 		return s.capture(current, owner)
 	}
+	if !s.reconciledInterruption {
+		if fields := priorAttemptContextFields(w, len(w.Phases)-1, p); len(fields) > 0 {
+			if err := s.reporter().Context(fields...); err != nil {
+				return PhaseSelection{}, err
+			}
+		}
+	}
 	view, err := taskstate.Project(current)
 	if err != nil {
 		return PhaseSelection{}, err
@@ -111,7 +125,11 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 	s.recovery = nil
 	inspection, _ := selected.Outcome()
 	s.opts.Inspected(inspection)
+	reportRecoveryInspection(s.reporter(), current, inspection)
 	switch inspection.Condition {
+	case phaseexec.AttachedExecutionRecoverable:
+		s.reconciledInterruption = true
+		return PhaseSelection{}, false, nil
 	case phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
 		return phaseexec.Return[struct{}, PhaseOutcome](Stopped{}), true, s.opts.StillActive()
 	default:
