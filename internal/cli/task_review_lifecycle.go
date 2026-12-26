@@ -80,16 +80,6 @@ func (f taskReviewLifecycleFrontend) AutonomousFollowUp(
 	return err
 }
 
-func (f taskReviewLifecycleFrontend) FollowUpRunIncomplete(ctx workflow.ReviewAttemptContext, runAttempt int) error {
-	_, err := fmt.Fprintf(
-		f.command.ErrOrStderr(),
-		"Autonomous follow-up run attempt %d exited without completion; run `orpheus agent done` or `orpheus task run %s` before reviewing again.\n",
-		runAttempt,
-		ctx.TaskID(),
-	)
-	return err
-}
-
 func (f taskReviewLifecycleFrontend) PromptFreshReviewBlockerDispositions(
 	ctx workflow.ReviewContext,
 	blockers []review.FreshReviewBlocker,

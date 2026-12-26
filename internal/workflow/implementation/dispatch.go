@@ -12,6 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // Dispatch selects implementation command resolution, reservation, and attached
@@ -19,6 +20,7 @@ import (
 type Dispatch struct {
 	Paths                state.Paths
 	Logger               *slog.Logger
+	Reporter             progress.Reporter
 	UsageCaptureEnv      map[string]string
 	InspectResumeSession agent.ResumeSessionInspector
 	prepared             *agent.PreparedExecution
@@ -27,6 +29,10 @@ type Dispatch struct {
 	Run                  func(context.Context, ImplementationRun) agent.ExecutionResult
 	BeforeRun            func() error
 	Results              phaseexec.AgentResults
+}
+
+func (s *Dispatch) reporter() progress.Reporter {
+	return progress.OrNop(s.Reporter)
 }
 
 // DispatchStartOptions describes the implementation attempt to launch in a

@@ -5,6 +5,7 @@ package cli_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -16,14 +17,34 @@ import (
 
 func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		failure error
-		status  taskstate.RunStatus
-		handoff bool
+		name           string
+		failure        error
+		status         taskstate.RunStatus
+		handoff        bool
+		wantOutcome    string
+		wantResumeText string
 	}{
-		{name: "successful exit", status: taskstate.RunStatusSucceeded},
-		{name: "failed exit with handoff", handoff: true, failure: errors.New("agent failed"), status: taskstate.RunStatusFailed},
-		{name: "failed exit", failure: errors.New("agent failed"), status: taskstate.RunStatusFailed},
+		{
+			name:           "successful exit",
+			status:         taskstate.RunStatusSucceeded,
+			wantOutcome:    "✗ Agent exited successfully without completion (",
+			wantResumeText: "Status: previous attempt exited without completion",
+		},
+		{
+			name:           "failed exit with handoff",
+			handoff:        true,
+			failure:        errors.New("agent failed"),
+			status:         taskstate.RunStatusFailed,
+			wantOutcome:    "✗ Agent exited with error after submitting completion (",
+			wantResumeText: "Status: previous attempt exited with error after submitting completion",
+		},
+		{
+			name:           "failed exit",
+			failure:        errors.New("agent failed"),
+			status:         taskstate.RunStatusFailed,
+			wantOutcome:    "✗ Agent exited with error without completion (",
+			wantResumeText: "Status: previous attempt exited with error",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
@@ -50,6 +71,9 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 			} else {
 				require.NoError(t, err, "stderr: %s", stderr)
 			}
+			assert.Contains(t, stderr, test.wantOutcome)
+			assert.Contains(t, stderr, "Retry with: orpheus task run "+taskID)
+			assert.NotContains(t, stderr, "✓ Agent finished successfully")
 
 			before, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, before.Runs, 1)
@@ -68,6 +92,10 @@ func TestIntegrationWorkflowTaskRunUnfinishedRepoRootContinuesThroughCompletion(
 
 			require.NoError(t, err, "stderr: %s", stderr)
 			assert.Contains(t, stdout, "Recorded completion for "+taskID)
+			assert.Contains(t, stderr, "◆ IMPLEMENTATION · resumed\n  Attempt: 1\n  "+test.wantResumeText+"\n")
+			assert.NotContains(t, stderr, test.wantOutcome, "resuming must not replay prior execution result")
+			assert.Contains(t, stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
+			assert.Contains(t, stderr, "✓ Agent finished successfully (")
 			final, item := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 2)
 			assert.Equal(t, before.Runs[0], final.Runs[0])
@@ -121,6 +149,16 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 
 	require.NoError(t, err, "stderr: %s", stderr)
 	assert.Contains(t, stderr, "reconciled interrupted implementation attempt")
+	interruptedIdx := strings.Index(stderr, "◆ IMPLEMENTATION · resumed\n  ! Attempt 1 interrupted (supervisor_and_child_pids_absent)\n")
+	prepIdx := strings.Index(stderr, "◆ PREPARATION\n")
+	attempt2Idx := strings.Index(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
+	require.NotEqual(t, -1, interruptedIdx, "interruption must be reported under resumed Implementation")
+	require.NotEqual(t, -1, prepIdx)
+	require.NotEqual(t, -1, attempt2Idx)
+	assert.Less(t, interruptedIdx, prepIdx, "interruption must be reported before retry preparation")
+	assert.Less(t, prepIdx, attempt2Idx)
+	assert.NotContains(t, stderr, "Attempt 1 interrupted (supervisor_and_child_pids_absent) (")
+	assert.Contains(t, stderr, "✓ Agent finished successfully (")
 	final, item := fixture.loadFinalTask(taskID)
 	require.Len(t, final.Runs, 2)
 	assert.Nil(t, final.Work.Workflows[0].Experiments, "process recovery must not enroll a historical workflow")
@@ -199,9 +237,11 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 				require.NoError(t, err)
 				assert.Contains(t, stderr, "IMPLEMENTATION")
 				if expectedCondition == "live" {
+					assert.Contains(t, stderr, "! Attempt 1 still active (")
 					assert.Contains(t, stdout, "implementation attempt 1 is still active")
 					assert.Contains(t, inspection, "wait for it to finish")
 				} else {
+					assert.Contains(t, stderr, "! Attempt 1 process state unverifiable (")
 					assert.Contains(t, stdout, "implementation attempt 1 is unverifiable")
 					assert.Contains(t, stdout, "orpheus doctor")
 					assert.Contains(t, inspection, "is unverifiable")

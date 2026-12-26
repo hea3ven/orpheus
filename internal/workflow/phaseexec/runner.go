@@ -157,8 +157,12 @@ type AgentResults struct {
 // their purpose-specific diagnostics without merging the persistence attempts.
 func (r AgentResults) UsageThenProcess(ctx context.Context, usage, process Change) (work.State, error, error) {
 	ctx = context.WithoutCancel(ctx)
-	_, first := r.Commit(ctx, usage)
-	current, second := r.Commit(ctx, process)
+	firstState, first := r.Commit(ctx, usage)
+	secondState, second := r.Commit(ctx, process)
+	current := secondState
+	if second != nil && first == nil {
+		current = firstState
+	}
 	return current, first, second
 }
 func (r AgentResults) ProcessThenUsage(ctx context.Context, process, usage Change) (work.State, error, error) {

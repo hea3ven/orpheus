@@ -101,6 +101,28 @@ func TestIntegrationWorkflowProgressAnnouncesTaskAndAllSixPhaseEntriesIncludingR
 	}, "\n")
 	assert.Contains(t, stderr1, prepBlock+"\n\n◆ IMPLEMENTATION\n", "fresh dedicated preparation reports separate branch and worktree outcomes, activation, and saved baseline before Implementation")
 	assert.NotContains(t, stderr1, "Baseline: ", "fresh preparation establishes baseline as an outcome, not pre-existing context")
+	assert.Contains(t, stderr1, "◆ IMPLEMENTATION\n  Implementer: builder\n", "first implementation announces selected implementer without Attempt: 1")
+	assert.NotContains(t, stderr1, "Attempt: 1\n", "first implementation omits redundant Attempt: 1")
+	assert.Contains(t, stderr1, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: builder\n  Follow-up: R1\n", "follow-up implementation announces saved attempt, implementer, and follow-up revision")
+	assert.Equal(t, 2, strings.Count(stderr1, "✓ Agent finished successfully ("), "each completed implementation emits one timed success result")
+
+	savedAfterRun1, _ := f.loadFinalTask(taskID)
+	activeRun1 := savedAfterRun1.Work.ActiveWorkflow()
+	externalRun1, ok := activeRun1.LastPhase().(*work.ExternalReviewPhase)
+	require.True(t, ok)
+	pubPhase1 := activeRun1.Phases[externalRun1.Publication.Phase].(*work.PublicationPhase)
+	pubContext := strings.Join([]string{
+		"◆ PUBLICATION",
+		"  Flow: Pull request (ready for review)",
+		"  Destination: origin/main",
+		"  Input: R1 (" + pubPhase1.Input.Code.Commit[:7] + ")",
+	}, "\n")
+	assert.Contains(t, stderr1, pubContext+"\n")
+	assert.Equal(t, 1, strings.Count(stderr1, "  ✓ Squashed changes into public commit "+pubPhase1.Operation.Public.Commit[:7]+"\n"))
+	assert.NotContains(t, stderr1, "  Reviewed: ")
+	assert.NotContains(t, stderr1, "  Public commit: ")
+	assert.NotContains(t, stderr1, "Destination changed since review")
+	assert.NotContains(t, stderr1, "Packaging changed tree")
 
 	stateAfterRun1, _ := f.loadFinalTask(taskID)
 	require.Len(t, stateAfterRun1.Runs, 2)
@@ -359,6 +381,29 @@ func TestIntegrationWorkflowProgressHandlesEarlyFailureDependencyFailureAndHeadi
 		require.ErrorIs(t, err, writeErr)
 		assert.Nil(t, repo.worktrees[worktreeDir], "failed baseline context write must stop before recreating worktree")
 		assert.Len(t, f.agent.launches, 1)
+	})
+
+	t.Run("failed implementation context write stops before agent launch and records failed start", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id := f.withOpenTask()
+		f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		f.configureImplementer("builder", agent.Profile{Command: "unused-agent"})
+		captures := 0
+		f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			captures++
+			return aCapturedPiUsage()
+		}
+
+		writeErr := errors.New("stderr closed before implementation context")
+		err := f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Implementer: builder", err: writeErr}, "task", "run", id)
+		require.ErrorIs(t, err, writeErr)
+		assert.Empty(t, f.agent.launches, "agent must not launch after failed implementation context write")
+		assert.Zero(t, captures, "usage capture must not run when launch was prevented")
+		final, _ := f.loadFinalTask(id)
+		require.Len(t, final.Runs, 1)
+		assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
+		assert.Zero(t, final.Runs[0].Execution.ChildPID)
+		assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
 	})
 }
 

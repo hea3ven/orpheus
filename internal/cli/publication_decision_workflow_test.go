@@ -481,13 +481,18 @@ func TestIntegrationWorkflowPackagingTreeChangesDeliverActualCommitAndDiscloseRe
 		return nil
 	}
 	git.losePush = true
-	_, _, err := f.runError("a\n", "task", "run", id)
+	_, stderr1, err := f.runError("a\n", "task", "run", id)
 	require.ErrorIs(t, err, git.observeError)
 	git.losePush, git.observeError = false, nil
-	f.run("", "task", "run", id)
+	_, stderr2 := f.run("", "task", "run", id)
 	final, _ := f.loadFinalTask(id)
 	p := assertPRDelivered(t, final)
 	hookCommit := checkout.head
+	assert.Contains(t, stderr1, "  ✓ Squashed changes into public commit "+hookCommit[:7]+"\n")
+	assert.Contains(t, stderr1, "  ! Packaging changed tree "+p.Input.Code.Tree[:7]+" → "+p.Operation.Public.Tree[:7]+" (commit "+hookCommit[:7]+"); changes not reviewed\n")
+	assert.Contains(t, stderr2, "  Public commit: "+hookCommit[:7]+"\n")
+	assert.Contains(t, stderr2, "  ! Packaging changed tree "+p.Input.Code.Tree[:7]+" → "+p.Operation.Public.Tree[:7]+" (commit "+hookCommit[:7]+"); changes not reviewed\n")
+	assert.NotContains(t, stderr2, "Squashed changes into public commit", "resuming an already-packaged commit reports it as context, not a new squash")
 	assert.Equal(t, memoryTreeID(map[string]string{"filters.conf": "alpha\n", "hook.txt": "actual hook output\n"}), p.Operation.Public.Tree)
 	assert.Equal(t, p.Operation.Public.Commit, hookCommit)
 	assert.Equal(t, reviewed, p.Input.Code.Commit)
@@ -505,6 +510,7 @@ func TestIntegrationWorkflowPackagingTreeChangesDeliverActualCommitAndDiscloseRe
 func TestIntegrationWorkflowPublicationRepairVerifiesSavedSelectionUntilNextInvocation(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	id, checkout, pr := f.withCapturedPRInput()
+	reviewed := checkout.head
 	git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
 	interrupted := errors.New("commit interrupted")
 	git.hook = func(*memoryWorktree) error { return interrupted }
@@ -535,6 +541,10 @@ func TestIntegrationWorkflowPublicationRepairVerifiesSavedSelectionUntilNextInvo
 	_, notice, err := f.runError("c\n", "task", "run", id)
 	require.ErrorIs(t, err, phaseexec.ErrStaleInput)
 	assert.Equal(t, 1, strings.Count(notice, "Recovery ["))
+	assert.Contains(t, notice, "  Selected repaired input "+repaired[:7]+"\n")
+	assert.Contains(t, notice, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+repaired[:7]+"\n  ! Operator input "+repaired[:7]+" differs from reviewed "+reviewed[:7]+" (")
+	assert.NotContains(t, notice, "Restored publication input")
+	assert.NotContains(t, notice, "Squashed changes into public commit")
 	selected, _ := f.loadFinalTask(id)
 	plan := selected.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 	assert.Equal(t, repaired, plan.Input.Code.Commit)
@@ -550,6 +560,10 @@ func TestIntegrationWorkflowPublicationRepairVerifiesSavedSelectionUntilNextInvo
 	assert.NotContains(t, notice, "Recovery [")
 	final, _ := f.loadFinalTask(id)
 	delivered := assertPRDelivered(t, final)
+	assert.Contains(t, notice, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+repaired[:7]+"\n")
+	assert.Contains(t, notice, "  ! Destination changed since review: "+checkout.initial[:7]+" → "+advanced[:7]+"\n")
+	assert.Equal(t, 1, strings.Count(notice, "  ✓ Squashed changes into public commit "+delivered.Operation.Public.Commit[:7]+"\n"))
+	assert.NotContains(t, notice, "Selected repaired input", "retry must not replay previous recovery selection")
 	assert.Equal(t, advanced, delivered.Destination.Commit)
 	assert.Equal(t, repaired, delivered.Input.Code.Commit)
 	assert.Equal(t, "operator repair\n", checkout.filesAt(pr.repo.originHeads[checkout.branch])["repair.txt"])
@@ -692,6 +706,8 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 					require.ErrorIs(t, err, persistenceFailure)
 				}
 				assert.Equal(t, 1, strings.Count(notice, "Recovery ["))
+				assert.Contains(t, notice, "  ✓ Restored publication input "+reviewed[:7]+"\n", "confirmed restoration stays visible when repackaging or save fails")
+				assert.NotContains(t, notice, "Squashed changes into public commit", "failed repackaging or save must not report a squash")
 				preserved, _ := f.loadFinalTask(id)
 				assert.Equal(t, interrupted, preserved)
 				assert.NotContains(t, pr.repo.originHeads, branch)
@@ -723,12 +739,17 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				assert.Contains(t, notice, "to saved input "+reviewed)
 				assert.Contains(t, notice, "Tracked changes and these untracked paths will be discarded")
 				assert.Contains(t, notice, "?? notes.txt")
+				assert.Contains(t, notice, "  ⏸ Left checkout untouched for manual repair\n    Resume with: orpheus task run "+id+"\n")
+				assert.NotContains(t, notice, "Restored publication input")
+				assert.NotContains(t, notice, "Selected repaired input")
 				assert.Equal(t, beforeHead, checkout.head)
 				assert.Equal(t, beforeContents, checkout.files["filters.conf"])
 				for _, input := range []string{"q\nr\n", "invalid\nr\n", "r", ""} {
 					stdout, notice := f.run(input, "task", "run", id)
 					assert.Empty(t, stdout, "input %q", input)
 					assert.Equal(t, 1, strings.Count(notice, "Recovery ["), "input %q", input)
+					assert.Contains(t, notice, "  ⏸ Publication recovery paused\n    Resume with: orpheus task run "+id+"\n", "input %q", input)
+					assert.NotContains(t, notice, "Left checkout untouched", "input %q", input)
 				}
 				outputFault := errors.New("recovery output unavailable")
 				for _, trigger := range []string{"-- STEP: recover-publication (", "PUBLICATION RECOVERY", "Recovery ["} {
@@ -794,8 +815,15 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				reopened := f.backend.tasks[id]
 				reopened.Status = taskmodel.StatusInProgress
 				f.backend.tasks[id] = reopened
-				f.run("r\n", "task", "run", id)
+				_, recoveryNotice := f.run("r\n", "task", "run", id)
 				assert.NotContains(t, checkout.files, "notes.txt")
+				assert.Contains(t, recoveryNotice, "  ✓ Restored publication input "+reviewed[:7]+"\n")
+				assert.Equal(t, 1, strings.Count(recoveryNotice, "  ✓ Squashed changes into public commit "+checkout.head[:7]+"\n"))
+				assert.Less(t,
+					strings.Index(recoveryNotice, "  ✓ Restored publication input "+reviewed[:7]+"\n"),
+					strings.Index(recoveryNotice, "  ✓ Squashed changes into public commit "+checkout.head[:7]+"\n"),
+				)
+				assert.NotContains(t, recoveryNotice, "Selected repaired input")
 			} else {
 				f.run("", "task", "run", id)
 			}

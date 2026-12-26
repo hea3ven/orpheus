@@ -43,7 +43,6 @@ type ReviewLifecycleFrontend interface {
 	PipelinePresentation(ReviewAttemptContext) (ReviewPipelinePresentation, error)
 	ReviewResumed(ReviewAttemptContext) error
 	AutonomousFollowUp(ReviewAttemptContext, int, []int) error
-	FollowUpRunIncomplete(ReviewAttemptContext, int) error
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
 }
 
