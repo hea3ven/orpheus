@@ -85,7 +85,12 @@ func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptR
 		return phaseexec.Result{Err: err}
 	}
 	if manualSelect {
-		s.selectedRepairedCommit = plan.Input.Code.Commit
+		commit := plan.Input.Code.Commit
+		s.afterExecute = func(err error) {
+			if err == nil {
+				s.reportSelectedRepairedInput(commit)
+			}
+		}
 	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
 		if interrupted != nil {

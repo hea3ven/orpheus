@@ -42,7 +42,7 @@ type Service struct {
 	reported                 bool
 	reportedContext          *reportedPublicationContext
 	disclosedPackagingCommit string
-	selectedRepairedCommit   string
+	afterExecute             func(error)
 	entry                    *work.AttemptRef
 
 	refreshed        bool
@@ -135,41 +135,31 @@ func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection,
 	return s.delivered(current, selected)
 }
 
-// Execute reports confirmed packaging, recovery selections, and delivery when
-// their verified receipts are first committed.
+// Execute runs one delivery operation, invokes any operation-registered
+// post-commit reporting hook, and logs newly confirmed delivery.
 func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
-	beforeWorkflow := lastWorkflow(&current)
-	beforePhaseCount := 0
-	var before *work.PublicationPhase
-	if beforeWorkflow != nil {
-		beforePhaseCount = len(beforeWorkflow.Phases)
-		before, _ = beforeWorkflow.LastPhase().(*work.PublicationPhase)
-	}
+	before := latestPublication(current)
 	delivered := before != nil && before.Delivery != nil
-	hadPublic := before != nil && before.Operation != nil && before.Operation.Public != nil
-	s.selectedRepairedCommit = ""
+	s.afterExecute = nil
 	saved, err := execute(ctx, current, op)
-	selectedRepaired := s.selectedRepairedCommit
-	s.selectedRepairedCommit = ""
-	if err == nil {
-		afterWorkflow := lastWorkflow(&saved)
-		afterPhaseCount := 0
-		var after *work.PublicationPhase
-		if afterWorkflow != nil {
-			afterPhaseCount = len(afterWorkflow.Phases)
-			after, _ = afterWorkflow.LastPhase().(*work.PublicationPhase)
-		}
-		if after != nil && afterPhaseCount == beforePhaseCount && !hadPublic && after.Operation != nil && after.Operation.Public != nil {
-			s.reporter().Outcome(progress.Success("Squashed changes into public commit %.7s", after.Operation.Public.Commit))
-		}
-		if selectedRepaired != "" && afterPhaseCount > beforePhaseCount {
-			s.reporter().Outcome(progress.Info("Selected repaired input %.7s", selectedRepaired))
-		}
-		if !delivered && s.Logger != nil {
-			s.logDelivery(ctx, saved)
-		}
+	afterExecute := s.afterExecute
+	s.afterExecute = nil
+	if afterExecute != nil {
+		afterExecute(err)
+	}
+	if err == nil && !delivered && s.Logger != nil {
+		s.logDelivery(ctx, saved)
 	}
 	return saved, err
+}
+
+func latestPublication(current work.State) *work.PublicationPhase {
+	w := lastWorkflow(&current)
+	if w == nil {
+		return nil
+	}
+	p, _ := w.LastPhase().(*work.PublicationPhase)
+	return p
 }
 
 func (s *Service) logDelivery(ctx context.Context, saved work.State) {
@@ -289,40 +279,52 @@ func appendPublication(owner work.AttemptRef, plan *work.PublicationPhase) phase
 	})
 }
 
+type prLinkResult uint8
+
+const (
+	prLinkNone prLinkResult = iota
+	prLinkCreated
+	prLinkConfirmed
+	prLinkConflict
+)
+
 func (s *Service) recordPRMetadata(owner work.AttemptRef, url string) phaseexec.Operation {
 	return operation("record publication PR", owner, func(_ *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			observed, err := recordPublicationPR(ctx, s.Backend, s.Task, url)
-			if err == nil {
-				s.Task, s.metadataObserved = observed, true
+			observed, linkResult, err := recordPublicationPR(ctx, s.Backend, s.Task, url)
+			if err != nil {
+				s.reportPRLinkFailure(url, linkResult)
+				return phaseexec.Result{Err: err}
 			}
-			return phaseexec.Result{Err: err}
+			s.Task, s.metadataObserved = observed, true
+			s.reportPRLinkSuccess(linkResult)
+			return phaseexec.Result{}
 		}}, nil
 	})
 }
 
-func recordPublicationPR(ctx context.Context, backend Backend, item task.Task, url string) (task.Task, error) {
+func recordPublicationPR(ctx context.Context, backend Backend, item task.Task, url string) (task.Task, prLinkResult, error) {
 	metadata := item.OrpheusMetadata()
 	if metadata.HasPRURL && metadata.PRURL != "" && metadata.PRURL != url {
-		return task.Task{}, errors.New("task source names a different PR; refusing to overwrite it")
+		return task.Task{}, prLinkConflict, errors.New("task source names a different PR; refusing to overwrite it")
 	}
 	if metadata.HasPRURL && metadata.PRURL == url {
-		return item, nil
+		return item, prLinkConfirmed, nil
 	}
 	if backend == nil {
-		return task.Task{}, errors.New("publication task source is required")
+		return task.Task{}, prLinkNone, errors.New("publication task source is required")
 	}
 	if err := backend.SetPRURL(ctx, item.ID, url); err != nil {
-		return task.Task{}, err
+		return task.Task{}, prLinkNone, err
 	}
 	observed, err := backend.Get(ctx, item.ID)
 	if err != nil {
-		return task.Task{}, err
+		return task.Task{}, prLinkNone, err
 	}
 	if observed.OrpheusMetadata().PRURL != url {
-		return task.Task{}, errors.New("task-source PR update was not independently observed")
+		return task.Task{}, prLinkNone, errors.New("task-source PR update was not independently observed")
 	}
-	return observed, nil
+	return observed, prLinkCreated, nil
 }
 
 func needsRefRelease(p *work.PublicationPhase) bool {
@@ -333,7 +335,11 @@ func needsRefRelease(p *work.PublicationPhase) bool {
 }
 
 func (s *Service) releaseHistory(owner work.AttemptRef) phaseexec.Operation {
-	return operation("release private publication history", owner, func(_ *work.State, w *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
+	return operation("release private publication history", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+		prURL := ""
+		if prDelivery, ok := p.Delivery.(*work.PullRequestDelivery); ok {
+			prURL = prDelivery.PullRequest.URL
+		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			root := owner
 			root.Phase = 0
@@ -341,9 +347,19 @@ func (s *Service) releaseHistory(owner work.AttemptRef) phaseexec.Operation {
 			revisions = revisions[:len(revisions)-1]
 			err := ReleasePrivatePublicationRefs(ctx, s.Git, w.Context().Directory, []string{revisions, phaseexec.PublicationInputNamespace(root) + "/"})
 			if err != nil {
+				if prURL != "" {
+					s.reportPRRefReleaseFailure(prURL, false)
+				}
 				return phaseexec.Result{Err: err}
 			}
 			at := time.Now().UTC()
+			if prURL != "" {
+				s.afterExecute = func(err error) {
+					if err != nil {
+						s.reportPRRefReleaseFailure(prURL, true)
+					}
+				}
+			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 				p.PrivateRefsReleasedAt = &at
 				return true, nil

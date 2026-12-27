@@ -82,40 +82,57 @@ func verifyPublicParent(ctx context.Context, git Git, req PublicCommitRequest, c
 	return nil
 }
 
+// PublicBranchPush describes what PushPublicCommit independently observed on origin.
+type PublicBranchPush uint8
+
+const (
+	// PublicBranchUnverified means PushPublicCommit did not independently verify
+	// the expected commit on origin.
+	PublicBranchUnverified PublicBranchPush = iota
+	// PublicBranchConfirmed means origin already matched the expected commit
+	// before any push was attempted.
+	PublicBranchConfirmed
+	// PublicBranchPushed means this call pushed the branch and independently
+	// verified the expected commit on origin.
+	PublicBranchPushed
+)
+
 // PushPublicCommit delivers only the durably recorded initial public commit.
 // A lease permits creation of an absent ref, never replacement of remote work.
-func PushPublicCommit(ctx context.Context, git Git, req PublicCommitRequest, public revisions.Record) error {
+// When remote identity is verified before upstream tracking fails, it returns
+// PublicBranchPushed or PublicBranchConfirmed alongside the tracking error.
+func PushPublicCommit(ctx context.Context, git Git, req PublicCommitRequest, public revisions.Record) (PublicBranchPush, error) {
 	current, err := InspectPublicationCheckout(ctx, git, req.Directory, req.Branch)
 	if err != nil {
-		return err
+		return PublicBranchUnverified, err
 	}
 	if current.Commit != public.Commit || current.Tree != public.Tree {
-		return errors.New("public checkout differs from the recorded authorized publication")
+		return PublicBranchUnverified, errors.New("public checkout differs from the recorded authorized publication")
 	}
 	if err := verifyPublicParent(ctx, git, req, public.Commit); err != nil {
-		return err
+		return PublicBranchUnverified, err
 	}
 	remote, err := git.ObservePublicHead(ctx, req.Directory, req.Branch)
 	if err != nil {
-		return err
+		return PublicBranchUnverified, err
 	}
 	if remote == public.Commit {
-		return git.TrackPublicBranch(ctx, req.Directory, req.Branch, public.Commit)
+		return PublicBranchConfirmed, git.TrackPublicBranch(ctx, req.Directory, req.Branch, public.Commit)
 	}
 	if remote != "" {
-		return errors.New("unexpected public head; reconcile before publication")
+		return PublicBranchUnverified, errors.New("unexpected public head; reconcile before publication")
 	}
 	if err := git.PushNewPublicBranch(ctx, req.Directory, req.Branch, public.Commit); err != nil {
-		return err
+		return PublicBranchUnverified, err
 	}
 	remote, err = git.ObservePublicHead(ctx, req.Directory, req.Branch)
 	if err != nil {
-		return err
+		return PublicBranchUnverified, err
 	}
 	if remote != public.Commit {
-		return errors.New("public head changed before upstream setup; reconcile before publication")
+		return PublicBranchUnverified, errors.New("public head changed before upstream setup; reconcile before publication")
 	}
-	return git.TrackPublicBranch(ctx, req.Directory, req.Branch, public.Commit)
+	return PublicBranchPushed, git.TrackPublicBranch(ctx, req.Directory, req.Branch, public.Commit)
 }
 
 // publicCheckpointNamespace retains live output independently of private history.

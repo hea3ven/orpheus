@@ -20,7 +20,8 @@ type publicPreflight struct {
 }
 
 type prObservation struct {
-	url string
+	url     string
+	created bool
 }
 
 func (s *Service) nextPR(current work.State, selected committedPublication) (PhaseSelection, error) {
@@ -108,6 +109,11 @@ func (s *Service) packagePublic(owner work.AttemptRef) phaseexec.Operation {
 				return phaseexec.Result{Err: err}
 			}
 			actual := work.CodeIdentity{Commit: public.Commit, Tree: public.Tree}
+			s.afterExecute = func(err error) {
+				if err == nil {
+					s.reportPublicCommitSquashed(actual.Commit)
+				}
+			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 				p.Operation.Public = &actual
 				return true, nil
@@ -145,7 +151,9 @@ func (s *Service) pushPublicBranch(owner work.AttemptRef) phaseexec.Operation {
 		req := publicationRequest(w, p)
 		public := revisions.Record{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if err := PushPublicCommit(ctx, s.Git, req, public); err != nil {
+			result, err := PushPublicCommit(ctx, s.Git, req, public)
+			s.reportPublicBranchPush(req.Branch, result)
+			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
 			s.preflight.pushed = true
@@ -211,7 +219,7 @@ func (s *Service) createPR(owner work.AttemptRef) phaseexec.Operation {
 			if err := s.verifyPublicationPR(ctx, created.URL, w.Context().TaskBranch, p.Destination.Branch, p.Operation.Public.Commit, s.diagnostics(w)); err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			s.prObservation = &prObservation{url: created.URL}
+			s.prObservation = &prObservation{url: created.URL, created: true}
 			return s.prDeliveryResult(ctx, owner, w, p)
 		}}, nil
 	})
@@ -224,18 +232,29 @@ func (s *Service) observePRDelivery(owner work.AttemptRef) phaseexec.Operation {
 }
 
 func (s *Service) prDeliveryResult(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) phaseexec.Result {
+	obs := *s.prObservation
 	public := revisions.Record{Commit: p.Operation.Public.Commit, Tree: p.Operation.Public.Tree}
-	expected := pullrequest.PullRequestStatus{URL: s.prObservation.url, State: pullrequest.StateOpen, HeadBranch: w.Context().TaskBranch, BaseBranch: p.Destination.Branch, HeadCommit: public.Commit}
+	expected := pullrequest.PullRequestStatus{URL: obs.url, State: pullrequest.StateOpen, HeadBranch: w.Context().TaskBranch, BaseBranch: p.Destination.Branch, HeadCommit: public.Commit}
 	if err := s.ensurePublicationContent(ctx, s.Source.Repository.Path, s.prContent(p), expected, s.diagnostics(w)); err != nil {
+		s.reportIncompletePRDelivery(obs, prDeliveryStageContent)
 		return phaseexec.Result{Err: err}
 	}
 	if err := s.verifyPublicationPR(ctx, expected.URL, expected.HeadBranch, expected.BaseBranch, public.Commit, s.diagnostics(w)); err != nil {
+		s.reportIncompletePRDelivery(obs, prDeliveryStagePRVerification)
 		return phaseexec.Result{Err: err}
 	}
 	if err := verifyPublishedOutput(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch, public); err != nil {
+		s.reportIncompletePRDelivery(obs, prDeliveryStageBranchVerification)
 		return phaseexec.Result{Err: err}
 	}
 	delivered := &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: expected.URL}, ObservedAt: time.Now().UTC()}
+	s.afterExecute = func(err error) {
+		if err != nil {
+			s.reportIncompletePRDelivery(obs, prDeliveryStageSave)
+			return
+		}
+		s.reportPRDelivery(expected.URL, obs.created)
+	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 		p.Delivery = delivered
 		return true, nil

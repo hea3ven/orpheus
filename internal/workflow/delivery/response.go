@@ -118,6 +118,11 @@ func (s *Service) restore(ctx context.Context, w *work.Workflow, p *work.Publica
 		return phaseexec.Result{Err: err}
 	}
 	actual := work.CodeIdentity{Commit: public.Commit, Tree: public.Tree}
+	s.afterExecute = func(err error) {
+		if err == nil {
+			s.reportPublicCommitSquashed(actual.Commit)
+		}
+	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 		p.Operation.Public = &actual
 		return true, nil
@@ -134,6 +139,11 @@ func (s *Service) manualRepair(ctx context.Context, w *work.Workflow, p *work.Pu
 	if err := s.observePublicationInput(ctx, w, nextOwner, &plan, nil); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	s.selectedRepairedCommit = plan.Input.Code.Commit
+	commit := plan.Input.Code.Commit
+	s.afterExecute = func(err error) {
+		if err == nil {
+			s.reportSelectedRepairedInput(commit)
+		}
+	}
 	return phaseexec.Result{Update: appendPublication(owner, &plan)}
 }
