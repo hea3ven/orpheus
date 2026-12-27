@@ -84,10 +84,8 @@ func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.S
 		}}
 }
 
-func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
-	base := inv.base
-	runner := s.runner(base.RepoID(), base.TaskID())
-	phase := &externalreview.Service{
+func (s Controller) newExternalReviewService(base ReviewContext, runner phaseexec.Runner) *externalreview.Service {
+	return &externalreview.Service{
 		Paths:            s.Paths,
 		Repository:       base.Source.Repository,
 		Task:             base.Task,
@@ -97,17 +95,27 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 		ProcessProbe:     s.ProcessProbe,
 		Load:             runner.Load,
 		Checkpoint:       runner.Commit,
+		Reporter:         s.reporter(),
 		Logger:           s.Logger,
 		Observed: func(prState pullrequest.State) error {
 			return s.notify(base.RepoID(), base.Task, true, applyObservedPRState(prState))
 		},
 	}
+}
+
+func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
+	base := inv.base
+	runner := s.runner(base.RepoID(), base.TaskID())
+	phase := s.newExternalReviewService(base, runner)
 	intent := externalreview.Intent{
 		UpdatePolicy: inv.options.gitBranchUpdatePolicy(),
 		RecoveryOnly: base.Task.Status == task.StatusClosed,
 	}
 	return phaseDriver{
 		phase: progress.Phase{Kind: progress.PhaseExternalReview, Resumed: true},
+		execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
+			return phase.Execute(ctx, current, op, runner.Execute)
+		},
 		next: func(_ context.Context, current work.State) (phaseSelection, error) {
 			selected, err := phase.Next(current, intent)
 			if err != nil {

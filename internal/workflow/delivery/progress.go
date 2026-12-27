@@ -390,3 +390,7 @@ func (s *Service) reportDirectDeliverySaveFailure(dest work.Destination, commit 
 		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
 	))
 }
+
+func (s *Service) resolverRetryAdvice() progress.Field {
+	return progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID)
+}

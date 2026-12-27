@@ -14,6 +14,21 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
+func (s *Service) takePendingResolver() *phaseexec.PendingConflictResolution {
+	pending := s.pendingResolver
+	s.pendingResolver = nil
+	return pending
+}
+
+func (s *Service) finishUnverifiedResolver(ctx context.Context, cause error) {
+	pending := s.takePendingResolver()
+	if pending == nil {
+		return
+	}
+	pending.Finish(phaseexec.OutputExpanded)
+	pending.ReportVerificationFailure(ctx, s.reporter(), false, cause, s.resolverRetryAdvice())
+}
+
 // Only a conflict started by this invocation can reach the resolver.
 func (s *Service) nextResolver(owner work.AttemptRef) phaseexec.Operation {
 	if s.resolverObserved {
@@ -59,26 +74,65 @@ func (s *Service) runResolver(owner work.AttemptRef) phaseexec.Operation {
 		}
 		p.DirectSync.Execution = &observed
 		return phaseexec.Prepared{Changed: true, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			result := launch.Execute(ctx, execution)
-			if result.Started && result.Exit == nil {
-				return phaseexec.Result{Err: errors.Join(result.Err, errors.New("direct resolver has no safe observed exit; publication remains unresolved"))}
-			}
-			effectErr := result.Err
-			if effectErr == nil && (result.Exit == nil || result.Exit.Code != 0) {
-				effectErr = fmt.Errorf("direct resolver did not exit successfully; continue task run for operator recovery")
-			}
-			if effectErr == nil {
-				s.resolverObserved = true
-			}
-			return phaseexec.Result{Err: effectErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				if p.DirectSync == nil || p.DirectSync.Execution == nil {
-					return false, phaseexec.ErrStaleInput
-				}
-				err := observeDirectResolverResult(p.DirectSync.Execution, result)
-				return err == nil, err
-			})}
+			return s.executeDirectResolver(ctx, owner, launch, execution)
 		}}, nil
 	})
+}
+
+func (s *Service) executeDirectResolver(
+	ctx context.Context,
+	owner work.AttemptRef,
+	launch phaseexec.PreparedConflictResolution,
+	execution taskstate.AgentExecution,
+) phaseexec.Result {
+	exec := launch.Execute(ctx, execution)
+	result := exec.Result
+	pending := phaseexec.NewPendingConflictResolution(ctx, execution.StartedAt, exec)
+	s.pendingResolver = pending
+	updateApplied := false
+	s.afterResolverRun = func(saved work.State, err error) {
+		s.settleDirectResolverRun(pending, updateApplied, saved, err)
+	}
+	if result.Started && result.Exit == nil {
+		return phaseexec.Result{Err: errors.Join(result.Err, errors.New("direct resolver has no safe observed exit; publication remains unresolved"))}
+	}
+	effectErr := directResolverEffectError(result)
+	if effectErr == nil {
+		s.resolverObserved = true
+	}
+	return phaseexec.Result{Err: effectErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		if p.DirectSync == nil || p.DirectSync.Execution == nil {
+			return false, phaseexec.ErrStaleInput
+		}
+		err := observeDirectResolverResult(p.DirectSync.Execution, result)
+		if err == nil {
+			updateApplied = true
+		}
+		return err == nil, err
+	})}
+}
+
+func (s *Service) settleDirectResolverRun(pending *phaseexec.PendingConflictResolution, updateApplied bool, saved work.State, err error) {
+	resultSaved := updateApplied && saved.RepositoryID != ""
+	pending.ProcessSaveFailed = !resultSaved
+	if resultSaved {
+		pending.RecordUsageSaved(pending.Result.Usage)
+	}
+	if err != nil {
+		s.pendingResolver = nil
+		pending.Finish(phaseexec.OutputExpanded)
+		pending.ReportExecutionFailure(s.reporter(), s.Task.ID, s.resolverRetryAdvice())
+	}
+}
+
+func directResolverEffectError(result agent.ExecutionResult) error {
+	if result.Err != nil {
+		return result.Err
+	}
+	if result.Exit == nil || result.Exit.Code != 0 {
+		return fmt.Errorf("direct resolver did not exit successfully; continue task run for operator recovery")
+	}
+	return nil
 }
 
 func observeDirectResolverResult(e *work.AgentExecution, result agent.ExecutionResult) error {
@@ -103,12 +157,26 @@ func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operati
 		opts := directSyncOptions(s.Source.Repository, committedPublication{prepared: w.Context(), destination: &p.Destination})
 		files := append([]string(nil), p.DirectSync.ConflictFiles...)
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if _, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.DirectGit, opts, files); err != nil {
+			resolved, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.DirectGit, opts, files)
+			if err != nil {
+				if pending := s.takePendingResolver(); pending != nil {
+					pending.Finish(phaseexec.OutputExpanded)
+					unresolved := resolved.Status == branchsync.TaskBranchSyncConflicted && len(resolved.ConflictFiles) > 0
+					pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRetryAdvice())
+				}
 				return phaseexec.Result{Err: err}
 			}
 			current, err := InspectPublicationCheckout(ctx, s.Git, opts.Worktree, opts.Branch)
 			if err != nil {
+				if pending := s.takePendingResolver(); pending != nil {
+					pending.Finish(phaseexec.OutputExpanded)
+					pending.ReportVerificationFailure(ctx, s.reporter(), false, err, s.resolverRetryAdvice())
+				}
 				return phaseexec.Result{Err: err}
+			}
+			if pending := s.takePendingResolver(); pending != nil {
+				pending.Finish(phaseexec.OutputClear)
+				pending.ReportVerified(s.reporter())
 			}
 			observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
 			s.afterExecute = func(err error) {

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -106,9 +105,9 @@ func TestCanceledResolverReservationLeavesOnlySyncCheckpoint(t *testing.T) {
 		branchResult: &branchsync.TaskBranchSyncResult{ConflictFiles: []string{"conflict.go"}},
 		resolver: &phaseexec.PreparedConflictResolution{
 			Execution: taskstate.AgentExecution{Status: taskstate.RunStatusRunning, Profile: "resolver", Command: "resolver", SupervisorPID: 123, StartedAt: pending.StartedAt},
-			Execute: func(context.Context, taskstate.AgentExecution) agent.ExecutionResult {
+			Execute: func(context.Context, taskstate.AgentExecution) phaseexec.ConflictResolutionExecution {
 				t.Fatal("canceled reservation launched the resolver")
-				return agent.ExecutionResult{}
+				return phaseexec.ConflictResolutionExecution{}
 			},
 		},
 		Checkpoint: func(waitCtx context.Context, change phaseexec.Change) (work.State, error) {

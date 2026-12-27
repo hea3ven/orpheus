@@ -88,6 +88,7 @@ type memorySyncGit struct {
 	commits, rollbacks    int
 	remoteError           error
 	syncError             error
+	commitError           error
 }
 
 func (g *memorySyncGit) Contains(_ context.Context, dir, tip, ancestor string) (bool, error) {
@@ -135,6 +136,9 @@ func (g *memorySyncGit) CommitResolution(_ context.Context, dir, _ string, files
 	}
 	if !g.resolved {
 		return "", slices.Clone(g.conflicts), nil
+	}
+	if g.commitError != nil {
+		return "", nil, g.commitError
 	}
 	g.mergeActive, g.behind = false, false
 	err := g.commit(g.calls[len(g.calls)-1].DefaultBranch)

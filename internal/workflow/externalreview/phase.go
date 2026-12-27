@@ -16,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // Service is scoped to one task and one sync invocation. Native observations are
@@ -31,15 +32,17 @@ type Service struct {
 	Load             func(context.Context) (work.State, error)
 	Checkpoint       func(context.Context, phaseexec.Change) (work.State, error)
 	Observed         func(pullrequest.State) error
+	Reporter         progress.Reporter
 	Logger           *slog.Logger
 
-	reconciled   bool
-	status       *pullrequest.PullRequestStatus
-	presented    bool
-	checkpointed bool
-	branchResult *branchsync.TaskBranchSyncResult
-	resolver     *phaseexec.PreparedConflictResolution
-	outcome      *Open
+	reconciled      bool
+	status          *pullrequest.PullRequestStatus
+	presented       bool
+	checkpointed    bool
+	branchResult    *branchsync.TaskBranchSyncResult
+	resolver        *phaseexec.PreparedConflictResolution
+	pendingResolver *phaseexec.PendingConflictResolution
+	outcome         *Open
 }
 
 type Intent struct {
@@ -88,7 +91,12 @@ func HasActiveSync(current work.State) bool {
 }
 
 // Next never enters Finalization or selects a new publication or task review.
-func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.Selection[Request, Outcome], err error) {
+	defer func() {
+		if err != nil && s.pendingResolver != nil {
+			s.finishUnverifiedResolver(context.Background(), err)
+		}
+	}()
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {
 		return phaseexec.Selection[Request, Outcome]{}, errors.New("external review state belongs to a different task")
 	}
@@ -125,6 +133,22 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		return phaseexec.Return[Request, Outcome](outcome), nil
 	}
 	return s.nextBranch(current, intent, url)
+}
+
+// Execute runs one external-review operation and ensures any open conflict
+// resolver display is finished once with expanded output if execution fails
+// before merge verification settles.
+func (s *Service) Execute(
+	ctx context.Context,
+	current work.State,
+	op phaseexec.Operation,
+	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error),
+) (work.State, error) {
+	saved, err := execute(ctx, current, op)
+	if err != nil && s.pendingResolver != nil {
+		s.finishUnverifiedResolver(ctx, err)
+	}
+	return saved, err
 }
 
 func (s *Service) nextBranch(current work.State, intent Intent, url string) (phaseexec.Selection[Request, Outcome], error) {
@@ -339,8 +363,21 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint, resolver: true}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
+			pending := s.takePendingResolver()
 			if err != nil {
-				return s.recoverFailure(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
+				if pending != nil {
+					pending.Finish(phaseexec.OutputExpanded)
+				}
+				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
+				if pending != nil {
+					unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
+					pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
+				}
+				return res
+			}
+			if pending != nil {
+				pending.Finish(phaseexec.OutputClear)
+				pending.ReportVerified(s.reporter())
 			}
 			return phaseexec.Result{Update: LocalCommitChange(ref, observed.Head)}
 		}}, nil
