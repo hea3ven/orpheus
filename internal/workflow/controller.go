@@ -334,7 +334,7 @@ func isFinalizationStart(current work.State) bool {
 // explicit transition work; it does not change the persisted phase on its own.
 func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phaseDriver, error) {
 	if _, ok := latestWorkflow(&current).LastPhase().(*work.FinalizationPhase); ok {
-		return s.finalizationDriver(inv, true)
+		return s.finalizationDriver(inv, true, false)
 	}
 	w := current.ActiveWorkflow()
 	if w == nil {
@@ -354,7 +354,7 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 		return reviewDriver(inv.base, s.reviewPhase(inv, nil), true), nil
 	case *work.PublicationPhase:
 		if _, direct := phase.Delivery.(*work.DirectDelivery); direct {
-			return s.finalizationDriver(inv, false)
+			return s.finalizationDriver(inv, false, false)
 		}
 		return s.publicationDriver(inv.base)
 	case *work.ExternalReviewPhase:
@@ -402,7 +402,7 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	case publicationDelivered:
 		return s.completeDelivery(current, inv, outcome.Outcome)
 	case externalReviewMerged:
-		return s.finalizationDriver(inv, false)
+		return s.finalizationDriver(inv, false, true)
 	default:
 		return phaseDriver{}, fmt.Errorf("unsupported workflow outcome %T", outcome)
 	}

@@ -621,7 +621,9 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					if direct != nil {
 						input = "a\n"
 					}
-					err = f.runWithWriters(input, io.Discard, stopAtFinalization{injected}, args...)
+					var stopped bytes.Buffer
+					err = f.runWithWriters(input, io.Discard, &stopAtFinalization{err: injected, out: &stopped}, args...)
+					firstStderr = stopped.String()
 				} else if direct == nil {
 					_, firstStderr, err = f.runError("", "task", "run", id)
 				} else {
@@ -650,6 +652,17 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				}
 				if pr != nil && failure == "open finalization" {
 					assert.Contains(t, firstStderr, "  ✓ PR merged\n")
+				}
+				assert.NotContains(t, firstStderr, "  ✓ Closed task\n", "unrecorded or unverified closure must not report recorded closure")
+				assert.NotContains(t, firstStderr, "  ✓ Confirmed task closed\n", "unrecorded or unverified closure must not report recorded closure")
+				assert.NotContains(t, firstStderr, "Removed worktree")
+				if failure == "closure recording" {
+					assert.Contains(t, firstStderr, strings.Join([]string{
+						"  ! Closed task · closure not saved",
+						"    Retry with: orpheus task run " + id,
+					}, "\n")+"\n")
+				} else {
+					assert.NotContains(t, firstStderr, "Closed task")
 				}
 				if failure != "terminal observation" {
 					assert.ErrorContains(t, err, "resume finalization")
@@ -705,9 +718,24 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 
 				if failure == "ambiguous close" {
 					release := holdMutationLock(t, f.paths)
-					_, _, err = f.executeContended("task", "run", id)
+					_, contendedStderr, err := f.executeContended("task", "run", id)
 					var busy *state.LockAcquisitionError
 					require.ErrorAs(t, err, &busy)
+					if pr != nil {
+						assert.Contains(t, contendedStderr, strings.Join([]string{
+							"◆ FINALIZATION · resumed",
+							"  Merged PR: " + fixturePRURL,
+						}, "\n")+"\n")
+					} else {
+						assert.Contains(t, contendedStderr, strings.Join([]string{
+							"◆ FINALIZATION · resumed",
+							"  Delivered: origin/main (" + facts.MergeCommit[:7] + ")",
+						}, "\n")+"\n")
+					}
+					assert.Contains(t, contendedStderr, "  ✓ Confirmed task closed\n")
+					assert.NotContains(t, contendedStderr, "  ✓ Closed task\n", "reconciling an earlier ambiguous close must not claim a new close")
+					assert.NotContains(t, contendedStderr, "Removed worktree")
+					assert.NotContains(t, contendedStderr, "Retained worktree")
 					confirmed, _ := f.loadFinalTask(id)
 					require.NotNil(t, taskstate.FinalizationFacts(confirmed).ClosedAt, "recover source closure before waiting for cleanup")
 					assert.Contains(t, repo.worktrees, checkout.dir)
@@ -739,6 +767,76 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					case "close rejected":
 						assert.Equal(t, []string{"◆ FINALIZATION · resumed"}, extractPhaseHeadings(retryStderr))
 					}
+				}
+				finalIdx := strings.Index(retryStderr, "◆ FINALIZATION")
+				require.NotEqual(t, -1, finalIdx)
+				finalSection := retryStderr[finalIdx:]
+				switch failure {
+				case "ambiguous close":
+					assert.Contains(t, finalSection, strings.Join([]string{
+						"◆ FINALIZATION · resumed",
+						"  Task already closed",
+					}, "\n")+"\n")
+					assert.NotContains(t, finalSection, "Merged PR:")
+					assert.NotContains(t, finalSection, "Delivered:")
+					assert.NotContains(t, finalSection, "Closed task")
+					assert.NotContains(t, finalSection, "Confirmed task closed")
+					assert.Contains(t, finalSection, "  ✓ Removed worktree "+checkout.dir+"\n")
+				case "closure recording", "closure inspection":
+					if pr != nil {
+						assert.Contains(t, finalSection, strings.Join([]string{
+							"◆ FINALIZATION · resumed",
+							"  Merged PR: " + fixturePRURL,
+						}, "\n")+"\n")
+					} else {
+						assert.Contains(t, finalSection, strings.Join([]string{
+							"◆ FINALIZATION · resumed",
+							"  Delivered: origin/main (" + facts.MergeCommit[:7] + ")",
+						}, "\n")+"\n")
+					}
+					assert.Contains(t, finalSection, strings.Join([]string{
+						"  ✓ Confirmed task closed",
+						"  ✓ Removed worktree " + checkout.dir,
+					}, "\n")+"\n")
+					assert.NotContains(t, finalSection, "  ✓ Closed task\n")
+				case "close rejected", "stop after intent":
+					if pr != nil {
+						assert.Contains(t, finalSection, strings.Join([]string{
+							"◆ FINALIZATION · resumed",
+							"  Merged PR: " + fixturePRURL,
+						}, "\n")+"\n")
+					} else {
+						assert.Contains(t, finalSection, strings.Join([]string{
+							"◆ FINALIZATION · resumed",
+							"  Delivered: origin/main (" + facts.MergeCommit[:7] + ")",
+						}, "\n")+"\n")
+					}
+					assert.Contains(t, finalSection, strings.Join([]string{
+						"  ✓ Closed task",
+						"  ✓ Removed worktree " + checkout.dir,
+					}, "\n")+"\n")
+					assert.NotContains(t, finalSection, "Confirmed task closed")
+				case "open finalization", "closure intent":
+					if pr != nil {
+						assert.NotContains(t, finalSection, "Merged PR:", "live handoff from External Review must not repeat PR details")
+					} else {
+						assert.Contains(t, finalSection, strings.Join([]string{
+							"◆ FINALIZATION",
+							"  Delivered: origin/main (" + facts.MergeCommit[:7] + ")",
+						}, "\n")+"\n")
+					}
+					assert.Contains(t, finalSection, strings.Join([]string{
+						"  ✓ Closed task",
+						"  ✓ Removed worktree " + checkout.dir,
+					}, "\n")+"\n")
+					assert.NotContains(t, finalSection, "Confirmed task closed")
+				case "terminal observation":
+					assert.NotContains(t, finalSection, "Merged PR:", "live handoff from External Review must not repeat PR details")
+					assert.Contains(t, finalSection, strings.Join([]string{
+						"  ✓ Closed task",
+						"  ✓ Removed worktree " + checkout.dir,
+					}, "\n")+"\n")
+					assert.NotContains(t, finalSection, "Confirmed task closed")
 				}
 
 				if inspection.ClosureIntentAt != nil {
@@ -776,11 +874,17 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 	}
 }
 
-type stopAtFinalization struct{ err error }
+type stopAtFinalization struct {
+	err error
+	out *bytes.Buffer
+}
 
-func (w stopAtFinalization) Write(p []byte) (int, error) {
+func (w *stopAtFinalization) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte("== FINALIZATION")) {
 		return 0, w.err
+	}
+	if w.out != nil {
+		return w.out.Write(p)
 	}
 	return len(p), nil
 }

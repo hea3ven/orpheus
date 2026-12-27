@@ -276,6 +276,17 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 	}, "\n")+"\n")
 	assert.Equal(t, 1, strings.Count(stderr, "  ✓ PR merged\n"))
 	assert.Less(t, strings.Index(stderr, "  ✓ PR merged\n"), strings.Index(stderr, "◆ FINALIZATION\n"))
+	finalizationSection := stderr[strings.Index(stderr, "◆ FINALIZATION\n"):]
+	assert.NotContains(t, finalizationSection, "Merged PR:", "live handoff from External Review must not repeat PR delivery details")
+	assert.NotContains(t, finalizationSection, "Delivered:", "live handoff from External Review must not repeat delivery details")
+	assert.NotContains(t, finalizationSection, "Task already closed")
+	assert.Contains(t, finalizationSection, strings.Join([]string{
+		"  ✓ Closed task",
+		"  ✓ Removed worktree " + f.checkout.dir,
+	}, "\n")+"\n")
+	assert.NotContains(t, finalizationSection, "Confirmed task closed")
+	assert.NotContains(t, finalizationSection, "Confirmed worktree absent")
+	assert.NotContains(t, finalizationSection, "Retained worktree")
 	assert.Contains(t, stdout, "Finalized "+f.taskID)
 	assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
 	assert.Contains(t, stdout, "Backend task was closed")
