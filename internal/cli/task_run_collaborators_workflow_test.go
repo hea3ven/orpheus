@@ -194,6 +194,7 @@ type semanticAgentOutcome struct {
 	captureContext        bool
 	readStdin             bool
 	exitWithoutCompletion bool
+	exitOffset            time.Duration
 	err                   error
 }
 
@@ -254,7 +255,7 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 					code = exit.ExitCode()
 				}
 			}
-			opts.OnExit(agentexec.ProcessExit{PID: pid, Code: code, At: time.Now().UTC()})
+			opts.OnExit(agentexec.ProcessExit{PID: pid, Code: code, At: time.Now().UTC().Add(outcome.exitOffset)})
 		}
 	}()
 	if opts.OnStart != nil {

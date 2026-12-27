@@ -77,17 +77,23 @@ func (s *Service) unresolved(reason string) error {
 }
 
 func (s *Service) recoverFailure(ctx context.Context, recovery syncRecovery, cause error) phaseexec.Result {
+	result, _ := s.recoverFailureWithStatus(ctx, recovery, cause)
+	return result
+}
+
+func (s *Service) recoverFailureWithStatus(ctx context.Context, recovery syncRecovery, cause error) (phaseexec.Result, error) {
 	// Result/PID writes may have succeeded independently. In particular, a
 	// failed terminal save must not turn a still-supervised resolver into an
 	// abandoned checkout eligible for rollback.
 	if recovery.resolver {
 		if err := s.checkResolverRecovery(ctx); err != nil {
-			return phaseexec.Result{Err: errors.Join(cause, err)}
+			return phaseexec.Result{Err: errors.Join(cause, err)}, err
 		}
 	}
 	result := s.reconcileCheckpoint(ctx, recovery, cause.Error(), cause)
-	result.Err = errors.Join(cause, result.Err)
-	return result
+	recoveryErr := result.Err
+	result.Err = errors.Join(cause, recoveryErr)
+	return result, recoveryErr
 }
 
 func (s *Service) checkResolverRecovery(ctx context.Context) error {
