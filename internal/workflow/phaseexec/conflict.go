@@ -16,10 +16,19 @@ type ConflictResolver interface {
 	) (PreparedConflictResolution, error)
 }
 
+// ConflictResolutionExecution pairs the observed resolver result with an
+// optional one-shot callback that finalizes the frontend's live output display
+// and releases deferred diagnostics once conflict resolution verification
+// settles.
+type ConflictResolutionExecution struct {
+	Result       agent.ExecutionResult
+	FinishOutput func(OutputDisposition)
+}
+
 // PreparedConflictResolution describes a selected conflict-repair agent launch.
 type PreparedConflictResolution struct {
 	Execution taskstate.AgentExecution
-	Execute   func(context.Context, taskstate.AgentExecution) agent.ExecutionResult
+	Execute   func(context.Context, taskstate.AgentExecution) ConflictResolutionExecution
 }
 
 // ConflictResolutionOptions describes one conflicted open-PR branch repair.

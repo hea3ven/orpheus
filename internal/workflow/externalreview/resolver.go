@@ -14,6 +14,21 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
+func (s *Service) takePendingResolver() *phaseexec.PendingConflictResolution {
+	pending := s.pendingResolver
+	s.pendingResolver = nil
+	return pending
+}
+
+func (s *Service) finishUnverifiedResolver(ctx context.Context, cause error) {
+	pending := s.takePendingResolver()
+	if pending == nil {
+		return
+	}
+	pending.Finish(phaseexec.OutputExpanded)
+	pending.ReportVerificationFailure(ctx, s.reporter(), false, cause, s.resolverRecoveryAdvice(nil))
+}
+
 func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, url string) phaseexec.Operation {
 	return phaseexec.Operation{Name: "select branch conflict resolver", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
@@ -80,29 +95,40 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 				}
 				return s.recoverFailure(ctx, recovery, err)
 			}
-			result := s.resolver.Execute(ctx, s.resolver.Execution)
-			recordErr := s.recordResolverResult(ctx, ref, result)
-			cause := errors.Join(result.Err, recordErr)
+			exec := s.resolver.Execute(ctx, s.resolver.Execution)
+			result := exec.Result
+			pending := phaseexec.NewPendingConflictResolution(ctx, s.resolver.Execution.StartedAt, exec)
+			usageRecorded, processErr, usageErr := s.recordResolverResult(ctx, ref, result)
+			pending.ProcessSaveFailed = processErr != nil
+			pending.UsageSaveFailed = usageErr != nil
+			if usageRecorded {
+				pending.RecordUsageSaved(result.Usage)
+			}
+			cause := errors.Join(result.Err, processErr, usageErr)
 			if result.Exit != nil && result.Exit.Code != 0 && cause == nil {
 				cause = fmt.Errorf("resolver exited with code %d", result.Exit.Code)
 			}
 			if cause != nil {
+				pending.Finish(phaseexec.OutputExpanded)
 				// Checkpoint recording is independent of this result update. Reconciliation
 				// records only the verified native rollback/push and preserves those writes.
 				recovery.resolver = true
-				return s.recoverFailure(ctx, recovery, fmt.Errorf("resolve merge conflicts for task %s with agent: %w", s.Task.ID, cause))
+				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("resolve merge conflicts for task %s with agent: %w", s.Task.ID, cause))
+				pending.ReportExecutionFailure(s.reporter(), s.Task.ID, s.resolverRecoveryAdvice(rollbackErr))
+				return res
 			}
+			s.pendingResolver = pending
 			return phaseexec.Result{}
 		}}, nil
 	}}
 }
 
-func (s *Service) recordResolverResult(ctx context.Context, ref work.AttemptRef, result agent.ExecutionResult) error {
+func (s *Service) recordResolverResult(ctx context.Context, ref work.AttemptRef, result agent.ExecutionResult) (usageRecorded bool, processErr, usageErr error) {
 	if result.Started && result.Exit == nil {
-		return errors.New("resolver has no safe observed process exit; leave its workflow effort unresolved")
+		return false, errors.New("resolver has no safe observed process exit; leave its workflow effort unresolved"), nil
 	}
 	if !result.Started && result.Err == nil {
-		return errors.New("resolver reported neither a started process nor a startup failure")
+		return false, errors.New("resolver reported neither a started process nor a startup failure"), nil
 	}
 	process := branchChange(ref, func(sync *work.BranchSync) error {
 		execution := &sync.ConflictResolution.Execution
@@ -125,6 +151,6 @@ func (s *Service) recordResolverResult(ctx context.Context, ref work.AttemptRef,
 		taskstate.ApplyObservedUsage(execution, result.Usage, time.Now().UTC())
 		return true, nil
 	}
-	_, processErr, usageErr := (phaseexec.AgentResults{Commit: s.Checkpoint}).ProcessThenUsage(ctx, process, usage)
-	return errors.Join(processErr, usageErr)
+	_, processErr, usageErr = (phaseexec.AgentResults{Commit: s.Checkpoint}).ProcessThenUsage(ctx, process, usage)
+	return usageErr == nil, processErr, usageErr
 }

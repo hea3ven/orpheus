@@ -84,10 +84,8 @@ func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.S
 		}}
 }
 
-func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
-	base := inv.base
-	runner := s.runner(base.RepoID(), base.TaskID())
-	phase := &externalreview.Service{
+func (s Controller) newExternalReviewService(base ReviewContext, runner phaseexec.Runner) *externalreview.Service {
+	return &externalreview.Service{
 		Paths:            s.Paths,
 		Repository:       base.Source.Repository,
 		Task:             base.Task,
@@ -103,6 +101,12 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 			return s.notify(base.RepoID(), base.Task, true, applyObservedPRState(prState))
 		},
 	}
+}
+
+func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
+	base := inv.base
+	runner := s.runner(base.RepoID(), base.TaskID())
+	phase := s.newExternalReviewService(base, runner)
 	intent := externalreview.Intent{
 		UpdatePolicy: inv.options.gitBranchUpdatePolicy(),
 		RecoveryOnly: base.Task.Status == task.StatusClosed,

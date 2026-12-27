@@ -198,7 +198,7 @@ func newTaskWorkflowController(
 		DirectGit:         deps.directPublicationGit,
 		ExternalReviewGit: deps.syncGit,
 		CleanupGit:        deps.cleanupGit,
-		ConflictResolver:  newSyncConflictAgentResolver(command, deps, logger),
+		ConflictResolver:  newSyncConflictAgentResolver(command, deps, logger, root.diagnostics),
 		PRProvider:        newInvocationGHProvider(deps, logger),
 	}
 }
@@ -207,11 +207,13 @@ func newSyncConflictAgentResolver(
 	command *cobra.Command,
 	deps *invocationDependencies,
 	logger *slog.Logger,
+	diagnostics *terminalDiagnostics,
 ) syncConflictAgentResolver {
 	return syncConflictAgentResolver{
 		paths:            deps.paths,
-		stdout:           command.OutOrStdout(),
-		stderr:           command.ErrOrStderr(),
+		command:          command,
+		terminal:         deps.terminal,
+		diagnostics:      diagnostics,
 		launcher:         deps.agentLauncher,
 		usageEnvironment: deps.usageCaptureEnvironment(),
 		captureUsage:     deps.captureUsage,

@@ -43,6 +43,7 @@ type Service struct {
 	checkpointed    bool
 	branchResult    *branchsync.TaskBranchSyncResult
 	resolver        *phaseexec.PreparedConflictResolution
+	pendingResolver *phaseexec.PendingConflictResolution
 	outcome         *Open
 }
 
@@ -110,7 +111,12 @@ func (s *Service) Execute(
 }
 
 // Next never enters Finalization or selects a new publication or task review.
-func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.Selection[Request, Outcome], err error) {
+	defer func() {
+		if err != nil && s.pendingResolver != nil {
+			s.finishUnverifiedResolver(context.Background(), err)
+		}
+	}()
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {
 		return phaseexec.Selection[Request, Outcome]{}, errors.New("external review state belongs to a different task")
 	}
@@ -150,6 +156,22 @@ func (s *Service) Next(current work.State, intent Intent) (phaseexec.Selection[R
 		return phaseexec.Return[Request, Outcome](outcome), nil
 	}
 	return s.nextBranch(current, intent, url)
+}
+
+// Execute runs one external-review operation and ensures any open conflict
+// resolver display is finished once with expanded output if execution fails
+// before merge verification settles.
+func (s *Service) Execute(
+	ctx context.Context,
+	current work.State,
+	op phaseexec.Operation,
+	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error),
+) (work.State, error) {
+	saved, err := execute(ctx, current, op)
+	if err != nil && s.pendingResolver != nil {
+		s.finishUnverifiedResolver(ctx, err)
+	}
+	return saved, err
 }
 
 func (s *Service) nextBranch(current work.State, intent Intent, url string) (phaseexec.Selection[Request, Outcome], error) {
@@ -453,13 +475,27 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint, resolver: true}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
+			pending := s.takePendingResolver()
 			if err != nil {
 				if observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0 {
 					s.reportUnresolvedConflicts(observed.ConflictFiles)
 				} else {
 					s.reportCommitResolutionFailed()
 				}
-				return s.recoverFailure(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
+				if pending != nil {
+					pending.Finish(phaseexec.OutputExpanded)
+				}
+				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
+				if pending != nil {
+					unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
+					pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
+				}
+				return res
+			}
+			if pending != nil {
+				pending.Finish(phaseexec.OutputClear)
+				pending.ReportVerified(s.reporter())
+			}
 			}
 			head := observed.Head
 			s.afterExecute = func(_ work.State, err error) {

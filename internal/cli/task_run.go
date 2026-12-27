@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -220,8 +221,9 @@ func invocationTaskBackend[T any](deps *invocationDependencies, source taskmodel
 
 type syncConflictAgentResolver struct {
 	paths            state.Paths
-	stdout           io.Writer
-	stderr           io.Writer
+	command          *cobra.Command
+	terminal         TerminalCapabilities
+	diagnostics      *terminalDiagnostics
 	launcher         agentexec.Launcher
 	usageEnvironment map[string]string
 	captureUsage     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
@@ -248,7 +250,9 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 
 	return phaseexec.PreparedConflictResolution{
 		Execution: prepared.Execution(),
-		Execute: func(ctx context.Context, execution taskstate.AgentExecution) agent.ExecutionResult {
+		Execute: func(ctx context.Context, execution taskstate.AgentExecution) phaseexec.ConflictResolutionExecution {
+			outputMode := workflowOutputMode(r.command, r.logger, r.terminal)
+			output := openProcessOutput(outputMode, r.diagnostics, true)
 			attached := phaseexec.AttachedAgents{Launcher: r.launcher, RecordPID: func(_ work.AttemptRef, pid int) error {
 				if opts.RecordChildPID == nil {
 					return errors.New("conflict resolver child PID recorder is required")
@@ -257,12 +261,18 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 			}}
 			result := attached.Run(ctx, execution.Address, phaseexec.AgentRun{
 				Prepared: prepared, Execution: execution, Workdir: opts.Worktree, Branch: opts.Branch,
-				Environment: stateEnvironmentEntries(r.paths), Stdout: r.stdout, Stderr: r.stderr,
+				Environment: stateEnvironmentEntries(r.paths), Stdout: output.Stdout, Stderr: output.Stderr,
 				UsageEnvironment: r.usageEnvironment, CaptureUsage: r.captureUsage,
 				Logger: r.logger,
 			})
-			reportAmbiguousUsageCapture(r.stderr, execution.Harness, result.Usage)
-			return result
+			var finishOnce sync.Once
+			finish := func(disposition phaseexec.OutputDisposition) {
+				finishOnce.Do(func() {
+					output.Close(disposition)
+					reportAmbiguousUsageCapture(r.command.ErrOrStderr(), execution.Harness, result.Usage)
+				})
+			}
+			return phaseexec.ConflictResolutionExecution{Result: result, FinishOutput: finish}
 		},
 	}, nil
 }

@@ -43,6 +43,7 @@ type Service struct {
 	reportedContext          *reportedPublicationContext
 	disclosedPackagingCommit string
 	afterExecute             func(error)
+	afterResolverRun         func(work.State, error)
 	pendingDirectRefresh     func()
 	entry                    *work.AttemptRef
 
@@ -54,6 +55,7 @@ type Service struct {
 	metadataObserved bool
 	resolverLaunch   *phaseexec.PreparedConflictResolution
 	resolverObserved bool
+	pendingResolver  *phaseexec.PendingConflictResolution
 }
 
 // Request is a decision about recovery of an interrupted local operation.
@@ -88,7 +90,12 @@ const RecoveryInput = "publication_recovery"
 func (s *Service) StartAfter(review work.AttemptRef) { s.entry = &review }
 
 // Next selects one operation or returns a stop or recorded delivery.
-func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection, error) {
+func (s *Service) Next(ctx context.Context, current work.State) (selection PhaseSelection, err error) {
+	defer func() {
+		if err != nil && s.pendingResolver != nil {
+			s.finishUnverifiedResolver(ctx, err)
+		}
+	}()
 	w := lastWorkflow(&current)
 	if s.entry != nil && !s.entered(current, w) {
 		return run(s.reserve(*s.entry)), nil
@@ -143,11 +150,20 @@ func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.
 	before := latestPublication(current)
 	delivered := before != nil && before.Delivery != nil
 	s.afterExecute = nil
+	s.afterResolverRun = nil
 	saved, err := execute(ctx, current, op)
+	afterResolverRun := s.afterResolverRun
+	s.afterResolverRun = nil
+	if afterResolverRun != nil {
+		afterResolverRun(saved, err)
+	}
 	afterExecute := s.afterExecute
 	s.afterExecute = nil
 	if afterExecute != nil {
 		afterExecute(err)
+	}
+	if err != nil && s.pendingResolver != nil {
+		s.finishUnverifiedResolver(ctx, err)
 	}
 	if err == nil && !delivered && s.Logger != nil {
 		s.logDelivery(ctx, saved)

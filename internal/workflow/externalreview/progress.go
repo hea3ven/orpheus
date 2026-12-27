@@ -268,3 +268,9 @@ func syncSettledWithRollback(saved work.State, ref work.AttemptRef) bool {
 	sync := branchSyncAt(saved, ref)
 	return sync != nil && sync.Rollback != nil
 }
+func (s *Service) resolverRecoveryAdvice(rollbackErr error) progress.Field {
+	if rollbackErr != nil {
+		return progress.Fieldf("Next", "inspect `orpheus task show workflow %s` before retrying `orpheus task run %s`", s.Task.ID, s.Task.ID)
+	}
+	return progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID)
+}
