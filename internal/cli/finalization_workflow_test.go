@@ -145,7 +145,16 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 					"  Destination: origin/main",
 					"  Input: R1 (" + reviewed[:7] + ")",
 				}, "\n")+"\n")
-				assert.Equal(t, 1, strings.Count(stderr, "  ✓ Squashed changes into public commit "+public[:7]+"\n"))
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ✓ Squashed changes into public commit " + public[:7],
+					"  ✓ Integrated into local main",
+					"  ! Local main integrated at " + public[:7] + " · remote delivery not confirmed",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, stderr, "Synchronized locally", "no-op local sync must not be reported")
+				assert.NotContains(t, stderr, "Pushed main to origin")
+				assert.NotContains(t, stderr, "Confirmed origin/main")
+				assert.NotContains(t, stderr, "Pushed "+branch)
 				assert.NotContains(t, stderr, "Destination changed since review")
 				assert.NotContains(t, stderr, "  Public commit: ")
 				assert.NotContains(t, stderr, "Packaging changed tree")
@@ -178,7 +187,14 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 					"  Input: R1 (" + reviewed[:7] + ")",
 					"  Public commit: " + public[:7],
 				}, "\n")+"\n")
+				assert.Contains(t, resumedStderr, strings.Join([]string{
+					"  ! Local main integrated at " + public[:7] + " · remote delivery not confirmed",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
 				assert.NotContains(t, resumedStderr, "Squashed changes into public commit", "resume must not replay an earlier squash")
+				assert.NotContains(t, resumedStderr, "Integrated into local main", "resume must not replay earlier local integration")
+				assert.NotContains(t, resumedStderr, "Pushed main to origin")
+				assert.NotContains(t, resumedStderr, "Confirmed origin/main")
 			}
 			assert.Equal(t, public, repo.originHeads["main"])
 			direct.lostPushError, git.observeError = nil, nil
@@ -191,8 +207,16 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				}
 				return nil
 			}))
-			_, _, err = f.runError("", "task", "run", id)
+			_, saveErrStderr, err := f.runError("", "task", "run", id)
 			require.ErrorContains(t, err, "lost delivery recording")
+			if !repoRoot {
+				assert.Contains(t, saveErrStderr, strings.Join([]string{
+					"  ! Confirmed origin/main at " + public[:7] + " · delivery not saved",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, saveErrStderr, "  ✓ Confirmed origin/main")
+				assert.NotContains(t, saveErrStderr, "Pushed main to origin")
+			}
 			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
 			release := holdMutationLock(t, f.paths)
@@ -204,9 +228,29 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			assert.Equal(t, taskmodel.StatusInProgress, open.Status)
 			assert.Contains(t, stderr, "FINALIZATION")
 			assert.Contains(t, stdout, "Published "+id)
+			if !repoRoot {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"◆ PUBLICATION · resumed",
+					"  Flow: Direct merge",
+					"  Destination: origin/main",
+					"  Input: R1 (" + reviewed[:7] + ")",
+					"  Public commit: " + public[:7],
+					"",
+					"  ✓ Confirmed origin/main at " + public[:7],
+				}, "\n")+"\n")
+				assert.NotContains(t, stderr, "Pushed main to origin", "reconciled remote match must not claim a fresh push")
+				assert.NotContains(t, stderr, "Integrated into local main")
+				assert.NotContains(t, stderr, "Squashed changes into public commit")
+			}
 			release()
 
-			stdout, _ = f.run("", "task", "run", id)
+			var finalStderr string
+			stdout, finalStderr = f.run("", "task", "run", id)
+			if !repoRoot {
+				assert.Equal(t, []string{"◆ FINALIZATION · resumed"}, extractPhaseHeadings(finalStderr), "already delivered task enters Finalization directly without replaying Publication")
+				assert.NotContains(t, finalStderr, "Confirmed origin/main")
+				assert.NotContains(t, finalStderr, "Pushed main to origin")
+			}
 
 			assert.Contains(t, stdout, "backend task was closed")
 			closed, item := f.loadFinalTask(id)
@@ -289,7 +333,13 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				}
 				delete(checkout.commits, reviewed)
 
-				f.run("m\n", "task", "run", id)
+				_, invalidatedStderr := f.run("m\n", "task", "run", id)
+				if !repoRoot {
+					assert.Contains(t, invalidatedStderr, "  ! Local integration of main invalidated; recovery required\n")
+					assert.NotContains(t, invalidatedStderr, "Integrated into local main")
+					assert.NotContains(t, invalidatedStderr, "Pushed main to origin")
+					assert.NotContains(t, invalidatedStderr, "Confirmed origin/main")
+				}
 
 				invalidated, _ := f.loadFinalTask(id)
 				old := invalidated.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
@@ -323,6 +373,12 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 					assert.Contains(t, contStderr, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+selectedCommit[:7]+"\n")
 					assert.NotContains(t, contStderr, "  Input: R1 ("+selectedCommit[:7]+")", "unreviewed repaired input must not receive the R1 label")
 					assert.Contains(t, contStderr, "  ! Operator input "+selectedCommit[:7]+" differs from reviewed "+reviewed[:7]+" (")
+					assert.Contains(t, contStderr, strings.Join([]string{
+						"  ✓ Integrated into local main",
+						"  ✓ Pushed main to origin",
+					}, "\n")+"\n")
+					assert.NotContains(t, contStderr, "Confirmed origin/main")
+					assert.NotContains(t, contStderr, "Pushed "+branch)
 				}
 				delivered, item := f.loadFinalTask(id)
 				plan := delivered.Work.Workflows[0].Phases[4].(*work.PublicationPhase)
@@ -403,11 +459,12 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 			}
 
 			var notice string
+			var firstRunStderr bytes.Buffer
 			if !conflict {
 				root := direct.memoryWorktreeRepo.worktrees[direct.memoryWorktreeRepo.root]
 				baseline := checkout.initial
 				writeErr := errors.New("stderr closed before synchronized disclosure")
-				err := f.runWithWriters("a\n", io.Discard, failingOutputWriter{trigger: "Synchronized input ", err: writeErr}, "task", "run", id)
+				err := f.runWithWriters("a\n", io.Discard, failingOutputWriter{trigger: "Synchronized input ", err: writeErr, out: &firstRunStderr}, "task", "run", id)
 				require.ErrorIs(t, err, writeErr)
 				saved, openItem := f.loadFinalTask(id)
 				assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
@@ -419,6 +476,9 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 				assert.Nil(t, blockedPlan.Delivery, "failed synchronized-input disclosure must stop before destination delivery")
 				assert.Equal(t, baseline, root.head, "local destination must stay at baseline")
 				assert.Equal(t, baseline, direct.memoryWorktreeRepo.originHeads["main"], "remote destination must stay at baseline")
+				assert.Contains(t, firstRunStderr.String(), "  ✓ Synchronized locally with origin/main at "+checkout.head[:7]+"\n")
+				assert.NotContains(t, firstRunStderr.String(), "Integrated into local main")
+				assert.NotContains(t, firstRunStderr.String(), "Pushed main to origin")
 				_, notice = f.run("", "task", "run", id)
 			} else {
 				_, notice = f.run("a\n", "task", "run", id)
@@ -431,8 +491,30 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 				"  Input: " + synced[:7],
 				"  ! Synchronized input " + synced[:7] + " differs from reviewed " + reviewedCommit[:7] + " (changes not reviewed)",
 			}, "\n"))
+			assert.Contains(t, notice, strings.Join([]string{
+				"  ✓ Integrated into local main",
+				"  ✓ Pushed main to origin",
+			}, "\n")+"\n")
 			assert.NotContains(t, notice, "  Input: R1 ("+synced[:7]+")")
 			assert.NotContains(t, notice, "Operator input "+synced[:7])
+			assert.NotContains(t, notice, "Confirmed origin/main")
+			assert.NotContains(t, notice, "Pushed "+checkout.branch)
+			if conflict {
+				conflictLine := "  ! Merge conflicts in feature.txt\n"
+				resolvedLine := "  ✓ Resolved conflicts locally at " + synced[:7] + "\n"
+				disclosureLine := "  ! Synchronized input " + synced[:7] + " differs from reviewed " + reviewedCommit[:7] + " (changes not reviewed)\n"
+				integratedLine := "  ✓ Integrated into local main\n"
+				pushedLine := "  ✓ Pushed main to origin\n"
+				assert.Contains(t, notice, conflictLine)
+				assert.Contains(t, notice, resolvedLine)
+				assert.Less(t, strings.Index(notice, conflictLine), strings.Index(notice, resolvedLine))
+				assert.Less(t, strings.Index(notice, resolvedLine), strings.Index(notice, disclosureLine))
+				assert.Less(t, strings.Index(notice, disclosureLine), strings.Index(notice, integratedLine))
+				assert.Less(t, strings.Index(notice, integratedLine), strings.Index(notice, pushedLine))
+				assert.NotContains(t, notice, "Synchronized locally with")
+			} else {
+				assert.NotContains(t, notice, "Synchronized locally with", "resume must not replay prior local synchronization")
+			}
 			snapshot, item := f.loadFinalTask(id)
 			require.Len(t, snapshot.Reviews, 1, "neither clean sync nor resolver edits rerun task review")
 			assert.Equal(t, reviewed.Runs, snapshot.Runs, "sync must not fabricate an implementation handoff")
@@ -531,8 +613,24 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					}
 					return nil
 				}))
-				_, _, err := f.runError("a\n", "task", "run", id)
+				_, saveFailStderr, err := f.runError("a\n", "task", "run", id)
 				require.ErrorContains(t, err, "local result recording lost")
+				if !repoRoot {
+					if tc.sync {
+						assert.Contains(t, saveFailStderr, strings.Join([]string{
+							"  ! Local sync reached " + checkout.head[:7] + " · result not saved",
+							"    Retry with: orpheus task run " + id,
+						}, "\n")+"\n")
+						assert.NotContains(t, saveFailStderr, "  ✓ Synchronized locally")
+					} else {
+						assert.Contains(t, saveFailStderr, strings.Join([]string{
+							"  ! Local main updated to " + checkout.head[:7] + " · integration not saved",
+							"    Retry with: orpheus task run " + id,
+						}, "\n")+"\n")
+						assert.NotContains(t, saveFailStderr, "  ✓ Integrated into local main")
+					}
+					assert.NotContains(t, saveFailStderr, "Pushed main to origin")
+				}
 				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 				direct.syncEdit = nil
 				pending := inspectTaskRunWorkflow(t, f, id)
@@ -609,6 +707,10 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					require.NoError(t, f.runWithWriters("r\n", io.Discard, promptWriter, "task", "run", id))
 					if !repoRoot && !tc.sync && !tc.sameCommit {
 						assert.Contains(t, restoreStderr.String(), "  ✓ Restored destination main to "+baseline[:7]+"\n")
+						assert.Contains(t, restoreStderr.String(), strings.Join([]string{
+							"  ✓ Integrated into local main",
+							"  ✓ Pushed main to origin",
+						}, "\n")+"\n")
 						assert.NotContains(t, restoreStderr.String(), "Selected repaired input")
 						assert.NotContains(t, restoreStderr.String(), "Squashed changes into public commit", "direct recovery must not replay initial squash")
 					}
@@ -797,4 +899,289 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 			assert.NotEmpty(t, taskstate.FinalizationFacts(final).MergeCommit)
 		})
 	}
+}
+
+func TestIntegrationWorkflowDirectConflictDetectionWithoutSavedResolutionNeverClaimsResolved(t *testing.T) {
+	saveErr := errors.New("conflict resolution result write failed")
+	for _, tc := range []struct {
+		name            string
+		wantErrContains string
+		wantSaveWarning bool
+		configure       func(*taskWorkflowFixture, string, *memoryDirectGit)
+	}{
+		{
+			name:            "missing resolver profile",
+			wantErrContains: "missing-resolver",
+			configure: func(f *taskWorkflowFixture, _ string, _ *memoryDirectGit) {
+				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "missing-resolver"}, map[string]agent.Profile{
+					"implementer": {Command: "unused-implementer"},
+				})
+			},
+		},
+		{
+			name:            "unresolved conflicts after zero resolver exit",
+			wantErrContains: "unresolved merge conflicts remain: feature.txt",
+			configure: func(f *taskWorkflowFixture, _ string, direct *memoryDirectGit) {
+				direct.unresolvedConflicts = []string{"feature.txt"}
+				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "resolver"}, map[string]agent.Profile{
+					"implementer": {Command: "unused-implementer"},
+					"resolver":    {Harness: "pi", Model: "openai-codex/gpt-5.4-mini"},
+				})
+				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{exitWithoutCompletion: true})
+			},
+		},
+		{
+			name:            "conflict resolution result save failure",
+			wantErrContains: saveErr.Error(),
+			wantSaveWarning: true,
+			configure: func(f *taskWorkflowFixture, _ string, direct *memoryDirectGit) {
+				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "resolver"}, map[string]agent.Profile{
+					"implementer": {Command: "unused-implementer"},
+					"resolver":    {Harness: "pi", Model: "openai-codex/gpt-5.4-mini"},
+				})
+				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{
+					exitWithoutCompletion: true,
+					editWorktree: editFixtureCheckout(direct.memoryWorktreeRepo, func(w *memoryWorktree) {
+						w.write("feature.txt", "resolved conflict content\n")
+					}),
+				})
+				require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+					snapshot, err := workstate.Decode(data)
+					if err != nil {
+						return nil
+					}
+					p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+					if ok && p.DirectSync != nil && p.DirectSync.Result != nil {
+						return saveErr
+					}
+					return nil
+				}))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout, direct := f.withCapturedDirectInput()
+			root := direct.worktrees[direct.root]
+			baseline := checkout.initial
+			direct.conflictFile = "feature.txt"
+			tc.configure(f, id, direct)
+
+			_, stderr, err := f.runError("a\n", "task", "run", id)
+			require.ErrorContains(t, err, tc.wantErrContains)
+			if tc.wantSaveWarning {
+				require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+			}
+
+			assert.Contains(t, stderr, "  ! Merge conflicts in feature.txt\n")
+			assert.NotContains(t, stderr, "  ✓ Resolved conflicts locally", "unverified or unsaved conflict resolution must not claim saved resolution")
+			assert.NotContains(t, stderr, "Synchronized locally")
+			assert.NotContains(t, stderr, "Integrated into local main")
+			assert.NotContains(t, stderr, "Pushed main to origin")
+			if tc.wantSaveWarning {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ! Resolved conflicts locally at " + checkout.head[:7] + " · result not saved",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.Equal(t, "resolved conflict content\n", checkout.filesAt(checkout.head)["feature.txt"])
+				pending := inspectTaskRunWorkflow(t, f, id)
+				require.NotNil(t, pending.Pending)
+				assert.Equal(t, "publication_recovery", pending.Pending.Kind)
+			} else {
+				assert.NotContains(t, stderr, "Resolved conflicts locally")
+			}
+
+			assert.Equal(t, baseline, root.head)
+			assert.Equal(t, baseline, direct.originHeads["main"])
+			saved, item := f.loadFinalTask(id)
+			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+			pub, ok := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+			require.True(t, ok)
+			require.NotNil(t, pub.DirectSync)
+			assert.Equal(t, []string{"feature.txt"}, pub.DirectSync.ConflictFiles)
+			assert.Nil(t, pub.DirectSync.Result)
+			assert.Nil(t, pub.Integration)
+			assert.Nil(t, pub.Delivery)
+		})
+	}
+}
+
+func TestIntegrationWorkflowDirectRecoveryRefreshesDestinationDisclosureBeforeDelivery(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	id, checkout, direct := f.withCapturedDirectInput()
+	root := direct.worktrees[direct.root]
+	reviewed := checkout.head
+	baseline := checkout.initial
+
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+		snapshot, err := workstate.Decode(data)
+		if err != nil {
+			return nil
+		}
+		p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		if ok && p.Integration != nil && p.Integration.Result != nil {
+			return errors.New("integration result save interrupted")
+		}
+		return nil
+	}))
+	_, _, err := f.runError("a\n", "task", "run", id)
+	require.ErrorContains(t, err, "integration result save interrupted")
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+	advanced := direct.advanceOriginMain("Destination moved before recovery")
+	writeErr := errors.New("stderr closed before refreshed destination disclosure")
+	var beforeFail bytes.Buffer
+	err = f.runWithWriters("r\n", io.Discard, failingOutputWriter{
+		trigger: "Destination changed since review:",
+		err:     writeErr,
+		out:     &beforeFail,
+	}, "task", "run", id)
+	require.ErrorIs(t, err, writeErr)
+	assert.Contains(t, beforeFail.String(), "  ✓ Restored destination main to "+baseline[:7]+"\n")
+	assert.NotContains(t, beforeFail.String(), "Synchronized locally")
+	assert.NotContains(t, beforeFail.String(), "Integrated into local main")
+	assert.NotContains(t, beforeFail.String(), "Pushed main to origin")
+
+	blocked, openItem := f.loadFinalTask(id)
+	assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
+	plan := blocked.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	assert.Equal(t, advanced, plan.Destination.Commit)
+	assert.Nil(t, plan.Consent, "failed destination disclosure must stop before consent")
+	assert.Nil(t, plan.DirectSync, "failed destination disclosure must stop before sync")
+	assert.Nil(t, plan.Integration, "failed destination disclosure must stop before local integration")
+	assert.Nil(t, plan.Delivery, "failed destination disclosure must stop before delivery")
+	assert.Equal(t, advanced, direct.originHeads["main"])
+	assert.Equal(t, baseline, root.head)
+
+	direct.syncEdit = func(w *memoryWorktree) { w.write("synced.txt", "merged after destination change\n") }
+	_, resumedStderr := f.run("", "task", "run", id)
+	synced := checkout.head
+	assert.Contains(t, resumedStderr, "  ! Destination changed since review: "+baseline[:7]+" → "+advanced[:7]+"\n")
+	assert.Contains(t, resumedStderr, "  ✓ Synchronized locally with origin/main at "+synced[:7]+"\n")
+	assert.Contains(t, resumedStderr, strings.Join([]string{
+		"  Reviewed: R1 (" + reviewed[:7] + ")",
+		"  Input: " + synced[:7],
+		"  ! Synchronized input " + synced[:7] + " differs from reviewed " + reviewed[:7] + " (changes not reviewed)",
+	}, "\n")+"\n")
+	assert.Contains(t, resumedStderr, strings.Join([]string{
+		"  ✓ Integrated into local main",
+		"  ✓ Pushed main to origin",
+	}, "\n")+"\n")
+	assert.Equal(t, synced, direct.originHeads["main"])
+	final, item := f.loadFinalTask(id)
+	assert.Equal(t, taskmodel.StatusClosed, item.Status)
+	assert.Equal(t, synced, taskstate.FinalizationFacts(final).MergeCommit)
+	require.NotNil(t, taskstate.FinalizationFacts(final).PushedAt)
+}
+
+func TestIntegrationWorkflowDirectDestinationPushDistinguishesConfirmationAndPreservesSaveFailures(t *testing.T) {
+	t.Run("reconciled or pre-existing remote match confirms without claiming fresh push", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			wantPushCalls int
+			configure     func(*taskWorkflowFixture, string, *memoryDirectGit)
+		}{
+			{
+				name:          "ambiguous push reconciled",
+				wantPushCalls: 1,
+				configure: func(_ *taskWorkflowFixture, _ string, direct *memoryDirectGit) {
+					direct.ambiguousPushError = errors.New("connection reset after destination push")
+				},
+			},
+			{
+				name:          "pre-existing remote match",
+				wantPushCalls: 0,
+				configure: func(f *taskWorkflowFixture, id string, direct *memoryDirectGit) {
+					f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
+						p, ok := w.LastPhase().(*work.PublicationPhase)
+						if ok && p.Integration != nil && p.Integration.Result != nil && p.Delivery == nil {
+							direct.originHeads["main"] = p.Integration.Result.Commit
+						}
+						return false
+					})
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCommandWorkflow(t).withTaskRunner()
+				id, checkout, direct := f.withCapturedDirectInput()
+				tc.configure(f, id, direct)
+
+				_, stderr := f.run("a\n", "task", "run", id)
+				public := checkout.head
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ✓ Integrated into local main",
+					"  ✓ Confirmed origin/main at " + public[:7],
+				}, "\n")+"\n")
+				assert.NotContains(t, stderr, "Pushed main to origin", "%s must report confirmation rather than a fresh push", tc.name)
+				assert.Equal(t, tc.wantPushCalls, direct.pushCalls)
+				assert.Equal(t, public, direct.originHeads["main"])
+
+				final, item := f.loadFinalTask(id)
+				assert.Equal(t, taskmodel.StatusClosed, item.Status)
+				delivered := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+				require.IsType(t, &work.DirectDelivery{}, delivered.Delivery)
+				require.NotNil(t, delivered.Integration)
+				require.NotNil(t, delivered.Integration.Result)
+				assert.Equal(t, public, delivered.Integration.Result.Commit)
+				assert.Equal(t, public, taskstate.FinalizationFacts(final).MergeCommit)
+				require.NotNil(t, taskstate.FinalizationFacts(final).PushedAt)
+			})
+		}
+	})
+
+	t.Run("fresh push delivery save failure preserves warning and retry confirms without replaying push", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		saveErr := errors.New("delivery record write failed")
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+			snapshot, err := workstate.Decode(data)
+			if err != nil {
+				return nil
+			}
+			p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+			if ok && p.Delivery != nil {
+				return saveErr
+			}
+			return nil
+		}))
+
+		_, firstStderr, err := f.runError("a\n", "task", "run", id)
+		require.ErrorIs(t, err, saveErr)
+		public := checkout.head
+		assert.Equal(t, 1, direct.pushCalls)
+		assert.Equal(t, public, direct.originHeads["main"])
+		assert.Contains(t, firstStderr, strings.Join([]string{
+			"  ✓ Integrated into local main",
+			"  ! Pushed main to origin (" + public[:7] + ") · delivery not saved",
+			"    Retry with: orpheus task run " + id,
+		}, "\n")+"\n")
+		assert.NotContains(t, firstStderr, "  ✓ Pushed main to origin")
+		assert.NotContains(t, firstStderr, "  ✓ Confirmed origin/main")
+
+		interrupted, openItem := f.loadFinalTask(id)
+		assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
+		pendingPub, ok := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		require.True(t, ok)
+		require.NotNil(t, pendingPub.Integration)
+		require.NotNil(t, pendingPub.Integration.Result)
+		assert.Equal(t, public, pendingPub.Integration.Result.Commit)
+		assert.Nil(t, pendingPub.Delivery)
+
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+		_, retryStderr := f.run("", "task", "run", id)
+		assert.Contains(t, retryStderr, "  ✓ Confirmed origin/main at "+public[:7]+"\n")
+		assert.NotContains(t, retryStderr, "Pushed main to origin", "retry must confirm remote match without replaying fresh push")
+		assert.NotContains(t, retryStderr, "Integrated into local main")
+		assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+		assert.Equal(t, 1, direct.pushCalls, "retry must reconcile remote delivery without pushing a second time")
+		assert.Equal(t, public, direct.originHeads["main"])
+
+		final, closedItem := f.loadFinalTask(id)
+		assert.Equal(t, taskmodel.StatusClosed, closedItem.Status)
+		delivered := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+		require.IsType(t, &work.DirectDelivery{}, delivered.Delivery)
+		assert.Equal(t, public, taskstate.FinalizationFacts(final).MergeCommit)
+		require.NotNil(t, taskstate.FinalizationFacts(final).PushedAt)
+	})
 }

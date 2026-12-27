@@ -62,11 +62,12 @@ func (s *Service) beginDirectSync(owner work.AttemptRef) phaseexec.Operation {
 func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
 	return sharedOperation("synchronize direct publication", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		input := *s.syncInput
-		p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: p.Destination}
+		dest := p.Destination
+		p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: dest}
 		selected := committedPublication{prepared: w.Context(), destination: &p.Destination}
 		opts := directSyncOptions(s.Source.Repository, selected)
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			synced, err := branchsync.BeginLocalTaskBranchSync(ctx, s.DirectGit, opts, p.Destination.Commit)
+			synced, err := branchsync.BeginLocalTaskBranchSync(ctx, s.DirectGit, opts, dest.Commit)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -78,6 +79,7 @@ func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
 				} else {
 					s.freshConflict = true
 				}
+				s.reportDirectSyncConflicts(files)
 				return phaseexec.Result{Err: resolverErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 					p.DirectSync.ConflictFiles = files
 					return true, nil
@@ -88,6 +90,15 @@ func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
 				return phaseexec.Result{Err: err}
 			}
 			observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
+			if synced.Status == branchsync.TaskBranchSyncUpdated {
+				s.afterExecute = func(err error) {
+					if err != nil {
+						s.reportDirectSyncSaveFailure(observed.Commit)
+						return
+					}
+					s.reportDirectSyncCompleted(dest, observed.Commit)
+				}
+			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 				p.DirectSync.Result = &observed
 				return true, nil
@@ -127,6 +138,13 @@ func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef)
 				return phaseexec.Result{Err: errors.New("prepared destination differs from synchronized task commit or tree")}
 			}
 			observed := work.CodeIdentity{Commit: result.Commit, Tree: result.Tree}
+			s.afterExecute = func(err error) {
+				if err != nil {
+					s.reportDirectIntegrationSaveFailure(req.Destination, observed.Commit)
+					return
+				}
+				s.reportDirectIntegrated(req.Destination)
+			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 				p.Integration.Result = &observed
 				return true, nil
@@ -137,15 +155,25 @@ func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef)
 
 func (s *Service) pushIntegration(owner work.AttemptRef) phaseexec.Operation {
 	return sharedOperation("push direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+		dest := p.Destination
 		req := directIntegrationRequest(s.Source.Repository, w, p)
 		result := revisions.Record{Commit: p.Integration.Result.Commit, Tree: p.Integration.Result.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			delivered, err := PushDirectIntegration(ctx, s.DirectGit, req, result)
 			if err != nil {
+				s.reportDirectPushFailure(dest.Branch, result.Commit)
 				return phaseexec.Result{Err: err}
 			}
-			if delivered.Commit != result.Commit || delivered.Tree != result.Tree {
+			if delivered.Revision.Commit != result.Commit || delivered.Revision.Tree != result.Tree {
+				s.reportDirectPushFailure(dest.Branch, result.Commit)
 				return phaseexec.Result{Err: errors.New("observed destination differs from recorded integration")}
+			}
+			s.afterExecute = func(err error) {
+				if err != nil {
+					s.reportDirectDeliverySaveFailure(dest, delivered.Revision.Commit, delivered.Status)
+					return
+				}
+				s.reportDirectDestinationDelivery(dest, delivered.Revision.Commit, delivered.Status)
 			}
 			return phaseexec.Result{Update: directDelivery(owner)}
 		}}, nil

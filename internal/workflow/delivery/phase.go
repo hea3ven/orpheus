@@ -43,6 +43,7 @@ type Service struct {
 	reportedContext          *reportedPublicationContext
 	disclosedPackagingCommit string
 	afterExecute             func(error)
+	pendingDirectRefresh     func()
 	entry                    *work.AttemptRef
 
 	refreshed        bool
@@ -104,6 +105,7 @@ func (s *Service) Next(ctx context.Context, current work.State) (PhaseSelection,
 	if err := s.reportContext(selected, owner); err != nil {
 		return PhaseSelection{}, err
 	}
+	s.flushPendingDirectRefresh()
 	if request := Pending(current); request != nil && !s.canContinueLocal(p) {
 		return s.recoverPublication(ctx, current, selected)
 	}

@@ -118,6 +118,7 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 
 func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Change, error) {
 	integration := p.Integration
+	dest := p.Destination
 	req := directIntegrationRequest(s.Source.Repository, w, p)
 	destination, err := revisions.ObserveDestination(ctx, s.DirectGit, req.Repository.Path, req.Destination)
 	if err != nil {
@@ -129,6 +130,16 @@ func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.Attem
 		result := revisions.Record{Commit: integration.Result.Commit, Tree: integration.Result.Tree}
 		if err := VerifyDirectIntegration(ctx, s.DirectGit, req.Repository.Path, req.DestinationCommit, req.Source, result); err != nil {
 			return nil, err
+		}
+		commit := integration.Result.Commit
+		s.afterExecute = func(err error) {
+			if err != nil {
+				s.reportDirectDeliverySaveFailure(dest, commit, DirectDestinationConfirmed)
+				return
+			}
+			s.pendingDirectRefresh = func() {
+				s.reportDirectDestinationDelivery(dest, commit, DirectDestinationConfirmed)
+			}
 		}
 		return directDelivery(owner), nil
 	}
@@ -142,6 +153,14 @@ func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.Attem
 		return nil, nil
 	}
 	at := time.Now().UTC()
+	branch := dest.Branch
+	s.afterExecute = func(err error) {
+		if err == nil {
+			s.pendingDirectRefresh = func() {
+				s.reportDirectIntegrationInvalidated(branch)
+			}
+		}
+	}
 	return change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 		p.Integration.InvalidatedAt = &at
 		return true, nil

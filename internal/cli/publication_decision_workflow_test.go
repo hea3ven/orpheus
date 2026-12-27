@@ -1081,6 +1081,7 @@ type failingOutputWriter struct {
 	trigger string
 	err     error
 	hits    *int
+	out     io.Writer
 }
 
 func (w failingOutputWriter) Write(p []byte) (int, error) {
@@ -1089,6 +1090,9 @@ func (w failingOutputWriter) Write(p []byte) (int, error) {
 			*w.hits++
 		}
 		return 0, w.err
+	}
+	if w.out != nil {
+		return w.out.Write(p)
 	}
 	return len(p), nil
 }
