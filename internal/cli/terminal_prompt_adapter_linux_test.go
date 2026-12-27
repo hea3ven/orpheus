@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Exercises the private prompt boundary without running a workflow.
 package cli

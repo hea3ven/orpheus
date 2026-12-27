@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Checks private repository-fixture infrastructure used by binary E2E.
 package cli

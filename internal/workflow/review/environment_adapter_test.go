@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Exercises private review-command process adapter directly.
 package review

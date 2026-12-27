@@ -7,6 +7,7 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,30 +17,44 @@ import (
 )
 
 const (
-	// IntegrationBuildTag selects integration test sources.
-	IntegrationBuildTag = "integration"
-	// IntegrationTestPattern selects integration test scenarios by name.
-	IntegrationTestPattern = "^TestIntegration"
+	// WorkflowBuildTag selects workflow test sources.
+	WorkflowBuildTag = "workflow"
+	// WorkflowTestPattern selects workflow test scenarios by name.
+	WorkflowTestPattern = "^TestIntegrationWorkflow"
+	// AdapterBuildTag selects adapter-contract and binary E2E test sources.
+	AdapterBuildTag = "adapter"
+	// AdapterTestPattern selects adapter-contract and binary E2E tests by name.
+	AdapterTestPattern = "^TestIntegration(AdapterContract|BinaryE2E)"
 
+	legacyIntegrationBuildTag   = "integration"
 	directTempDirSuppression    = "nolint:forbidigo"
 	absoluteTmpPathSuppression  = "orpheus:allow-absolute-tmp-path"
 	canonicalTempDirReplacement = "testutil.CanonicalTempDir(t)"
 )
 
-// ValidateIntegrationSources reports test bodies that would be omitted from, or
-// selected by both, the unit and integration lanes. Untagged test bodies belong
-// to the unit lane; integration-tagged bodies belong only to the integration
-// lane. The name convention makes the integration target's Go name filter agree
-// with that structural membership.
-func ValidateIntegrationSources(root string) ([]string, error) {
-	return validateTestSources(root, true, false)
+type testLane string
+
+const (
+	laneUnit     testLane = "unit"
+	laneWorkflow testLane = "workflow"
+	laneAdapter  testLane = "adapter"
+)
+
+// ValidateLaneSourcesFS reports test bodies in fsys that would be omitted from,
+// or selected by more than one of, the unit, workflow, and adapter lanes.
+// Untagged test bodies belong to the unit lane; workflow-tagged bodies belong
+// only to the workflow lane; adapter-tagged bodies belong only to the adapter
+// lane. Name conventions keep each lane's Go test filter aligned with its
+// structural build-tag membership.
+func ValidateLaneSourcesFS(fsys fs.FS) ([]string, error) {
+	return validateTestSourcesFS(fsys, "", true, false)
 }
 
 // ValidateTestSources reports all repository test-source convention violations
 // in one pass. It combines test-lane and temporary-path validation so routine
 // validation only parses each test source once.
 func ValidateTestSources(root string) ([]string, error) {
-	return validateTestSources(root, true, true)
+	return validateTestSourcesFS(os.DirFS(root), root, true, true)
 }
 
 // ValidateTemporaryPathSources reports test-source paths that can retain a
@@ -48,19 +63,19 @@ func ValidateTestSources(root string) ([]string, error) {
 // are fixture values only when a same-line documented suppression explains why
 // their identity is intentionally irrelevant.
 func ValidateTemporaryPathSources(root string) ([]string, error) {
-	return validateTestSources(root, false, true)
+	return validateTestSourcesFS(os.DirFS(root), root, false, true)
 }
 
-func validateTestSources(root string, validateIntegration bool, validateTemporaryPaths bool) ([]string, error) {
+func validateTestSourcesFS(fsys fs.FS, rootPrefix string, validateLanes bool, validateTemporaryPaths bool) ([]string, error) {
 	var violations []string
 	fileSet := token.NewFileSet()
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	err := fs.WalkDir(fsys, ".", func(rel string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() {
 			if entry.Name() == ".git" {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -68,7 +83,15 @@ func validateTestSources(root string, validateIntegration bool, validateTemporar
 			return nil
 		}
 
-		sourceViolations, err := validateTestSource(path, fileSet, validateIntegration, validateTemporaryPaths)
+		contents, err := fs.ReadFile(fsys, rel)
+		if err != nil {
+			return err
+		}
+		displayPath := rel
+		if rootPrefix != "" {
+			displayPath = filepath.Join(rootPrefix, filepath.FromSlash(rel))
+		}
+		sourceViolations, err := validateTestSourceContents(displayPath, contents, fileSet, validateLanes, validateTemporaryPaths)
 		if err != nil {
 			return err
 		}
@@ -78,36 +101,57 @@ func validateTestSources(root string, validateIntegration bool, validateTemporar
 	return violations, err
 }
 
-func validateTestSource(path string, fileSet *token.FileSet, validateIntegration bool, validateTemporaryPaths bool) ([]string, error) {
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func validateTestSourceContents(path string, contents []byte, fileSet *token.FileSet, validateLanes bool, validateTemporaryPaths bool) ([]string, error) {
 	file, err := parser.ParseFile(fileSet, path, contents, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
 
 	var violations []string
-	if validateIntegration {
-		integrationTagged, err := hasIntegrationBuildConstraint(path, contents)
+	if validateLanes {
+		lane, laneViolations, err := classifySourceLane(path, contents)
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range topLevelTestNames(file) {
-			isIntegrationName := strings.HasPrefix(name, "TestIntegration")
-			switch {
-			case integrationTagged && !isIntegrationName:
-				violations = append(violations, fmt.Sprintf("%s: integration-tagged top-level test %s must begin TestIntegration", path, name))
-			case !integrationTagged && isIntegrationName:
-				violations = append(violations, fmt.Sprintf("%s: %s must be declared in a //go:build integration test source", path, name))
-			}
+		violations = append(violations, laneViolations...)
+		if len(laneViolations) == 0 {
+			violations = append(violations, validateLaneTestNames(path, lane, topLevelTestNames(file))...)
 		}
 	}
 	if validateTemporaryPaths {
 		violations = append(violations, temporaryPathViolations(file, fileSet)...)
 	}
 	return violations, nil
+}
+
+func validateLaneTestNames(path string, lane testLane, names []string) []string {
+	var violations []string
+	for _, name := range names {
+		isWorkflowName := strings.HasPrefix(name, "TestIntegrationWorkflow")
+		isAdapterName := strings.HasPrefix(name, "TestIntegrationAdapterContract") || strings.HasPrefix(name, "TestIntegrationBinaryE2E")
+		isIntegrationPrefixed := strings.HasPrefix(name, "TestIntegration")
+
+		switch lane {
+		case laneWorkflow:
+			if !isWorkflowName {
+				violations = append(violations, fmt.Sprintf("%s: workflow-tagged top-level test %s must begin TestIntegrationWorkflow", path, name))
+			}
+		case laneAdapter:
+			if !isAdapterName {
+				violations = append(violations, fmt.Sprintf("%s: adapter-tagged top-level test %s must begin TestIntegrationAdapterContract or TestIntegrationBinaryE2E", path, name))
+			}
+		case laneUnit:
+			switch {
+			case isWorkflowName:
+				violations = append(violations, fmt.Sprintf("%s: %s must be declared in a //go:build %s test source", path, name, WorkflowBuildTag))
+			case isAdapterName:
+				violations = append(violations, fmt.Sprintf("%s: %s must be declared in a //go:build %s test source", path, name, AdapterBuildTag))
+			case isIntegrationPrefixed:
+				violations = append(violations, fmt.Sprintf("%s: unit top-level test %s must not begin TestIntegration", path, name))
+			}
+		}
+	}
+	return violations
 }
 
 func temporaryPathViolations(file *ast.File, fileSet *token.FileSet) []string {
@@ -195,40 +239,64 @@ func temporaryPathViolation(fileSet *token.FileSet, position token.Pos, message 
 	return fmt.Sprintf("%s:%d: %s", location.Filename, location.Line, message)
 }
 
-func hasIntegrationBuildConstraint(path string, contents []byte) (bool, error) {
-	for _, line := range strings.Split(string(contents), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "//go:build ") {
-			continue
+func classifySourceLane(path string, contents []byte) (testLane, []string, error) {
+	var buildLines []string
+	for _, raw := range strings.Split(string(contents), "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "package ") {
+			break
 		}
-		expr, err := constraint.Parse(line)
-		if err != nil {
-			return false, fmt.Errorf("parse build constraint in %s: %w", path, err)
+		if strings.HasPrefix(line, "//go:build ") {
+			buildLines = append(buildLines, line)
 		}
-		if !mentionsPositiveIntegrationTag(expr, false) {
-			return false, nil
-		}
-		if expr.String() != IntegrationBuildTag {
-			return false, fmt.Errorf("%s: integration test sources must use //go:build %s", path, IntegrationBuildTag)
-		}
-		return true, nil
 	}
-	return false, nil
+	if len(buildLines) == 0 {
+		return laneUnit, nil, nil
+	}
+	if len(buildLines) > 1 {
+		return "", []string{fmt.Sprintf("%s: multiple //go:build directives are not allowed", path)}, nil
+	}
+
+	expr, err := constraint.Parse(buildLines[0])
+	if err != nil {
+		return "", nil, fmt.Errorf("parse build constraint in %s: %w", path, err)
+	}
+	tags := collectConstraintTags(expr)
+	if tags[legacyIntegrationBuildTag] {
+		return "", []string{fmt.Sprintf("%s: legacy //go:build %s is unsupported; use //go:build %s or //go:build %s", path, legacyIntegrationBuildTag, WorkflowBuildTag, AdapterBuildTag)}, nil
+	}
+	if !tags[WorkflowBuildTag] && !tags[AdapterBuildTag] {
+		return laneUnit, nil, nil
+	}
+	switch expr.String() {
+	case WorkflowBuildTag:
+		return laneWorkflow, nil, nil
+	case AdapterBuildTag:
+		return laneAdapter, nil, nil
+	default:
+		return "", []string{fmt.Sprintf("%s: lane build constraint %q must be exactly //go:build %s or //go:build %s", path, expr.String(), WorkflowBuildTag, AdapterBuildTag)}, nil
+	}
 }
 
-func mentionsPositiveIntegrationTag(expr constraint.Expr, negated bool) bool {
-	switch expr := expr.(type) {
-	case *constraint.TagExpr:
-		return !negated && expr.Tag == IntegrationBuildTag
-	case *constraint.NotExpr:
-		return mentionsPositiveIntegrationTag(expr.X, !negated)
-	case *constraint.AndExpr:
-		return mentionsPositiveIntegrationTag(expr.X, negated) || mentionsPositiveIntegrationTag(expr.Y, negated)
-	case *constraint.OrExpr:
-		return mentionsPositiveIntegrationTag(expr.X, negated) || mentionsPositiveIntegrationTag(expr.Y, negated)
-	default:
-		return false
+func collectConstraintTags(expr constraint.Expr) map[string]bool {
+	tags := make(map[string]bool)
+	var walk func(constraint.Expr)
+	walk = func(node constraint.Expr) {
+		switch node := node.(type) {
+		case *constraint.TagExpr:
+			tags[node.Tag] = true
+		case *constraint.NotExpr:
+			walk(node.X)
+		case *constraint.AndExpr:
+			walk(node.X)
+			walk(node.Y)
+		case *constraint.OrExpr:
+			walk(node.X)
+			walk(node.Y)
+		}
 	}
+	walk(expr)
+	return tags
 }
 
 func topLevelTestNames(file *ast.File) []string {

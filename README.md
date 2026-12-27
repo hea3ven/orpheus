@@ -57,8 +57,11 @@ configuration and recovery rather than running historical validation recipes.
 ## Development
 
 Follow [AGENTS.md](AGENTS.md) for repository working rules and [GLOSSARY.md](GLOSSARY.md)
-for domain vocabulary. Run `make check` after code changes; it formats, runs both
-test lanes once through `make quality`, lints, and builds. Documentation-only edits
+for domain vocabulary. Run `make check` after code changes; it formats, runs all
+three test lanes (`unit`, `workflow`, and `adapter`) once through `make quality`
+(with combined `workflow` + `adapter` coverage), lints, and builds. You can also
+run individual lanes with `make test-unit`, `make test-workflow` (Go only), and
+`make test-adapter` (requires `git` and `bd`). Documentation-only edits
 and read-only analysis do not require these checks. See
 [AGENTS.md](AGENTS.md#validation) for validation scope and
 [testing](docs/developer/testing.md) for prerequisites and CI checks.

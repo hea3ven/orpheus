@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // The binary E2E fixture uses invocation-scoped executable substitutes.
 package cli

@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Exercises private viewer and Hunk session adapters directly.
 package reviewviewer

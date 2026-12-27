@@ -1,10 +1,11 @@
 # CLI test isolation
 
 Use the [test ownership heuristic](../../docs/developer/testing.md#test-value-and-ownership)
-to decide whether a case belongs here. A CLI workflow (`TestIntegrationWorkflow*`
-in `*_workflow_test.go`) exercises what the operator can do through public
-commands and must stay **strictly in memory**: no host filesystem reads or
-writes, temporary directories, SQLite databases, child processes, or network
+to decide whether a case belongs here. A CLI workflow (`//go:build workflow`,
+`TestIntegrationWorkflow*` in `*_workflow_test.go`, runnable with
+`make test-workflow` using Go alone) exercises what the operator can do through
+public commands and must stay **strictly in memory**: no host filesystem reads
+or writes, temporary directories, SQLite databases, child processes, or network
 access. Keep routing, services, review pipelines, and memory-backed stores real;
 replace all external effects, including the host filesystem and OS state path
 resolution, task sources, Git operations, PR hosting, agent processes,

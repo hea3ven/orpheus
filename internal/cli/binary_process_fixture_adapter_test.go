@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Shared invocation-scoped test fixtures.
 package cli
