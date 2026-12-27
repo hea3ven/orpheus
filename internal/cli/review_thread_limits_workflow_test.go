@@ -110,6 +110,7 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	_, firstStderr := f.run("p\n", "task", "run", id)
 	assert.Contains(t, firstStderr, "  Attempt: 2\n  Pipeline: standard\n  Full task: base → R1 ("+startingCommit[:7]+")\n")
 	assert.NotContains(t, firstStderr, "Repair delta:", "unchanged follow-up must not report a repair delta")
+	assert.NotContains(t, firstStderr, "⏸ Review paused", "pausing a repair-limit route prompt is not a manual assessment pause")
 	assert.Equal(t, []string{
 		"  ◇ 1/7 · preflight · check",
 		"  ◇ 2/7 · correctness · agent review · reviewer",
@@ -148,6 +149,9 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 		"  ◇ 5/7 · inspect · manual",
 	}, extractStepHeadings(stderr), "resumed repair-limit route and skipped slots must not emit step headings")
 	assert.Contains(t, stderr, "Skipped: usability, middle-check. No approval. Next: inspect")
+	assert.Contains(t, stderr, "    ⏸ Review paused\n      Resume with: orpheus task run "+id+"\n")
+	assert.NotContains(t, stderr, "✓ Approved")
+	assert.NotContains(t, stderr, "Threads:")
 	paused, item := f.loadFinalTask(id)
 	require.Len(t, paused.Runs, 2, "unchanged follow-up consumes the budget")
 	require.NotNil(t, paused.Runs[1].Completion)
@@ -192,8 +196,12 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	assert.Equal(t, []string{
 		"  ◇ 5/7 · inspect · manual",
 	}, extractStepHeadings(stderr), "re-presented manual step gets a heading; failed suffix check reservation does not")
-	assert.Contains(t, stderr, `Submitted manual review "inspect": Approve`)
-	assert.Contains(t, stderr, "2 skipped")
+	assert.Contains(t, stderr, "    ✓ Approved\n")
+	assert.NotContains(t, stderr, "✓ Approved (")
+	assert.Contains(t, stderr, "    ! Skipped: usability, middle-check\n")
+	assert.NotContains(t, stderr, "Threads:")
+	assert.NotContains(t, stderr, "Submitted manual review")
+	assert.NotContains(t, stderr, "Next:")
 	continued, item := f.loadFinalTask(id)
 	require.Len(t, continued.Reviews, 2)
 	saved := continued.Reviews[1]
@@ -359,7 +367,9 @@ func TestIntegrationWorkflowCappedManualSendBackRestartsReview(t *testing.T) {
 	f.reviewers(semanticAgentOutcome{verdict: "send-back"})
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair})
 	f.reviewers(semanticAgentOutcome{}, semanticAgentOutcome{})
-	f.run("b\na\n", "task", "run", id)
+	_, sendBackStderr := f.run("b\na\n", "task", "run", id)
+	assert.Contains(t, sendBackStderr, "    ↩ Sent back for changes\n    ! Skipped: usability\n")
+	assert.NotContains(t, sendBackStderr, "Submitted manual review")
 	finished, _ := f.loadFinalTask(id)
 	require.Len(t, finished.Runs, 6, "manual Send back resets the streak and permits another autonomous loop")
 	require.NotNil(t, finished.Runs[4].ReviewFollowUp)
@@ -417,7 +427,11 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 	assert.Equal(t, paused.Work, afterPause.Work, "unanswered fallback is retained verbatim")
 
 	f.configureReviewPipeline("unrelated", []review.Step{{Kind: review.KindManual, Name: "different"}})
-	f.run("a\n", "task", "run", id)
+	_, builtinStderr := f.run("a\n", "task", "run", id)
+	assert.Contains(t, builtinStderr, "    ✓ Approved\n    ! Skipped: postflight\n")
+	assert.NotContains(t, builtinStderr, "✓ Approved (")
+	assert.NotContains(t, builtinStderr, "Threads:")
+	assert.NotContains(t, builtinStderr, "Submitted manual review")
 	finished, _ := f.loadFinalTask(id)
 	require.Len(t, finished.Reviews, 2)
 	attempt := finished.Reviews[1]

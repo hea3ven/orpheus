@@ -634,6 +634,9 @@ func TestIntegrationWorkflowTaskReviewMarksFailedWhenCandidateChangesMutateDurin
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusFailed, latest.Status)
 	is.Empty(state.Work.ActiveWorkflow().Threads, "failed verification must not submit draft comments")
+	is.NotContains(stderr, "✓ Approved", "failed verification must not emit an approval receipt")
+	is.NotContains(stderr, "Threads:", "failed verification must not report unsubmitted thread activity")
+	is.NotContains(stderr, "⏸ Review paused", "failed verification is not a pause")
 	is.NotContains(stderr, "Submitted manual review", "failed verification is not a successful Finish")
 	is.Empty(taskstate.FinalizationFacts(state).Commit)
 }

@@ -520,6 +520,71 @@ func reviewerProcessErrorOutcome(
 	return withDuration(progress.Failure("Reviewer exited with error")).WithDetails(retry)
 }
 
+func manualVerifiedOutcomes(current work.State, owner work.AttemptRef, taskID string) ([]progress.Outcome, bool) {
+	if owner.Step == nil {
+		return nil, false
+	}
+	w, p, err := currentReview(&current, owner)
+	if err != nil {
+		return nil, false
+	}
+	stepIndex := *owner.Step
+	if stepIndex < 0 || stepIndex >= len(p.Steps) {
+		return nil, false
+	}
+	step, ok := p.Steps[stepIndex].(*work.ManualReviewStep)
+	if !ok || step == nil {
+		return nil, false
+	}
+	switch step.Decision.(type) {
+	case nil:
+		return []progress.Outcome{manualPauseOutcome(taskID)}, true
+	case *work.ApprovedReview:
+		return manualSubmissionOutcomes(w, p, owner, stepIndex, progress.Success("Approved")), true
+	case *work.RequestedChanges:
+		return manualSubmissionOutcomes(w, p, owner, stepIndex, progress.SendBack("Sent back for changes")), true
+	case *work.AbortedReview:
+		return []progress.Outcome{
+			progress.Failure("Review aborted").WithDetails(
+				progress.Fieldf("Retry with", "orpheus task run %s", taskID),
+			),
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+func manualSubmissionOutcomes(w *work.Workflow, p *work.ReviewPhase, owner work.AttemptRef, stepIndex int, verdict progress.Outcome) []progress.Outcome {
+	outcomes := make([]progress.Outcome, 0, 3)
+	outcomes = append(outcomes, verdict)
+	if activity, ok := StepThreadActivity(w, owner).Outcome(); ok {
+		outcomes = append(outcomes, activity)
+	}
+	if skipped := manualSkippedStepNames(w, p, stepIndex); len(skipped) > 0 {
+		outcomes = append(outcomes, progress.Warning("Skipped: %s", strings.Join(skipped, ", ")))
+	}
+	return outcomes
+}
+
+func manualSkippedStepNames(w *work.Workflow, p *work.ReviewPhase, stepIndex int) []string {
+	if p.AgentHandoff == nil || p.AgentHandoff.ManualStep != stepIndex {
+		return nil
+	}
+	slots := w.ReviewContracts[p.Contract].Slots
+	skipped := p.SkippedSlots()
+	names := make([]string, 0, len(skipped))
+	for _, slotIdx := range skipped {
+		names = append(names, strings.TrimSpace(slots[slotIdx].ConfigKey))
+	}
+	return names
+}
+
+func manualPauseOutcome(taskID string) progress.Outcome {
+	return progress.Paused("Review paused").WithDetails(
+		progress.Fieldf("Resume with", "orpheus task run %s", taskID),
+	)
+}
+
 func latestAgentReviewStepName(latest taskstate.ReviewAttempt) string {
 	for i := len(latest.Steps) - 1; i >= 0; i-- {
 		if latest.Steps[i].Kind == taskstate.ReviewStepKindAgentReview {

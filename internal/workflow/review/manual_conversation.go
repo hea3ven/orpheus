@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/reviewviewer"
@@ -162,27 +161,11 @@ func (p *ManualStepPrompt) history(opts PipelineRunOptions) error {
 	return nil
 }
 
-func (p ManualStepPrompt) receipt(w *work.Workflow, submission *ManualSubmission, route work.LimitRoute) ManualReceipt {
+func (p ManualStepPrompt) routeReceipt(route work.LimitRoute) ManualReceipt {
 	for _, option := range p.Routes {
 		if option.Route == route {
 			return ManualReceipt{Identity: p.Identity(), Step: p.Step.Name, Route: option.Label, Skipped: option.Skipped, Next: option.Next}
 		}
 	}
-	receipt := manualReceipt(w, p.Step.Name, *submission)
-	receipt.Identity = p.Identity()
-	receipt.Next = p.Next
-	if submission.Decision == ManualRequestChanges {
-		receipt.Next = "repair, then restart review at step one"
-	}
-	for _, thread := range w.Threads {
-		if !thread.Resolved() {
-			receipt.Open++
-		}
-	}
-	if h := p.Review.AgentHandoff; h != nil {
-		for _, slot := range h.Skipped {
-			receipt.Skipped = append(receipt.Skipped, strings.TrimSpace(slot.Name))
-		}
-	}
-	return receipt
+	return ManualReceipt{Identity: p.Identity(), Step: p.Step.Name}
 }

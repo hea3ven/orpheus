@@ -66,8 +66,7 @@ func runThreadBrowser(cmd *cobra.Command, input *promptInput, prompt review.Manu
 		return review.ManualResult{Route: m.route}, nil
 	}
 	if m.decision == "" {
-		_, err := fmt.Fprintf(stderr, "%s · Paused · %d draft edits discarded · no decision submitted.\n", prompt.Identity(), m.drafts())
-		return review.ManualResult{}, err
+		return review.ManualResult{}, nil
 	}
 	return review.ManualResult{Submission: &review.ManualSubmission{Decision: m.decision, Threads: m.edits()}}, nil
 }
