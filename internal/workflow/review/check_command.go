@@ -18,7 +18,7 @@ type checkCommand struct {
 	opts           PipelineRunOptions
 	step           Step
 	env            []string
-	output         StepOutput
+	output         phaseexec.ProcessOutput
 	ranCommand     bool
 	outputFinished bool
 	elapsed        time.Duration
@@ -29,12 +29,12 @@ type checkCommand struct {
 	findings       []taskstate.ReviewFinding
 }
 
-func (c *checkCommand) finishOutput(mode OutputDisposition) {
+func (c *checkCommand) finishOutput(mode phaseexec.OutputDisposition) {
 	if c.outputFinished {
 		return
 	}
 	c.outputFinished = true
-	c.output.finish(mode)
+	c.output.Close(mode)
 }
 
 func (c *checkCommand) operation() phaseexec.Operation {

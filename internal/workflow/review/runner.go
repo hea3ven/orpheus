@@ -49,7 +49,7 @@ type PipelineRunOptions struct {
 	Stdout io.Writer
 	Stderr io.Writer
 
-	OpenOutput           func() StepOutput
+	OpenOutput           func() phaseexec.ProcessOutput
 	Reporter             progress.Reporter
 	StepStarted          func(Step) error
 	ValidateAnswer       func(context.Context, phaseexec.InputID) error
@@ -272,10 +272,10 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 		return
 	}
 	if a.checkCommand != nil {
-		a.checkCommand.finishOutput(OutputExpanded)
+		a.checkCommand.finishOutput(phaseexec.OutputExpanded)
 	}
 	if a.reviewer != nil {
-		a.reviewer.finishOutput(OutputExpanded, s.opts.ReportAmbiguousUsage)
+		a.reviewer.finishOutput(phaseexec.OutputExpanded, s.opts.ReportAmbiguousUsage)
 	}
 }
 
@@ -412,7 +412,7 @@ func launchAgentReview(
 	step Step,
 	prepared agent.PreparedExecution,
 	execution taskstate.AgentExecution,
-	output StepOutput,
+	output phaseexec.ProcessOutput,
 ) agent.ExecutionResult {
 	attrs := append(reviewCommandAttrs(opts, step),
 		slog.String("agent", execution.Agent),

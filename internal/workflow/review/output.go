@@ -3,38 +3,15 @@ package review
 import (
 	"errors"
 	"fmt"
-	"io"
+
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// OutputDisposition reports the semantic reason to retain or clear captured
-// process output. Terminal panels and rolling tails belong to the frontend.
-type OutputDisposition string
-
-const (
-	OutputClear    OutputDisposition = "clear"
-	OutputTail     OutputDisposition = "tail"
-	OutputExpanded OutputDisposition = "expanded"
-)
-
-// StepOutput keeps raw child streams separate from decisions and progress.
-// Finish is called before operator interaction, including error paths.
-type StepOutput struct {
-	Stdout io.Writer
-	Stderr io.Writer
-	Finish func(OutputDisposition)
-}
-
-func (o StepOutput) finish(disposition OutputDisposition) {
-	if o.Finish != nil {
-		o.Finish(disposition)
-	}
-}
-
-func openStepOutput(opts PipelineRunOptions) StepOutput {
+func openStepOutput(opts PipelineRunOptions) phaseexec.ProcessOutput {
 	if opts.OpenOutput != nil {
 		return opts.OpenOutput()
 	}
-	return StepOutput{Stdout: opts.Stdout, Stderr: opts.Stderr}
+	return phaseexec.ProcessOutput{Stdout: opts.Stdout, Stderr: opts.Stderr}
 }
 
 func notifyStepStarted(opts PipelineRunOptions, step Step) error {

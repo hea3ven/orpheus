@@ -15,7 +15,15 @@ import (
 
 // AgentRunner supplies the frontend's attached launcher and execution streams.
 type AgentRunner interface {
-	RunImplementation(context.Context, ImplementationRun) agent.ExecutionResult
+	RunImplementation(context.Context, ImplementationRun) ImplementationExecution
+}
+
+// ImplementationExecution pairs the observed agent result with an optional
+// one-shot callback that finalizes the frontend's live output display and
+// releases deferred diagnostics once execution accounting has settled.
+type ImplementationExecution struct {
+	Result       agent.ExecutionResult
+	FinishOutput func(phaseexec.OutputDisposition)
 }
 
 type ImplementationRun struct {
@@ -136,10 +144,16 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 				s.executed = true
 				return phaseexec.Result{Err: err}
 			}
-			result := s.Run(ctx, ImplementationRun{RepoID: repoID, TaskID: taskID, Start: start})
-			recorded := recordExecution(ctx, s.Results, start.Attempt.Address, result)
+			exec := s.Run(ctx, ImplementationRun{RepoID: repoID, TaskID: taskID, Start: start})
+			if exec.FinishOutput != nil {
+				defer exec.FinishOutput(phaseexec.OutputExpanded)
+			}
+			recorded := recordExecution(ctx, s.Results, start.Attempt.Address, exec.Result)
 			s.executed = true
-			reportExecutionResult(s.reporter(), opts.TaskID, startedAt, result, recorded)
+			if exec.FinishOutput != nil {
+				exec.FinishOutput(executionOutputDisposition(ctx, exec.Result, recorded))
+			}
+			reportExecutionResult(s.reporter(), opts.TaskID, startedAt, exec.Result, recorded)
 			return phaseexec.Result{Err: recorded.err}
 		}}, nil
 	}}
@@ -151,6 +165,15 @@ type executionRecord struct {
 	usageSaved      bool
 	costSaved       bool
 	err             error
+}
+
+func executionOutputDisposition(ctx context.Context, result agent.ExecutionResult, recorded executionRecord) phaseexec.OutputDisposition {
+	if ctx.Err() == nil && result.Err == nil && recorded.err == nil &&
+		result.Started && result.Exit != nil && result.Exit.Code == 0 &&
+		recorded.completionKnown && recorded.completed {
+		return phaseexec.OutputTail
+	}
+	return phaseexec.OutputExpanded
 }
 
 // RecordExecution preserves usage-before-process independent persistence, even

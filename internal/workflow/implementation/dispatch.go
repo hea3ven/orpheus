@@ -26,7 +26,7 @@ type Dispatch struct {
 	prepared             *agent.PreparedExecution
 	owner                *work.AttemptRef
 	executed             bool
-	Run                  func(context.Context, ImplementationRun) agent.ExecutionResult
+	Run                  func(context.Context, ImplementationRun) ImplementationExecution
 	BeforeRun            func() error
 	Results              phaseexec.AgentResults
 }

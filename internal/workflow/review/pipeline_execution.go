@@ -331,9 +331,9 @@ func (s *PipelineExecution) nextCheck(current work.State) (phaseexec.Selection[P
 		return pipelineOperation(s.verifyOperation(func() { a.commandChecked = true }, false)), nil
 	}
 	if !a.outputFinished {
-		mode := OutputExpanded
+		mode := phaseexec.OutputExpanded
 		if c.err == nil {
-			mode = OutputClear
+			mode = phaseexec.OutputClear
 		}
 		return pipelineOperation(s.noticeOperation(func() error {
 			c.finishOutput(mode)
@@ -379,9 +379,9 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 	blocked := latest.Status == taskstate.ReviewStatusBlocked
 	failed := latest.Status == taskstate.ReviewStatusFailed
 	if !a.outputFinished {
-		mode := OutputClear
+		mode := phaseexec.OutputClear
 		if blocked || failed {
-			mode = OutputExpanded
+			mode = phaseexec.OutputExpanded
 		}
 		return pipelineOperation(s.noticeOperation(func() error {
 			a.reviewer.finishOutput(mode, s.opts.ReportAmbiguousUsage)
