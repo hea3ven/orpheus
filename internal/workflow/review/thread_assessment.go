@@ -19,12 +19,6 @@ type ThreadUpdate struct {
 	Resolved *bool
 }
 
-// ManualReceipt reports a confirmed repair-limit route choice.
-type ManualReceipt struct {
-	Identity, Step, Route, Next string
-	Skipped                     []string
-}
-
 func applyThreadEdits(w *work.Workflow, actor work.ThreadActor, edits ThreadEdits, at time.Time) error {
 	for _, update := range edits.Updates {
 		i, err := w.ThreadIndex(update.ID)

@@ -87,7 +87,7 @@ func (f taskReviewLifecycleFrontend) PromptFreshReviewBlockerDispositions(
 	if err := requireOperatorInput(f.command, f.terminal, ctx.TaskID()); err != nil {
 		return nil, err
 	}
-	return promptFreshReviewBlockerDispositions(f.command, f.reader, ctx.TaskID(), blockers)
+	return promptFreshReviewBlockerDispositions(f.command, f.reader, blockers)
 }
 
 type taskImplementationRunner struct {

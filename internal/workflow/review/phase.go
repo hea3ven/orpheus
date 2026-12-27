@@ -48,6 +48,7 @@ type Phase struct {
 	scopeReported           *work.AttemptRef
 	interruptedStepReported *work.AttemptRef
 	resumedCheckReported    *work.AttemptRef
+	waivedPassReported      *work.AttemptRef
 }
 
 func (s *Phase) reporter() progress.Reporter {
@@ -111,6 +112,18 @@ func (s *Phase) reportResumedAutomatedCheck(current work.State, owner work.Attem
 	}
 	s.resumedCheckReported = &phaseOwner
 	return nil
+}
+
+func (s *Phase) reportPassedWithWaivers(current work.State, owner work.AttemptRef) {
+	phaseOwner := owner
+	phaseOwner.Step = nil
+	if s.waivedPassReported != nil && s.waivedPassReported.Equal(phaseOwner) {
+		return
+	}
+	if outcome, ok := reviewPassedWithWaiversOutcome(current, phaseOwner); ok {
+		s.reporter().Outcome(outcome)
+		s.waivedPassReported = &phaseOwner
+	}
 }
 
 // NewPhase resumes persisted Review work, or admits a fresh Review after an
@@ -203,6 +216,7 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		if err := s.reportScope(current, latest.Address); err != nil {
 			return PhaseSelection{}, err
 		}
+		s.reportPassedWithWaivers(current, latest.Address)
 		// A forward contract can finish review without running another step.
 		s.reportReviewOutcome(ctx, latest)
 		return s.publicationReady(latest)
@@ -210,6 +224,7 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		if err := s.reportScope(current, latest.Address); err != nil {
 			return PhaseSelection{}, err
 		}
+		s.reporter().Outcome(reviewBlockedStopOutcome(s.opts.Task.ID))
 		return finish(Stopped{}), nil
 	default:
 		s.beginAdmission(latest.Address, AdmissionFresh)
@@ -254,7 +269,7 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 		return run(op), nil
 	}
 	if request, ok := selected.Input(); ok {
-		return s.answerPriorFindings(current, request)
+		return s.answerPriorFindings(ctx, current, request)
 	}
 	outcome, _ := selected.Outcome()
 	switch outcome := outcome.(type) {
@@ -265,6 +280,7 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 		} else {
 			s.logAdmissionBlocked(ctx, current)
 		}
+		s.reporter().Outcome(priorFindingsBlockedOutcome(s.opts.Task.ID, outcome.Interrupted))
 		s.opts.Finished(AdmittedReview{Target: outcome.Target, Pipeline: outcome.Pipeline}, status)
 		return finish(Stopped{}), nil
 	case AdmittedReview:
@@ -275,10 +291,16 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 	}
 }
 
-func (s *Phase) answerPriorFindings(current work.State, request PriorFindingsRequest) (PhaseSelection, error) {
+func (s *Phase) answerPriorFindings(ctx context.Context, current work.State, request PriorFindingsRequest) (PhaseSelection, error) {
 	dispositions, err := s.opts.PriorFindings(request.Blockers)
 	interrupted := errors.Is(err, ErrFreshReviewBlockerDispositionInterrupted)
 	if err != nil && !interrupted {
+		switch {
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil):
+			s.reporter().Outcome(priorFindingsBlockedOutcome(s.opts.Task.ID, true))
+		case errors.Is(err, ErrInteractionRequired):
+			s.reporter().Outcome(priorFindingsUnavailableOutcome(s.opts.Task.ID))
+		}
 		return PhaseSelection{}, fmt.Errorf("task run %s: prompt fresh review blocker dispositions: %w", s.opts.Task.ID, err)
 	}
 	op, err := s.admission.Respond(current, request.ID, PriorFindingsAnswer{Dispositions: dispositions, Interrupted: interrupted})

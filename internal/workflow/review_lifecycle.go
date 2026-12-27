@@ -31,7 +31,6 @@ type ReviewPipelinePresentation struct {
 	PauseBeforeManual bool
 
 	PromptManualStep        func(review.ManualStepPrompt) (review.ManualResult, error)
-	ManualSubmitted         func(review.ManualReceipt) error
 	PromptAutomatedBlockers func(review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error)
 	PromptCheckoutRecovery  func(review.CheckoutViolation) (bool, error)
 }
@@ -172,7 +171,7 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 		Stdout:               presentation.Stdout,
 		Stderr:               presentation.Stderr,
 		OpenOutput:           presentation.OpenOutput,
-		Reporter:             s.reporter(),
+		Reporter:             s.Reporter,
 		Report:               presentation.Report,
 		ReportAmbiguousUsage: presentation.ReportAmbiguousUsage,
 		StepStarted:          func(step review.Step) error { return s.notify(ctx.RepoID(), ctx.Task, ctx.Resumed(), nil) },
@@ -186,7 +185,6 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 		PauseBeforeManual:    presentation.PauseBeforeManual,
 
 		PromptManualStep:        presentation.PromptManualStep,
-		ManualSubmitted:         presentation.ManualSubmitted,
 		PromptAutomatedBlockers: presentation.PromptAutomatedBlockers,
 		PromptCheckoutRecovery:  presentation.PromptCheckoutRecovery,
 	}, nil

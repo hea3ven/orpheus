@@ -60,6 +60,8 @@ func TestProgressRendererFormatsPlainAndStyledTranscriptWithIdenticalWording(t *
 		r.Outcome(progress.Info("Threads: %d opened", 2))
 		r.Outcome(progress.Failure("Failed with exit code %d", 1).WithDuration(0))
 		r.Outcome(progress.Paused("Review paused"))
+		r.Outcome(progress.Warning("Autonomous repair limit reached").AtPhaseLevel())
+		r.Outcome(progress.Warning("Selected manual review").AtPhaseLevel())
 
 		require.NoError(t, r.Phase(progress.Phase{Kind: progress.PhaseFinalization, Resumed: true}))
 		require.NoError(t, r.Context(progress.Fieldf("", "Task already closed")))
@@ -98,6 +100,9 @@ func TestProgressRendererFormatsPlainAndStyledTranscriptWithIdenticalWording(t *
 		"    Threads: 2 opened",
 		"    ✗ Failed with exit code 1 (<1s)",
 		"    ⏸ Review paused",
+		"",
+		"  ! Autonomous repair limit reached",
+		"  ! Selected manual review",
 		"",
 		"◆ FINALIZATION · resumed",
 		"  Task already closed",
@@ -275,6 +280,49 @@ func TestProgressRendererPropagatesHeaderAndContextErrorsAndContinuesAfterOutcom
 				"  Destination: origin/main",
 				"",
 				"  ✓ Linked PR to task",
+				"",
+			}, "\n"), writer.buf.String())
+
+			// A failed phase-level write after a step preserves step indentation state.
+			writer.buf.Reset()
+			require.NoError(t, r.Phase(progress.Phase{Kind: progress.PhaseReview}))
+			require.NoError(t, r.Step(progress.Step{Name: "unit", Kind: work.ReviewCheck, Position: 1, Total: 1}))
+			r.Outcome(progress.Failure("Failed with exit code %d", 1))
+			writer.err = writeErr
+			r.Outcome(progress.Success("%s passed review with waivers", "R1").AtPhaseLevel())
+			assert.ErrorIs(t, r.Context(progress.Disclosure("Review checkout violation").AtPhaseLevel()), writeErr)
+
+			writer.err = nil
+			// A step-level outcome only keeps 4-space indentation when inStep stayed true.
+			r.Outcome(progress.Failure("Kept as blocker"))
+			// A phase-level outcome directly after a step outcome only gets a blank line when inStep is true.
+			r.Outcome(progress.Warning("Autonomous repair limit reached").AtPhaseLevel())
+			// Clearing inStep on success keeps subsequent phase-level outcomes contiguous at 2-space indent.
+			r.Outcome(progress.Warning("Selected manual review").AtPhaseLevel())
+
+			// A successful variadic Context call respects PhaseLevel on non-first fields and clears inStep.
+			require.NoError(t, r.Step(progress.Step{Name: "audit", Kind: work.ReviewAgent, Position: 2, Total: 2}))
+			require.NoError(t, r.Context(
+				progress.Fieldf("Failed check", "%s", "audit"),
+				progress.Disclosure("Review checkout violation").AtPhaseLevel(),
+			))
+			r.Outcome(progress.Warning("Checkout left untouched"))
+			assert.Equal(t, strings.Join([]string{
+				"",
+				"◆ REVIEW",
+				"  ◇ 1/1 · unit · check",
+				"    ✗ Failed with exit code 1",
+				"    ✗ Kept as blocker",
+				"",
+				"  ! Autonomous repair limit reached",
+				"  ! Selected manual review",
+				"",
+				"  ◇ 2/2 · audit · agent review",
+				"    Failed check: audit",
+				"",
+				"  ! Review checkout violation",
+				"",
+				"  ! Checkout left untouched",
 				"",
 			}, "\n"), writer.buf.String())
 		})

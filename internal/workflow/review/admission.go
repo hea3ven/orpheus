@@ -90,6 +90,7 @@ func (s *Admission) Next(current work.State, intent AdmissionIntent) (phaseexec.
 		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.stopPausedCheck(intent.Owner)), nil
 	}
 	if fresh {
+		s.prior.Reporter = s.Reporter
 		selected, err := s.prior.Next(current, intent.Owner)
 		if err != nil {
 			return phaseexec.Selection[PriorFindingsRequest, AdmissionOutcome]{}, err

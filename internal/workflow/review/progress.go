@@ -19,7 +19,6 @@ type Notice string
 
 const (
 	NoticeManualPending       Notice = "manual_pending"
-	NoticeLimitPending        Notice = "limit_pending"
 	NoticeBlocked             Notice = "blocked"
 	NoticeDecisionPaused      Notice = "decision_paused"
 	NoticeDecisionInterrupted Notice = "decision_interrupted"
@@ -566,10 +565,7 @@ func manualSubmissionOutcomes(w *work.Workflow, p *work.ReviewPhase, owner work.
 	return outcomes
 }
 
-func manualSkippedStepNames(w *work.Workflow, p *work.ReviewPhase, stepIndex int) []string {
-	if p.AgentHandoff == nil || p.AgentHandoff.ManualStep != stepIndex {
-		return nil
-	}
+func skippedSlotNames(w *work.Workflow, p *work.ReviewPhase) []string {
 	slots := w.ReviewContracts[p.Contract].Slots
 	skipped := p.SkippedSlots()
 	names := make([]string, 0, len(skipped))
@@ -577,6 +573,218 @@ func manualSkippedStepNames(w *work.Workflow, p *work.ReviewPhase, stepIndex int
 		names = append(names, strings.TrimSpace(slots[slotIdx].ConfigKey))
 	}
 	return names
+}
+
+func manualSkippedStepNames(w *work.Workflow, p *work.ReviewPhase, stepIndex int) []string {
+	if p.AgentHandoff == nil || p.AgentHandoff.ManualStep != stepIndex {
+		return nil
+	}
+	return skippedSlotNames(w, p)
+}
+
+func limitSkippedStepNames(w *work.Workflow, p *work.ReviewPhase, reviewerStepIndex int) []string {
+	if p.AgentHandoff == nil || p.AgentHandoff.ReviewerStep != reviewerStepIndex {
+		return nil
+	}
+	return skippedSlotNames(w, p)
+}
+
+func reviewPassedWithWaiversOutcome(current work.State, owner work.AttemptRef) (progress.Outcome, bool) {
+	w, p, err := currentReview(&current, owner)
+	if err != nil {
+		return progress.Outcome{}, false
+	}
+	outcome, err := w.ReviewOutcome(work.ReviewRef{Phase: owner.Phase})
+	if err != nil || outcome != work.ReviewPassedWithWaivers {
+		return progress.Outcome{}, false
+	}
+	if selected, err := w.Revision(p.Scope.RevisionRef(owner.Phase)); err == nil {
+		return progress.Success("%s passed review with waivers", formatRevisionNumber(selected.Number)).AtPhaseLevel(), true
+	}
+	return progress.Success("Passed review with waivers").AtPhaseLevel(), true
+}
+
+func isRepairAssessmentSlot(current work.State, owner work.AttemptRef) bool {
+	if owner.Step == nil {
+		return false
+	}
+	w, p, err := currentReview(&current, owner)
+	if err != nil {
+		return false
+	}
+	slot, _, ok := p.StepSlotAttempt(*owner.Step)
+	if !ok {
+		return false
+	}
+	slots := w.ReviewContracts[p.Contract].Slots
+	return slot >= 0 && slot < len(slots) && slots[slot].RepairAssessment
+}
+
+func limitReachedOutcome() progress.Outcome {
+	return progress.Warning("Autonomous repair limit reached").AtPhaseLevel()
+}
+
+func limitRouteVerifiedOutcomes(current work.State, owner work.AttemptRef) ([]progress.Outcome, bool) {
+	if owner.Step == nil {
+		return nil, false
+	}
+	phaseOwner := owner
+	phaseOwner.Step = nil
+	w, p, err := currentReview(&current, phaseOwner)
+	if err != nil {
+		return nil, false
+	}
+	stepIndex := *owner.Step
+	if stepIndex < 0 || stepIndex >= len(p.Steps) {
+		return nil, false
+	}
+	step, ok := p.Steps[stepIndex].(*work.AgentReviewStep)
+	if !ok || step == nil || step.LimitDecision == nil {
+		return nil, false
+	}
+	slots := w.ReviewContracts[p.Contract].Slots
+	stepName := ""
+	if step.Slot >= 0 && step.Slot < len(slots) {
+		stepName = strings.TrimSpace(slots[step.Slot].ConfigKey)
+	}
+	switch step.LimitDecision.Route {
+	case work.LimitRepair:
+		return []progress.Outcome{
+			progress.SendBack("Additional repair authorized").AtPhaseLevel(),
+		}, true
+	case work.LimitContinue:
+		if stepName != "" {
+			return []progress.Outcome{
+				progress.Warning("Overrode %s send-back", stepName).AtPhaseLevel(),
+			}, true
+		}
+		return []progress.Outcome{
+			progress.Warning("Overrode reviewer send-back").AtPhaseLevel(),
+		}, true
+	case work.LimitManual:
+		outcomes := []progress.Outcome{
+			progress.Warning("Selected manual review").AtPhaseLevel(),
+		}
+		if skipped := limitSkippedStepNames(w, p, stepIndex); len(skipped) > 0 {
+			outcomes = append(outcomes, progress.Warning("Skipped: %s", strings.Join(skipped, ", ")).AtPhaseLevel())
+		}
+		return outcomes, true
+	default:
+		return nil, false
+	}
+}
+
+func limitStopOutcome(ctx context.Context, taskID string, cause error) progress.Outcome {
+	resume := progress.Fieldf("Resume with", "orpheus task run %s", taskID)
+	switch {
+	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil):
+		return progress.Warning("Repair limit decision canceled").WithDetails(resume).AtPhaseLevel()
+	case cause == nil:
+		return progress.Paused("Repair limit decision paused").WithDetails(resume).AtPhaseLevel()
+	default:
+		return progress.Warning("Repair limit input unavailable").WithDetails(resume).AtPhaseLevel()
+	}
+}
+
+func priorFindingDecisionOutcome(choice priorFindingChoice) (progress.Outcome, bool) {
+	switch choice.action {
+	case FreshReviewBlockerActionKeep:
+		return progress.Warning("Earlier finding %d remains open", choice.number).AtPhaseLevel(), true
+	case FreshReviewBlockerActionAddressedManually:
+		return progress.Warning("Earlier finding %d marked addressed manually: %s", choice.number, choice.reason).AtPhaseLevel(), true
+	case FreshReviewBlockerActionWaive:
+		return progress.Warning("Earlier finding %d waived: %s", choice.number, choice.reason).AtPhaseLevel(), true
+	default:
+		return progress.Outcome{}, false
+	}
+}
+
+func priorFindingsBlockedOutcome(taskID string, interrupted bool) progress.Outcome {
+	resume := progress.Fieldf("Resume with", "orpheus task run %s", taskID)
+	if interrupted {
+		return progress.Warning("Prior finding decisions interrupted; no fresh review started").WithDetails(resume).AtPhaseLevel()
+	}
+	return progress.Failure("Fresh review blocked by remaining prior findings").WithDetails(resume).AtPhaseLevel()
+}
+
+func priorFindingsUnavailableOutcome(taskID string) progress.Outcome {
+	return progress.Warning("Prior finding decision input unavailable").WithDetails(
+		progress.Fieldf("Resume with", "orpheus task run %s", taskID),
+	).AtPhaseLevel()
+}
+
+func reviewBlockedStopOutcome(taskID string) progress.Outcome {
+	return progress.Failure("Review blocked by remaining findings").WithDetails(
+		progress.Fieldf("Next", "inspect `orpheus task show review %s`, then run `orpheus task run %s`", taskID, taskID),
+	).AtPhaseLevel()
+}
+
+func checkoutViolationDisclosureFields(v CheckoutViolation) []progress.Field {
+	return []progress.Field{
+		progress.Disclosure("Review checkout violation: %s", v.Reason).AtPhaseLevel().WithDetails(
+			progress.Fieldf("Checkout", "%s", v.Workdir),
+			progress.Fieldf("Restoration target", "%s at %s", v.Candidate.Identity.Ref, v.Candidate.Identity.Commit),
+			progress.Fieldf("", "Roll back discards staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring preserves changes for inspection."),
+			progress.Fieldf("", "Review remains failed; restoration does not pass the step or authorize delivery."),
+		),
+	}
+}
+
+func checkoutPromptStopOutcome(
+	ctx context.Context,
+	taskID string,
+	v CheckoutViolation,
+	cause error,
+) progress.Outcome {
+	var resumeDetails []progress.Field
+	if taskID != "" {
+		resumeDetails = []progress.Field{progress.Fieldf("Resume with", "orpheus task run %s", taskID)}
+	}
+	switch {
+	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil):
+		return progress.Warning("Checkout recovery canceled; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+	case cause != nil:
+		return progress.Warning("Checkout recovery input unavailable; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+	default:
+		return progress.Warning("Checkout left untouched; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+	}
+}
+
+func checkoutRestorationOutcome(
+	ctx context.Context,
+	taskID string,
+	v CheckoutViolation,
+	recovery CheckoutRecovery,
+	receiptSaved bool,
+	cause error,
+) progress.Outcome {
+	var retryDetails []progress.Field
+	var resumeDetails []progress.Field
+	if taskID != "" {
+		retryDetails = []progress.Field{progress.Fieldf("Retry with", "orpheus task run %s", taskID)}
+		resumeDetails = []progress.Field{progress.Fieldf("Resume with", "orpheus task run %s", taskID)}
+	}
+	switch {
+	case recovery.restored && receiptSaved:
+		return progress.Warning("Checkout restored. The review step remains failed; no approval or publication was authorized.").WithDetails(retryDetails...).AtPhaseLevel()
+	case recovery.restored:
+		details := append([]progress.Field{
+			progress.Fieldf("", "The review step remains failed; no approval or publication was authorized."),
+		}, retryDetails...)
+		return progress.Warning("Checkout restored, but the local recovery receipt could not be saved").WithDetails(details...).AtPhaseLevel()
+	case recovery.restoreAttempted:
+		if errors.Is(recovery.restoreErr, context.Canceled) || errors.Is(recovery.restoreErr, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+			return progress.Warning("Checkout restoration canceled; changes may remain in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		}
+		details := append([]progress.Field{
+			progress.Fieldf("Restoration target", "%s at %s", v.Candidate.Identity.Ref, v.Candidate.Identity.Commit),
+		}, retryDetails...)
+		return progress.Failure("Checkout restoration failed; changes may remain in %s", v.Workdir).WithDetails(details...).AtPhaseLevel()
+	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil):
+		return progress.Warning("Checkout restoration canceled; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+	default:
+		return progress.Warning("Checkout restoration did not run; changes preserved in %s", v.Workdir).WithDetails(retryDetails...).AtPhaseLevel()
+	}
 }
 
 func manualPauseOutcome(taskID string) progress.Outcome {

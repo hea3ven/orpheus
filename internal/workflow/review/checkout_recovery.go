@@ -36,8 +36,10 @@ type CheckoutRecoveryOutcome struct{ Restored bool }
 type CheckoutRecovery struct {
 	Restore func(context.Context, string, CommittedCandidate) error
 
-	answered bool
-	restored bool // Actual effect observation, not permission to advance after a failed save.
+	answered         bool
+	restoreAttempted bool
+	restored         bool // Actual effect observation, not permission to advance after a failed save.
+	restoreErr       error
 }
 
 func (s *CheckoutRecovery) Next(current work.State, owner work.AttemptRef) (phaseexec.Selection[CheckoutRecoveryRequest, CheckoutRecoveryOutcome], error) {
@@ -82,8 +84,10 @@ func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 				restore = restoreLocalCandidate
 			}
 			v := request.Violation
+			s.restoreAttempted = true
 			restoreErr := restore(ctx, v.Workdir, v.Candidate)
 			s.restored = restoreErr == nil
+			s.restoreErr = restoreErr
 			var effectErr error
 			if restoreErr != nil {
 				effectErr = fmt.Errorf("rollback failed or incomplete; manual recovery required in %q to branch %s at commit %s: %w", v.Workdir, v.Candidate.Identity.Ref, v.Candidate.Identity.Commit, restoreErr)

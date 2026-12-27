@@ -9,6 +9,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 // FreshReviewBlocker identifies an unresolved finding that a fresh Review would
@@ -56,6 +57,7 @@ type PriorFindingsOutcome struct {
 // each following operation records one decision, as before this extraction.
 // Saved disposition counts, not an executable cursor, determine what remains.
 type PriorFindings struct {
+	Reporter    progress.Reporter
 	answered    bool
 	interrupted bool
 	choices     []priorFindingChoice
@@ -64,6 +66,9 @@ type PriorFindings struct {
 type priorFindingChoice struct {
 	finding     work.FindingRef
 	before      int
+	number      int
+	action      FreshReviewBlockerAction
+	reason      string
 	disposition work.FindingDisposition
 }
 
@@ -93,9 +98,20 @@ func (s *PriorFindings) Next(current work.State, owner work.AttemptRef) (phaseex
 			return phaseexec.Selection[PriorFindingsRequest, PriorFindingsOutcome]{}, err
 		}
 		if len(finding.Dispositions) == choice.before {
+			recorded := choice
 			return phaseexec.Run[PriorFindingsRequest, PriorFindingsOutcome](phaseexec.Operation{Name: "record prior finding decision", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-				changed, err := FindingDecisionChange(owner, choice.finding, choice.disposition)(current)
-				return phaseexec.Prepared{Changed: changed}, err
+				changed, err := FindingDecisionChange(owner, recorded.finding, recorded.disposition)(current)
+				if err != nil {
+					return phaseexec.Prepared{}, err
+				}
+				return phaseexec.Prepared{Changed: changed, Run: func(context.Context) phaseexec.Result {
+					if changed && s.Reporter != nil {
+						if outcome, ok := priorFindingDecisionOutcome(recorded); ok {
+							s.Reporter.Outcome(outcome)
+						}
+					}
+					return phaseexec.Result{}
+				}}, nil
 			}}), nil
 		}
 	}
@@ -136,7 +152,14 @@ func (s *PriorFindings) Respond(current work.State, id phaseexec.InputID, answer
 			if err != nil {
 				return phaseexec.Operation{}, err
 			}
-			choices = append(choices, priorFindingChoice{finding: *finding.Address, before: len(retained.Dispositions), disposition: decision})
+			choices = append(choices, priorFindingChoice{
+				finding:     *finding.Address,
+				before:      len(retained.Dispositions),
+				number:      disposition.FindingIndex + 1,
+				action:      disposition.Action,
+				reason:      disposition.Reason,
+				disposition: decision,
+			})
 		}
 	}
 	return phaseexec.Operation{Name: "accept prior finding dispositions", Prepare: func(*work.State) (phaseexec.Prepared, error) {

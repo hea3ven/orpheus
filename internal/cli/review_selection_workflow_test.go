@@ -261,6 +261,8 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				_, stderr := f.run("k\n", "task", "run", taskID)
 				assert.Contains(t, stderr, fixCommit[:7]+" Fix check environment")
 				assert.Contains(t, stderr, "addressed manually")
+				assert.Contains(t, stderr, "  ! Earlier finding 1 remains open\n")
+				assert.Contains(t, stderr, "  ✗ Fresh review blocked by remaining prior findings\n    Resume with: orpheus task run "+taskID+"\n")
 				assert.NotContains(t, stderr, "Resuming review attempt")
 				stopped, item := f.loadFinalTask(taskID)
 				require.Len(t, stopped.Reviews, 1)
@@ -280,6 +282,9 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			assert.Contains(t, stderr, "Previous review commit: "+selected)
 			assert.Contains(t, stderr, "Selected review commit: "+fixCommit)
 			assert.Contains(t, stderr, fixCommit[:7]+" Fix check environment")
+			if paused {
+				assert.Contains(t, stderr, "  ! Earlier finding 1 marked addressed manually: Fixed the check environment in the new commit.\n")
+			}
 			assert.NotContains(t, stderr, "Resuming review attempt")
 			assert.Contains(t, stdout, "Review passed for "+taskID)
 			lastStep := "environment"

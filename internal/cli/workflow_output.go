@@ -44,22 +44,11 @@ func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalD
 	}
 }
 
-func renderManualReceipt(output io.Writer, receipt review.ManualReceipt) error {
-	skipped := "none"
-	if len(receipt.Skipped) > 0 {
-		skipped = strings.Join(receipt.Skipped, ", ")
-	}
-	_, err := fmt.Fprintf(output, "Repair limit · %s · %s: %s. Skipped: %s. No approval. Next: %s.\n", receipt.Identity, receipt.Step, receipt.Route, skipped, receipt.Next)
-	return err
-}
-
 func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Notice, review.Step) error {
 	return func(notice review.Notice, step review.Step) error {
 		output := command.ErrOrStderr()
 		var err error
 		switch notice {
-		case review.NoticeLimitPending:
-			_, err = fmt.Fprintf(output, "Repair limit at %q is unanswered. Resume with `orpheus task run %s`.\n", step.Name, taskID)
 		case review.NoticeManualPending:
 			_, err = fmt.Fprintf(output, "Review for %s is waiting for manual step %q. Resume with `orpheus task run %s`.\n", taskID, step.Name, taskID)
 		case review.NoticeBlocked:
