@@ -35,6 +35,8 @@ type Service struct {
 	Reporter         progress.Reporter
 	Logger           *slog.Logger
 
+	contextReported bool
+	afterExecute    func(work.State, error)
 	reconciled      bool
 	status          *pullrequest.PullRequestStatus
 	presented       bool
@@ -90,6 +92,27 @@ func HasActiveSync(current work.State) bool {
 	return sync != nil
 }
 
+// Execute runs one external-review operation, expands unverified resolver
+// output on failure, and reports progress against the saved state.
+func (s *Service) Execute(
+	ctx context.Context,
+	current work.State,
+	op phaseexec.Operation,
+	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error),
+) (work.State, error) {
+	s.afterExecute = nil
+	saved, err := execute(ctx, current, op)
+	if err != nil && s.pendingResolver != nil {
+		s.finishUnverifiedResolver(ctx, err)
+	}
+	afterExecute := s.afterExecute
+	s.afterExecute = nil
+	if afterExecute != nil {
+		afterExecute(saved, err)
+	}
+	return saved, err
+}
+
 // Next never enters Finalization or selects a new publication or task review.
 func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.Selection[Request, Outcome], err error) {
 	defer func() {
@@ -100,15 +123,18 @@ func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.S
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {
 		return phaseexec.Selection[Request, Outcome]{}, errors.New("external review state belongs to a different task")
 	}
+	w, external, publication, err := externalAt(&current)
+	if err != nil {
+		return phaseexec.Selection[Request, Outcome]{}, err
+	}
+	if err := s.reportContext(w, external, publication); err != nil {
+		return phaseexec.Selection[Request, Outcome]{}, err
+	}
 	if !s.reconciled {
 		if ref, sync := activeSync(current); sync != nil {
 			return phaseexec.Run[Request, Outcome](s.recoveryOperation(ref)), nil
 		}
 		s.reconciled = true
-	}
-	_, external, publication, err := externalAt(&current)
-	if err != nil {
-		return phaseexec.Selection[Request, Outcome]{}, err
 	}
 	url := publication.Delivery.(*work.PullRequestDelivery).PullRequest.URL
 	// An already-closed source does not supersede a recorded PR outcome.
@@ -135,28 +161,13 @@ func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.S
 	return s.nextBranch(current, intent, url)
 }
 
-// Execute runs one external-review operation and ensures any open conflict
-// resolver display is finished once with expanded output if execution fails
-// before merge verification settles.
-func (s *Service) Execute(
-	ctx context.Context,
-	current work.State,
-	op phaseexec.Operation,
-	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error),
-) (work.State, error) {
-	saved, err := execute(ctx, current, op)
-	if err != nil && s.pendingResolver != nil {
-		s.finishUnverifiedResolver(ctx, err)
-	}
-	return saved, err
-}
-
 func (s *Service) nextBranch(current work.State, intent Intent, url string) (phaseexec.Selection[Request, Outcome], error) {
 	opts, skipped, err := s.branchOptions(current, intent)
 	if err != nil {
 		return phaseexec.Selection[Request, Outcome]{}, err
 	}
 	if skipped != "" {
+		s.reportSyncSkipped(skipped)
 		return phaseexec.Return[Request, Outcome](Open{PRURL: s.status.URL, Reason: "branch update skipped: " + skipped}), nil
 	}
 	if !s.checkpointed {
@@ -270,8 +281,29 @@ func (s *Service) pollOperation(url string) phaseexec.Operation {
 			s.status = &status
 			switch status.State {
 			case pullrequest.StateOpen:
+				s.afterExecute = func(_ work.State, err error) {
+					if err == nil {
+						s.reportPROpen()
+					}
+				}
 				return phaseexec.Result{}
-			case pullrequest.StateMerged, pullrequest.StateClosed:
+			case pullrequest.StateMerged:
+				s.afterExecute = func(_ work.State, err error) {
+					if err != nil {
+						s.reportPROutcomeSaveFailure(work.PRMerged)
+						return
+					}
+					s.reportPRMerged()
+				}
+				return phaseexec.Result{Update: prOutcomeChange(owner, status)}
+			case pullrequest.StateClosed:
+				s.afterExecute = func(_ work.State, err error) {
+					if err != nil {
+						s.reportPROutcomeSaveFailure(work.PRClosedUnmerged)
+						return
+					}
+					s.reportPRClosedUnmerged()
+				}
 				return phaseexec.Result{Update: prOutcomeChange(owner, status)}
 			default:
 				return phaseexec.Result{Err: fmt.Errorf("task %s PR %s has unsupported provider state %q", s.Task.ID, status.URL, status.State)}
@@ -322,36 +354,103 @@ func (s *Service) mergeOperation(ref work.AttemptRef, opts branchsync.TaskBranch
 			}
 			s.branchResult = &observed
 			if observed.Status == branchsync.TaskBranchSyncConflicted {
+				files := append([]string(nil), observed.ConflictFiles...)
+				s.afterExecute = func(_ work.State, err error) {
+					if err == nil {
+						s.reportMergeConflicts(files)
+					}
+				}
 				return phaseexec.Result{}
 			}
-			needsPush, err := s.nonConflictNeedsPush(ctx, opts, observed)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			if needsPush {
-				return phaseexec.Result{Update: LocalCommitChange(ref, observed.Head)}
-			}
-			remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			var update phaseexec.Change
-			if remote == observed.Head {
-				update = pushed(ref, observed.Head, true)
-			} else {
-				if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, branchsync.TaskBranchConflictCheckpoint(checkpoint)); err != nil {
-					return phaseexec.Result{Err: err}
-				}
-				update = RollbackChange(ref, "Synchronization left the local and public checkpoint unchanged")
-			}
-			outcome, err := branchOutcome(opts, observed)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			s.outcome = &outcome
-			return phaseexec.Result{Update: update}
+			return s.finishNonConflictMerge(ctx, ref, opts, checkpoint, observed)
 		}}, nil
 	}}
+}
+
+func (s *Service) finishNonConflictMerge(
+	ctx context.Context,
+	ref work.AttemptRef,
+	opts branchsync.TaskBranchSyncOptions,
+	checkpoint work.BranchSyncCheckpoint,
+	observed branchsync.TaskBranchSyncResult,
+) phaseexec.Result {
+	needsPush, err := s.nonConflictNeedsPush(ctx, opts, observed)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	if needsPush {
+		s.registerLocalPendingPushReport(opts, observed)
+		return phaseexec.Result{Update: LocalCommitChange(ref, observed.Head)}
+	}
+	remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	remoteMatched := remote == observed.Head
+	update, err := s.settleUnchangedMerge(ctx, ref, opts, checkpoint, observed.Head, remoteMatched)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	outcome, err := branchOutcome(opts, observed)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	s.outcome = &outcome
+	s.afterExecute = func(_ work.State, err error) {
+		if err == nil {
+			s.reportUnchangedMerge(opts, observed.Status, remoteMatched)
+		}
+	}
+	return phaseexec.Result{Update: update}
+}
+
+func (s *Service) registerLocalPendingPushReport(opts branchsync.TaskBranchSyncOptions, observed branchsync.TaskBranchSyncResult) {
+	head := observed.Head
+	if observed.Status == branchsync.TaskBranchSyncUpdated {
+		s.afterExecute = func(_ work.State, err error) {
+			if err != nil {
+				s.reportLocalMergeSaveFailure(opts, head)
+				return
+			}
+			s.reportLocalMerge(opts, head)
+		}
+		return
+	}
+	s.afterExecute = func(_ work.State, err error) {
+		if err == nil {
+			s.reportLocalAheadPendingPush(opts, head)
+		}
+	}
+}
+
+func (s *Service) settleUnchangedMerge(
+	ctx context.Context,
+	ref work.AttemptRef,
+	opts branchsync.TaskBranchSyncOptions,
+	checkpoint work.BranchSyncCheckpoint,
+	head string,
+	remoteMatched bool,
+) (phaseexec.Change, error) {
+	if remoteMatched {
+		return pushed(ref, head, true), nil
+	}
+	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, branchsync.TaskBranchConflictCheckpoint(checkpoint)); err != nil {
+		return nil, err
+	}
+	return RollbackChange(ref, "Synchronization left the local and public checkpoint unchanged"), nil
+}
+
+func (s *Service) reportUnchangedMerge(opts branchsync.TaskBranchSyncOptions, status branchsync.TaskBranchSyncStatus, remoteMatched bool) {
+	switch status {
+	case branchsync.TaskBranchSyncAlreadyCurrent:
+		if remoteMatched {
+			s.reportBranchUpToDate()
+		} else {
+			s.reportBatchLocalAheadUnchanged(opts)
+		}
+	case branchsync.TaskBranchSyncConflictFree:
+		s.reportConflictFreeUnchanged(opts)
+	}
 }
 
 func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions) phaseexec.Operation {
@@ -365,21 +464,28 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
 			pending := s.takePendingResolver()
 			if err != nil {
-				if pending != nil {
-					pending.Finish(phaseexec.OutputExpanded)
+				pending.Finish(phaseexec.OutputExpanded)
+				unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
+				if unresolved {
+					s.reportUnresolvedConflicts(observed.ConflictFiles)
+				} else {
+					s.reportCommitResolutionFailed()
 				}
 				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
-				if pending != nil {
-					unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
-					pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
-				}
+				pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
 				return res
 			}
-			if pending != nil {
-				pending.Finish(phaseexec.OutputClear)
-				pending.ReportVerified(s.reporter())
+			pending.Finish(phaseexec.OutputClear)
+			pending.ReportVerified(s.reporter())
+			head := observed.Head
+			s.afterExecute = func(_ work.State, err error) {
+				if err != nil {
+					s.reportConflictsResolvedSaveFailure(head)
+					return
+				}
+				s.reportConflictsResolvedLocally(head)
 			}
-			return phaseexec.Result{Update: LocalCommitChange(ref, observed.Head)}
+			return phaseexec.Result{Update: LocalCommitChange(ref, head)}
 		}}, nil
 	}}
 }
@@ -403,10 +509,12 @@ func (s *Service) pushOperation(ref work.AttemptRef, opts branchsync.TaskBranchS
 				if recovery.resolver {
 					return s.recoverFailure(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
 				}
+				s.reportBranchPushUnconfirmed(opts.Branch, recovery.local)
 				return phaseexec.Result{Err: err}
 			}
 			remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
 			if err != nil {
+				s.reportBranchPushUnconfirmed(opts.Branch, recovery.local)
 				return phaseexec.Result{Err: err}
 			}
 			expected := recovery.local
@@ -414,10 +522,18 @@ func (s *Service) pushOperation(ref work.AttemptRef, opts branchsync.TaskBranchS
 				expected = observed.Head
 			}
 			if remote != expected {
+				s.reportBranchPushUnconfirmed(opts.Branch, expected)
 				return phaseexec.Result{Err: fmt.Errorf("remote head %s does not match local head %s", remote, expected)}
 			}
 			outcome, outcomeErr := s.pushedOutcome(opts, observed, recovery.resolver)
 			s.outcome = &outcome
+			s.afterExecute = func(saved work.State, _ error) {
+				if syncSettledWithPush(saved, ref) {
+					s.reportBranchPushed(opts.Branch, remote)
+					return
+				}
+				s.reportBranchPushSaveFailure(opts.Branch, remote)
+			}
 			return phaseexec.Result{Update: pushed(ref, remote, false), Err: outcomeErr}
 		}}, nil
 	}}

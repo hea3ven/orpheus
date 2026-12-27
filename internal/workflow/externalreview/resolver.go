@@ -38,6 +38,7 @@ func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsyn
 		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if s.ConflictResolver == nil {
+				s.reportConflictResolverMissing()
 				cause := fmt.Errorf("update open PR branch for task %s: merge conflicts require a configured conflict resolver", s.Task.ID)
 				return s.recoverFailure(ctx, recovery, cause)
 			}
@@ -89,6 +90,7 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 				if errors.Is(err, ctx.Err()) {
 					// No resolver started. The existing sync checkpoint guards
 					// the conflicted merge for recovery on the next invocation.
+					s.reportInterruptedBeforeResolver()
 					return phaseexec.BeforeEffect(nil, err)
 				}
 				return s.recoverFailure(ctx, recovery, err)

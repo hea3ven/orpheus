@@ -125,32 +125,37 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 				return runPhase(op), nil
 			}
 			outcome, _ := selected.Outcome()
-			switch outcome := outcome.(type) {
-			case externalreview.Reconciled:
-				inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
-				return endPhase(phaseStopped{}), nil
-			case externalreview.Open:
-				inv.result.ExternalReview = &ExternalReviewResult{
-					TaskID:  base.TaskID(),
-					PRURL:   outcome.PRURL,
-					Updated: outcome.Updated,
-					Reason:  outcome.Reason,
-				}
-				return endPhase(phaseStopped{}), nil
-			case externalreview.Merged:
-				if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
-					return phaseSelection{}, err
-				}
-				return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
-			case externalreview.ClosedUnmerged:
-				if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
-					return phaseSelection{}, err
-				}
-				return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
-			default:
-				return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
-			}
+			return s.finishExternalReview(inv, current, outcome)
 		}}
+}
+
+func (s Controller) finishExternalReview(inv *advanceInvocation, current work.State, outcome externalreview.Outcome) (phaseSelection, error) {
+	base := inv.base
+	switch outcome := outcome.(type) {
+	case externalreview.Reconciled:
+		inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
+		return endPhase(phaseStopped{}), nil
+	case externalreview.Open:
+		inv.result.ExternalReview = &ExternalReviewResult{
+			TaskID:  base.TaskID(),
+			PRURL:   outcome.PRURL,
+			Updated: outcome.Updated,
+			Reason:  outcome.Reason,
+		}
+		return endPhase(phaseStopped{}), nil
+	case externalreview.Merged:
+		if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
+			return phaseSelection{}, err
+		}
+		return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
+	case externalreview.ClosedUnmerged:
+		if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
+			return phaseSelection{}, err
+		}
+		return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
+	default:
+		return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
+	}
 }
 
 func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
@@ -210,6 +215,7 @@ func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDri
 			if op, pending := externalreview.AdmitDelivery(current, delivered.Publication); pending {
 				return runPhase(op), nil
 			}
+			s.reporter().Outcome(progress.Info("Awaiting external review"))
 			return endPhase(phaseStopped{}), s.notifySnapshot(delivered.Task, current, false, nil)
 		},
 	}

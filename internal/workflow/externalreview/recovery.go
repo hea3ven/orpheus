@@ -43,7 +43,9 @@ func (s *Service) recoveryOperation(ref work.AttemptRef) phaseexec.Operation {
 		}
 		metadata := s.Task.OrpheusMetadata()
 		if strings.TrimSpace(metadata.Branch) != operation.Branch || strings.TrimSpace(metadata.Worktree) != operation.Worktree {
-			return phaseexec.Prepared{}, s.unresolved("task target no longer matches the recorded conflict operation")
+			const reason = "task target no longer matches the recorded conflict operation"
+			s.reportSyncUnresolved(reason, true)
+			return phaseexec.Prepared{}, s.unresolved(reason)
 		}
 		inspection, err := s.inspectResolver(operation.Execution)
 		if err != nil {
@@ -105,10 +107,12 @@ func (s *Service) checkResolverRecovery(ctx context.Context) error {
 	}
 	current, err := load(context.WithoutCancel(ctx))
 	if err != nil {
+		s.reportSyncUnresolved("could not inspect resolver state", true)
 		return err
 	}
 	view, err := taskstate.Project(current)
 	if err != nil {
+		s.reportSyncUnresolved("could not inspect resolver state", true)
 		return err
 	}
 	if view.ActiveSyncConflict == nil {
@@ -121,9 +125,11 @@ func (s *Service) checkResolverRecovery(ctx context.Context) error {
 func (s *Service) inspectResolver(execution *taskstate.AgentExecution) (phaseexec.AttachedExecutionInspection, error) {
 	inspection := executionInspection(execution, s.ProcessProbe)
 	if inspection.Condition == phaseexec.AttachedExecutionLive {
+		s.reportResolverLive(inspection.Reason)
 		return inspection, fmt.Errorf("task %s sync conflict resolver is still live: %s", s.Task.ID, inspection.Reason)
 	}
 	if inspection.Condition == phaseexec.AttachedExecutionUnverifiable {
+		s.reportSyncUnresolved(inspection.Reason, true)
 		return inspection, s.unresolved(inspection.Reason)
 	}
 	return inspection, nil
@@ -138,62 +144,118 @@ func (s *Service) reconcileCheckpoint(ctx context.Context, r syncRecovery, reaso
 		remote, err = branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, r.opts)
 	}
 	if err != nil {
+		s.reportSyncUnresolved("remote inspection failed", false)
 		return phaseexec.Result{Err: s.unresolved("remote inspection failed: " + err.Error())}
 	}
 	if r.local != "" && remote == r.local {
+		s.afterExecute = func(saved work.State, _ error) {
+			if syncSettledWithPush(saved, r.ref) {
+				s.reportBranchConfirmedDuringRecovery(r.opts.Branch, remote)
+				return
+			}
+			s.reportBranchConfirmSaveFailure(r.opts.Branch, remote)
+		}
 		return phaseexec.Result{Update: pushed(r.ref, remote, false)}
 	}
 	if remote != r.checkpoint.RemoteHead {
-		return phaseexec.Result{Err: s.unresolved("remote task branch changed from the recorded checkpoint")}
+		const msg = "remote task branch changed from the recorded checkpoint"
+		s.reportSyncUnresolved(msg, true)
+		return phaseexec.Result{Err: s.unresolved(msg)}
 	}
+	failureRecovery := cause != nil
 	// Only an unconfirmed checkpoint can need a root rollback or a clean
 	// merge retry (destination fetch and upstream configuration). Merge and
 	// push failure handlers already run inside their shared operation.
 	if r.sharedHeld || (!r.retryPush() && r.opts.Worktree != r.opts.RepoPath) {
-		return s.reconcileLocal(ctx, r, reason)
+		return s.reconcileLocal(ctx, r, reason, failureRecovery)
 	}
 	var result phaseexec.Result
 	err = state.WithGlobalMutationLockLogger(ctx, s.Paths, "recover branch synchronization", s.Logger, func() error {
-		result = s.reconcileLocal(ctx, r, reason)
+		result = s.reconcileLocal(ctx, r, reason, failureRecovery)
 		return result.Err
 	})
 	result.Err = err
 	return result
 }
 
-func (s *Service) reconcileLocal(ctx context.Context, r syncRecovery, reason string) phaseexec.Result {
-	ref, opts, local := r.ref, r.opts, r.local
+func (s *Service) reconcileLocal(ctx context.Context, r syncRecovery, reason string, failureRecovery bool) phaseexec.Result {
 	native := branchsync.TaskBranchConflictCheckpoint(r.checkpoint)
-	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, native); err == nil {
-		return phaseexec.Result{Update: RollbackChange(ref, reason)}
+	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, r.opts, native); err == nil {
+		s.afterExecute = func(saved work.State, _ error) {
+			if syncSettledWithRollback(saved, r.ref) {
+				s.reportCheckpointUnchanged(r.checkpoint.LocalHead, failureRecovery)
+				return
+			}
+			s.reportCheckpointUnchangedSaveFailure(r.checkpoint.LocalHead)
+		}
+		return phaseexec.Result{Update: RollbackChange(r.ref, reason)}
 	}
-	if err := branchsync.InspectTaskBranchConflictRollbackEligibility(ctx, s.Git, opts, native, local); err != nil {
+	if err := branchsync.InspectTaskBranchConflictRollbackEligibility(ctx, s.Git, r.opts, native, r.local); err != nil {
+		s.reportSyncUnresolved("local recovery state is incompatible", true)
 		return phaseexec.Result{Err: s.unresolved("local recovery state is incompatible: " + err.Error())}
 	}
 	if r.retryPush() {
-		observed, err := branchsync.InspectTaskBranchConflictCheckpoint(ctx, s.Git, opts)
-		if err != nil || observed.LocalHead != local {
-			return phaseexec.Result{Err: s.unresolved("completed local merge no longer matches its recorded head")}
-		}
-		if _, err := branchsync.PushCommittedTaskBranchConflictResolution(ctx, s.Git, opts); err != nil {
-			return phaseexec.Result{Err: err}
-		}
-		remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, opts)
-		if err != nil {
-			return phaseexec.Result{Err: err}
-		}
-		if remote != local {
-			return phaseexec.Result{Err: fmt.Errorf("remote head %s does not match local head %s", remote, local)}
-		}
-		return phaseexec.Result{Update: pushed(ref, remote, false)}
+		return s.reconcileRetryPush(ctx, r)
 	}
-	if err := branchsync.RollbackTaskBranchConflictResolution(ctx, s.Git, opts, native); err != nil {
+	return s.reconcileActiveRollback(ctx, r, reason, native, failureRecovery)
+}
+
+func (s *Service) reconcileRetryPush(ctx context.Context, r syncRecovery) phaseexec.Result {
+	observed, err := branchsync.InspectTaskBranchConflictCheckpoint(ctx, s.Git, r.opts)
+	if err != nil || observed.LocalHead != r.local {
+		const msg = "completed local merge no longer matches its recorded head"
+		s.reportSyncUnresolved(msg, true)
+		return phaseexec.Result{Err: s.unresolved(msg)}
+	}
+	if _, err := branchsync.PushCommittedTaskBranchConflictResolution(ctx, s.Git, r.opts); err != nil {
+		s.reportBranchPushUnconfirmed(r.opts.Branch, r.local)
+		return phaseexec.Result{Err: err}
+	}
+	remote, err := branchsync.InspectRemoteTaskBranchHead(ctx, s.Git, r.opts)
+	if err != nil {
+		s.reportBranchPushUnconfirmed(r.opts.Branch, r.local)
+		return phaseexec.Result{Err: err}
+	}
+	if remote != r.local {
+		s.reportBranchPushUnconfirmed(r.opts.Branch, r.local)
+		return phaseexec.Result{Err: fmt.Errorf("remote head %s does not match local head %s", remote, r.local)}
+	}
+	s.afterExecute = func(saved work.State, _ error) {
+		if syncSettledWithPush(saved, r.ref) {
+			s.reportBranchPushed(r.opts.Branch, remote)
+			return
+		}
+		s.reportBranchPushSaveFailure(r.opts.Branch, remote)
+	}
+	return phaseexec.Result{Update: pushed(r.ref, remote, false)}
+}
+
+func (s *Service) reconcileActiveRollback(
+	ctx context.Context,
+	r syncRecovery,
+	reason string,
+	native branchsync.TaskBranchConflictCheckpoint,
+	failureRecovery bool,
+) phaseexec.Result {
+	if err := branchsync.RollbackTaskBranchConflictResolution(ctx, s.Git, r.opts, native); err != nil {
+		s.reportSyncUnresolved("safe rollback failed", true)
 		return phaseexec.Result{Err: s.unresolved("safe rollback failed: " + err.Error())}
 	}
-	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, opts, native); err != nil {
+	if err := branchsync.VerifyTaskBranchConflictRollback(ctx, s.Git, r.opts, native); err != nil {
+		s.reportSyncUnresolved("rollback could not be independently verified", true)
 		return phaseexec.Result{Err: s.unresolved("rollback could not be independently verified: " + err.Error())}
 	}
-	return phaseexec.Result{Update: RollbackChange(ref, reason)}
+	s.afterExecute = func(saved work.State, _ error) {
+		if failureRecovery && r.local != "" && r.resolver {
+			s.reportBranchPushFailed(r.opts.Branch)
+		}
+		if syncSettledWithRollback(saved, r.ref) {
+			s.reportCheckpointRestored(r.checkpoint.LocalHead, failureRecovery)
+			return
+		}
+		s.reportCheckpointRestoreSaveFailure(r.checkpoint.LocalHead)
+	}
+	return phaseexec.Result{Update: RollbackChange(r.ref, reason)}
 }
 
 // executionInspection keeps actual process supervision distinct from native Git recovery.
