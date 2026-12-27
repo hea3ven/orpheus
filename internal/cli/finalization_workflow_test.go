@@ -246,11 +246,29 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 
 			var finalStderr string
 			stdout, finalStderr = f.run("", "task", "run", id)
-			if !repoRoot {
-				assert.Equal(t, []string{"◆ FINALIZATION · resumed"}, extractPhaseHeadings(finalStderr), "already delivered task enters Finalization directly without replaying Publication")
-				assert.NotContains(t, finalStderr, "Confirmed origin/main")
-				assert.NotContains(t, finalStderr, "Pushed main to origin")
+			assert.Equal(t, []string{"◆ FINALIZATION · resumed"}, extractPhaseHeadings(finalStderr), "already delivered task enters Finalization directly without replaying Publication")
+			assert.Contains(t, finalStderr, strings.Join([]string{
+				"◆ FINALIZATION · resumed",
+				"  Delivered: origin/main (" + public[:7] + ")",
+			}, "\n")+"\n")
+			assert.NotContains(t, finalStderr, "Merged PR:")
+			assert.NotContains(t, finalStderr, "Task already closed")
+			assert.NotContains(t, finalStderr, "Confirmed origin/main")
+			assert.NotContains(t, finalStderr, "Pushed main to origin")
+			if repoRoot {
+				assert.Contains(t, finalStderr, "  ✓ Closed task\n")
+				assert.NotContains(t, finalStderr, "Removed worktree", "repo-root execution must stop at closure")
+				assert.NotContains(t, finalStderr, "Confirmed worktree absent", "repo-root execution must stop at closure")
+				assert.NotContains(t, finalStderr, "Retained worktree", "repo-root execution must stop at closure")
+			} else {
+				assert.Contains(t, finalStderr, strings.Join([]string{
+					"  ✓ Closed task",
+					"  ✓ Removed worktree " + dir,
+				}, "\n")+"\n")
+				assert.NotContains(t, finalStderr, "Confirmed worktree absent")
+				assert.NotContains(t, finalStderr, "Retained worktree")
 			}
+			assert.NotContains(t, finalStderr, "Confirmed task closed")
 
 			assert.Contains(t, stdout, "backend task was closed")
 			closed, item := f.loadFinalTask(id)
@@ -379,6 +397,16 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 					}, "\n")+"\n")
 					assert.NotContains(t, contStderr, "Confirmed origin/main")
 					assert.NotContains(t, contStderr, "Pushed "+branch)
+					finalIdx := strings.Index(contStderr, "◆ FINALIZATION\n")
+					require.NotEqual(t, -1, finalIdx)
+					finalSection := contStderr[finalIdx:]
+					assert.NotContains(t, finalSection, "Delivered:", "live handoff from direct delivery must not repeat delivery details")
+					assert.NotContains(t, finalSection, "Merged PR:")
+					assert.NotContains(t, finalSection, "Task already closed")
+					assert.Contains(t, finalSection, strings.Join([]string{
+						"  ✓ Closed task",
+						"  ✓ Removed worktree " + checkout.dir,
+					}, "\n")+"\n")
 				}
 				delivered, item := f.loadFinalTask(id)
 				plan := delivered.Work.Workflows[0].Phases[4].(*work.PublicationPhase)

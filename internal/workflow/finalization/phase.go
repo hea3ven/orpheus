@@ -14,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
 type Backend interface {
@@ -24,15 +25,19 @@ type Backend interface {
 // Service is scoped to one selected task and invocation. Its scratch values
 // carry presentation results, not a durable progress cursor.
 type Service struct {
-	Paths      state.Paths
-	Repository task.Repository
-	Task       task.Task
-	Backend    Backend
-	Git        tasktarget.CleanupGit
-	Progress   func(work.State) error
+	Paths       state.Paths
+	Repository  task.Repository
+	Task        task.Task
+	Backend     Backend
+	Git         tasktarget.CleanupGit
+	Progress    func(work.State) error
+	Reporter    progress.Reporter
+	LiveHandoff bool
 
-	reported bool
-	observed *Outcome
+	reported        bool
+	contextReported bool
+	afterExecute    func(error)
+	observed        *Outcome
 }
 
 // Outcome separates observed source closure from optional cleanup observations.
@@ -102,6 +107,9 @@ func Pending(snapshot work.State, repoPath string) bool {
 
 // Next selects intent, source closure, or cleanup from the committed state.
 func (s *Service) Next(current work.State) (phaseexec.Operation, error) {
+	if err := s.reportContext(current); err != nil {
+		return phaseexec.Operation{}, err
+	}
 	w, final, _ := selected(&current)
 	if final == nil || final.ClosureIntentAt == nil {
 		return recordClosureIntent(), nil
@@ -125,7 +133,13 @@ func (s *Service) Next(current work.State) (phaseexec.Operation, error) {
 func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, *Outcome, error) {
 	_, final, _ := selected(&current)
 	closureRecorded := final != nil && final.Closure != nil
+	s.afterExecute = nil
 	committed, err := execute(ctx, current, op)
+	afterExecute := s.afterExecute
+	s.afterExecute = nil
+	if afterExecute != nil {
+		afterExecute(err)
+	}
 	if err == nil {
 		return committed, s.observed, nil
 	}
@@ -169,34 +183,49 @@ func (s *Service) closeOperation() phaseexec.Operation {
 			return phaseexec.Prepared{}, errors.New("source closure requires recorded intent")
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			// Reconcile authoritative status after an ambiguous Close response or
-			// failed receipt. Never blindly repeat the source mutation.
-			observed, err := s.Backend.Get(ctx, s.Task.ID)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			if allowClose && observed.Status != task.StatusClosed {
-				if err := s.Backend.Close(ctx, s.Task.ID); err != nil {
-					return phaseexec.Result{Err: err}
-				}
-				observed, err = s.Backend.Get(ctx, s.Task.ID)
-				if err != nil {
-					return phaseexec.Result{Err: err}
-				}
-			}
-			if observed.Status != task.StatusClosed {
-				return phaseexec.Result{Err: errors.New("task-source closure was not independently observed")}
-			}
-			closure := work.TaskClosure{At: time.Now().UTC(), Reason: prerequisite.CloseReason()}
-			return phaseexec.Result{Update: func(saved *work.State) (bool, error) {
-				_, final, err := selected(saved)
-				if err != nil {
-					return false, err
-				}
-				final.Closure = &closure
-				return true, nil
-			}}
+			return s.closeTaskSource(ctx, allowClose, prerequisite.CloseReason())
 		}}, nil
+	}}
+}
+
+func (s *Service) closeTaskSource(ctx context.Context, allowClose bool, closeReason string) phaseexec.Result {
+	// Reconcile authoritative status after an ambiguous Close response or
+	// failed receipt. Never blindly repeat the source mutation.
+	observed, err := s.Backend.Get(ctx, s.Task.ID)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	closedNow := false
+	if allowClose && observed.Status != task.StatusClosed {
+		if err := s.Backend.Close(ctx, s.Task.ID); err != nil {
+			return phaseexec.Result{Err: err}
+		}
+		closedNow = true
+		observed, err = s.Backend.Get(ctx, s.Task.ID)
+		if err != nil {
+			return phaseexec.Result{Err: err}
+		}
+	}
+	if observed.Status != task.StatusClosed {
+		return phaseexec.Result{Err: errors.New("task-source closure was not independently observed")}
+	}
+	s.afterExecute = func(execErr error) {
+		if execErr == nil {
+			s.reportTaskClosed(closedNow)
+			return
+		}
+		if phaseexec.IsSaveError(execErr) {
+			s.reportTaskClosureSaveFailure(closedNow)
+		}
+	}
+	closure := work.TaskClosure{At: time.Now().UTC(), Reason: closeReason}
+	return phaseexec.Result{Update: func(saved *work.State) (bool, error) {
+		_, final, err := selected(saved)
+		if err != nil {
+			return false, err
+		}
+		final.Closure = &closure
+		return true, nil
 	}}
 }
 
@@ -231,6 +260,12 @@ func (s *Service) cleanWorktree(ctx context.Context, view taskstate.TaskState, d
 	s.observed = &Outcome{Task: observed, PRURL: prURL}
 	if directory == s.Repository.Path {
 		return phaseexec.Result{}
+	}
+	s.afterExecute = func(execErr error) {
+		if s.observed == nil {
+			return
+		}
+		s.reportWorktreeCleanup(s.observed.Cleanup, directory, execErr)
 	}
 	confirmed, err := s.Backend.Get(ctx, s.Task.ID)
 	if err != nil {

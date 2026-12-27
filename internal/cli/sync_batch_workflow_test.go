@@ -262,6 +262,14 @@ func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfte
 					"",
 					"  ✓ PR merged",
 				}, "\n")+"\n")
+				finalizationSection := stderr[finalizationIdx:]
+				assert.NotContains(t, finalizationSection, "Merged PR:", "live handoff from External Review must not repeat PR delivery details")
+				assert.NotContains(t, finalizationSection, "Task already closed")
+				assert.Contains(t, finalizationSection, "  ✓ Closed task\n")
+				assert.NotContains(t, finalizationSection, "Confirmed task closed")
+				assert.NotContains(t, finalizationSection, "Removed worktree", "repo-root execution must stop at closure")
+				assert.NotContains(t, finalizationSection, "Confirmed worktree absent", "repo-root execution must stop at closure")
+				assert.NotContains(t, finalizationSection, "Retained worktree", "repo-root execution must stop at closure")
 			}
 			assert.Contains(t, stdout, "Synced "+openID+": PR "+fixturePRURL+" is still open for review")
 			assert.Contains(t, stdout, "Finalized beta-merged: PR "+mergedURL+" is merged. Backend task was closed.")

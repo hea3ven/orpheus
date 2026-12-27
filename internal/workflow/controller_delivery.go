@@ -158,19 +158,21 @@ func (s Controller) finishExternalReview(inv *advanceInvocation, current work.St
 	}
 }
 
-func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
+func (s Controller) finalizationDriver(inv *advanceInvocation, resumed, liveHandoff bool) (phaseDriver, error) {
 	base := inv.base
 	backend, err := s.BackendFactory(base.Source)
 	if err != nil {
 		return phaseDriver{}, err
 	}
 	phase := finalization.Service{
-		Paths:      s.Paths,
-		Repository: base.Source.Repository,
-		Task:       base.Task,
-		Backend:    backend,
-		Git:        s.CleanupGit,
-		Progress:   func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
+		Paths:       s.Paths,
+		Repository:  base.Source.Repository,
+		Task:        base.Task,
+		Backend:     backend,
+		Git:         s.CleanupGit,
+		Progress:    func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
+		Reporter:    s.reporter(),
+		LiveHandoff: liveHandoff,
 	}
 	runner := s.runner(base.RepoID(), base.TaskID())
 	return phaseDriver{
@@ -196,7 +198,7 @@ func (s Controller) completeDelivery(current work.State, inv *advanceInvocation,
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
 		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, DeliveredCommit: p.Integration.Result.Commit, Branch: p.Destination.Branch}
-		return s.finalizationDriver(inv, false)
+		return s.finalizationDriver(inv, false, true)
 	case delivery.PRDelivered:
 		w := &current.Workflows[delivered.Publication.Workflow]
 		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
