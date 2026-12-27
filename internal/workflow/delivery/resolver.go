@@ -111,6 +111,13 @@ func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operati
 				return phaseexec.Result{Err: err}
 			}
 			observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
+			s.afterExecute = func(err error) {
+				if err != nil {
+					s.reportDirectConflictResolutionSaveFailure(observed.Commit)
+					return
+				}
+				s.reportDirectConflictResolved(observed.Commit)
+			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 				p.DirectSync.Result = &observed
 				return true, nil

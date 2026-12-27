@@ -2,6 +2,7 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ type integrationFacts struct {
 	dirty            bool
 	pushes, forwards int
 	pushedBranch     string
+	ambiguousPushErr error
 }
 
 func (*integrationFacts) CheckRefFormat(context.Context, string, string) error       { return nil }
@@ -80,7 +82,7 @@ func (g *integrationFacts) PushExactCommit(_ context.Context, _, branch, commit 
 	g.pushes++
 	g.pushedBranch = branch
 	g.remote = commit
-	return g.remote, nil
+	return g.remote, g.ambiguousPushErr
 }
 
 const (
@@ -167,12 +169,19 @@ func TestDirectIntegrationPreservesUnapprovedLocalAndRemoteHistory(t *testing.T)
 
 func TestDirectIntegrationRetriesReusePreparedAndDeliveredTips(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		writes int
-	}{{"identical tips", 0}, {"advance release", 1}} {
+		name             string
+		writes           int
+		ambiguousPushErr error
+		firstPushStatus  delivery.DirectDestinationPush
+	}{
+		{name: "identical tips", writes: 0, firstPushStatus: delivery.DirectDestinationConfirmed},
+		{name: "advance release", writes: 1, firstPushStatus: delivery.DirectDestinationPushed},
+		{name: "ambiguous push reconciled", writes: 1, ambiguousPushErr: errors.New("connection reset after push"), firstPushStatus: delivery.DirectDestinationConfirmed},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			g, req := directIntegrationFixture()
+			g.ambiguousPushErr = tc.ambiguousPushErr
 			if tc.writes == 0 {
 				g.remote = req.Source.Commit
 				req.DestinationCommit = req.Source.Commit
@@ -188,10 +197,15 @@ func TestDirectIntegrationRetriesReusePreparedAndDeliveredTips(t *testing.T) {
 				assert.Equal(t, destRef, g.ref)
 				assert.Equal(t, req.Source.Commit, g.refs[destRef])
 			}
-			for range 2 {
+			for attempt := range 2 {
 				delivered, err := delivery.PushDirectIntegration(ctx, g, req, req.Source)
 				require.NoError(t, err)
-				assert.Equal(t, req.Source, delivered)
+				assert.Equal(t, req.Source, delivered.Revision)
+				wantStatus := delivery.DirectDestinationConfirmed
+				if attempt == 0 {
+					wantStatus = tc.firstPushStatus
+				}
+				assert.Equal(t, wantStatus, delivered.Status)
 				g.dirty = true // Later edits do not invalidate observed delivery.
 			}
 			assert.Equal(t, req.Source.Commit, g.remote)

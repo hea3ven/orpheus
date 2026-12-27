@@ -123,38 +123,70 @@ func checkLocalDirectDestination(ctx context.Context, git DirectGit, req DirectI
 	return nil
 }
 
+// DirectDestinationPush describes how PushDirectIntegration verified the remote destination.
+type DirectDestinationPush uint8
+
+const (
+	// DirectDestinationUnverified means PushDirectIntegration did not verify
+	// the recorded integration on the remote destination.
+	DirectDestinationUnverified DirectDestinationPush = iota
+	// DirectDestinationConfirmed means the remote destination already matched
+	// or reconciled an ambiguous push to the exact recorded integration.
+	DirectDestinationConfirmed
+	// DirectDestinationPushed means this call pushed the destination branch and
+	// independently verified the recorded commit and tree on the remote.
+	DirectDestinationPushed
+)
+
+// DirectPushResult reports the verified remote destination record and whether
+// this call performed a fresh verified push or confirmed an existing/reconciled match.
+type DirectPushResult struct {
+	Revision revisions.Record
+	Status   DirectDestinationPush
+}
+
 // PushDirectIntegration reconciles ambiguous responses against the exact recorded
 // result. Remote advancement never authorizes a different integration.
-func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegrationRequest, result revisions.Record) (revisions.Record, error) {
+func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegrationRequest, result revisions.Record) (DirectPushResult, error) {
 	dir := req.Repository.Path
 	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source, result); err != nil {
-		return revisions.Record{}, err
+		return DirectPushResult{}, err
 	}
 	remote, err := git.ObserveRemoteBranch(ctx, dir, req.Destination)
 	if err != nil {
-		return revisions.Record{}, err
+		return DirectPushResult{}, err
 	}
 	if remote == result.Commit {
-		return revisions.Record{Commit: remote, Tree: result.Tree}, nil // The exact native tree was verified above.
+		return DirectPushResult{
+			Revision: revisions.Record{Commit: remote, Tree: result.Tree},
+			Status:   DirectDestinationConfirmed,
+		}, nil // The exact native tree was verified above.
 	}
 	if remote != req.DestinationCommit {
-		return revisions.Record{}, errors.New("destination advanced after synchronization; reconcile before delivery, without overwrite")
+		return DirectPushResult{}, errors.New("destination advanced after synchronization; reconcile before delivery, without overwrite")
 	}
 	if err := verifyDirectPushCheckouts(ctx, git, req, result); err != nil {
-		return revisions.Record{}, err
+		return DirectPushResult{}, err
 	}
 	remote, pushErr := git.PushExactCommit(ctx, dir, req.Destination, result.Commit)
 	if remote == "" && pushErr != nil {
-		return revisions.Record{}, pushErr
+		return DirectPushResult{}, pushErr
 	}
 	tree, err := git.CommitTree(ctx, dir, remote)
 	if err != nil {
-		return revisions.Record{}, errors.Join(pushErr, err)
+		return DirectPushResult{}, errors.Join(pushErr, err)
 	}
 	if remote != result.Commit || tree != result.Tree {
-		return revisions.Record{}, errors.Join(pushErr, errors.New("destination delivery does not match recorded integration; reconcile before retry"))
+		return DirectPushResult{}, errors.Join(pushErr, errors.New("destination delivery does not match recorded integration; reconcile before retry"))
 	}
-	return revisions.Record{Commit: remote, Tree: tree}, nil
+	status := DirectDestinationPushed
+	if pushErr != nil {
+		status = DirectDestinationConfirmed
+	}
+	return DirectPushResult{
+		Revision: revisions.Record{Commit: remote, Tree: tree},
+		Status:   status,
+	}, nil
 }
 
 func verifyDirectPushCheckouts(ctx context.Context, git DirectGit, req DirectIntegrationRequest, result revisions.Record) error {

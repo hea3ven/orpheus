@@ -304,3 +304,89 @@ func (s *Service) reportPRLinkFailure(url string, result prLinkResult) {
 	}
 	s.reporter().Outcome(progress.Warning("PR published at %s; task link not saved", url).WithDetails(advice))
 }
+
+func (s *Service) flushPendingDirectRefresh() {
+	if s.pendingDirectRefresh == nil {
+		return
+	}
+	report := s.pendingDirectRefresh
+	s.pendingDirectRefresh = nil
+	report()
+}
+
+func destinationRemote(dest work.Destination) string {
+	if dest.Remote != "" {
+		return dest.Remote
+	}
+	return "origin"
+}
+
+func (s *Service) reportDirectSyncCompleted(dest work.Destination, commit string) {
+	s.reporter().Outcome(progress.Success("Synchronized locally with %s at %.7s", destinationLabel(dest), commit))
+}
+
+func (s *Service) reportDirectSyncSaveFailure(commit string) {
+	s.reporter().Outcome(progress.Warning("Local sync reached %.7s · result not saved", commit).WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
+
+func (s *Service) reportDirectSyncConflicts(files []string) {
+	if len(files) == 0 {
+		s.reporter().Outcome(progress.Warning("Merge conflicts detected"))
+		return
+	}
+	s.reporter().Outcome(progress.Warning("Merge conflicts in %s", strings.Join(files, ", ")))
+}
+
+func (s *Service) reportDirectConflictResolved(commit string) {
+	s.reporter().Outcome(progress.Success("Resolved conflicts locally at %.7s", commit))
+}
+
+func (s *Service) reportDirectConflictResolutionSaveFailure(commit string) {
+	s.reporter().Outcome(progress.Warning("Resolved conflicts locally at %.7s · result not saved", commit).WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
+
+func (s *Service) reportDirectIntegrated(branch string) {
+	s.reporter().Outcome(progress.Success("Integrated into local %s", branch))
+}
+
+func (s *Service) reportDirectIntegrationSaveFailure(branch, commit string) {
+	s.reporter().Outcome(progress.Warning("Local %s updated to %.7s · integration not saved", branch, commit).WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
+
+func (s *Service) reportDirectIntegrationInvalidated(branch string) {
+	s.reporter().Outcome(progress.Warning("Local integration of %s invalidated; recovery required", branch))
+}
+
+func (s *Service) reportDirectDestinationDelivery(dest work.Destination, commit string, status DirectDestinationPush) {
+	switch status {
+	case DirectDestinationPushed:
+		s.reporter().Outcome(progress.Success("Pushed %s to %s", dest.Branch, destinationRemote(dest)))
+	case DirectDestinationConfirmed:
+		s.reporter().Outcome(progress.Success("Confirmed %s at %.7s", destinationLabel(dest), commit))
+	}
+}
+
+func (s *Service) reportDirectPushFailure(branch, commit string) {
+	s.reporter().Outcome(progress.Warning("Local %s integrated at %.7s · remote delivery not confirmed", branch, commit).WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
+
+func (s *Service) reportDirectDeliverySaveFailure(dest work.Destination, commit string, status DirectDestinationPush) {
+	var outcome progress.Outcome
+	switch status {
+	case DirectDestinationPushed:
+		outcome = progress.Warning("Pushed %s to %s (%.7s) · delivery not saved", dest.Branch, destinationRemote(dest), commit)
+	default:
+		outcome = progress.Warning("Confirmed %s at %.7s · delivery not saved", destinationLabel(dest), commit)
+	}
+	s.reporter().Outcome(outcome.WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
