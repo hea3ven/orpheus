@@ -43,7 +43,8 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 
 	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
-	is.Contains(stdout, "Review passed for "+taskID)
+	is.Empty(stdout)
+	is.Contains(stderr, "◆ PUBLICATION\n")
 	approvedIdx := strings.Index(stderr, "    ✓ Approved (")
 	usageIdx := strings.Index(stderr, "    ✓ Captured agent usage\n")
 	must.NotEqual(-1, approvedIdx)
@@ -132,7 +133,8 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 
 		stdout, stderr := fixture.run("", "task", "run", taskID)
 
-		is.Contains(stdout, "Review passed for "+taskID)
+		is.Empty(stdout)
+		is.Contains(stderr, "◆ PUBLICATION\n")
 		is.NotContains(stderr, "session attribution is ambiguous")
 		approvedIdx := strings.Index(stderr, "    ✓ Approved (")
 		usageIdx := strings.Index(stderr, "    ✓ Captured agent usage and costs\n")
@@ -215,7 +217,8 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 
 		stdout, stderr := fixture.run("", "task", "run", taskID)
 
-		is.Contains(stdout, "Review passed for "+taskID)
+		is.Empty(stdout)
+		is.Contains(stderr, "◆ PUBLICATION\n")
 		is.Contains(stderr, "    ✓ Approved (")
 		is.NotContains(stderr, "Captured agent usage")
 		must.Len(fixture.agent.launches, 2)

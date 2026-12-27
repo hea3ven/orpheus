@@ -21,11 +21,8 @@ type PhaseOptions struct {
 	PipelineOptions func(context.Context, AdmittedReview) (PipelineRunOptions, error)
 	PriorFindings   func([]FreshReviewBlocker) ([]FreshReviewBlockerDisposition, error)
 	CheckoutOptions func(work.State, taskstate.ReviewAttempt) (CheckoutRecoveryOptions, error)
-	Progress        func() error
 	Finished        func(AdmittedReview, taskstate.ReviewStatus)
 	Recovered       func(taskstate.ReviewAttempt, phaseexec.AttachedExecutionInspection)
-	// PreserveFailure recognizes frontend errors that must leave the decision open.
-	PreserveFailure func(error) bool
 }
 
 // Phase is the task-run selector for all Review work, including admission.
@@ -190,7 +187,7 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		if err := s.reportScope(current, latest.Address); err != nil {
 			return PhaseSelection{}, err
 		}
-		return finish(Stopped{}), s.opts.Progress()
+		return finish(Stopped{}), nil
 	case ReviewRecoverCheckout:
 		if err := s.reportScope(current, latest.Address); err != nil {
 			return PhaseSelection{}, err
@@ -438,9 +435,6 @@ func (s *Phase) recordFailure(ctx context.Context, current work.State, cause err
 		s.logReviewOutcome(ctx, current, owner)
 		return cause
 	case errors.Is(cause, ErrInvalidExecution):
-		return cause
-	case s.opts.PreserveFailure(cause):
-		s.logReviewOutcome(ctx, current, owner)
 		return cause
 	}
 	saved, saveErr := s.opts.Runner.Commit(context.WithoutCancel(ctx), FailureChange(owner, cause))

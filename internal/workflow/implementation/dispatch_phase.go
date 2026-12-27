@@ -133,14 +133,8 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 		repoID, taskID := current.RepositoryID, current.TaskID
 		startedAt := start.Attempt.Execution.StartedAt
 		return phaseexec.Prepared{ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			var preLaunchErr error
 			if err := s.reporter().Context(launchFields...); err != nil {
-				preLaunchErr = err
-			} else if s.BeforeRun != nil {
-				preLaunchErr = s.BeforeRun()
-			}
-			if preLaunchErr != nil {
-				err := RecordExecution(ctx, s.Results, start.Attempt.Address, agent.ExecutionResult{Err: preLaunchErr})
+				err := RecordExecution(ctx, s.Results, start.Attempt.Address, agent.ExecutionResult{Err: err})
 				s.executed = true
 				return phaseexec.Result{Err: err}
 			}

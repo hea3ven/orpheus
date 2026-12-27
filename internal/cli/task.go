@@ -774,25 +774,6 @@ func taskRunProcessCanceled(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 }
 
-func renderTaskReviewLifecycleOutcome(
-	command *cobra.Command,
-	outcome workflow.ReviewLifecycleOutcome,
-) error {
-	switch outcome.Kind {
-	case workflow.ReviewLifecycleOutcomePassed:
-		_, err := fmt.Fprintf(command.OutOrStdout(), "Review passed for %s.\n", outcome.Context.TaskID())
-		return err
-	case workflow.ReviewLifecycleOutcomeExecutionRecovered, workflow.ReviewLifecycleOutcomeExecutionLive, workflow.ReviewLifecycleOutcomeExecutionUnknown:
-		output := command.ErrOrStderr()
-		if outcome.Kind == workflow.ReviewLifecycleOutcomeExecutionLive {
-			output = command.OutOrStdout()
-		}
-		_, err := fmt.Fprintln(output, outcome.RecoveryInspection.Advice(outcome.Context.TaskID(), "review", outcome.Context.Review.Attempt))
-		return err
-	}
-	return nil
-}
-
 type taskReviewExecutionOptions struct {
 	diagnostics       *terminalDiagnostics
 	terminal          TerminalCapabilities
@@ -816,7 +797,6 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 		Stdout:     outputMode.stdout,
 		Stderr:     outputMode.stderr,
 		OpenOutput: reviewOutputFactory(outputMode, execOpts.diagnostics),
-		Report:     reviewNoticeRenderer(command, start.taskID()),
 		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
 			reportAmbiguousUsageCapture(command.ErrOrStderr(), harness, usage)
 		},

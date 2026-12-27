@@ -3,11 +3,9 @@
 package cli_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 
@@ -121,10 +119,10 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	release()
 
 	stdout, stderr = f.run("", "task", "run", f.taskID)
+	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, "  PR still open\n")
 	assert.Contains(t, stderr, "  ✓ Branch up to date\n")
 	assert.NotContains(t, stderr, "  ✓ Pushed "+f.checkout.branch)
-	assert.Contains(t, stdout, "already includes "+destination)
 	assert.Equal(t, head, f.remoteHead())
 	branch, worktree := f.expectedTarget(f.taskID)
 	out, _ := f.run("", "task", "show", f.taskID, "--json", "--history")
@@ -160,8 +158,9 @@ func TestIntegrationWorkflowTaskSyncUpdatesBranchAndRetriesPushWithoutAnotherMer
 	assert.True(t, pushed, "history includes the observed push and its commit")
 
 	currentOut, currentErr := f.run("", "task", "run", f.taskID)
-	assert.Contains(t, currentErr, "EXTERNAL REVIEW")
-	assert.Contains(t, currentOut, "already includes "+destination)
+	assert.Empty(t, currentOut)
+	assert.Contains(t, currentErr, "◆ EXTERNAL REVIEW · resumed\n")
+	assert.Contains(t, currentErr, "  ✓ Branch up to date\n")
 	assert.Equal(t, 1, f.syncGit.commits)
 	assert.Len(t, f.agent.launches, 1)
 	for _, call := range f.syncGit.calls {
@@ -281,7 +280,7 @@ func TestIntegrationWorkflowTaskSyncLeavesConflictFreeBranchUnchanged(t *testing
 	assert.Contains(t, stderr, "  ✓ No merge conflicts with main; batch sync left "+f.checkout.branch+" unchanged\n")
 	assert.NotContains(t, stderr, "Branch up to date", "conflict-free batch check must not imply the branch is current")
 	assert.NotContains(t, stderr, "Pushed "+f.checkout.branch)
-	assert.Contains(t, stdout, "conflict-only batch sync left it unchanged")
+	assert.Empty(t, stdout)
 	assert.Equal(t, "remote update", f.checkout.files["remote.txt"])
 	assert.Equal(t, head, f.checkout.head)
 	assert.Equal(t, head, f.remoteHead())
@@ -389,8 +388,10 @@ func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testin
 
 			stdout, stderr = f.run("", "task", "run", f.taskID)
 
-			assert.Contains(t, stderr, "EXTERNAL REVIEW")
-			assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed\n")
+			assert.Contains(t, stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
+			assert.Contains(t, stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
 			assert.NotEqual(t, head, f.checkout.head)
 			assert.Equal(t, f.checkout.head, f.remoteHead())
 			state, _ = f.loadFinalTask(f.taskID)
@@ -479,7 +480,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 				assert.NotContains(t, stderr, "PR merged")
 				assert.NotContains(t, stderr, "PR closed")
 				assert.NotContains(t, stderr, "  ✓ Pushed "+f.checkout.branch)
-				assert.Contains(t, stdout, "Reconciled "+f.taskID)
+				assert.Empty(t, stdout)
 				assert.Equal(t, readsBefore, f.pr.statusReads, "closed task recovery must not poll the PR provider")
 				assert.Nil(t, state.ActiveSyncConflict)
 				first := state.Work.Workflows[0].Phases[4].(*work.ExternalReviewPhase).BranchSyncs[0]
@@ -499,7 +500,7 @@ func TestIntegrationWorkflowTaskSyncRecoversAmbiguousPushWithoutRepeatingRepair(
 				}, "\n")+"\n")
 				assert.Contains(t, stderr, "  ✓ Branch up to date\n")
 				assert.NotContains(t, stderr, "  ✓ Pushed "+f.checkout.branch)
-				assert.Contains(t, stdout, "is still open for review")
+				assert.Empty(t, stdout)
 				assert.Nil(t, state.ActiveSyncConflict)
 				events := resolverEvents(state.Events)
 				require.Len(t, events, 2)
@@ -593,7 +594,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					backend.afterCloseError = injected
 				case "closure inspection":
 					backend.closedReadError = injected
-				case "closure recording", "closure intent", "terminal observation":
+				case "closure recording", "closure intent", "stop after intent", "terminal observation":
 					require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
 						proposed, err := workstate.Decode(data)
 						if err != nil {
@@ -602,6 +603,10 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 						last := proposed.Workflows[0].LastPhase()
 						final, isFinal := last.(*work.FinalizationPhase)
 						external, isExternal := last.(*work.ExternalReviewPhase)
+						if failure == "stop after intent" && isFinal && final.ClosureIntentAt != nil && final.Closure == nil {
+							backend.beforeCloseReadError = injected
+							return nil
+						}
 						match := (failure == "closure recording" && isFinal && final.Closure != nil) ||
 							(failure == "closure intent" && isFinal && final.ClosureIntentAt != nil) ||
 							(failure == "terminal observation" && isExternal && external.Outcome != nil)
@@ -615,22 +620,13 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				before, _ := f.loadFinalTask(id)
 				var firstStderr string
 				var err error
-				if failure == "stop after intent" {
-					args := []string{"task", "run", id}
-					input := ""
-					if direct != nil {
-						input = "a\n"
-					}
-					var stopped bytes.Buffer
-					err = f.runWithWriters(input, io.Discard, &stopAtFinalization{err: injected, out: &stopped}, args...)
-					firstStderr = stopped.String()
-				} else if direct == nil {
+				if direct == nil {
 					_, firstStderr, err = f.runError("", "task", "run", id)
 				} else {
 					var output string
 					output, firstStderr, err = f.runError("a\n", "task", "run", id)
-					assert.Contains(t, output, "Published "+id)
-					assert.NotContains(t, output, "task was closed", "closure was not yet recorded")
+					assert.Empty(t, output)
+					assert.Contains(t, firstStderr, "  ✓ Pushed main to origin\n")
 					assert.ErrorContains(t, err, "task run "+id)
 				}
 
@@ -689,7 +685,7 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 					// A terminal outcome, not another provider call, owns closure continuation.
 					pr.statusError = errors.New("provider no longer reachable")
 				}
-				backend.closedReadError = nil
+				backend.beforeCloseReadError, backend.closedReadError = nil, nil
 				inspection := inspectTaskRunWorkflow(t, f, id)
 				if failure != "terminal observation" && failure != "open finalization" && failure != "closure intent" {
 					assert.NotNil(t, inspection.ClosureIntentAt)
@@ -859,8 +855,9 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 				if pr != nil {
 					reads = pr.statusReads
 				}
-				emptyOut, _ := f.run("", "task", "sync")
-				assert.Contains(t, emptyOut, "No published tasks awaiting sync across registered repositories.")
+				emptyOut, emptyErr := f.run("", "task", "sync")
+				assert.Empty(t, emptyOut)
+				assert.Contains(t, emptyErr, "No published tasks awaiting sync across registered repositories.")
 				_, _, closedErr := f.runError("", "task", "run", id)
 				require.ErrorContains(t, closedErr, "task is closed")
 				assert.Equal(t, wantCloses, closes)
@@ -872,21 +869,6 @@ func TestIntegrationWorkflowTaskSyncResumesFailedFinalization(t *testing.T) {
 			})
 		}
 	}
-}
-
-type stopAtFinalization struct {
-	err error
-	out *bytes.Buffer
-}
-
-func (w *stopAtFinalization) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte("== FINALIZATION")) {
-		return 0, w.err
-	}
-	if w.out != nil {
-		return w.out.Write(p)
-	}
-	return len(p), nil
 }
 
 func TestIntegrationWorkflowPublicationRetriesPRLookupWithoutRepublishing(t *testing.T) {

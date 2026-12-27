@@ -145,10 +145,10 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 	completion := aCompletion()
 	fixture.implementerEditsAndHandsOff(repo, func(checkout *memoryWorktree) { checkout.write("result.txt", "completed\n") })
 
-	_, stderr, err := fixture.execute("task", "run", taskID)
+	stdout, stderr, err := fixture.execute("task", "run", taskID)
 
 	require.NoError(t, err, "stderr: %s", stderr)
-	assert.Contains(t, stderr, "reconciled interrupted implementation attempt")
+	assert.Contains(t, stdout, "Recorded completion for "+taskID)
 	interruptedIdx := strings.Index(stderr, "◆ IMPLEMENTATION · resumed\n  ! Attempt 1 interrupted (supervisor_and_child_pids_absent)\n")
 	prepIdx := strings.Index(stderr, "◆ PREPARATION\n")
 	attempt2Idx := strings.Index(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
@@ -235,18 +235,18 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 				stdout, stderr, err := fixture.execute("task", "run", taskID)
 
 				require.NoError(t, err)
-				assert.Contains(t, stderr, "IMPLEMENTATION")
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, "◆ IMPLEMENTATION · resumed\n")
 				if expectedCondition == "live" {
 					assert.Contains(t, stderr, "! Attempt 1 still active (")
-					assert.Contains(t, stdout, "implementation attempt 1 is still active")
+					assert.Contains(t, stderr, "wait for it to finish")
 					assert.Contains(t, inspection, "wait for it to finish")
 				} else {
 					assert.Contains(t, stderr, "! Attempt 1 process state unverifiable (")
-					assert.Contains(t, stdout, "implementation attempt 1 is unverifiable")
-					assert.Contains(t, stdout, "orpheus doctor")
+					assert.Contains(t, stderr, "orpheus doctor")
 					assert.Contains(t, inspection, "is unverifiable")
-					assert.NotContains(t, stdout+inspection, "wait for it to finish")
-					assert.NotContains(t, stdout+inspection, "is active")
+					assert.NotContains(t, stderr+inspection, "wait for it to finish")
+					assert.NotContains(t, stderr+inspection, "is active")
 				}
 				assert.Len(t, repo.commits, 1)
 				final, item := fixture.loadFinalTask(taskID)

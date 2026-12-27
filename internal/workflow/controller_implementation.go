@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -87,7 +86,6 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 		UsageCaptureEnv:      s.UsageCaptureEnv,
 		InspectResumeSession: s.InspectResumeSession,
 		Run:                  s.AgentRunner.RunImplementation,
-		BeforeRun:            func() error { return s.notifyImplementation(base) },
 		Results:              phaseexec.AgentResults{Commit: runner.Commit},
 	}
 	opts := implementation.DispatchStartOptions{
@@ -105,11 +103,6 @@ func (s Controller) implementationOptions(inv *advanceInvocation) implementation
 	return implementation.PhaseOptions{
 		Runner: s.runner(base.RepoID(), base.TaskID()), OutputGit: s.OutputGit, Probe: s.ProcessProbe,
 		Reporter: s.reporter(),
-		BeforeCapture: func() error {
-			return s.notify(base.RepoID(), base.Task, false, func(view *View) {
-				view.Step = &StepView{Name: "record-revision", Kind: "system", Attempt: 1}
-			})
-		},
 		Finished: func(finished implementation.ExecutionFinished) error {
 			attempt := finished.Start.Attempt
 			inv.result.Implementation = &ImplementationResult{Owner: attempt.Address, Completed: finished.Completed}
@@ -125,8 +118,7 @@ func (s Controller) implementationOptions(inv *advanceInvocation) implementation
 			inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeBlocked, Context: review}
 			return nil
 		},
-		Inspected:   func(inspection phaseexec.AttachedExecutionInspection) { inv.result.Inspection = inspection },
-		StillActive: func() error { return s.notify(base.RepoID(), base.Task, true, nil) },
+		Inspected: func(inspection phaseexec.AttachedExecutionInspection) { inv.result.Inspection = inspection },
 	}
 }
 
@@ -154,28 +146,4 @@ func implementationDriver(phase *implementation.Phase, resumed bool) phaseDriver
 				return phaseSelection{}, errors.New("implementation returned no operation or outcome")
 			}
 		}}
-}
-
-func (s Controller) notifyImplementation(base ReviewContext) error {
-	if s.Progress == nil {
-		return nil
-	}
-	snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
-	if err != nil {
-		return err
-	}
-	view, err := InspectTask(base.Task, snapshot)
-	if err != nil {
-		return err
-	}
-	if view.PhaseAttempt == 1 {
-		preparation := view
-		preparation.Phase = PhasePreparation
-		preparation.Owner = &work.AttemptRef{RepositoryID: base.RepoID(), TaskID: base.TaskID(), Workflow: view.Owner.Workflow, Phase: 0}
-		preparation.Step = &StepView{Name: "prepare-workdir", Kind: "system", Attempt: 1}
-		if err := s.Progress(Progress{View: preparation}); err != nil {
-			return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
-		}
-	}
-	return s.emitProgress(view, false, nil)
 }

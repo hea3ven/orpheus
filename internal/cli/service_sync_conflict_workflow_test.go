@@ -33,8 +33,10 @@ func TestIntegrationWorkflowTaskSyncClearsConflictThatDisappearsAfterPreflight(t
 
 	stdout, stderr := f.run("", "task", "sync")
 
-	assert.Contains(t, stderr, "EXTERNAL REVIEW")
-	assert.Contains(t, stdout, "Synced "+f.taskID+": PR "+fixturePRURL+" is still open for review")
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed\n")
+	assert.Contains(t, stderr, "  PR: "+fixturePRURL+"\n")
+	assert.Contains(t, stderr, "  PR still open\n")
 	assert.Equal(t, 1, git.beginCalls)
 	assert.Equal(t, head, f.checkout.head)
 	assert.Equal(t, head, f.remoteHead())

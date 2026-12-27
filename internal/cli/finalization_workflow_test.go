@@ -137,7 +137,7 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 
 			require.ErrorIs(t, err, direct.pushError, "stdout: %s; stderr: %s", stdout, stderr)
 			assert.Empty(t, stdout)
-			assert.Contains(t, stderr, "TASK")
+			assert.Equal(t, 1, strings.Count(stderr, id+"  An open task\n"))
 			if !repoRoot {
 				assert.Contains(t, stderr, strings.Join([]string{
 					"◆ PUBLICATION · resumed",
@@ -226,8 +226,9 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			confirmed, open := f.loadFinalTask(id)
 			require.NotNil(t, taskstate.FinalizationFacts(confirmed).PushedAt, "record verified delivery before waiting to close the task")
 			assert.Equal(t, taskmodel.StatusInProgress, open.Status)
-			assert.Contains(t, stderr, "FINALIZATION")
-			assert.Contains(t, stdout, "Published "+id)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "◆ FINALIZATION\n")
+			assert.Contains(t, stderr, "  ✓ Confirmed origin/main at "+public[:7]+"\n")
 			if !repoRoot {
 				assert.Contains(t, stderr, strings.Join([]string{
 					"◆ PUBLICATION · resumed",
@@ -269,8 +270,12 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				assert.NotContains(t, finalStderr, "Retained worktree")
 			}
 			assert.NotContains(t, finalStderr, "Confirmed task closed")
-
-			assert.Contains(t, stdout, "backend task was closed")
+			assert.Empty(t, stdout)
+			if repoRoot {
+				assert.True(t, strings.HasSuffix(finalStderr, "  ✓ Closed task\n"))
+			} else {
+				assert.True(t, strings.HasSuffix(finalStderr, "  ✓ Removed worktree "+dir+"\n"))
+			}
 			closed, item := f.loadFinalTask(id)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.Equal(t, before.Reviews, closed.Reviews)
@@ -299,11 +304,9 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			assert.Nil(t, pr.request)
 			if repoRoot {
 				assert.Contains(t, repo.worktrees, dir)
-				assert.NotContains(t, stdout, "was removed")
 			} else {
 				assert.NotContains(t, repo.worktrees, dir)
 				assert.Equal(t, taskstate.EventWorktreeRemoved, closed.Events[len(closed.Events)-1].Type)
-				assert.Contains(t, stdout, "Worktree "+dir+" was removed")
 			}
 		})
 	}
@@ -447,14 +450,15 @@ func TestIntegrationWorkflowDirectDeliveryReportsCompletionWhenInspectionFails(t
 		return nil
 	}))
 
-	output, _, err := f.runError("a\n", "task", "run", id)
+	output, stderr, err := f.runError("a\n", "task", "run", id)
 
 	require.ErrorIs(t, err, injected)
 	assert.ErrorContains(t, err, "inspect task "+id)
 	assert.NotContains(t, err.Error(), "resume finalization")
-	assert.Contains(t, output, "Published "+id)
-	assert.Contains(t, output, "backend task was closed")
-	assert.Contains(t, output, "Worktree "+checkout.dir+" was removed")
+	assert.Empty(t, output)
+	assert.Contains(t, stderr, "  ✓ Pushed main to origin\n")
+	assert.Contains(t, stderr, "  ✓ Closed task\n")
+	assert.Contains(t, stderr, "  ✓ Removed worktree "+checkout.dir+"\n")
 	assert.NotContains(t, direct.memoryWorktreeRepo.worktrees, checkout.dir)
 }
 

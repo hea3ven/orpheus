@@ -124,8 +124,7 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 
 		fixture.mustExecute("task", "start", "--repo-root", "--interactive", "--pipeline", "multi-pi", taskID)
 		stdout, stderr := fixture.run("", "task", "run", taskID)
-		is.Contains(stdout, "Review passed for "+taskID)
-		is.Contains(stderr, "sent "+taskID+" back for follow-up")
+		is.Contains(stdout, "Recorded completion for "+taskID)
 		is.Contains(stderr, "◆ IMPLEMENTATION\n  Implementer: pi-impl\n")
 		is.NotContains(stderr, "Attempt: 1\n")
 		is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: pi-impl\n  Follow-up: R1\n  Session: reused from attempt 1 (pi-impl-1)\n")
@@ -245,8 +244,10 @@ func TestIntegrationWorkflowPiSessionsIsolateSameWorkdirExecutionsAndSupportRepa
 			}
 		}
 
-		stdout, _ := f.run("", "task", "run", f.taskID)
-		is.Contains(stdout, "resolved merge conflicts with the configured agent")
+		stdout, stderr := f.run("", "task", "run", f.taskID)
+		is.Empty(stdout)
+		is.Contains(stderr, "  ✓ Resolved conflicts locally at ")
+		is.Contains(stderr, "  ✓ Pushed orpheus/"+f.taskID+" (")
 
 		launch := f.agent.launches[len(f.agent.launches)-1]
 		syncSessionPath := piSessionArgValue(t, launch.command.Args)

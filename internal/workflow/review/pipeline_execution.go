@@ -41,7 +41,6 @@ type pipelineStep struct {
 	decisionDone           bool
 	checkResultReported    bool
 	reviewerResultReported bool
-	blockedNoticePending   bool
 	answeredFindings       []answeredFinding
 	terminal               *stepOutcome
 	manualOwner            work.AttemptRef
@@ -49,7 +48,6 @@ type pipelineStep struct {
 	limitOwner             work.AttemptRef
 	limitResultReported    bool
 	limitStopCause         error
-	pendingNoticePending   bool
 	safetyVersion          *work.StateVersion
 	verified               bool
 	outputFinished         bool
@@ -394,7 +392,6 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 	}
 	if blocked {
 		a.terminal = &stepOutcome{status: taskstate.ReviewStatusBlocked, stop: true}
-		a.blockedNoticePending = true
 		return s.finishStep(current)
 	}
 	a.terminal = &stepOutcome{}
@@ -403,9 +400,6 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 
 func (s *PipelineExecution) nextAutomatedDecision(current work.State) (phaseexec.Selection[PipelineRequest, PipelineOutcome], error) {
 	a := s.active
-	if a.resumedDecision && !a.notified {
-		return pipelineOperation(s.noticeOperation(func() error { return notifyStepStarted(s.opts, a.step) }, func() { a.notified = true })), nil
-	}
 	if a.decisionDone {
 		if len(a.answeredFindings) > 0 {
 			answered := a.answeredFindings
@@ -424,9 +418,6 @@ func (s *PipelineExecution) nextAutomatedDecision(current work.State) (phaseexec
 		if !blocked {
 			a.terminal.status = ""
 		}
-		if blocked && !a.resumedDecision {
-			return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeBlocked, a.step) }, nil)), nil
-		}
 		return s.finishStep(current)
 	}
 	latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
@@ -441,10 +432,6 @@ func (s *PipelineExecution) nextAutomatedDecision(current work.State) (phaseexec
 	owner := latest.Steps[len(latest.Steps)-1].Address
 	id := phaseexec.InputID{Owner: owner, Version: current.Version, Kind: FindingsInputKind}
 	return s.await(AutomatedAssessmentRequest{ID: id, Review: AutomatedBlockerReview{Step: a.step, Blockers: blockers}}), nil
-}
-
-func (s *PipelineExecution) pendingNotice() error {
-	return reportNotice(s.opts, NoticeManualPending, s.active.step)
 }
 
 func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[PipelineRequest, PipelineOutcome], error) {
@@ -470,14 +457,11 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	}
 	if !a.notified {
 		return pipelineOperation(s.noticeOperation(func() error {
-			return s.notifyManualStart(current, owner, a.step)
+			return s.notifyManualStart(current, owner)
 		}, func() { a.notified = true })), nil
 	}
 	if s.opts.PauseBeforeManual {
 		a.terminal = &stepOutcome{status: pending.Status, stop: true}
-		if s.opts.Execution.kind != executionLimit {
-			a.pendingNoticePending = true
-		}
 		return s.finishStep(current)
 	}
 	if s.opts.PromptManualStep == nil {
@@ -492,10 +476,10 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	return s.await(ManualAssessmentRequest{ID: id, Prompt: prompt}), nil
 }
 
-func (s *PipelineExecution) notifyManualStart(current work.State, owner work.AttemptRef, step Step) error {
+func (s *PipelineExecution) notifyManualStart(current work.State, owner work.AttemptRef) error {
 	if s.opts.Execution.kind == executionLimit {
 		s.reporter().Outcome(limitReachedOutcome())
-		return notifyStepStarted(s.opts, step)
+		return nil
 	}
 	heading, err := progressStep(current, owner)
 	if err != nil {
@@ -504,7 +488,7 @@ func (s *PipelineExecution) notifyManualStart(current work.State, owner work.Att
 	if isRepairAssessmentSlot(current, owner) {
 		s.reporter().Outcome(limitReachedOutcome())
 	}
-	return announceStepStarted(s.opts, step, heading)
+	return announceStep(s.opts, heading)
 }
 
 func afterEffect(op phaseexec.Operation, done func()) phaseexec.Operation {
@@ -600,14 +584,8 @@ func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[
 	if a.reviewer != nil && !a.reviewerResultReported {
 		s.reportReviewerVerifiedOutcome(current)
 	}
-	if a.blockedNoticePending {
-		return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeBlocked, a.step) }, func() { a.blockedNoticePending = false })), nil
-	}
 	s.reportManualOutcome(current)
 	s.reportLimitOutcome(current)
-	if a.pendingNoticePending {
-		return pipelineOperation(s.noticeOperation(s.pendingNotice, func() { a.pendingNoticePending = false })), nil
-	}
 	result := *a.terminal
 	if result.stop {
 		s.outcome = &PipelineOutcome{Status: result.status}
@@ -697,12 +675,7 @@ func (s *PipelineExecution) manualAnswer(id phaseexec.InputID, answer ManualAsse
 		return s.responseOperation(id, RouteAnswer{Route: result.Route}, nil, stepOutcome{stop: true})
 	}
 	if result.Submission == nil {
-		return s.noticeOperation(func() error { return nil }, func() {
-			s.active.terminal = &stepOutcome{status: s.opts.Attempt.Status, stop: true}
-			if s.opts.Execution.kind != executionLimit {
-				s.active.pendingNoticePending = true
-			}
-		}), nil
+		return s.terminalOperation(stepOutcome{status: s.opts.Attempt.Status, stop: true}), nil
 	}
 	if s.active.inputID.Version != id.Version || s.active.inputID.Kind != id.Kind || !s.active.inputID.Owner.Equal(id.Owner) {
 		return phaseexec.Operation{}, phaseexec.ErrStaleInput
@@ -782,7 +755,7 @@ func (s *PipelineExecution) automatedAnswer(current work.State, id phaseexec.Inp
 		return s.waitForAutomatedDecision()
 	}
 	if answer.Unavailable || errors.Is(answer.Err, ErrAutomatedBlockerInputUnavailable) {
-		return s.pauseAutomatedOperation(id.Owner, work.DecisionInputUnavailable, NoticeDecisionInterrupted, Step{}), nil
+		return s.pauseAutomatedOperation(id.Owner, work.DecisionInputUnavailable), nil
 	}
 	if answer.Err != nil {
 		return phaseexec.Operation{}, fmt.Errorf("%w: task run %s: review automated blockers: %w", ErrPresentationUnavailable, s.opts.TaskID, answer.Err)
@@ -795,7 +768,7 @@ func (s *PipelineExecution) automatedAnswer(current work.State, id phaseexec.Inp
 		if action == AutomatedBlockerActionRestart {
 			return s.terminalOperation(stepOutcome{restart: true}), nil
 		}
-		return s.pauseAutomatedOperation(id.Owner, work.DecisionPaused, NoticeDecisionPaused, s.active.step), nil
+		return s.pauseAutomatedOperation(id.Owner, work.DecisionPaused), nil
 	}
 	if s.opts.ValidateAnswer == nil && len(answer.Decisions) == 0 {
 		return s.noticeOperation(func() error { return nil }, func() { s.active.decisionDone = true }), nil
@@ -819,23 +792,9 @@ func (s *PipelineExecution) waitForAutomatedDecision() (phaseexec.Operation, err
 	return s.terminalOperation(stepOutcome{status: taskstate.ReviewStatusWaitingForAutomatedDecision, stop: true}), nil
 }
 
-func (s *PipelineExecution) pauseAutomatedOperation(owner work.AttemptRef, kind work.AutomatedDecisionPauseKind, notice Notice, step Step) phaseexec.Operation {
-	op := s.localOperation("retain finding decision pause", automatedPauseChange(owner, kind), nil)
-	prepare := op.Prepare
-	op.Prepare = func(current *work.State) (phaseexec.Prepared, error) {
-		prepared, err := prepare(current)
-		if err != nil {
-			return prepared, err
-		}
-		prepared.Run = func(context.Context) phaseexec.Result {
-			s.reporter().Outcome(automatedPauseOutcome(s.opts.TaskID, kind))
-			err := reportNotice(s.opts, notice, step)
-			if err == nil {
-				s.active.terminal = &stepOutcome{status: taskstate.ReviewStatusWaitingForAutomatedDecision, stop: true}
-			}
-			return phaseexec.Result{Err: err}
-		}
-		return prepared, nil
-	}
-	return op
+func (s *PipelineExecution) pauseAutomatedOperation(owner work.AttemptRef, kind work.AutomatedDecisionPauseKind) phaseexec.Operation {
+	return s.localOperation("retain finding decision pause", automatedPauseChange(owner, kind), func() {
+		s.reporter().Outcome(automatedPauseOutcome(s.opts.TaskID, kind))
+		s.active.terminal = &stepOutcome{status: taskstate.ReviewStatusWaitingForAutomatedDecision, stop: true}
+	})
 }

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sync"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -36,48 +34,6 @@ func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAt
 		f.logger,
 		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal, noColor: f.noColor, diagnostics: f.diagnostics},
 	), nil
-}
-
-func (f taskReviewLifecycleFrontend) ReviewResumed(ctx workflow.ReviewAttemptContext) error {
-	message := "Resuming review attempt %d after answered step %q.\n"
-	if len(ctx.Review.Steps) == 0 {
-		message = "Starting reserved review attempt %d at step %q.\n"
-	} else if ctx.Review.Steps[len(ctx.Review.Steps)-1].Outcome == work.StepInterrupted {
-		message = "Resuming review attempt %d: retrying interrupted check %q (outcome unknown).\n"
-	}
-	if ctx.Review.Status == taskstate.ReviewStatusBlocked {
-		message = "Repair limit at review attempt %d, step %q.\n"
-	}
-	if ctx.Review.Status == taskstate.ReviewStatusWaitingForManual {
-		message = "Resuming review attempt %d at manual step %q.\n"
-		if steps := ctx.Review.Steps; len(steps) > 0 && steps[len(steps)-1].RepairAssessment {
-			message += "Manual assessment is required before another autonomous repair.\n"
-		}
-	}
-	if ctx.ResumesAutomatedBlockerDecision() {
-		message = "Resuming review attempt %d at automated blocker decision for step %q.\n"
-	}
-	_, err := fmt.Fprintf(f.command.ErrOrStderr(), message, ctx.Review.Attempt, ctx.Review.Step)
-	return err
-}
-
-func (f taskReviewLifecycleFrontend) AutonomousFollowUp(
-	ctx workflow.ReviewAttemptContext,
-	reviewAttempt int,
-	findingIndexes []int,
-) error {
-	if len(findingIndexes) == 0 {
-		_, err := fmt.Fprintf(f.command.ErrOrStderr(), "Review attempt %d sent %s back for follow-up.\n", reviewAttempt, ctx.TaskID())
-		return err
-	}
-	_, err := fmt.Fprintf(
-		f.command.ErrOrStderr(),
-		"Autonomous review follow-up for %s targets review attempt %d finding(s) %s.\n",
-		ctx.TaskID(),
-		reviewAttempt,
-		workflow.FormatReviewFindingIndexes(findingIndexes),
-	)
-	return err
 }
 
 func (f taskReviewLifecycleFrontend) PromptFreshReviewBlockerDispositions(
@@ -168,7 +124,6 @@ func newTaskWorkflowController(
 		ScanFactory:  deps.taskBackendFactory,
 		RunStore:     deps.taskStateStore,
 		WorkStore:    deps.taskStateStore.Workflows,
-		Progress:     newWorkflowHeaders(command, deps.terminal, deps.noColor()).Render,
 		Reporter:     newProgressRenderer(command, deps.terminal, deps.noColor(), logger),
 		Logger:       logger,
 		ProcessProbe: deps.processProbe,

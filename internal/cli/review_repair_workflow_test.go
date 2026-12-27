@@ -37,11 +37,10 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	fixture.mustExecute("task", "start", "--repo-root", taskID)
 	stdout, stderr := fixture.run("k\n", "task", "run", taskID)
 
-	is.Contains(stdout, "Review passed for "+taskID)
-	is.Contains(stdout, "Published "+taskID)
+	is.Contains(stdout, "Recorded completion for "+taskID)
+	is.Contains(stderr, "    ✗ Kept as blocker\n")
 	is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: repairer\n  Follow-up: R1 · finding 1\n")
-	is.Contains(stderr, "Review blocked for "+taskID+" by check \"status\".")
-	is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+	is.Contains(stderr, "  ✓ Created PR "+fixturePRURL+"\n")
 	is.NotContains(stderr, "repair-assessment")
 	is.Equal("pass\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
@@ -108,13 +107,8 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *
 
 	must.NoError(err)
 	is.Contains(stdout, "Recorded completion for "+taskID)
-	is.Contains(stdout, "Review passed for "+taskID)
-	is.Contains(stderr, "-- STEP: implement (agent) --")
-	is.Contains(stderr, "-- STEP: approval (manual)")
-	is.Contains(stderr, "Review attempt 1 sent "+taskID+" back for follow-up.")
-	is.NotContains(stdout, "starting a fresh review")
-	is.NotContains(stdout, "launching targeted repair")
-	is.NotContains(stderr, "Resume with `orpheus task run "+taskID+"`")
+	is.Contains(stderr, "  ◇ 2/2 · approval · manual\n    ↩ Sent back for changes\n")
+	is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
 	checkout := repo.worktrees[taskWorkflowRepoRoot]
 	must.NotNil(checkout)
 	is.NotContains(stderr, "GIT STATUS --SHORT")
@@ -161,6 +155,13 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *
 	is.NotContains(stderr, "Packaging changed tree")
 	is.NotContains(stderr, "passed review")
 	is.NotContains(stderr, "requires changes")
+	is.True(strings.HasSuffix(stderr, "◆ EXTERNAL REVIEW\n  Awaiting external review\n"), "transcript must end at the last meaningful outcome without a completion footer; got:\n%s", stderr)
+	is.Contains(stderr, strings.Join([]string{
+		"  ✓ Squashed changes into public commit " + pubPhase.Operation.Public.Commit[:7],
+		"  ✓ Pushed " + checkout.branch,
+		"  ✓ Created PR " + fixturePRURL,
+		"  ✓ Linked PR to task",
+	}, "\n")+"\n", "consecutive outcomes must stay compact without blank lines")
 	must.NotNil(state.Runs[1].ReviewFollowUp)
 	is.Equal(1, state.Runs[1].ReviewFollowUp.ReviewAttempt)
 	is.Empty(state.Runs[1].ReviewFollowUp.FindingIndexes)
@@ -217,11 +218,12 @@ func TestIntegrationWorkflowTaskRunManualChangesResetAutonomousRepairStreak(t *t
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "first fix\n") })
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "second fix\n") })
 
-	stdout, _ := fixture.run(strings.Join([]string{
+	stdout, stderr := fixture.run(strings.Join([]string{
 		"b", "b", "a", "",
 	}, "\n"), "task", "run", taskID)
 
-	assert.Contains(t, stdout, "Review passed for "+taskID)
+	assert.Contains(t, stdout, "Recorded completion for "+taskID)
+	assert.Contains(t, stderr, "◆ PUBLICATION\n")
 	snapshot, _ := fixture.loadFinalTask(taskID)
 	require.Len(t, snapshot.Runs, 3)
 	require.Len(t, snapshot.Reviews, 3)
@@ -272,14 +274,13 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 			require.Len(t, snapshot.Reviews, 3)
 			latest := snapshot.Reviews[2]
 			if pass {
-				assert.Contains(t, stdout, "Review passed for "+taskID)
+				assert.Contains(t, stdout, "Recorded completion for "+taskID)
+				assert.Contains(t, stderr, "◆ PUBLICATION\n")
 				assert.Len(t, latest.Steps, 1)
 				assertPRDelivered(t, snapshot)
 				return
 			}
 
-			assert.Contains(t, stderr, "Manual assessment is required before another autonomous repair.")
-			assert.Contains(t, stderr, "manual step \"repair-assessment\"")
 			limitIdx := strings.Index(stderr, "\n  ! Autonomous repair limit reached\n")
 			stepIdx := strings.Index(stderr, "\n  ◇ 2/2 · repair-assessment · manual\n")
 			require.NotEqual(t, -1, limitIdx, "check repair cap must announce the autonomous repair limit")
@@ -305,7 +306,7 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 
 			fixture.pipelines("other", map[string][]map[string]any{"other": {{"kind": "check", "name": "unrelated", "command": "must-not-run"}}})
 			_, stderr = fixture.run("a\nq\n", "task", "run", taskID)
-			assert.Contains(t, stderr, "Resuming review attempt 3 at manual step \"repair-assessment\"")
+			assert.Contains(t, stderr, "◆ REVIEW · resumed\n  Attempt: 3\n")
 			resumedLimitIdx := strings.Index(stderr, "\n  ! Autonomous repair limit reached\n")
 			resumedStepIdx := strings.Index(stderr, "\n  ◇ 2/2 · repair-assessment · manual\n")
 			require.NotEqual(t, -1, resumedLimitIdx)
@@ -338,7 +339,7 @@ func TestIntegrationWorkflowTaskRunAutonomousRepairsRequirePersistedManualAssess
 			fixture.pipelines("default", map[string][]map[string]any{"default": {{"kind": "check", "name": "unit", "command": "candidate-check"}}})
 			fixture.budget(2)
 			stdout, stderr = fixture.run("", "task", "run", taskID)
-			require.Contains(t, stdout, "Review passed for "+taskID, stderr)
+			require.Contains(t, stderr, "◆ PUBLICATION\n", stderr)
 			repaired, _ := fixture.loadFinalTask(taskID)
 			require.Len(t, repaired.Runs, 5)
 			assertPRDelivered(t, repaired)
@@ -364,16 +365,18 @@ func TestIntegrationWorkflowTaskReviewResumedAutonomousFollowUpPreservesSelected
 	fixture.mustExecute("task", "start", "--repo-root", "--agent", "selected", taskID)
 	runStdout, runStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID)
-	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
+	is.Contains(runStderr, "  ◇ 1/2 · approval · manual\n    ⏸ Review paused\n")
 	is.Equal("fail\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])
 
 	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "other"}, map[string]agent.Profile{"selected": {Command: "unused-implementer"}, "other": {Command: "unused-other"}})
 
 	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)
-	is.Contains(reviewStdout, "Review passed for "+taskID)
-	is.Contains(reviewStderr, "Resuming review attempt 1 at manual step \"approval\".")
-	is.Contains(reviewStderr, "Review blocked for "+taskID+" by check \"status\".")
-	is.Contains(reviewStderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+	is.Contains(reviewStdout, "Recorded completion for "+taskID)
+	is.Contains(reviewStderr, "◆ REVIEW · resumed\n")
+	is.Contains(reviewStderr, "  ◇ 1/2 · approval · manual\n    ✓ Approved\n")
+	is.Contains(reviewStderr, "    ✗ Kept as blocker\n")
+	is.Contains(reviewStderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: selected\n  Follow-up: R1 · finding 1\n")
+	is.Contains(reviewStderr, "◆ PUBLICATION\n")
 	is.NotContains(reviewStderr, "repair-assessment")
 	is.Equal("pass\n", repo.worktrees[taskWorkflowRepoRoot].files["filters.conf"])
 
@@ -444,11 +447,11 @@ func TestIntegrationWorkflowTaskReviewManualContextShowsOriginalAndLatestFollowU
 		}
 		return scriptedAssessment(input, p)
 	}
-	stdout, stderr := fixture.run("b\nb\na\n", "task", "run", taskID)
+	_, stderr := fixture.run("b\nb\na\n", "task", "run", taskID)
 	require.Equal(t, []int{1, 2, 3}, seenRevisions, "manual review must observe all three accumulated revisions")
 	is.NotContains(stderr, "TECHNICAL EXPLANATION")
 	is.Contains(stderr, "R3 (")
-	is.Contains(stdout, "Review passed for "+taskID)
+	is.Contains(stderr, "◆ PUBLICATION\n")
 
 	saved, _ := fixture.loadFinalTask(taskID)
 	message := checkout.commits[saved.Runs[0].Completion.Commit].message
@@ -467,7 +470,7 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	fixture.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "fixed\n") })
 	stdout, stderr := fixture.run("q\n", "task", "run", taskID)
 	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "Review for "+taskID+" is waiting for manual step")
+	assert.Contains(t, stderr, "  ◇ 2/2 · approval · manual\n    ⏸ Review paused\n")
 	paused, item := fixture.loadFinalTask(taskID)
 	require.Len(t, paused.Reviews, 1)
 	require.Equal(t, taskstate.ReviewStatusWaitingForManual, paused.Reviews[0].Status)
@@ -481,8 +484,10 @@ func TestIntegrationWorkflowTaskReviewQuitPausesAndResumeRepairsBeforePublicatio
 	assertTaskNotPublished(t, paused, item)
 
 	stdout, stderr = fixture.run("b\na\n", "task", "run", taskID)
-	assert.Contains(t, stdout, "Review passed for "+taskID)
-	assert.Contains(t, stderr, "Resuming review attempt 1 at manual step \"approval\"")
+	assert.Contains(t, stdout, "Recorded completion for "+taskID)
+	assert.Contains(t, stderr, "◆ REVIEW · resumed\n")
+	assert.Contains(t, stderr, "  ◇ 2/2 · approval · manual\n    ↩ Sent back for changes\n")
+	assert.Contains(t, stderr, "◆ PUBLICATION\n")
 	assert.NotContains(t, stderr, "Existing blocking findings")
 	final, item := fixture.loadFinalTask(taskID)
 	require.Len(t, final.Runs, 2)
@@ -510,7 +515,8 @@ func TestIntegrationWorkflowTaskReviewRepairAntigravityResumesAndFallsBack(t *te
 		is.Contains(runStdout, "Recorded completion for "+taskID)
 
 		reviewStdout, reviewStderr := fixture.run("b\na\n", "task", "run", taskID)
-		is.Contains(reviewStdout, "Review passed for "+taskID)
+		is.Contains(reviewStdout, "Recorded completion for "+taskID)
+		is.Contains(reviewStderr, "◆ PUBLICATION\n")
 		is.Contains(reviewStderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: agy-impl\n  Follow-up: R1\n  Session: reused from attempt 1 (agy-conv-1)\n")
 		is.NotContains(reviewStderr, "◆ IMPLEMENTATION · resumed", "session reuse must not be presented as workflow resumption")
 
@@ -561,7 +567,8 @@ func TestIntegrationWorkflowTaskReviewRepairAntigravityResumesAndFallsBack(t *te
 		is.Contains(runStdout, "Recorded completion for "+taskID)
 
 		reviewStdout, reviewStderr := fixture.run("b\na\n", "task", "run", taskID)
-		is.Contains(reviewStdout, "Review passed for "+taskID)
+		is.Contains(reviewStdout, "Recorded completion for "+taskID)
+		is.Contains(reviewStderr, "◆ PUBLICATION\n")
 		freshBlock := "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: agy-impl\n  Follow-up: R1\n"
 		is.Contains(reviewStderr, freshBlock)
 		is.NotContains(reviewStderr, freshBlock+"  Session:", "fresh fallback must not claim session reuse")

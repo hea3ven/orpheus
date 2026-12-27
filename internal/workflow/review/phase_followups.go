@@ -12,9 +12,6 @@ import (
 func (s *Phase) publicationReady(latest taskstate.ReviewAttempt) (PhaseSelection, error) {
 	if s.attempt.Review.Address.RepositoryID == "" {
 		s.attempt = AdmittedReview{Review: latest}
-		if err := s.opts.Progress(); err != nil {
-			return PhaseSelection{}, err
-		}
 	}
 	return finish(PublicationReady{Review: s.attempt}), nil
 }

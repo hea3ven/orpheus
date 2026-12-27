@@ -25,7 +25,7 @@ func TestIntegrationWorkflowTaskRunAgentFailureRecordsFailedAttempt(t *testing.T
 
 	is.ErrorIs(err, agentFailure)
 	is.Empty(stdout)
-	is.Contains(stderr, "-- STEP: implement (agent) --")
+	is.Contains(stderr, "◆ IMPLEMENTATION\n")
 	finalState, finalTask := fixture.loadFinalTask(taskID)
 	require.Len(t, finalState.Runs, 1)
 	run := finalState.Runs[0]
@@ -116,10 +116,11 @@ func TestIntegrationWorkflowTaskRunAbsentProcessesInterruptPreviousAttemptBefore
 	clear(fixture.probedPIDs)
 	fixture.withAgentExitingWithoutCompletion(1)
 
-	_, stderr, err := fixture.execute("task", "run", taskID)
+	stdout, stderr, err := fixture.execute("task", "run", taskID)
 	require.NoError(t, err, "task run; stderr: %s", stderr)
 
-	is.Contains(stderr, "reconciled interrupted implementation attempt")
+	is.Empty(stdout)
+	is.Contains(stderr, "◆ IMPLEMENTATION · resumed\n  ! Attempt 1 interrupted (supervisor_and_child_pids_absent)\n")
 	recovered, finalTask := fixture.loadFinalTask(taskID)
 	require.Len(t, recovered.Runs, 2)
 	is.Equal(taskstate.RunStatusInterrupted, recovered.Runs[0].Status)

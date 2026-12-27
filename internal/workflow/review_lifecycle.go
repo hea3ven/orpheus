@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -25,7 +24,6 @@ type ReviewPipelinePresentation struct {
 	Stderr io.Writer
 
 	OpenOutput           func() phaseexec.ProcessOutput
-	Report               func(review.Notice, review.Step) error
 	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 
 	PauseBeforeManual bool
@@ -40,8 +38,6 @@ type ReviewPipelinePresentation struct {
 // streams; workflow only consumes typed decisions and callbacks.
 type ReviewLifecycleFrontend interface {
 	PipelinePresentation(ReviewAttemptContext) (ReviewPipelinePresentation, error)
-	ReviewResumed(ReviewAttemptContext) error
-	AutonomousFollowUp(ReviewAttemptContext, int, []int) error
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
 }
 
@@ -172,9 +168,7 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 		Stderr:               presentation.Stderr,
 		OpenOutput:           presentation.OpenOutput,
 		Reporter:             s.Reporter,
-		Report:               presentation.Report,
 		ReportAmbiguousUsage: presentation.ReportAmbiguousUsage,
-		StepStarted:          func(step review.Step) error { return s.notify(ctx.RepoID(), ctx.Task, ctx.Resumed(), nil) },
 		AgentConfig:          ctx.AgentConfig,
 		AgentLauncher:        s.AgentLauncher,
 		Environment:          s.Environment,
@@ -250,16 +244,4 @@ func formatLifecycleTaskField(value string) string {
 		return "-"
 	}
 	return value
-}
-
-// FormatReviewFindingIndexes formats zero-based finding indexes for display.
-func FormatReviewFindingIndexes(indexes []int) string {
-	if len(indexes) == 0 {
-		return "-"
-	}
-	labels := make([]string, 0, len(indexes))
-	for _, index := range indexes {
-		labels = append(labels, strconv.Itoa(index+1))
-	}
-	return strings.Join(labels, ", ")
 }

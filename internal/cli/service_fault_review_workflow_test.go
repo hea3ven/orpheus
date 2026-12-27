@@ -207,7 +207,6 @@ func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResul
 	require.NoError(t, err)
 
 	_, stderr := f.run("", "task", "run", id)
-	assert.Contains(t, stderr, "retrying interrupted check \"tests\"")
 	assert.Contains(t, stderr, "  ! Previous tests check interrupted; outcome unknown\n")
 	assert.Equal(t, 1, strings.Count(stderr, "Previous tests check interrupted; outcome unknown"))
 	assert.Contains(t, stderr, "  ◇ 2/3 · tests · check · attempt 3\n")
@@ -335,9 +334,9 @@ func TestIntegrationWorkflowTaskReviewUsageWriteErrorPreservesFollowUpOutcomeAnd
 					is.ErrorIs(err, terminalWriteErr)
 				}
 			}
-			is.NotContains(stdout, "Review passed for "+taskID)
-			is.Contains(stderr, "Review blocked for "+taskID+" by check \"status\".")
-			is.Contains(stderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+			is.Contains(stderr, "    ✗ Kept as blocker\n")
+			is.Contains(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
+			is.Contains(stderr, "  Follow-up: R1 · finding 1\n")
 			must.True(failOnce, "usage write fault was not consumed")
 			must.Len(fixture.agent.launches, 2)
 

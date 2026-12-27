@@ -57,7 +57,7 @@ func (c *checkCommand) operation() phaseexec.Operation {
 }
 
 func (c *checkCommand) run(ctx context.Context, owner work.AttemptRef, heading progress.Step) phaseexec.Result {
-	if err := announceStepStarted(c.opts, c.step, heading); err != nil {
+	if err := announceStep(c.opts, heading); err != nil {
 		return phaseexec.Result{Update: checkResultChange(owner, nil, err, nil), Err: err}
 	}
 	c.output = openStepOutput(c.opts)

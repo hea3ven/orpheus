@@ -51,9 +51,7 @@ type PipelineRunOptions struct {
 
 	OpenOutput           func() phaseexec.ProcessOutput
 	Reporter             progress.Reporter
-	StepStarted          func(Step) error
 	ValidateAnswer       func(context.Context, phaseexec.InputID) error
-	Report               func(Notice, Step) error
 	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 
 	AgentConfig     agent.Config

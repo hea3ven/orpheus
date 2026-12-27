@@ -34,7 +34,8 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 	stdout, stderr := fixture.run("", "task", "run", taskID)
 
-	is.Contains(stdout, "Review passed for "+taskID)
+	is.Empty(stdout)
+	is.Contains(stderr, "    ✓ Approved (")
 	must.Len(fixture.agent.launches, 2)
 	launch := fixture.agent.launches[1]
 	is.Equal(checkout.dir, launch.dir)
@@ -65,7 +66,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	pending := inspectTaskRunWorkflow(t, fixture, taskID)
 	must.Nil(pending.Pending)
 	is.NotContains(stderr, "Publication decision")
-	for _, fact := range []string{"PUBLICATION", "FLOW", "DESTINATION", "EFFECTS", "EXTERNAL REVIEW"} {
+	for _, fact := range []string{"◆ PUBLICATION\n", "  Flow: ", "  Destination: ", "◆ EXTERNAL REVIEW\n"} {
 		is.Contains(stderr, fact)
 	}
 	_, item := fixture.loadFinalTask(taskID)

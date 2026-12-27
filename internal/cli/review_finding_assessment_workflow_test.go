@@ -40,7 +40,7 @@ func TestIntegrationWorkflowFailedCheckDowngradeContinuesToManualReview(t *testi
 	assert.Contains(t, stderr, checkOutput)
 	assert.Contains(t, stderr, `Check "unit" failed`)
 	assert.Contains(t, stderr, "Downgrade reason")
-	assert.NotContains(t, stdout, "Review passed")
+	assert.Empty(t, stdout)
 	view := inspectTaskRunWorkflow(t, fixture, taskID)
 	requirePendingManualReview(t, view)
 	require.NotNil(t, view.Revision)

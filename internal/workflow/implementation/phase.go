@@ -12,14 +12,12 @@ import (
 
 // PhaseOptions supplies Implementation's effects and reporting hooks.
 type PhaseOptions struct {
-	Runner        phaseexec.Runner
-	OutputGit     OutputGit
-	Probe         phaseexec.ProcessProbe
-	Reporter      progress.Reporter
-	BeforeCapture func() error
-	Finished      func(ExecutionFinished) error
-	Inspected     func(phaseexec.AttachedExecutionInspection)
-	StillActive   func() error
+	Runner    phaseexec.Runner
+	OutputGit OutputGit
+	Probe     phaseexec.ProcessProbe
+	Reporter  progress.Reporter
+	Finished  func(ExecutionFinished) error
+	Inspected func(phaseexec.AttachedExecutionInspection)
 }
 
 // Phase selects Implementation work for both a new effort in a prepared checkout
@@ -134,7 +132,7 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 		s.reconciledInterruption = true
 		return PhaseSelection{}, false, nil
 	case phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
-		return phaseexec.Return[struct{}, PhaseOutcome](Stopped{}), true, s.opts.StillActive()
+		return phaseexec.Return[struct{}, PhaseOutcome](Stopped{}), true, nil
 	default:
 		return PhaseSelection{}, false, nil
 	}
@@ -171,9 +169,6 @@ func (s *Phase) prepareCapture(w *work.Workflow, phaseIndex int) error {
 			}
 		}
 		s.resumedContextReported = true
-	}
-	if s.opts.BeforeCapture != nil {
-		return s.opts.BeforeCapture()
 	}
 	return nil
 }

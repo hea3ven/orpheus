@@ -24,7 +24,8 @@ func TestIntegrationWorkflowReviewPipelineRestartedCheckRetainsFindingNumberThro
 
 	is.Empty(stdout)
 	is.Equal(2, strings.Count(stderr, "Finding 1:"))
-	is.Contains(stderr, "Automated blocker decisions for "+taskID+" are paused; resume with `orpheus task run "+taskID+"`.")
+	is.Contains(stderr, "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
+	is.Equal([]string{"  ◇ 1/1 · unit · check", "  ◇ 1/1 · unit · check · attempt 2"}, extractStepHeadings(stderr))
 	is.Equal([]string{"check", "check"}, script.checkCalls)
 	latest := loadLatestReview(t, fixture, taskID)
 	is.Equal(taskstate.ReviewStatusWaitingForAutomatedDecision, latest.Status)

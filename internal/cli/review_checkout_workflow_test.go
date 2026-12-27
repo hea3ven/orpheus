@@ -468,7 +468,6 @@ func TestIntegrationWorkflowAgentReviewFailingFinalVerificationNeverClaimsVerdic
 			assert.Contains(t, stderr, "    ✗ Reviewer modified read-only checkout (")
 			assert.NotContains(t, stderr, "✓ Approved", "approval must not be claimed before final verification succeeds")
 			assert.NotContains(t, stderr, "↩ Sent back for changes", "send-back must not be claimed before final verification succeeds")
-			assert.NotContains(t, stderr, "Review blocked for "+taskID)
 
 			saved, item := f.loadFinalTask(taskID)
 			latest, ok := taskstate.LatestReview(saved)
@@ -534,7 +533,6 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.Contains(t, stderr, "    ✗ Reviewer modified read-only checkout (")
 			assert.NotContains(t, stderr, "✓ Approved")
 			assert.NotContains(t, stderr, "↩ Sent back for changes")
-			assert.NotContains(t, stderr, "Review blocked for "+taskID)
 			assert.Contains(t, stderr, "  ! Review checkout violation:")
 			assert.Contains(t, stderr, "    Checkout: "+checkout.dir+"\n")
 			assert.Contains(t, stderr, "    Restoration target: refs/heads/"+checkout.branch+" at "+reviewed+"\n")

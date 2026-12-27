@@ -5,9 +5,10 @@ package cli_test
 import (
 	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/state"
+	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -187,9 +188,9 @@ func TestIntegrationWorkflowTaskReviewPipelineOverridePrecedence(t *testing.T) {
 			stdout, stderr := f.run("", "task", "run", id)
 
 			assert.Equal(t, []string{tc.want}, commands.checkCalls)
-			assert.Contains(t, stdout, tc.want+" pipeline")
-			assert.Contains(t, stdout, "Review passed for "+id)
-			assert.Contains(t, stderr, "-- STEP: "+tc.want+" (check) --")
+			assert.Equal(t, tc.want+" pipeline\n", stdout)
+			assert.Contains(t, stderr, "  ◇ 1/1 · "+tc.want+" · check\n")
+			assert.Contains(t, stderr, "    ✓ Passed (")
 			latest := loadLatestReview(t, f, id)
 			assert.Equal(t, tc.want, latest.Pipeline)
 			assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
@@ -245,6 +246,7 @@ func TestIntegrationWorkflowTaskReviewInvalidRemainingAgentConfigPreservesFreshA
 				assert.NotContains(t, stderr, "Pipeline: standard", "unreserved review must not emit saved scope")
 			}
 			assert.Empty(t, extractStepHeadings(stderr), "failed pre-reservation resolution must not announce a step")
+			assert.Equal(t, 1, strings.Count(stderr, taskID+"  An open task"))
 			after, got := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)

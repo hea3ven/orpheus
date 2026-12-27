@@ -10,7 +10,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
 
@@ -94,24 +93,6 @@ func openProcessOutput(mode workflowOutputModeResult, diagnostics *terminalDiagn
 func reviewOutputFactory(mode workflowOutputModeResult, diagnostics *terminalDiagnostics) func() phaseexec.ProcessOutput {
 	return func() phaseexec.ProcessOutput {
 		return openProcessOutput(mode, diagnostics, true)
-	}
-}
-
-func reviewNoticeRenderer(command *cobra.Command, taskID string) func(review.Notice, review.Step) error {
-	return func(notice review.Notice, step review.Step) error {
-		output := command.ErrOrStderr()
-		var err error
-		switch notice {
-		case review.NoticeManualPending:
-			_, err = fmt.Fprintf(output, "Review for %s is waiting for manual step %q. Resume with `orpheus task run %s`.\n", taskID, step.Name, taskID)
-		case review.NoticeBlocked:
-			_, err = fmt.Fprintf(output, "Review blocked for %s by %s %q.\n", taskID, step.Kind, step.Name)
-		case review.NoticeDecisionPaused:
-			_, err = fmt.Fprintf(output, "Automated blocker decisions for %s are paused; resume with `orpheus task run %s`.\n", taskID, taskID)
-		case review.NoticeDecisionInterrupted:
-			_, err = fmt.Fprintf(output, "Automated blocker decisions for %s were interrupted; run `orpheus task run %s` to continue.\n", taskID, taskID)
-		}
-		return err
 	}
 }
 

@@ -35,13 +35,8 @@ func TestIntegrationWorkflowReviewApprovalContinuesToVerifiedPRDelivery(t *testi
 	reviewedCommit := checkout.head
 
 	output, stderr := f.run("a\n", "task", "run", taskID)
+	assert.Empty(t, output)
 	assert.NotContains(t, stderr, "Publication decision")
-
-	assert.Contains(t, output, "Published "+taskID)
-	assert.Contains(t, output, "delivered commit "+checkout.head)
-	assert.Contains(t, output, "pushed "+branch)
-	assert.Contains(t, output, "observed PR "+fixturePRURL)
-	assert.Contains(t, output, "Backend task remains open for PR review")
 	public := repo.originHeads[branch]
 	require.NotEmpty(t, public)
 	assert.NotEqual(t, reviewedCommit, public, "public history uses the authored public message")
@@ -62,10 +57,6 @@ func TestIntegrationWorkflowReviewApprovalContinuesToVerifiedPRDelivery(t *testi
 	headingIdx := strings.Index(stderr, "◆ EXTERNAL REVIEW\n")
 	require.NotEqual(t, -1, headingIdx)
 	afterHeading := stderr[headingIdx:]
-	legacyIdx := strings.Index(afterHeading, "== EXTERNAL REVIEW ==")
-	if legacyIdx >= 0 {
-		afterHeading = afterHeading[:legacyIdx]
-	}
 	assert.Equal(t, "◆ EXTERNAL REVIEW\n  Awaiting external review\n", strings.TrimRight(afterHeading, "\n")+"\n", "initial External Review handoff must show only Awaiting external review beneath the heading")
 	assert.NotContains(t, stderr, "PR still open")
 	assert.NotContains(t, stderr, "Confirmed remote branch")

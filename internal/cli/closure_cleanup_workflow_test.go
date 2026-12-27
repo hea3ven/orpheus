@@ -55,7 +55,8 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			} else {
 				stdout, stderr = f.run("a\n", "task", "run", taskID)
 			}
-			assert.Contains(t, stderr, "TASK")
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, taskID+"  An open task\n")
 			finalIdx := strings.Index(stderr, "◆ FINALIZATION\n")
 			require.NotEqual(t, -1, finalIdx)
 			firstFinalSection := stderr[finalIdx:]
@@ -70,10 +71,6 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 			}, "\n")+"\n")
 			assert.NotContains(t, firstFinalSection, "Removed worktree")
 			assert.NotContains(t, firstFinalSection, "Confirmed worktree absent")
-			assert.Contains(t, stdout, "task was closed")
-
-			assert.Contains(t, stdout, "Worktree "+dir+" was retained")
-			assert.Contains(t, stdout, "worktree contains modified or untracked files")
 			assert.Contains(t, repo.worktrees, dir)
 			assert.Equal(t, "operator-owned changes\n", checkout.files["local.txt"])
 			saved, item := f.loadFinalTask(taskID)
@@ -98,7 +95,7 @@ func TestIntegrationWorkflowClosureSucceedsWhenWorktreeRemovalFails(t *testing.T
 				return nil
 			}))
 			output, saveFailStderr := f.run("", "task", "run", taskID)
-			assert.Contains(t, output, "cleanup receipt lost")
+			assert.Empty(t, output)
 			assert.Equal(t, []string{"◆ FINALIZATION · resumed"}, extractPhaseHeadings(saveFailStderr))
 			assert.Contains(t, saveFailStderr, strings.Join([]string{
 				"◆ FINALIZATION · resumed",

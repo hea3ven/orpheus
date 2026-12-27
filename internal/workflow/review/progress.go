@@ -14,25 +14,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-// Notice identifies a semantic stopping boundary; frontends supply prose.
-type Notice string
-
-const (
-	NoticeManualPending       Notice = "manual_pending"
-	NoticeBlocked             Notice = "blocked"
-	NoticeDecisionPaused      Notice = "decision_paused"
-	NoticeDecisionInterrupted Notice = "decision_interrupted"
-)
-
-func reportNotice(opts PipelineRunOptions, notice Notice, step Step) error {
-	if opts.Report != nil {
-		if err := opts.Report(notice, step); err != nil {
-			return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
-		}
-	}
-	return nil
-}
-
 func announceStep(opts PipelineRunOptions, step progress.Step) error {
 	if opts.Reporter != nil {
 		if err := opts.Reporter.Step(step); err != nil {
@@ -40,13 +21,6 @@ func announceStep(opts PipelineRunOptions, step progress.Step) error {
 		}
 	}
 	return nil
-}
-
-func announceStepStarted(opts PipelineRunOptions, step Step, heading progress.Step) error {
-	if err := announceStep(opts, heading); err != nil {
-		return err
-	}
-	return notifyStepStarted(opts, step)
 }
 
 func selectionDisclosureFields(notice RevisionSelectionNotice) []progress.Field {
