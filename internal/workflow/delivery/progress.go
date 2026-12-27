@@ -91,6 +91,9 @@ func initialPublicationContextFields(
 	if p.Operation != nil && p.Operation.Public != nil {
 		fields = append(fields, progress.Fieldf("Public commit", "%.7s", p.Operation.Public.Commit))
 	}
+	if delivered, ok := p.Delivery.(*work.PullRequestDelivery); ok && delivered.PullRequest.URL != "" {
+		fields = append(fields, progress.Fieldf("PR", "%s", delivered.PullRequest.URL))
+	}
 	if outcome, err := w.ReviewOutcome(p.Review); err == nil && outcome == work.ReviewPassedWithWaivers {
 		fields = append(fields, progress.Disclosure("Review passed with waivers"))
 	}
@@ -212,4 +215,92 @@ func packagingTreeDisclosure(p *work.PublicationPhase) progress.Field {
 		"Packaging changed tree %.7s → %.7s (commit %.7s); changes not reviewed",
 		p.Input.Code.Tree, p.Operation.Public.Tree, p.Operation.Public.Commit,
 	)
+}
+
+type prDeliveryFailureStage uint8
+
+const (
+	prDeliveryStageContent prDeliveryFailureStage = iota
+	prDeliveryStagePRVerification
+	prDeliveryStageBranchVerification
+	prDeliveryStageSave
+)
+
+func (s *Service) reportPublicCommitSquashed(commit string) {
+	s.reporter().Outcome(progress.Success("Squashed changes into public commit %.7s", commit))
+}
+
+func (s *Service) reportSelectedRepairedInput(commit string) {
+	s.reporter().Outcome(progress.Info("Selected repaired input %.7s", commit))
+}
+
+func (s *Service) reportPublicBranchPush(branch string, result PublicBranchPush) {
+	switch result {
+	case PublicBranchPushed:
+		s.reporter().Outcome(progress.Success("Pushed %s", branch))
+	case PublicBranchConfirmed:
+		s.reporter().Outcome(progress.Success("Confirmed remote branch %s", branch))
+	}
+}
+
+func (s *Service) reportPRDelivery(url string, created bool) {
+	if created {
+		s.reporter().Outcome(progress.Success("Created PR %s", url))
+		return
+	}
+	s.reporter().Outcome(progress.Success("Recovered PR %s", url))
+}
+
+func (s *Service) reportIncompletePRDelivery(obs prObservation, stage prDeliveryFailureStage) {
+	format := incompletePRDeliveryFormat(obs.created, stage)
+	s.reporter().Outcome(progress.Warning(format, obs.url).WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
+
+func incompletePRDeliveryFormat(created bool, stage prDeliveryFailureStage) string {
+	prefix := "PR found: %s · "
+	if created {
+		prefix = "PR created: %s · "
+	}
+	switch stage {
+	case prDeliveryStageContent:
+		return prefix + "content verification incomplete"
+	case prDeliveryStagePRVerification:
+		return prefix + "final PR verification incomplete"
+	case prDeliveryStageBranchVerification:
+		return prefix + "remote branch verification incomplete"
+	default:
+		return prefix + "delivery not saved"
+	}
+}
+
+func (s *Service) reportPRRefReleaseFailure(url string, saveFailed bool) {
+	status := "private ref cleanup incomplete"
+	if saveFailed {
+		status = "private ref cleanup not saved"
+	}
+	if s.Task.OrpheusMetadata().PRURL != url {
+		status += "; task link pending"
+	}
+	s.reporter().Outcome(progress.Warning("PR published at %s; "+status, url).WithDetails(
+		progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+	))
+}
+
+func (s *Service) reportPRLinkSuccess(result prLinkResult) {
+	switch result {
+	case prLinkCreated:
+		s.reporter().Outcome(progress.Success("Linked PR to task"))
+	case prLinkConfirmed:
+		s.reporter().Outcome(progress.Success("Confirmed PR link on task"))
+	}
+}
+
+func (s *Service) reportPRLinkFailure(url string, result prLinkResult) {
+	advice := progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID)
+	if result == prLinkConflict {
+		advice = progress.Fieldf("Next", "reconcile task PR metadata, then run orpheus task run %s", s.Task.ID)
+	}
+	s.reporter().Outcome(progress.Warning("PR published at %s; task link not saved", url).WithDetails(advice))
 }

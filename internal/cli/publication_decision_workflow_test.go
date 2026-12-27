@@ -81,6 +81,11 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 		"  ! Destination changed since review: " + checkout.initial[:7] + " → " + advanced[:7],
 	}, "\n")+"\n")
 	assert.Equal(t, 1, strings.Count(pubStderr, "  ✓ Squashed changes into public commit "+pr.repo.originHeads[branch][:7]+"\n"))
+	assert.Contains(t, pubStderr, "  ✓ Pushed "+branch+"\n")
+	assert.NotContains(t, pubStderr, "Created PR", "create response alone without verified identity is not delivery")
+	assert.NotContains(t, pubStderr, "PR created:", "unverified create response must not report verified PR identity")
+	assert.NotContains(t, pubStderr, "Recovered PR")
+	assert.NotContains(t, pubStderr, "Linked PR to task")
 	authorized, _ := f.loadFinalTask(id)
 	grant := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
 	require.NotNil(t, grant)
@@ -135,7 +140,17 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 	f.setConfig("publication", map[string]any{"integration_flow": "direct-merge", "title_template": "Changed {{summary}}", "pr_draft": false})
 	f.pipelines("new-policy", map[string][]map[string]any{"new-policy": {{"kind": "manual", "name": "new-earlier-requirement"}}})
 	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-	f.run("", "task", "run", id)
+	_, retryStderr := f.run("", "task", "run", id)
+	assert.Contains(t, retryStderr, "  Public commit: "+pr.repo.originHeads[branch][:7]+"\n")
+	assert.Contains(t, retryStderr, strings.Join([]string{
+		"  ✓ Confirmed remote branch " + branch,
+		"  ✓ Recovered PR " + fixturePRURL,
+		"  ✓ Linked PR to task",
+	}, "\n")+"\n")
+	assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+	assert.NotContains(t, retryStderr, "  ✓ Pushed "+branch)
+	assert.NotContains(t, retryStderr, "Created PR")
+	assert.NotContains(t, retryStderr, "Confirmed PR link")
 	final, item := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	assert.Same(t, created, pr.request)
@@ -722,7 +737,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				require.NotNil(t, p.Delivery, "verified delivery must be durable before private ref deletion")
 				require.NotNil(t, p.Consent)
 			}
-			_, _, err := f.runError("a\n", "task", "run", id)
+			_, firstStderr, err := f.runError("a\n", "task", "run", id)
 			require.Error(t, err)
 			interrupted, _ := f.loadFinalTask(id)
 			p := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
@@ -738,24 +753,67 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				require.NotNil(t, p.Delivery)
 				require.NotNil(t, p.PrivateRefsReleasedAt)
 				assert.Empty(t, item.OrpheusMetadata().PRURL)
+				assert.Contains(t, firstStderr, strings.Join([]string{
+					"  ✓ Squashed changes into public commit " + public[:7],
+					"  ✓ Pushed " + branch,
+					"  ✓ Created PR " + fixturePRURL,
+					"  ! PR published at " + fixturePRURL + "; task link not saved",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, firstStderr, "Linked PR to task")
 			} else {
 				assert.Nil(t, p.PrivateRefsReleasedAt)
 				if failure == "cleanup record save" {
 					assert.NotNil(t, p.Delivery)
+					assert.Contains(t, firstStderr, strings.Join([]string{
+						"  ✓ Created PR " + fixturePRURL,
+						"  ! PR published at " + fixturePRURL + "; private ref cleanup not saved; task link pending",
+						"    Retry with: orpheus task run " + id,
+					}, "\n")+"\n")
+					assert.NotContains(t, firstStderr, "Linked PR to task")
 				} else {
 					assert.Contains(t, checkout.refs, retained, "incomplete delivery must not release private history")
 				}
+			}
+			if failure == "private ref cleanup" {
+				assert.Contains(t, firstStderr, strings.Join([]string{
+					"  ✓ Created PR " + fixturePRURL,
+					"  ! PR published at " + fixturePRURL + "; private ref cleanup incomplete; task link pending",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, firstStderr, "Linked PR to task")
+			}
+			if failure == "delivery save" {
+				assert.Contains(t, firstStderr, strings.Join([]string{
+					"  ✓ Squashed changes into public commit " + public[:7],
+					"  ✓ Pushed " + branch,
+					"  ! PR created: " + fixturePRURL + " · delivery not saved",
+					"    Retry with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, firstStderr, "  ✓ Created PR "+fixturePRURL)
+				assert.NotContains(t, firstStderr, "Linked PR to task")
 			}
 			if failure == "lost push response" {
 				require.ErrorIs(t, err, git.observeError)
 				assert.Equal(t, public, pr.repo.originHeads[branch])
 				assert.Nil(t, pr.request)
 				assert.Nil(t, p.Delivery)
+				assert.Contains(t, firstStderr, "  ✓ Squashed changes into public commit "+public[:7]+"\n")
+				assert.NotContains(t, firstStderr, "Pushed "+branch)
+				assert.NotContains(t, firstStderr, "Confirmed remote branch")
+				assert.NotContains(t, firstStderr, "Created PR")
 			}
 			if failure == "lost PR creation response" {
 				require.ErrorIs(t, err, pr.createError)
 				require.NotNil(t, pr.request)
 				assert.Nil(t, p.Delivery)
+				assert.Contains(t, firstStderr, strings.Join([]string{
+					"  ✓ Squashed changes into public commit " + public[:7],
+					"  ✓ Pushed " + branch,
+				}, "\n")+"\n")
+				assert.NotContains(t, firstStderr, "Created PR")
+				assert.NotContains(t, firstStderr, "PR created:")
+				assert.NotContains(t, firstStderr, "Recovered PR")
 			}
 			if failure == "intent save" {
 				assert.Equal(t, reviewed, checkout.head)
@@ -896,7 +954,38 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				)
 				assert.NotContains(t, recoveryNotice, "Selected repaired input")
 			} else {
-				f.run("", "task", "run", id)
+				_, retryStderr := f.run("", "task", "run", id)
+				switch failure {
+				case "lost push response":
+					assert.Contains(t, retryStderr, "  Public commit: "+public[:7]+"\n")
+					assert.Contains(t, retryStderr, strings.Join([]string{
+						"  ✓ Confirmed remote branch " + branch,
+						"  ✓ Created PR " + fixturePRURL,
+						"  ✓ Linked PR to task",
+					}, "\n")+"\n")
+					assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+					assert.NotContains(t, retryStderr, "  ✓ Pushed "+branch)
+					assert.NotContains(t, retryStderr, "Recovered PR")
+				case "lost PR creation response", "delivery save":
+					assert.Contains(t, retryStderr, "  Public commit: "+public[:7]+"\n")
+					assert.Contains(t, retryStderr, strings.Join([]string{
+						"  ✓ Confirmed remote branch " + branch,
+						"  ✓ Recovered PR " + fixturePRURL,
+						"  ✓ Linked PR to task",
+					}, "\n")+"\n")
+					assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+					assert.NotContains(t, retryStderr, "  ✓ Pushed "+branch)
+					assert.NotContains(t, retryStderr, "Created PR")
+				case "private ref cleanup", "cleanup record save", "source metadata write":
+					assert.Contains(t, retryStderr, "  Public commit: "+public[:7]+"\n")
+					assert.Contains(t, retryStderr, "  PR: "+fixturePRURL+"\n")
+					assert.Contains(t, retryStderr, "  ✓ Linked PR to task\n")
+					assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+					assert.NotContains(t, retryStderr, "Pushed "+branch)
+					assert.NotContains(t, retryStderr, "Confirmed remote branch")
+					assert.NotContains(t, retryStderr, "Created PR")
+					assert.NotContains(t, retryStderr, "Recovered PR")
+				}
 			}
 			final, item := f.loadFinalTask(id)
 			assert.IsType(t, &work.ExternalReviewPhase{}, final.Work.ActiveWorkflow().LastPhase())
@@ -952,6 +1041,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 type publicationSourceFault struct {
 	*memoryTaskBackend
 	metadataError                                error
+	metadataReadError                            error
 	closeError, afterCloseError, closedReadError error
 	beforeClose                                  func()
 }
@@ -973,6 +1063,9 @@ func (b publicationSourceFault) Get(ctx context.Context, id string) (taskmodel.T
 	item, err := b.memoryTaskBackend.Get(ctx, id)
 	if err == nil && item.Status == taskmodel.StatusClosed && b.closedReadError != nil {
 		return taskmodel.Task{}, b.closedReadError
+	}
+	if err == nil && item.OrpheusMetadata().PRURL != "" && b.metadataReadError != nil {
+		return taskmodel.Task{}, b.metadataReadError
 	}
 	return item, err
 }

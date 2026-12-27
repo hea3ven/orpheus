@@ -48,16 +48,19 @@ func (f *taskWorkflowFixture) withPRDelivery(repo *memoryWorktreeRepo) *memoryHo
 
 type worktreePublicationGit struct {
 	*memoryWorktreeRepo
-	beforePackage func()
-	beforePush    func()
-	beforeRelease func()
-	beforeReset   func()
-	hook          func(*memoryWorktree) error
-	observeError  error
-	diffError     error
-	diffCalls     int
-	losePush      bool
-	releaseError  error
+	beforePackage     func()
+	beforePush        func()
+	afterPush         func(branch, commit string)
+	beforeRelease     func()
+	beforeReset       func()
+	hook              func(*memoryWorktree) error
+	observeError      error
+	observeRemoteFunc func(branch string) error
+	trackError        error
+	diffError         error
+	diffCalls         int
+	losePush          bool
+	releaseError      error
 }
 
 func (g *worktreePublicationGit) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
@@ -130,10 +133,25 @@ func (g *worktreePublicationGit) PushNewPublicBranch(_ context.Context, dir, bra
 		g.observeError = errors.New("lost push observation")
 		return g.observeError
 	}
+	if g.afterPush != nil {
+		g.afterPush(branch, commit)
+	}
 	return nil
 }
 
+func (g *worktreePublicationGit) ObserveRemoteBranch(ctx context.Context, dir, branch string) (string, error) {
+	if g.observeRemoteFunc != nil {
+		if err := g.observeRemoteFunc(branch); err != nil {
+			return "", err
+		}
+	}
+	return g.memoryWorktreeRepo.ObserveRemoteBranch(ctx, dir, branch)
+}
+
 func (g *worktreePublicationGit) TrackPublicBranch(_ context.Context, dir, branch, commit string) error {
+	if g.trackError != nil {
+		return g.trackError
+	}
 	if g.worktrees[dir] == nil || commit == "" || g.originHeads[branch] != commit {
 		return errors.New("tracking requires the observed remote commit")
 	}
@@ -178,7 +196,9 @@ type memoryHostedPR struct {
 	statusError     error
 	findError       error
 	createError     error
+	updateError     error
 	beforeCreate    func()
+	afterCreate     func(*pullrequest.CreateRequest)
 	crossRepository bool
 	statuses        map[string]pullrequest.State
 }
@@ -210,6 +230,9 @@ func (p *memoryHostedPR) Create(_ context.Context, req pullrequest.CreateRequest
 	}
 	p.request = &req
 	p.state = pullrequest.StateOpen
+	if p.afterCreate != nil {
+		p.afterCreate(p.request)
+	}
 	if p.createError != nil {
 		return pullrequest.PullRequest{}, p.createError
 	}
@@ -234,6 +257,9 @@ func (p *memoryHostedPR) StatusByURL(_ context.Context, req pullrequest.StatusBy
 }
 
 func (p *memoryHostedPR) Update(_ context.Context, req pullrequest.UpdateRequest) error {
+	if p.updateError != nil {
+		return p.updateError
+	}
 	if p.request == nil || req.URL != fixturePRURL || req.RepositoryPath != p.repo.root {
 		return errors.New("unknown PR to update")
 	}
