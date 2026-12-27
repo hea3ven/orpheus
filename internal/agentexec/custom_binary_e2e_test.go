@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 package agentexec_test
 
@@ -27,7 +27,7 @@ func TestIntegrationBinaryE2ECustomNamedTestBinaryRetainsSafetyGate(t *testing.T
 	root := testutil.CanonicalTempDir(t)
 	binary := filepath.Join(root, "op-ejt-agentexec-testbin")
 	marker := filepath.Join(root, "executed")
-	build := exec.Command("go", "test", "-c", "-tags=integration", "-o", binary, ".")
+	build := exec.Command("go", "test", "-c", "-tags=adapter", "-o", binary, ".")
 	build.Dir = "."
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("compile custom-named test binary: %v\n%s", err, output)

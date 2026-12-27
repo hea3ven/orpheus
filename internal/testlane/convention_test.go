@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/hea3ven/orpheus/internal/testlane"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestRepositoryTestSourcesConformToConventions(t *testing.T) {
@@ -66,18 +68,14 @@ func TestValidateTemporaryPathSourcesAllowsCanonicalAndDocumentedPaths(t *testin
 	}
 }
 
-func TestValidateIntegrationSourcesSkipsGitDirectory(t *testing.T) {
-	root := testutil.CanonicalTempDir(t)
-	gitDir := filepath.Join(root, ".git")
-	if err := os.Mkdir(gitDir, 0o755); err != nil {
-		t.Fatalf("create .git fixture: %v", err)
-	}
-	contents := "package ignored\n\nfunc TestIntegrationIgnored(t *testing.T) {}\n"
-	if err := os.WriteFile(filepath.Join(gitDir, "ignored_test.go"), []byte(contents), 0o644); err != nil {
-		t.Fatalf("write ignored test fixture: %v", err)
+func TestValidateLaneSourcesSkipsGitDirectory(t *testing.T) {
+	fsys := fstest.MapFS{
+		".git/ignored_test.go": &fstest.MapFile{
+			Data: []byte("package ignored\n\nfunc TestIntegrationWorkflowIgnored(t *testing.T) {}\n"),
+		},
 	}
 
-	violations, err := testlane.ValidateIntegrationSources(root)
+	violations, err := testlane.ValidateLaneSourcesFS(fsys)
 	if err != nil {
 		t.Fatalf("validate fixture with .git directory: %v", err)
 	}
@@ -86,23 +84,93 @@ func TestValidateIntegrationSourcesSkipsGitDirectory(t *testing.T) {
 	}
 }
 
-func TestValidateIntegrationSourcesRejectsLaneMembershipMismatch(t *testing.T) {
-	for _, tt := range []struct{ name, contents, testName string }{
-		{name: "tag without category", contents: "//go:build integration\n\npackage adapter\n\nfunc TestAdapterContract(t *testing.T) {}\n", testName: "TestAdapterContract"},
-		{name: "category without tag", contents: "package adapter\n\nfunc TestIntegrationAdapterContract(t *testing.T) {}\n", testName: "TestIntegrationAdapterContract"},
+func TestValidateLaneSourcesEnforcesThreeLaneMembership(t *testing.T) {
+	t.Run("accepts valid unit workflow and adapter sources", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"unit_test.go":            &fstest.MapFile{Data: []byte("package fixture\n\nfunc TestUnitBehavior(t *testing.T) {}\n")},
+			"unit_linux_test.go":      &fstest.MapFile{Data: []byte("//go:build linux\n\npackage fixture\n\nfunc TestUnitLinuxBehavior(t *testing.T) {}\n")},
+			"sample_workflow_test.go": &fstest.MapFile{Data: []byte("//go:build workflow\n\npackage fixture\n\nfunc TestIntegrationWorkflowSample(t *testing.T) {}\n")},
+			"sample_adapter_test.go":  &fstest.MapFile{Data: []byte("//go:build adapter\n\npackage fixture\n\nfunc TestIntegrationAdapterContractSample(t *testing.T) {}\nfunc TestIntegrationBinaryE2ESample(t *testing.T) {}\n")},
+		}
+		violations, err := testlane.ValidateLaneSourcesFS(fsys)
+		require.NoError(t, err)
+		require.Empty(t, violations)
+	})
+
+	for _, tt := range []struct {
+		name     string
+		contents string
+		want     string
+	}{
+		{
+			name:     "workflow tag with unit name",
+			contents: "//go:build workflow\n\npackage fixture\n\nfunc TestWorkflowSample(t *testing.T) {}\n",
+			want:     "TestWorkflowSample",
+		},
+		{
+			name:     "workflow tag with adapter name",
+			contents: "//go:build workflow\n\npackage fixture\n\nfunc TestIntegrationAdapterContractSample(t *testing.T) {}\n",
+			want:     "TestIntegrationAdapterContractSample",
+		},
+		{
+			name:     "adapter tag with unit name",
+			contents: "//go:build adapter\n\npackage fixture\n\nfunc TestAdapterSample(t *testing.T) {}\n",
+			want:     "TestAdapterSample",
+		},
+		{
+			name:     "adapter tag with workflow name",
+			contents: "//go:build adapter\n\npackage fixture\n\nfunc TestIntegrationWorkflowSample(t *testing.T) {}\n",
+			want:     "TestIntegrationWorkflowSample",
+		},
+		{
+			name:     "untagged workflow test",
+			contents: "package fixture\n\nfunc TestIntegrationWorkflowSample(t *testing.T) {}\n",
+			want:     "//go:build workflow",
+		},
+		{
+			name:     "untagged adapter contract test",
+			contents: "package fixture\n\nfunc TestIntegrationAdapterContractSample(t *testing.T) {}\n",
+			want:     "//go:build adapter",
+		},
+		{
+			name:     "untagged binary e2e test",
+			contents: "package fixture\n\nfunc TestIntegrationBinaryE2ESample(t *testing.T) {}\n",
+			want:     "//go:build adapter",
+		},
+		{
+			name:     "untagged generic TestIntegration prefix",
+			contents: "package fixture\n\nfunc TestIntegrationOther(t *testing.T) {}\n",
+			want:     "TestIntegrationOther",
+		},
+		{
+			name:     "legacy integration tag",
+			contents: "//go:build integration\n\npackage fixture\n\nfunc TestIntegrationWorkflowSample(t *testing.T) {}\n",
+			want:     "legacy //go:build integration",
+		},
+		{
+			name:     "compound workflow or adapter tag",
+			contents: "//go:build workflow || adapter\n\npackage fixture\n\nfunc TestIntegrationWorkflowSample(t *testing.T) {}\n",
+			want:     "must be exactly //go:build workflow or //go:build adapter",
+		},
+		{
+			name:     "negated workflow tag",
+			contents: "//go:build !workflow\n\npackage fixture\n\nfunc TestUnitSample(t *testing.T) {}\n",
+			want:     "must be exactly //go:build workflow or //go:build adapter",
+		},
+		{
+			name:     "compound adapter and os tag",
+			contents: "//go:build adapter && linux\n\npackage fixture\n\nfunc TestIntegrationAdapterContractSample(t *testing.T) {}\n",
+			want:     "must be exactly //go:build workflow or //go:build adapter",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			root := testutil.CanonicalTempDir(t)
-			if err := os.WriteFile(filepath.Join(root, "adapter_test.go"), []byte(tt.contents), 0o644); err != nil {
-				t.Fatal(err)
+			fsys := fstest.MapFS{
+				"lane_test.go": &fstest.MapFile{Data: []byte(tt.contents)},
 			}
-			violations, err := testlane.ValidateIntegrationSources(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(violations) != 1 || !strings.Contains(violations[0], tt.testName) {
-				t.Fatalf("violations = %v, want one violation naming %s", violations, tt.testName)
-			}
+			violations, err := testlane.ValidateLaneSourcesFS(fsys)
+			require.NoError(t, err)
+			require.Len(t, violations, 1, "violations = %v", violations)
+			require.Contains(t, violations[0], tt.want)
 		})
 	}
 }
@@ -151,16 +219,15 @@ func temporaryFixturePath() string {
 
 func TestLaneCommandsUseSharedConvention(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatalf("read Makefile: %v", err)
-	}
+	require.NoError(t, err)
 	conventions := parseMakefileConventions(string(contents))
 	for _, tt := range []struct {
 		target string
 		want   []string
 	}{
 		{target: "test-unit", want: []string{"go", "test", "./..."}},
-		{target: "test-integration", want: []string{"go", "test", "-tags=" + testlane.IntegrationBuildTag, "-run", "'" + testlane.IntegrationTestPattern + "'", "./..."}},
+		{target: "test-workflow", want: []string{"go", "test", "-tags=" + testlane.WorkflowBuildTag, "-run", "'" + testlane.WorkflowTestPattern + "'", "./..."}},
+		{target: "test-adapter", want: []string{"go", "test", "-tags=" + testlane.AdapterBuildTag, "-run", "'" + testlane.AdapterTestPattern + "'", "./..."}},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
 			commands := conventions.goCommands(tt.target)
@@ -175,24 +242,96 @@ func TestLaneCommandsUseSharedConvention(t *testing.T) {
 			}
 		})
 	}
-	require.Equal(t, testlane.IntegrationBuildTag, conventions.variables["INTEGRATION_BUILD_TAG"])
-	require.Equal(t, testlane.IntegrationTestPattern, conventions.variables["INTEGRATION_TEST_PATTERN"])
+	for _, recipe := range conventions.expandedRecipes("test-workflow") {
+		require.NotContains(t, recipe, "bd", "test-workflow must not require bd")
+		require.NotContains(t, recipe, "dolt", "test-workflow must not require dolt")
+	}
+
+	require.Equal(t, testlane.WorkflowBuildTag, conventions.variables["WORKFLOW_BUILD_TAG"])
+	require.Equal(t, testlane.WorkflowTestPattern, conventions.variables["WORKFLOW_TEST_PATTERN"])
+	require.Equal(t, testlane.AdapterBuildTag, conventions.variables["ADAPTER_BUILD_TAG"])
+	require.Equal(t, testlane.AdapterTestPattern, conventions.variables["ADAPTER_TEST_PATTERN"])
+	require.NotEmpty(t, conventions.variables["COVERAGE_MIN"])
+	require.NotContains(t, conventions.variables, "UNIT_COVERAGE_MIN")
+	require.NotContains(t, conventions.variables, "INTEGRATION_BUILD_TAG")
+	require.NotContains(t, conventions.variables, "INTEGRATION_TEST_PATTERN")
+	require.NotContains(t, conventions.recipes, "check-unit-coverage")
+	require.NotContains(t, conventions.recipes, "test-integration")
+
+	checkCoverageJoined := strings.Join(conventions.expandedRecipes("check-coverage"), " ")
+	require.Contains(t, checkCoverageJoined, "./scripts/test-lane.sh coverage")
+	require.Contains(t, checkCoverageJoined, "workflow adapter")
+
 	require.Equal(t, []string{"golangci-lint run ./..."}, conventions.expandedRecipes("lint"))
 	require.Equal(t, []string{
 		"build-unit-tests",
 		"run-unit-tests",
-		"check-unit-coverage",
-		"build-integration-tests",
-		"run-integration-tests",
-		"check-integration-coverage",
+		"build-workflow-tests",
+		"run-workflow-tests",
+		"build-adapter-tests",
+		"run-adapter-tests",
+		"check-coverage",
 	}, conventions.makeInvocations("quality"))
-	if strings.Join(conventions.dependencies["test"], " ") != "test-unit" {
-		t.Fatalf("test dependencies = %v", conventions.dependencies["test"])
-	}
-	if strings.Join(conventions.dependencies["coverage"], " ") != "quality" {
-		t.Fatalf("coverage dependencies = %v", conventions.dependencies["coverage"])
-	}
+	require.Equal(t, []string{"test-unit"}, conventions.dependencies["test"])
+	require.Equal(t, []string{"quality"}, conventions.dependencies["coverage"])
 	require.Equal(t, []string{"fmt", "quality", "lint", "build"}, conventions.dependencies["check"])
+}
+
+func TestPullRequestCIUsesSharedLaneConvention(t *testing.T) {
+	contents, err := os.ReadFile(filepath.Join(repositoryRoot(t), ".github", "workflows", "quality-gate.yml"))
+	require.NoError(t, err)
+
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID   string `yaml:"id"`
+				Name string `yaml:"name"`
+				If   string `yaml:"if"`
+				Run  string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(contents, &workflow))
+	job, ok := workflow.Jobs["quality"]
+	require.True(t, ok, "quality job must exist in quality-gate.yml")
+
+	type makeStep struct {
+		id  string
+		run string
+		iff string
+	}
+	var got []makeStep
+	for _, step := range job.Steps {
+		trimmed := strings.TrimSpace(step.Run)
+		if strings.HasPrefix(trimmed, "make ") {
+			got = append(got, makeStep{id: step.ID, run: trimmed, iff: step.If})
+		}
+	}
+
+	want := []struct {
+		id         string
+		run        string
+		ifContains []string
+	}{
+		{id: "build-unit", run: `make build-unit-tests COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.setup.outcome == 'success'"}},
+		{id: "run-unit", run: `make run-unit-tests COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.build-unit.outcome == 'success'"}},
+		{id: "build-workflow", run: `make build-workflow-tests COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.setup.outcome == 'success'"}},
+		{id: "run-workflow", run: `make run-workflow-tests COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.build-workflow.outcome == 'success'"}},
+		{id: "build-adapter", run: `make build-adapter-tests COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.setup.outcome == 'success'"}},
+		{id: "run-adapter", run: `make run-adapter-tests COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.build-adapter.outcome == 'success'"}},
+		{id: "coverage", run: `make check-coverage COVERAGE_DIR="$COVERAGE_DIR"`, ifContains: []string{"steps.run-workflow.outcome == 'success'", "steps.run-adapter.outcome == 'success'"}},
+		{id: "lint", run: "make lint", ifContains: []string{"steps.setup.outcome == 'success'"}},
+		{id: "build", run: "make build", ifContains: []string{"steps.setup.outcome == 'success'"}},
+	}
+
+	require.Len(t, got, len(want), "CI make steps = %+v", got)
+	for i, expected := range want {
+		require.Equal(t, expected.id, got[i].id)
+		require.Equal(t, expected.run, got[i].run)
+		for _, clause := range expected.ifContains {
+			require.Contains(t, got[i].iff, clause, "step %s condition", expected.id)
+		}
+	}
 }
 
 type makefileConventions struct {

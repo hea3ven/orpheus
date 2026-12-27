@@ -1,12 +1,14 @@
-//go:build integration
+//go:build adapter
 
 package cli_test
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
@@ -22,13 +24,21 @@ func TestIntegrationAdapterContractRootCommandCopiesExplicitEnvironmentForPathRe
 	}
 	paths, err := state.Resolve(state.ResolveOptions{Env: environment})
 	require.NoError(t, err)
-	seedRegisteredRepo(t, paths, "alpha")
+	require.NoError(t, registry.NewStore(paths).Save(registry.Registry{Repos: []registry.Repo{{
+		ID: "alpha", Name: "alpha", Path: "/fixture/repos/alpha", DefaultBranch: "main",
+		BeadsMode: registry.BeadsModeLocal, BeadsPrefix: "op",
+	}}}))
 	command := cli.NewRootCommandWithOptions(cli.CommandOptions{Environment: environment})
 	environment["XDG_CONFIG_HOME"] = "invalid-relative-root"
 	environment["XDG_DATA_HOME"] = "invalid-relative-root"
 
-	stdout, stderr, err := executeRootCommand(command, "repo", "list")
+	var stdout, stderr bytes.Buffer
+	command.SetIn(bytes.NewReader(nil))
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	command.SetArgs([]string{"repo", "list"})
+	err = command.Execute()
 
-	require.NoError(t, err, "stderr: %s", stderr)
-	assert.Contains(t, stdout, "alpha")
+	require.NoError(t, err, "stderr: %s", stderr.String())
+	assert.Contains(t, stdout.String(), "alpha")
 }

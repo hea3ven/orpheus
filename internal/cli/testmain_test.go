@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Invocation-scoped fixture requires internal composition wiring.
 package cli

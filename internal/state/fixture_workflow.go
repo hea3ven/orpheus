@@ -1,4 +1,4 @@
-//go:build integration
+//go:build workflow
 
 package state
 
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// SeedMemoryConfigYAML seeds configuration for cross-package integration fixtures.
+// SeedMemoryConfigYAML seeds configuration for cross-package workflow fixtures.
 // It is excluded from normal builds and refuses OS-backed paths.
 func SeedMemoryConfigYAML(paths Paths, rel string, value any) error {
 	if _, ok := paths.backend.(*memoryBackend); !ok {

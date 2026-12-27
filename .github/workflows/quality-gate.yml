@@ -109,25 +109,30 @@ jobs:
         if: ${{ !cancelled() && steps.build-unit.outcome == 'success' }}
         run: make run-unit-tests COVERAGE_DIR="$COVERAGE_DIR"
 
-      - name: Unit coverage
-        id: unit-coverage
-        if: ${{ !cancelled() && steps.run-unit.outcome == 'success' }}
-        run: make check-unit-coverage COVERAGE_DIR="$COVERAGE_DIR"
-
-      - name: Build integration tests
-        id: build-integration
+      - name: Build workflow tests
+        id: build-workflow
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: make build-integration-tests COVERAGE_DIR="$COVERAGE_DIR"
+        run: make build-workflow-tests COVERAGE_DIR="$COVERAGE_DIR"
 
-      - name: Run integration tests
-        id: run-integration
-        if: ${{ !cancelled() && steps.build-integration.outcome == 'success' }}
-        run: make run-integration-tests COVERAGE_DIR="$COVERAGE_DIR"
+      - name: Run workflow tests
+        id: run-workflow
+        if: ${{ !cancelled() && steps.build-workflow.outcome == 'success' }}
+        run: make run-workflow-tests COVERAGE_DIR="$COVERAGE_DIR"
 
-      - name: Integration coverage
-        id: integration-coverage
-        if: ${{ !cancelled() && steps.run-integration.outcome == 'success' }}
-        run: make check-integration-coverage COVERAGE_DIR="$COVERAGE_DIR"
+      - name: Build adapter tests
+        id: build-adapter
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make build-adapter-tests COVERAGE_DIR="$COVERAGE_DIR"
+
+      - name: Run adapter tests
+        id: run-adapter
+        if: ${{ !cancelled() && steps.build-adapter.outcome == 'success' }}
+        run: make run-adapter-tests COVERAGE_DIR="$COVERAGE_DIR"
+
+      - name: Combined coverage
+        id: coverage
+        if: ${{ !cancelled() && steps.run-workflow.outcome == 'success' && steps.run-adapter.outcome == 'success' }}
+        run: make check-coverage COVERAGE_DIR="$COVERAGE_DIR"
 
       - name: Lint
         id: lint

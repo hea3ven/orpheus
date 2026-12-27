@@ -1,4 +1,4 @@
-//go:build integration
+//go:build workflow
 
 package cli_test
 

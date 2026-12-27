@@ -1,5 +1,5 @@
 # Shared repository coverage exclusions for go-test-coverage.
-# Lane profiles and total minimums (41% unit, 75% integration) are supplied per invocation.
+# The combined workflow + adapter profile and repository total minimum are supplied per invocation.
 exclude:
   paths:
     - ^internal/testutil/[^/]+\.go$

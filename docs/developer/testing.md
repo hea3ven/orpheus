@@ -4,10 +4,11 @@ Orpheus prioritizes observable behavior over implementation details: CLI workflo
 
 ## Commands
 
-- `make test-unit` runs the explicit unit lane.
+- `make test-unit` runs the explicit unit lane (Go only).
 - `make test` is a compatibility alias for `make test-unit`.
-- `make test-integration` runs the integration lane only.
-- `make quality` compiles and runs each lane once and enforces repository-level coverage minimums (41% unit, 75% integration) with `go-test-coverage`.
+- `make test-workflow` runs the strictly in-memory CLI workflow lane (Go only; no `git`, `bd`, or `dolt` required).
+- `make test-adapter` runs the adapter-contract and binary E2E lane (requires `git` and `bd` on `PATH`; some schema tests skip without `dolt`).
+- `make quality` compiles and runs each of the three lanes once and enforces the repository-level coverage minimum (75%) on combined `workflow` + `adapter` coverage with `go-test-coverage` (no unit-lane coverage floor).
 - `make coverage` is a compatibility alias for `make quality`.
 - `make lint` runs `golangci-lint` directly with `.golangci.yml`.
 - `make check` formats code, runs `make quality`, lints, and builds the CLI. Each test lane runs only once.
@@ -19,9 +20,9 @@ Choose the simplest test that can distinguish the right outcome from that failur
 
 | If the question is about… | Test it by… |
 |---|---|
-| What happens when an operator runs a command (orchestration, phase transitions, locking, ownership, recovery, retries, or errors) | Running the in-process CLI (`TestIntegrationWorkflow…`) with memory-backed stores and in-memory collaborators. Check what it reports, what persisted, what it passed across collaborator seams, or what happens on the next invocation. |
-| Behavior that depends on a filesystem, SQLite, session logs, OS paths, Git, Beads, gh, terminal PTYs, or a child process | Calling the owning package's concrete adapter directly in an integration adapter-contract test (`TestIntegrationAdapterContract…` in `*_adapter_test.go`). To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
-| Compilation, startup, exit handling, or recursive CLI calls | Running the binary (`TestIntegrationBinaryE2E…`). Otherwise use the in-process command. |
+| What happens when an operator runs a command (orchestration, phase transitions, locking, ownership, recovery, retries, or errors) | Running the in-process CLI (`TestIntegrationWorkflow…` in the `workflow` lane) with memory-backed stores and in-memory collaborators. Check what it reports, what persisted, what it passed across collaborator seams, or what happens on the next invocation. |
+| Behavior that depends on a filesystem, SQLite, session logs, OS paths, Git, Beads, gh, terminal PTYs, or a child process | Calling the owning package's concrete adapter directly in an `adapter`-lane contract test (`TestIntegrationAdapterContract…` in `*_adapter_test.go`). To test task ID discovery, create filenames in a real directory; their contents need not be valid task records. |
+| Compilation, startup, exit handling, or recursive CLI calls | Running the binary (`TestIntegrationBinaryE2E…` in the `adapter` lane). Otherwise use the in-process command. |
 | Pure, self-contained in-memory logic with dense input variations (parsers, formatters, templates, calculations, or static validators) | Calling the owning package in a unit test only when driving each variation through the CLI would add pure noise. Keep unit tests to a bare minimum; never invoke production code that accesses the filesystem or OS/process boundaries. |
 
 Prefer CLI workflow tests over unit tests whenever a behavior is observable
@@ -138,19 +139,13 @@ irrelevant and must be suppressed on the same line for both enforcement layers:
 _ = t.TempDir() //nolint:forbidigo // Path identity is intentionally irrelevant to this isolated fixture.
 ```
 
-## Integration lane
+## Workflow lane
 
-Integration tests run cross-package workflows or exercise concrete adapters or
-binaries. Both lanes are network-free, credential-free, isolated from operator
-data, and must not run a real model agent. The integration lane requires
-`git` and `bd` on `PATH`; some schema tests skip without `dolt`.
-
-## Integration review categories
-
-These three categories share one measured lane. Their prefixes let you select a
-family with `-run`; the build tag determines [lane membership](#structural-membership).
-
-### Workflow integration
+The `workflow` lane (`//go:build workflow`, `make test-workflow`) runs fast,
+strictly in-memory CLI journeys and requires only Go—no `git`, `bd`, `dolt`, or
+other host tools on `PATH`. Like all three lanes, it is network-free,
+credential-free, isolated from operator data, and must not run a real model
+agent.
 
 Use `TestIntegrationWorkflow…` in `internal/cli/*_workflow_test.go`,
 `package cli_test`. Exercise real routing, services, review decisions, and
@@ -169,19 +164,32 @@ When behavior spans CLI orchestration and a concrete host boundary (filesystem,
 SQLite, session logs, OS paths, Git, or child processes), split it rather than
 letting a workflow test touch the host:
 
-1. In `internal/cli/*_workflow_test.go`, use in-memory stores and collaborator
-   seams to assert CLI orchestration, command output, persisted workflow state,
-   and the exact inputs and outputs exchanged across the seam.
-2. In the owning package's `*_adapter_test.go` (`TestIntegrationAdapterContract…`),
-   call the concrete boundary directly to assert the disk, SQLite, session-log,
-   OS-path, Git, or process contract.
+1. In `internal/cli/*_workflow_test.go` (`//go:build workflow`), use in-memory
+   stores and collaborator seams to assert CLI orchestration, command output,
+   persisted workflow state, and the exact inputs and outputs exchanged across
+   the seam.
+2. In the owning package's `*_adapter_test.go` (`//go:build adapter`,
+   `TestIntegrationAdapterContract…`), call the concrete boundary directly to
+   assert the disk, SQLite, session-log, OS-path, Git, or process contract.
 
 For an example, see [retaining an agent’s edits for manual review](../../internal/cli/implementation_capture_workflow_test.go).
 See [CLI test isolation](../../internal/cli/TESTING.md) for setup and fixture choices.
 
+## Adapter lane
+
+The `adapter` lane (`//go:build adapter`, `make test-adapter`) exercises
+concrete host boundaries and compiled binaries. It is network-free,
+credential-free, isolated from operator data, and must not run a real model
+agent. It requires `git` and `bd` on `PATH`; some schema tests skip without
+`dolt`.
+
+The `adapter` lane contains two review categories whose prefixes let you select
+a family with `-run`; the `//go:build adapter` build tag determines
+[lane membership](#structural-membership).
+
 ### Adapter contract
 
-Use `TestIntegrationAdapterContract…` in `*_adapter_test.go` in the owning
+Use `TestIntegrationAdapterContract…` in `*_adapter_test.go` (`//go:build adapter`) in the owning
 package for any test that exercises production code against concrete host
 boundaries: real filesystem reads/writes, SQLite, session logs, OS XDG path
 resolution, Git, Beads, gh, terminal PTYs, or child processes. Ask which
@@ -199,7 +207,7 @@ illustrates this for process streaming and reaping.
 
 ### Binary E2E
 
-Use `TestIntegrationBinaryE2E…` in `*_binary_e2e_test.go` when the binary
+Use `TestIntegrationBinaryE2E…` in `*_binary_e2e_test.go` (`//go:build adapter`) when the binary
 itself matters. In the [reviewer reporting test](../../internal/cli/task_binary_e2e_test.go),
 the implementer and reviewer call back into the compiled CLI. A command that
 does not need that process boundary belongs in a workflow test.
@@ -220,20 +228,26 @@ focused contracts rather than adding more database initializations.
 To run one case alone:
 
 ```bash
-go test -tags=integration ./internal/tasksource/beads -run '^TestIntegrationAdapterContractBeadsRelationshipContracts$/^TaskBackendCreateRecordsBlockingDependencies$'
+go test -tags=adapter ./internal/tasksource/beads -run '^TestIntegrationAdapterContractBeadsRelationshipContracts$/^TaskBackendCreateRecordsBlockingDependencies$'
 ```
 
 ## Structural membership
 
-Integration source files use `//go:build integration`, and their top-level test bodies begin with one of the three `TestIntegration...` category prefixes above. Untagged test bodies whose names do not begin `TestIntegration` are unit tests. `internal/testlane` validates the lane convention so every top-level body is selected by exactly one lane. The build constraint is the membership mechanism; category names support review and focused runs but do not create new lanes.
+Every top-level test body belongs to exactly one of the three lanes:
+
+- **`unit`**: untagged test sources (or OS-only tags without a lane tag) whose top-level names do not begin `TestIntegration`.
+- **`workflow`**: `//go:build workflow` sources whose top-level names begin `TestIntegrationWorkflow`.
+- **`adapter`**: `//go:build adapter` sources whose top-level names begin `TestIntegrationAdapterContract` or `TestIntegrationBinaryE2E`.
+
+`internal/testlane` validates both test-source lane membership and alignment with `Makefile` and `.github/workflows/quality-gate.yml` so every top-level body is selected by exactly one lane. The build constraint is the membership mechanism; category prefixes keep `-run` selection aligned with structural membership.
 
 ## Quality and coverage checks
 
-`make quality` (aliased as `make coverage`) uses [`scripts/test-lane.sh`](../../scripts/test-lane.sh) to compile and execute the unit lane once and the integration lane once in a temporary directory cleaned up on exit:
+`make quality` (aliased as `make coverage`) uses [`scripts/test-lane.sh`](../../scripts/test-lane.sh) to compile and execute the `unit`, `workflow`, and `adapter` lanes once each in a temporary directory cleaned up on exit:
 
-- **Build step** (`make build-unit-tests`, `make build-integration-tests`): compiles instrumented test binaries with `-count=1`, `-covermode=set`, and `-coverpkg=./...`, while recording zero-coverage statement blocks for packages without tests so uncovered packages remain accounted for.
-- **Run step** (`make run-unit-tests`, `make run-integration-tests`): executes the compiled binaries across packages concurrently (respecting `GOMAXPROCS` or available CPUs) with `-test.parallel=1` within each package, `ORPHEUS_COVERAGE_RUN=1` to avoid incidental `watch` ancestry detection, and `-test.gocoverdir` merged through `go tool covdata textfmt` into a lane profile.
-- **Coverage step** (`make check-unit-coverage`, `make check-integration-coverage`): runs a pinned `go-test-coverage` version (configured in `Makefile`, falling back to `go run` if the pinned binary is not on `PATH`) against [`.testcoverage.yml`](../../.testcoverage.yml) with repository-level minimums of **41%** for unit tests and **75%** for integration tests.
+- **Build step** (`make build-unit-tests`, `make build-workflow-tests`, `make build-adapter-tests`): compiles test binaries with `-count=1`. The `workflow` and `adapter` lanes compile with `-covermode=set` and `-coverpkg=./...`, recording zero-coverage statement blocks for packages without tests so uncovered packages remain accounted for; the `unit` lane compiles without coverage instrumentation.
+- **Run step** (`make run-unit-tests`, `make run-workflow-tests`, `make run-adapter-tests`): executes compiled binaries across packages concurrently (respecting `GOMAXPROCS` or available CPUs) with `-test.parallel=1` within each package and `ORPHEUS_COVERAGE_RUN=1` to avoid incidental `watch` ancestry detection. The `workflow` and `adapter` lanes collect `-test.gocoverdir` data merged through `go tool covdata textfmt` into `workflow.cover` and `adapter.cover`.
+- **Coverage step** (`make check-coverage`): merges `workflow.cover` and `adapter.cover` into `combined.cover` and runs a pinned `go-test-coverage` version (configured in `Makefile`, falling back to `go run` if the pinned binary is not on `PATH`) against [`.testcoverage.yml`](../../.testcoverage.yml) with a single repository-level minimum of **75%**. There is no unit-lane coverage floor.
 
 [`.testcoverage.yml`](../../.testcoverage.yml) excludes `internal/testutil`, `internal/testlane`, and `internal/testguard` from coverage thresholds. Excluded packages still compile and run their selected tests. Coverage improvements and package structure changes require no policy refresh.
 
@@ -250,9 +264,11 @@ When editing only the rules file, run `golangci-lint cache clean` before verifyi
 [The workflow](../../.github/workflows/quality-gate.yml) runs sequential steps in a single job sharing Go build and dependency caches and pinned tools (`bd`, `dolt`, `golangci-lint`, `go-test-coverage`) using the Go version in `.go-version`:
 
 1. **Setup**: checkout, Go toolchain, cached pinned tools, and `go mod download`.
-2. **Build unit tests** -> **Run unit tests** -> **Unit coverage** (41% minimum).
-3. **Build integration tests** -> **Run integration tests** -> **Integration coverage** (75% minimum).
-4. **Lint**: `make lint`.
-5. **Build**: `make build`.
+2. **Build unit tests** -> **Run unit tests** (pass/fail, no coverage floor).
+3. **Build workflow tests** -> **Run workflow tests**.
+4. **Build adapter tests** -> **Run adapter tests**.
+5. **Combined coverage**: `make check-coverage` (75% minimum on combined `workflow` + `adapter` coverage).
+6. **Lint**: `make lint`.
+7. **Build**: `make build`.
 
-CI calls the same Make targets and coverage configuration as local `make quality`. Separate build and run steps expose compilation and execution durations for each lane. Independent checks continue after failures whenever their prerequisites succeeded (for example, a unit failure skips unit coverage while still running the integration lane, lint, and build), and any failure blocks the workflow.
+CI calls the same Make targets and coverage configuration as local `make quality`. Separate build and run steps expose compilation and execution durations for each lane. Independent checks continue after failures whenever their prerequisites succeeded (for example, a unit failure still runs the workflow and adapter lanes, combined coverage, lint, and build; a workflow or adapter failure skips combined coverage while still running the other lanes, lint, and build), and any failure blocks the workflow.

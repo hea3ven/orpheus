@@ -1,4 +1,4 @@
-//go:build integration
+//go:build workflow
 
 package state
 
@@ -12,7 +12,7 @@ import (
 )
 
 // NewMemoryPaths validates already-resolved Orpheus roots and returns isolated,
-// in-process state for integration fixtures. It is excluded from normal builds.
+// in-process state for workflow fixtures. It is excluded from normal builds.
 // Paths copied from the returned value share that state.
 func NewMemoryPaths(configRoot, dataRoot string) (Paths, error) {
 	return newPaths(configRoot, dataRoot, newMemoryBackend())

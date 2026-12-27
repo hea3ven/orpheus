@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Exercises the full-screen terminal boundary without a workflow controller.
 package cli

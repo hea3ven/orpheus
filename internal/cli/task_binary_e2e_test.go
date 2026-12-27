@@ -1,4 +1,4 @@
-//go:build integration
+//go:build adapter
 
 //nolint:testpackage // Compiled CLI scenario requires internal invocation fixtures.
 package cli
