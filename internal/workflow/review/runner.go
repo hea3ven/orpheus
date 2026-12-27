@@ -67,7 +67,6 @@ type PipelineRunOptions struct {
 	PauseBeforeManual bool
 
 	PromptManualStep        func(ManualStepPrompt) (ManualResult, error)
-	ManualSubmitted         func(ManualReceipt) error
 	PromptAutomatedBlockers func(review AutomatedBlockerReview) ([]AutomatedBlockerDecision, error)
 	PromptCheckoutRecovery  func(CheckoutViolation) (bool, error)
 }
@@ -305,7 +304,16 @@ func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (Chec
 	if s.active == nil || s.active.safetyVersion == nil || current.Version == *s.active.safetyVersion {
 		return CheckoutRecoveryOptions{}, false
 	}
-	return CheckoutRecoveryOptions{Context: s.opts.Context, Owner: s.opts.Attempt.Address, Runner: s.opts.Runner, Prompt: s.opts.PromptCheckoutRecovery, Restore: s.opts.Effects.RestoreCandidate, Output: s.opts.Stderr}, true
+	return CheckoutRecoveryOptions{
+		Context:  s.opts.Context,
+		Owner:    s.opts.Attempt.Address,
+		TaskID:   s.opts.TaskID,
+		Runner:   s.opts.Runner,
+		Prompt:   s.opts.PromptCheckoutRecovery,
+		Restore:  s.opts.Effects.RestoreCandidate,
+		Output:   s.opts.Stderr,
+		Reporter: s.opts.Reporter,
+	}, true
 }
 
 // FinishError drives error recovery for standalone pipeline callers.
@@ -342,6 +350,7 @@ func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (Pipel
 	}
 	if errors.Is(cause, ErrInteractionRequired) {
 		s.reportManualOutcome(current)
+		s.reportLimitStopOutcome(cause)
 		return PipelineOutcome{}, cause
 	}
 	if s.opts.Context.Err() == nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) && !errors.Is(cause, ErrManualInputUnavailable) {
@@ -356,6 +365,7 @@ func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (Pipel
 		return PipelineOutcome{}, cause
 	}
 	s.reportManualOutcome(current)
+	s.reportLimitStopOutcome(cause)
 	return PipelineOutcome{Status: latest.Status, Paused: true}, nil
 }
 

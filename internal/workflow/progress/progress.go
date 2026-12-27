@@ -66,11 +66,12 @@ const (
 // Field carries a deferred-format context entry or mandatory disclosure, with
 // optional nested detail fields rendered indented beneath it by the CLI.
 type Field struct {
-	Kind    FieldKind
-	Label   string
-	Format  string
-	Args    []any
-	Details []Field
+	Kind       FieldKind
+	Label      string
+	Format     string
+	Args       []any
+	Details    []Field
+	PhaseLevel bool
 }
 
 // Fieldf constructs an ordinary context field without pre-formatting its arguments.
@@ -105,6 +106,15 @@ func (f Field) WithDetails(fields ...Field) Field {
 	return f
 }
 
+// AtPhaseLevel marks a field or disclosure as belonging to the active phase
+// rather than the most recently announced step. Emitting a phase-level field
+// exits the active step scope for subsequent context and outcomes until the
+// next Step call.
+func (f Field) AtPhaseLevel() Field {
+	f.PhaseLevel = true
+	return f
+}
+
 // OutcomeKind classifies a reported workflow observation or result.
 type OutcomeKind uint8
 
@@ -126,6 +136,7 @@ type Outcome struct {
 	Duration    time.Duration
 	HasDuration bool
 	Details     []Field
+	PhaseLevel  bool
 }
 
 // Info constructs a neutral informational outcome without pre-formatting arguments.
@@ -178,6 +189,15 @@ func (o Outcome) WithDetails(fields ...Field) Outcome {
 	details = append(details, o.Details...)
 	details = append(details, fields...)
 	o.Details = details
+	return o
+}
+
+// AtPhaseLevel marks an outcome as belonging to the active phase rather than
+// the most recently announced step. Emitting a phase-level outcome exits the
+// active step scope for subsequent context and outcomes until the next Step
+// call.
+func (o Outcome) AtPhaseLevel() Outcome {
+	o.PhaseLevel = true
 	return o
 }
 

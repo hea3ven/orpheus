@@ -3,9 +3,12 @@
 package cli_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,7 +113,10 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	_, firstStderr := f.run("p\n", "task", "run", id)
 	assert.Contains(t, firstStderr, "  Attempt: 2\n  Pipeline: standard\n  Full task: base → R1 ("+startingCommit[:7]+")\n")
 	assert.NotContains(t, firstStderr, "Repair delta:", "unchanged follow-up must not report a repair delta")
+	assert.Contains(t, firstStderr, "\n  ! Autonomous repair limit reached\n")
+	assert.Contains(t, firstStderr, "  ⏸ Repair limit decision paused\n    Resume with: orpheus task run "+id+"\n")
 	assert.NotContains(t, firstStderr, "⏸ Review paused", "pausing a repair-limit route prompt is not a manual assessment pause")
+	assert.NotContains(t, firstStderr, "No approval")
 	assert.Equal(t, []string{
 		"  ◇ 1/7 · preflight · check",
 		"  ◇ 2/7 · correctness · agent review · reviewer",
@@ -148,7 +154,10 @@ func TestIntegrationWorkflowCappedAgentHandoffContinuesOnlyAfterTheNextManualSte
 	assert.Equal(t, []string{
 		"  ◇ 5/7 · inspect · manual",
 	}, extractStepHeadings(stderr), "resumed repair-limit route and skipped slots must not emit step headings")
-	assert.Contains(t, stderr, "Skipped: usability, middle-check. No approval. Next: inspect")
+	assert.Contains(t, stderr, "\n  ! Autonomous repair limit reached\n")
+	assert.Contains(t, stderr, "  ! Selected manual review\n  ! Skipped: usability, middle-check\n")
+	assert.NotContains(t, stderr, "No approval")
+	assert.NotContains(t, stderr, "Repair limit ·")
 	assert.Contains(t, stderr, "    ⏸ Review paused\n      Resume with: orpheus task run "+id+"\n")
 	assert.NotContains(t, stderr, "✓ Approved")
 	assert.NotContains(t, stderr, "Threads:")
@@ -295,7 +304,11 @@ func TestIntegrationWorkflowCappedRepairThenOverrideOneSender(t *testing.T) {
 		f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &repair})
 	}
 	f.reviewers(semanticAgentOutcome{verdict: "send-back"}, semanticAgentOutcome{verdict: "send-back"})
-	f.run("repair\np\n", "task", "run", id)
+	_, firstStderr := f.run("repair\np\n", "task", "run", id)
+	assert.Contains(t, firstStderr, "\n  ! Autonomous repair limit reached\n")
+	assert.Contains(t, firstStderr, "  ↩ Additional repair authorized\n")
+	assert.Contains(t, firstStderr, "  ⏸ Repair limit decision paused\n    Resume with: orpheus task run "+id+"\n")
+	assert.NotContains(t, firstStderr, "No approval")
 	paused, item := f.loadFinalTask(id)
 	assertTaskNotPublished(t, paused, item)
 	require.Len(t, paused.Reviews, 3)
@@ -307,7 +320,15 @@ func TestIntegrationWorkflowCappedRepairThenOverrideOneSender(t *testing.T) {
 	assert.Equal(t, "correctness", paused.Reviews[2].Step)
 	require.NotNil(t, paused.Reviews[2].Steps[0].BudgetStop)
 	assert.Equal(t, 2, paused.Reviews[2].Steps[0].BudgetStop.Used)
-	f.run("skip_sender\np\n", "task", "run", id)
+	_, overrideStderr := f.run("skip_sender\np\n", "task", "run", id)
+	assert.Contains(t, overrideStderr, "\n  ! Autonomous repair limit reached\n")
+	assert.Contains(t, overrideStderr, "  ! Overrode correctness send-back\n")
+	assert.Contains(t, overrideStderr, "  ⏸ Repair limit decision paused\n    Resume with: orpheus task run "+id+"\n")
+	assert.NotContains(t, overrideStderr, "No approval")
+	assert.NotContains(t, overrideStderr, "Skipped:")
+	assert.Equal(t, []string{
+		"  ◇ 2/3 · tests · agent review · reviewer",
+	}, extractStepHeadings(overrideStderr), "overriding the sender does not invent a step heading")
 	resumed, item := f.loadFinalTask(id)
 	assertTaskNotPublished(t, resumed, item)
 	require.Len(t, resumed.Reviews, 3)
@@ -321,7 +342,16 @@ func TestIntegrationWorkflowCappedRepairThenOverrideOneSender(t *testing.T) {
 	pending := inspectTaskRunWorkflow(t, f, id).Pending
 	require.NotNil(t, pending)
 	assert.ElementsMatch(t, []string{"pause", "repair", "to_manual"}, pending.Responses)
-	f.run("to_manual\na\n", "task", "run", id)
+	_, manualStderr := f.run("to_manual\na\n", "task", "run", id)
+	assert.Contains(t, manualStderr, "\n  ! Autonomous repair limit reached\n")
+	assert.Contains(t, manualStderr, "  ! Selected manual review\n")
+	assert.NotContains(t, manualStderr, "Skipped:", "manual handoff without skipped slots must omit Skipped")
+	assert.NotContains(t, manualStderr, "No approval")
+	waivedIdx := strings.Index(manualStderr, "\n  ✓ R1 passed review with waivers\n")
+	pubIdx := strings.Index(manualStderr, "\n◆ PUBLICATION\n")
+	require.NotEqual(t, -1, waivedIdx, "passed review with overridden agent send-backs must announce waived pass")
+	require.NotEqual(t, -1, pubIdx)
+	assert.Less(t, waivedIdx, pubIdx)
 	finished, _ := f.loadFinalTask(id)
 	assert.Len(t, f.agent.launches, 7)
 	require.NotNil(t, finished.Reviews[2].AgentHandoff)
@@ -407,13 +437,67 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 		phase, ok := w.LastPhase().(*work.ReviewPhase)
 		return ok && phase.AgentHandoff != nil
 	})
-	_, _, err := f.runError("to_manual\n", "task", "run", id)
+	_, saveErrStderr, err := f.runError("to_manual\n", "task", "run", id)
 	require.ErrorIs(t, err, fault)
+	assert.Contains(t, saveErrStderr, "\n  ! Autonomous repair limit reached\n")
+	assert.NotContains(t, saveErrStderr, "Selected manual review", "failed route save must not claim the route was confirmed")
+	assert.NotContains(t, saveErrStderr, "Skipped:")
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	seedFormat3CapStop(t, f, id)
 	assert.Equal(t, "resume_review", inspectTaskRunWorkflow(t, f, id).Next.Action)
 
-	f.run("to_manual\np\n", "task", "run", id)
+	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+	_, nonInteractiveStderr, err := f.runError("", "task", "run", id)
+	require.ErrorIs(t, err, review.ErrInteractionRequired)
+	assert.Contains(t, nonInteractiveStderr, "  ! Repair limit input unavailable\n    Resume with: orpheus task run "+id+"\n")
+	assert.NotContains(t, nonInteractiveStderr, "⏸ Review paused")
+	assert.NotContains(t, nonInteractiveStderr, "⏸ Repair limit decision paused")
+	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+
+	beforeStop, _ := f.loadFinalTask(id)
+	for _, stopCase := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "browser cancellation with uncanceled command context",
+			err:  context.Canceled,
+			want: "  ! Repair limit decision canceled\n    Resume with: orpheus task run " + id + "\n",
+		},
+		{
+			name: "manual input unavailable",
+			err:  review.ErrManualInputUnavailable,
+			want: "  ! Repair limit input unavailable\n    Resume with: orpheus task run " + id + "\n",
+		},
+	} {
+		t.Run(stopCase.name, func(t *testing.T) {
+			f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+				return review.ManualResult{}, stopCase.err
+			}
+			t.Cleanup(func() { f.options.Dependencies.Terminal.AssessReview = scriptedAssessment })
+			_, stopStderr, err := f.runError("", "task", "run", id)
+			require.NoError(t, err, "stderr: %s", stopStderr)
+			assert.Contains(t, stopStderr, stopCase.want)
+			assert.NotContains(t, stopStderr, "⏸ Repair limit decision paused")
+			assert.NotContains(t, stopStderr, "⏸ Review paused")
+
+			afterStop, err := f.taskStore.Load("alpha", id)
+			require.NoError(t, err)
+			assert.Equal(t, beforeStop, afterStop, "repair-limit cancellation or input loss must preserve persisted state")
+
+			inspection, inspectStderr, err := f.runError("", "task", "show", "workflow", id, "--json")
+			require.NoError(t, err, "stderr: %s", inspectStderr)
+			assert.Empty(t, inspectStderr)
+			var view workflowInspection
+			require.NoError(t, json.Unmarshal([]byte(inspection), &view))
+			assert.Equal(t, "resume_review", view.Next.Action)
+		})
+	}
+
+	_, handoffStderr := f.run("to_manual\np\n", "task", "run", id)
+	assert.Contains(t, handoffStderr, "  ! Selected manual review\n  ! Skipped: postflight\n")
+	assert.NotContains(t, handoffStderr, "No approval")
 	paused, _ := f.loadFinalTask(id)
 	assertWaitingForManualReview(t, paused)
 	require.Len(t, paused.Reviews, 2)
@@ -432,6 +516,11 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 	assert.NotContains(t, builtinStderr, "✓ Approved (")
 	assert.NotContains(t, builtinStderr, "Threads:")
 	assert.NotContains(t, builtinStderr, "Submitted manual review")
+	waivedIdx := strings.Index(builtinStderr, "\n  ✓ R1 passed review with waivers\n")
+	pubIdx := strings.Index(builtinStderr, "\n◆ PUBLICATION\n")
+	require.NotEqual(t, -1, waivedIdx)
+	require.NotEqual(t, -1, pubIdx)
+	assert.Less(t, waivedIdx, pubIdx)
 	finished, _ := f.loadFinalTask(id)
 	require.Len(t, finished.Reviews, 2)
 	attempt := finished.Reviews[1]

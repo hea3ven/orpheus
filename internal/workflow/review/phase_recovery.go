@@ -122,8 +122,10 @@ func (s *Phase) nextPipelineRecovery(ctx context.Context, current work.State) (P
 
 type phaseCheckoutRecovery struct {
 	CheckoutRecoveryOptions
-	phase   CheckoutRecovery
-	request *CheckoutRecoveryRequest
+	phase        CheckoutRecovery
+	request      *CheckoutRecoveryRequest
+	report       checkoutRecoveryReporter
+	receiptSaved bool
 }
 
 func (s *Phase) resumeCheckoutRecovery(ctx context.Context, current work.State, latest taskstate.ReviewAttempt) (PhaseSelection, error) {
@@ -135,7 +137,17 @@ func (s *Phase) resumeCheckoutRecovery(ctx context.Context, current work.State, 
 }
 
 func (s *Phase) startCheckoutRecovery(ctx context.Context, current work.State, opts CheckoutRecoveryOptions) (PhaseSelection, error) {
-	s.checkout = &phaseCheckoutRecovery{CheckoutRecoveryOptions: opts, phase: CheckoutRecovery{Restore: opts.Restore}}
+	if opts.Reporter == nil {
+		opts.Reporter = s.opts.Reporter
+	}
+	if opts.TaskID == "" {
+		opts.TaskID = s.opts.Task.ID
+	}
+	s.checkout = &phaseCheckoutRecovery{
+		CheckoutRecoveryOptions: opts,
+		phase:                   CheckoutRecovery{Restore: opts.Restore},
+		report:                  checkoutRecoveryReporter{taskID: opts.TaskID, reporter: opts.Reporter, output: opts.Output},
+	}
 	return s.nextCheckoutRecovery(ctx, current)
 }
 
@@ -147,7 +159,7 @@ func (s *Phase) nextCheckoutRecovery(ctx context.Context, current work.State) (P
 	}
 	if request, ok := selected.Input(); ok {
 		recovery.request = &request
-		answer, err := request.Prompt(ctx, recovery.Output, recovery.Prompt)
+		answer, err := recovery.report.prompt(ctx, request, recovery.Prompt)
 		if err != nil || !answer.Restore {
 			return PhaseSelection{}, s.checkoutError(ctx, current, err)
 		}
@@ -157,13 +169,16 @@ func (s *Phase) nextCheckoutRecovery(ctx context.Context, current work.State) (P
 		}
 		return run(op), nil
 	}
+	outcome, _ := selected.Outcome()
+	recovery.receiptSaved = outcome.Restored
 	return finish(Stopped{}), s.checkoutError(ctx, current, nil)
 }
 
 func (s *Phase) checkoutError(ctx context.Context, current work.State, err error) error {
 	recovery := s.checkout
 	if recovery.request != nil {
-		err = errors.Join(recovery.request.Advice(), err, recovery.phase.ReportRestoration(recovery.Output))
+		reportErr := recovery.report.report(ctx, recovery.request.Violation, recovery.phase, recovery.receiptSaved, err)
+		err = errors.Join(recovery.request.Advice(), err, reportErr)
 	}
 	if s.failure != nil {
 		err = s.recordFailure(ctx, current, errors.Join(s.failure.cause, s.failure.verificationErr, err))

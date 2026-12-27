@@ -3,9 +3,11 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,12 +71,42 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	})
 	before, _ := fixture.loadFinalTask(taskID)
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-	_, _, err = fixture.runError("a\nVerified\nw\nAccepted\n", "task", "run", taskID)
+	_, nonInteractiveStderr, err := fixture.runError("a\nVerified\nw\nAccepted\n", "task", "run", taskID)
 	must.ErrorIs(err, review.ErrInteractionRequired)
+	is.Contains(nonInteractiveStderr, "  ! Prior finding decision input unavailable\n    Resume with: orpheus task run "+taskID+"\n")
 	preserved, _ := fixture.loadFinalTask(taskID)
 	is.Equal(before, preserved)
 	is.Empty(script.checkCalls)
 	fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+
+	_, interruptedStderr := fixture.run("q\n", "task", "run", taskID)
+	is.Contains(interruptedStderr, "  ! Prior finding decisions interrupted; no fresh review started\n    Resume with: orpheus task run "+taskID+"\n")
+	is.NotContains(interruptedStderr, "Fresh review blocker dispositions for ")
+	afterInterrupted, _ := fixture.loadFinalTask(taskID)
+	is.Equal(before, afterInterrupted)
+	is.Empty(script.checkCalls)
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceledOpts := fixture.options
+	canceledOpts.Dependencies.ReviewCandidateGit = cancelAfterDirtyCheckGit{
+		ReviewCandidateGit: fixture.options.Dependencies.ReviewCandidateGit,
+		cancel:             cancel,
+	}
+	var canceledStderr bytes.Buffer
+	canceledCmd := cli.NewRootCommandWithOptions(canceledOpts)
+	canceledCmd.SetContext(cancelCtx)
+	canceledCmd.SetIn(strings.NewReader("a\nVerified\nw\nAccepted\n"))
+	canceledCmd.SetOut(io.Discard)
+	canceledCmd.SetErr(&canceledStderr)
+	canceledCmd.SetArgs([]string{"task", "run", taskID})
+	err = canceledCmd.Execute()
+	must.ErrorIs(err, context.Canceled)
+	is.Contains(canceledStderr.String(), "  ! Prior finding decisions interrupted; no fresh review started\n    Resume with: orpheus task run "+taskID+"\n")
+	is.NotContains(canceledStderr.String(), "Prior finding decision input unavailable")
+	afterCanceled, _ := fixture.loadFinalTask(taskID)
+	is.Equal(before, afterCanceled)
+	is.Empty(script.checkCalls)
 
 	stdout, stderr := fixture.run("a\nVerified direct repair.\nw\nAccepted compatibility risk.\n", "task", "run", taskID)
 
@@ -83,6 +115,8 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	is.Contains(stderr, "Open blocking findings from the latest review")
 	is.Contains(stderr, "Manual address reason")
 	is.Contains(stderr, "Waiver reason")
+	is.Contains(stderr, "  ! Earlier finding 1 marked addressed manually: Verified direct repair.\n")
+	is.Contains(stderr, "  ! Earlier finding 2 waived: Accepted compatibility risk.\n")
 	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Reviews, 2)
 	prior := state.Reviews[0]
@@ -226,4 +260,17 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
+}
+
+type cancelAfterDirtyCheckGit struct {
+	review.ReviewCandidateGit
+	cancel context.CancelFunc
+}
+
+func (g cancelAfterDirtyCheckGit) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
+	dirty, err := g.ReviewCandidateGit.HasWorkingTreeChanges(ctx, dir)
+	if err == nil && !dirty && g.cancel != nil {
+		g.cancel()
+	}
+	return dirty, err
 }

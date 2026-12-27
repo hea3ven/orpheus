@@ -14,6 +14,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/reviewviewer"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -105,7 +106,8 @@ func TestIntegrationWorkflowMutatingCheckOrViewerStopsBeforeDecisions(t *testing
 				// The committed mutation must not be adopted as an operator fix.
 				_, retryOutput, err := fixture.runError("q\n", "task", "run", taskID)
 				require.ErrorContains(t, err, "changes preserved")
-				assert.Contains(t, retryOutput, "restoration target refs/heads/"+checkout.branch+" at "+selected)
+				assert.Contains(t, retryOutput, "    Restoration target: refs/heads/"+checkout.branch+" at "+selected+"\n")
+				assert.Contains(t, retryOutput, "  ! Checkout left untouched; changes preserved in "+checkout.dir+"\n    Resume with: orpheus task run "+taskID+"\n")
 				assert.NotContains(t, retryOutput, "Selected review commit:")
 				assert.Equal(t, phase, assertSelectedReviewStops(t, fixture, taskID, selected))
 				assert.Equal(t, movedCommit, checkout.head)
@@ -234,12 +236,14 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, "changes preserved")
-			assert.Contains(t, stderr, "restoration target refs/heads/"+checkout.branch+" at "+selected)
+			assert.Contains(t, stderr, "    Restoration target: refs/heads/"+checkout.branch+" at "+selected+"\n")
 			require.NotNil(t, phase.CheckoutRecovery)
 			if tc.restore {
 				assert.NotNil(t, phase.CheckoutRecovery.RestoredAt)
+				assert.Contains(t, stderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 			} else {
 				assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+				assert.Contains(t, stderr, "  ! Checkout left untouched; changes preserved in "+checkout.dir+"\n    Resume with: orpheus task run "+taskID+"\n")
 			}
 		})
 	}
@@ -366,6 +370,11 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 		cancel()
 		require.ErrorIs(t, err, context.Canceled)
 		assert.NotContains(t, stderr.String(), "Checkout restored.")
+		if when == "during restoration" {
+			assert.Contains(t, stderr.String(), "  ! Checkout restoration canceled; changes may remain in "+checkout.dir+"\n")
+		} else {
+			assert.Contains(t, stderr.String(), "  ! Checkout recovery canceled; changes preserved in "+checkout.dir+"\n")
+		}
 		after, _ := fixture.loadFinalTask(taskID)
 		candidate := after.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 		require.NotNil(t, candidate.CheckoutRecovery)
@@ -381,7 +390,7 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 	}
 	_, stderr, err := fixture.runError("r\n", "task", "run", taskID)
 	require.ErrorContains(t, err, "review remains failed")
-	assert.Contains(t, stderr, "Checkout restored.")
+	assert.Contains(t, stderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 	assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
 	assert.Equal(t, checkout.files, checkout.index)
 	assert.Equal(t, taskstate.ReviewStatusFailed, loadLatestReview(t, fixture, taskID).Status)
@@ -526,8 +535,12 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.NotContains(t, stderr, "✓ Approved")
 			assert.NotContains(t, stderr, "↩ Sent back for changes")
 			assert.NotContains(t, stderr, "Review blocked for "+taskID)
+			assert.Contains(t, stderr, "  ! Review checkout violation:")
+			assert.Contains(t, stderr, "    Checkout: "+checkout.dir+"\n")
+			assert.Contains(t, stderr, "    Restoration target: refs/heads/"+checkout.branch+" at "+reviewed+"\n")
 			assert.Contains(t, stderr, "staged, unstaged, and non-ignored untracked")
 			assert.Contains(t, stderr, "Ignored files and unrelated branches are preserved")
+			assert.Contains(t, stderr, "Review remains failed; restoration does not pass the step or authorize delivery.")
 			assert.Contains(t, stderr, reviewed)
 			assert.NotContains(t, stderr, "Decision for finding")
 			loaded, item := fixture.loadFinalTask(taskID)
@@ -544,10 +557,18 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 2, "independent process safety and final step safety retain their separate receipts")
 			if tc.restored {
 				require.NotNil(t, phase.CheckoutRecovery.RestoredAt)
+				assert.Contains(t, stderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 				assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
 			} else {
 				assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
 				assert.Equal(t, "reviewer mutation\n", checkout.files["filters.conf"])
+				if tc.failRestore {
+					assert.Contains(t, stderr, "  ✗ Checkout restoration failed; changes may remain in "+checkout.dir+"\n")
+				} else if tc.name == "quit" {
+					assert.Contains(t, stderr, "  ! Checkout left untouched; changes preserved in "+checkout.dir+"\n    Resume with: orpheus task run "+taskID+"\n")
+				} else {
+					assert.Contains(t, stderr, "  ! Checkout recovery input unavailable; changes preserved in "+checkout.dir+"\n    Resume with: orpheus task run "+taskID+"\n")
+				}
 				if tc.name == "quit" {
 					shown, _ := fixture.mustExecute("task", "show", taskID)
 					assert.Contains(t, shown, "Status: needs_attention")
@@ -652,4 +673,64 @@ func assertSelectedReviewStops(t *testing.T, f *taskWorkflowFixture, taskID, sel
 	require.NotNil(t, phase.Scope.Selected)
 	assert.Equal(t, selected, phase.Scope.Selected.Commit)
 	return phase
+}
+
+func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclosureErrors(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID, checkout := f.withCapturedImplementation()
+	reviewed := checkout.head
+	f.reviewers(semanticAgentOutcome{
+		editWorktree: func(dir string) error {
+			require.Equal(t, checkout.dir, dir)
+			checkout.write("filters.conf", "reviewer mutation\n")
+			return nil
+		},
+	})
+	f.pipelines("standard", map[string][]map[string]any{
+		"standard": {{"kind": "agent_review", "name": "ai-review"}},
+	})
+
+	_, _, err := f.runError("q\n", "task", "run", taskID)
+	require.ErrorContains(t, err, "changes preserved")
+
+	// Failed mandatory disclosure write must stop before prompting or restoring.
+	disclosureErr := errors.New("stderr closed before checkout violation disclosure")
+	err = f.runWithWriters("r\n", io.Discard, failingOutputWriter{trigger: "Review checkout violation:", err: disclosureErr}, "task", "run", taskID)
+	require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+	require.ErrorIs(t, err, disclosureErr)
+	assert.Equal(t, "reviewer mutation\n", checkout.files["filters.conf"], "failed disclosure must not restore the checkout")
+	beforeReceiptFault, item := f.loadFinalTask(taskID)
+	assert.Nil(t, beforeReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).CheckoutRecovery.RestoredAt)
+	assertTaskNotPublished(t, beforeReceiptFault, item)
+
+	// When Git restoration succeeds but saving the local receipt fails, distinguish
+	// the unsaved receipt from a verified restoration without authorizing delivery.
+	receiptFault := errors.New("recovery receipt save failed")
+	f.rejectWorkWrite(taskID, receiptFault, func(w *work.Workflow) bool {
+		phase, ok := w.LastPhase().(*work.ReviewPhase)
+		return ok && phase.CheckoutRecovery != nil && phase.CheckoutRecovery.RestoredAt != nil
+	})
+	_, receiptStderr, err := f.runError("r\n", "task", "run", taskID)
+	require.ErrorIs(t, err, receiptFault)
+	require.ErrorContains(t, err, "review remains failed")
+	assert.Equal(t, "alpha\n", checkout.files["filters.conf"], "checkout restoration effect succeeded despite save failure")
+	assert.Contains(t, receiptStderr, "  ! Checkout restored, but the local recovery receipt could not be saved\n    The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
+	assert.NotContains(t, receiptStderr, "Checkout restored. The review step remains failed")
+	afterReceiptFault, item := f.loadFinalTask(taskID)
+	assert.Nil(t, afterReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).CheckoutRecovery.RestoredAt)
+	assert.Equal(t, taskstate.ReviewStatusFailed, afterReceiptFault.Reviews[0].Status)
+	assertTaskNotPublished(t, afterReceiptFault, item)
+
+	// Once persistence recovers, verified restoration reports the saved receipt
+	// while still keeping the review failed and unpublished.
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+	_, verifiedStderr, err := f.runError("r\n", "task", "run", taskID)
+	require.ErrorContains(t, err, "review remains failed")
+	assert.Contains(t, verifiedStderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
+	assert.NotContains(t, verifiedStderr, "local recovery receipt could not be saved")
+	verified, item := f.loadFinalTask(taskID)
+	require.NotNil(t, verified.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).CheckoutRecovery.RestoredAt)
+	assert.Equal(t, reviewed, checkout.head)
+	assert.Equal(t, taskstate.ReviewStatusFailed, verified.Reviews[0].Status)
+	assertTaskNotPublished(t, verified, item)
 }

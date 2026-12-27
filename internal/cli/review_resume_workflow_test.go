@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
+	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -69,12 +73,24 @@ func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *
 				lastIdx := strings.Index(thirdStderr, "  ◇ 3/3 · last · check\n")
 				require.NotEqual(t, -1, lastIdx)
 				assert.NotContains(t, thirdStderr[:lastIdx], "✓ Passed")
+				waivedIdx := strings.Index(thirdStderr, "\n  ✓ R1 passed review with waivers\n")
+				pubIdx := strings.Index(thirdStderr, "\n◆ PUBLICATION\n")
+				require.NotEqual(t, -1, waivedIdx)
+				require.NotEqual(t, -1, pubIdx)
+				assert.Less(t, lastIdx, waivedIdx)
+				assert.Less(t, waivedIdx, pubIdx)
 			case "waive":
 				assert.Contains(t, thirdStderr, "  ! Finding 1 waived: Accepted risk.\n")
 				assert.Equal(t, 1, strings.Count(thirdStderr, "Accepted risk."))
 				lastIdx := strings.Index(thirdStderr, "  ◇ 3/3 · last · check\n")
 				require.NotEqual(t, -1, lastIdx)
 				assert.NotContains(t, thirdStderr[:lastIdx], "✓ Passed")
+				waivedIdx := strings.Index(thirdStderr, "\n  ✓ R1 passed review with waivers\n")
+				pubIdx := strings.Index(thirdStderr, "\n◆ PUBLICATION\n")
+				require.NotEqual(t, -1, waivedIdx)
+				require.NotEqual(t, -1, pubIdx)
+				assert.Less(t, lastIdx, waivedIdx)
+				assert.Less(t, waivedIdx, pubIdx)
 			case "restart":
 				retryIdx := strings.Index(thirdStderr, "  ◇ 2/3 · pending · check · attempt 2\n")
 				require.NotEqual(t, -1, retryIdx)
@@ -82,6 +98,7 @@ func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *
 				for _, forbidden := range []string{"kept as blocker", "waived:", "downgraded to advisory:", "decision paused", "decision input unavailable", "decision canceled", "✓ passed"} {
 					assert.NotContains(t, beforeRetry, forbidden)
 				}
+				assert.NotContains(t, thirdStderr, "passed review with waivers", "a passing check retry must not report waivers")
 			}
 
 			latest := loadLatestReview(t, fixture, taskID)
@@ -196,6 +213,11 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	is.NotContains(finalStderr, "Finding 2 waived", "receipt must use authoritative finding number after superseded retry")
 	is.Equal(1, strings.Count(finalStderr, "Accepted for this task."))
 	is.NotContains(finalStderr, "✓ Passed")
+	waivedIdx := strings.Index(finalStderr, "  ✓ R1 passed review with waivers\n")
+	pubIdx := strings.Index(finalStderr, "\n◆ PUBLICATION\n")
+	must.NotEqual(-1, waivedIdx)
+	must.NotEqual(-1, pubIdx)
+	is.Less(waivedIdx, pubIdx)
 	is.Empty(extractStepHeadings(finalStderr))
 
 	state, err = stateStore.Load("alpha", taskID)
@@ -223,4 +245,116 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	is.NotContains(attemptText, "Finished:")
 	step := readReviewInspectionJSON(t, fixture.workflowFixture, taskID, "1", "--step", "3")
 	is.JSONEq(`{"kind":"exited","exit_code":7,"finished_at":"`+exit.UTC().Format(time.RFC3339Nano)+`"}`, reviewInspectionJSON(t, step["result"]))
+}
+
+func TestIntegrationWorkflowExternallyAnsweredReviewDecisionsReportOnlyExceptionalOutcomes(t *testing.T) {
+	applyExternalAnswer := func(t *testing.T, f *taskWorkflowFixture, taskID string, answer review.Answer) {
+		t.Helper()
+		store := workstate.NewStore(f.paths)
+		current, err := store.Load("alpha", taskID)
+		require.NoError(t, err)
+		pending, err := review.PendingDecision(current)
+		require.NoError(t, err)
+		require.NotNil(t, pending)
+		repo := f.loadFinalRegistry().Repos[0]
+		assessments := review.Assessments{
+			Paths: f.paths,
+			Repository: taskmodel.Repository{
+				ID:            repo.ID,
+				Name:          repo.Name,
+				Path:          repo.Path,
+				DefaultBranch: repo.DefaultBranch,
+			},
+			Git: f.options.Dependencies.ReviewCandidateGit,
+		}
+		op, err := assessments.Respond(current, pending.ID, answer)
+		require.NoError(t, err)
+		runner := phaseexec.Runner{Paths: f.paths, Store: store, RepositoryID: "alpha", TaskID: taskID}
+		_, err = runner.Execute(t.Context(), current, op)
+		require.NoError(t, err)
+	}
+
+	t.Run("externally waived check reports pass with waivers before publication without repeating reason", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, _ := f.withCapturedImplementation()
+		script := f.withReviewCommands()
+		f.pipelines("standard", map[string][]map[string]any{
+			"standard": {{"kind": "check", "name": "unit", "command": script.check("unit", checkResult{code: 7})}},
+		})
+		f.run("p\n", "task", "run", taskID)
+
+		store := workstate.NewStore(f.paths)
+		current, err := store.Load("alpha", taskID)
+		require.NoError(t, err)
+		pending, err := review.PendingDecision(current)
+		require.NoError(t, err)
+		require.NotNil(t, pending)
+		applyExternalAnswer(t, f, taskID, review.FindingsAnswer{
+			Decisions: []review.FindingDecision{{
+				Ref:    pending.Findings[0].Ref,
+				Action: review.DecisionWaive,
+				Reason: "External waiver rationale",
+			}},
+		})
+
+		_, stderr := f.run("", "task", "run", taskID)
+		assert.Empty(t, extractStepHeadings(stderr))
+		waivedIdx := strings.Index(stderr, "\n  ✓ R1 passed review with waivers\n")
+		pubIdx := strings.Index(stderr, "\n◆ PUBLICATION\n")
+		require.NotEqual(t, -1, waivedIdx)
+		require.NotEqual(t, -1, pubIdx)
+		assert.Less(t, waivedIdx, pubIdx)
+		assert.NotContains(t, stderr, "External waiver rationale")
+
+		final, _ := f.loadFinalTask(taskID)
+		assertPRDelivered(t, final)
+	})
+
+	t.Run("externally approved manual review proceeds to publication without redundant summary", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, _ := f.withCapturedImplementation()
+		f.pipelines("standard", map[string][]map[string]any{
+			"standard": {{"kind": "manual", "name": "approval"}},
+		})
+		f.run("q\n", "task", "run", taskID)
+		applyExternalAnswer(t, f, taskID, review.ManualSubmission{Decision: review.ManualApprove})
+
+		_, stderr := f.run("", "task", "run", taskID)
+		assert.Empty(t, extractStepHeadings(stderr))
+		assert.Contains(t, stderr, "◆ REVIEW · resumed\n  Pipeline: standard\n  Full task: base → R1 (")
+		assert.Contains(t, stderr, "\n◆ PUBLICATION\n")
+		assert.NotContains(t, stderr, "passed review")
+
+		final, _ := f.loadFinalTask(taskID)
+		assertPRDelivered(t, final)
+	})
+
+	t.Run("externally kept blocker admits repair without redundant summary", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, _ := f.withCapturedImplementation()
+		script := f.withReviewCommands()
+		f.pipelines("standard", map[string][]map[string]any{
+			"standard": {{"kind": "check", "name": "unit", "command": script.check("unit", checkResult{code: 7})}},
+		})
+		f.run("p\n", "task", "run", taskID)
+
+		store := workstate.NewStore(f.paths)
+		current, err := store.Load("alpha", taskID)
+		require.NoError(t, err)
+		pending, err := review.PendingDecision(current)
+		require.NoError(t, err)
+		require.NotNil(t, pending)
+		applyExternalAnswer(t, f, taskID, review.FindingsAnswer{
+			Decisions: []review.FindingDecision{{
+				Ref:    pending.Findings[0].Ref,
+				Action: review.DecisionKeep,
+			}},
+		})
+		f.repairExitsWithoutCompletion()
+
+		_, stderr := f.run("", "task", "run", taskID)
+		assert.NotContains(t, stderr, "passed review")
+		assert.NotContains(t, stderr, "Review blocked by remaining findings")
+		assert.Contains(t, stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
+	})
 }

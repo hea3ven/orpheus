@@ -160,12 +160,3 @@ func (p *ManualStepPrompt) history(opts PipelineRunOptions) error {
 	}
 	return nil
 }
-
-func (p ManualStepPrompt) routeReceipt(route work.LimitRoute) ManualReceipt {
-	for _, option := range p.Routes {
-		if option.Route == route {
-			return ManualReceipt{Identity: p.Identity(), Step: p.Step.Name, Route: option.Label, Skipped: option.Skipped, Next: option.Next}
-		}
-	}
-	return ManualReceipt{Identity: p.Identity(), Step: p.Step.Name}
-}

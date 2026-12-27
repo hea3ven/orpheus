@@ -147,26 +147,41 @@ func (r *progressRenderer) Context(fields ...progress.Field) error {
 		return nil
 	}
 	var buf strings.Builder
-	if r.lastBlock == progressBlockOutcome || r.lastBlock == progressBlockTask {
+	inStep := r.inStep
+	hadLeadingBlank := r.lastBlock == progressBlockOutcome || r.lastBlock == progressBlockTask
+	if hadLeadingBlank {
 		buf.WriteByte('\n')
 	}
-	indent := r.contentIndent()
-	for _, field := range fields {
+	for i, field := range fields {
+		if field.PhaseLevel && inStep {
+			if i > 0 || !hadLeadingBlank {
+				buf.WriteByte('\n')
+			}
+			inStep = false
+		}
+		indent := "  "
+		if inStep {
+			indent = "    "
+		}
 		r.writeField(&buf, indent, field)
 	}
 	if _, err := io.WriteString(r.output, buf.String()); err != nil {
 		return err
 	}
+	r.inStep = inStep
 	r.lastBlock = progressBlockContext
 	return nil
 }
 
 func (r *progressRenderer) Outcome(outcome progress.Outcome) {
 	var buf strings.Builder
-	if r.lastBlock == progressBlockContext || r.lastBlock == progressBlockTask {
+	if (outcome.PhaseLevel && r.inStep) || r.lastBlock == progressBlockContext || r.lastBlock == progressBlockTask {
 		buf.WriteByte('\n')
 	}
 	indent := r.contentIndent()
+	if outcome.PhaseLevel {
+		indent = "  "
+	}
 	plainIcon, styledIcon := r.outcomeIcon(outcome.Kind)
 	plainPrefix := indent + plainIcon
 	styledPrefix := indent + styledIcon
@@ -191,6 +206,9 @@ func (r *progressRenderer) Outcome(outcome progress.Outcome) {
 			)
 		}
 		return
+	}
+	if outcome.PhaseLevel {
+		r.inStep = false
 	}
 	r.lastBlock = progressBlockOutcome
 }

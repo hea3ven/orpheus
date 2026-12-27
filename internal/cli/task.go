@@ -841,9 +841,6 @@ func attachInteractiveReviewHooks(
 	presentation workflow.ReviewPipelinePresentation,
 	opts taskReviewExecutionOptions,
 ) workflow.ReviewPipelinePresentation {
-	presentation.ManualSubmitted = func(receipt review.ManualReceipt) error {
-		return renderManualReceipt(command.ErrOrStderr(), receipt)
-	}
 	presentation.PromptManualStep = func(prompt review.ManualStepPrompt) (review.ManualResult, error) {
 		if err := requireOperatorInput(command, opts.terminal, prompt.TaskID()); err != nil {
 			return review.ManualResult{}, err
@@ -966,7 +963,6 @@ func formatHunkNoteRange(side string, lineRange []int) string {
 func promptFreshReviewBlockerDispositions(
 	command *cobra.Command,
 	reader *promptInput,
-	taskID string,
 	blockers []review.FreshReviewBlocker,
 ) ([]review.FreshReviewBlockerDisposition, error) {
 	if len(blockers) == 0 {
@@ -984,11 +980,6 @@ func promptFreshReviewBlockerDispositions(
 		}
 		disposition, err := promptFreshReviewBlockerDisposition(command, reader, blocker)
 		if err != nil {
-			if errors.Is(err, review.ErrFreshReviewBlockerDispositionInterrupted) {
-				if _, writeErr := fmt.Fprintf(output, "Fresh review blocker dispositions for %s were interrupted; no fresh review was started.\n", taskID); writeErr != nil {
-					return nil, writeErr
-				}
-			}
 			return nil, err
 		}
 		dispositions = append(dispositions, disposition)
