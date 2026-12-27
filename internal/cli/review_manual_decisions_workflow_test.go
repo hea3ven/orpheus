@@ -45,8 +45,8 @@ func TestIntegrationWorkflowTaskReviewApprovalRecordsPassedAttemptAndPublishes(t
 	is.NotContains(stderr, "Next:")
 	is.NotContains(stderr, "LOCAL COMMIT BODY")
 	is.NotContains(stderr, "GIT STATUS")
-	is.Contains(stderr, "-- STEP: local-review (manual)")
-	is.Contains(stdout, "Review passed for "+taskID)
+	is.Empty(stdout)
+	is.Contains(stderr, "  ◇ 1/1 · local-review · manual\n")
 
 	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)
@@ -72,6 +72,11 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 	fixture.reviewers(semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
 		return recordThreadFixture(opts, "Document the architecture boundary.")
 	}}, semanticAgentOutcome{})
+	fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "recorder", Reviewer: "reviewer"}, map[string]agent.Profile{
+		"recorder":          {Command: "unused-implementer"},
+		"reviewer":          {Command: "unused-reviewer"},
+		"security-reviewer": {Command: "unused-security-reviewer"},
+	})
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		return aCapturedPiUsage()
 	}
@@ -79,20 +84,22 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 		"standard": {
 			{"kind": "check", "name": "lint", "command": check},
 			{"kind": "agent_review", "name": "architecture"},
-			{"kind": "agent_review", "name": "security"},
+			{"kind": "agent_review", "name": "security", "agent": "security-reviewer"},
 			{"kind": "manual", "name": "inspect"},
 		},
 	})
-	_, firstStderr := fixture.run("q\n", "task", "run", taskID)
+	firstStdout, firstStderr := fixture.run("q\n", "task", "run", taskID)
+	is.Equal("lint ran\n", firstStdout, "non-terminal check stdout stays separate from stderr progress")
+	is.Equal(1, strings.Count(firstStderr, taskID+"  An open task"), "admitted task banner appears once")
 	is.Equal([]string{
 		"◆ IMPLEMENTATION · resumed",
 		"◆ REVIEW",
-	}, extractPhaseHeadings(firstStderr))
+	}, extractPhaseHeadings(firstStderr), "changing reviewer profiles within one review must not repeat the Review phase heading")
 	is.Contains(firstStderr, "◆ REVIEW\n  Pipeline: standard\n  Full task: base → R1 ("+head+")\n\n  ◇ 1/4 · lint · check\n")
 	must.Equal([]string{
 		"  ◇ 1/4 · lint · check",
 		"  ◇ 2/4 · architecture · agent review · reviewer",
-		"  ◇ 3/4 · security · agent review · reviewer",
+		"  ◇ 3/4 · security · agent review · security-reviewer",
 		"  ◇ 4/4 · inspect · manual",
 	}, extractStepHeadings(firstStderr))
 	steps := strings.Split(firstStderr, "\n  ◇ ")
@@ -109,9 +116,7 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 
 	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
-	is.Contains(stdout, "Review passed for "+taskID)
-	is.Contains(stderr, "Resuming review attempt 1 at manual step \"inspect\".")
-	is.Contains(stderr, "-- STEP: inspect (manual)")
+	is.Empty(stdout)
 	is.Equal([]string{
 		"◆ REVIEW · resumed",
 		"◆ PUBLICATION",
@@ -123,6 +128,7 @@ func TestIntegrationWorkflowTaskReviewResumesManualWaitingAttempt(t *testing.T) 
 	is.Equal([]string{
 		"  ◇ 4/4 · inspect · manual",
 	}, extractStepHeadings(stderr), "resumed manual step re-emits heading without replaying earlier slots")
+	is.True(strings.HasSuffix(stderr, "◆ EXTERNAL REVIEW\n  Awaiting external review\n"))
 	is.Contains(stderr, "    ✓ Approved\n")
 	is.NotContains(stderr, "    ✓ Approved (")
 	is.NotContains(stderr, "    Threads:")

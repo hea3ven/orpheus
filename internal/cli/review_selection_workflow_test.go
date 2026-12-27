@@ -47,7 +47,8 @@ func TestIntegrationWorkflowFreshReviewSelectsBranchTipAndPreparesPublication(t 
 	scope := reviewScopeJSON(t, scopeOutput)
 	assert.Equal(t, selected, workflowJSONObject(t, scope["revision"])["commit"], "review the selected revision, not the implementation handoff commit")
 	assert.Contains(t, f.agent.contexts[1], aCompletion().TechnicalExplanation)
-	assert.Contains(t, stdout, "Published "+taskID)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "  ✓ Created PR "+fixturePRURL+"\n")
 	state, item := f.loadFinalTask(taskID)
 	require.Len(t, state.Runs, 1)
 	assert.Equal(t, implementation, state.Runs[0].Completion.Commit)
@@ -147,7 +148,9 @@ func TestIntegrationWorkflowFreshReviewReportsSelectionBeforeReservation(t *test
 	assert.Contains(t, stderr, "Implementation commit: "+implementation)
 	assert.Contains(t, stderr, "Selected review commit: "+selected)
 	assert.Contains(t, stderr, "\n    "+selected[:7]+" Update operator behavior\n")
-	assert.Contains(t, stdout, "Review passed for "+taskID)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "    ✓ Passed (")
+	assert.Contains(t, stderr, "◆ PUBLICATION\n")
 	assert.Equal(t, []string{"check"}, script.checkCalls)
 }
 
@@ -263,7 +266,6 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 				assert.Contains(t, stderr, "addressed manually")
 				assert.Contains(t, stderr, "  ! Earlier finding 1 remains open\n")
 				assert.Contains(t, stderr, "  ✗ Fresh review blocked by remaining prior findings\n    Resume with: orpheus task run "+taskID+"\n")
-				assert.NotContains(t, stderr, "Resuming review attempt")
 				stopped, item := f.loadFinalTask(taskID)
 				require.Len(t, stopped.Reviews, 1)
 				assertTaskNotPublished(t, stopped, item)
@@ -285,8 +287,8 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			if paused {
 				assert.Contains(t, stderr, "  ! Earlier finding 1 marked addressed manually: Fixed the check environment in the new commit.\n")
 			}
-			assert.NotContains(t, stderr, "Resuming review attempt")
-			assert.Contains(t, stdout, "Review passed for "+taskID)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "◆ PUBLICATION\n")
 			lastStep := "environment"
 			if paused {
 				lastStep = "fixed-environment"

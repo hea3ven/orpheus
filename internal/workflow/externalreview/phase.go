@@ -31,7 +31,6 @@ type Service struct {
 	ProcessProbe     phaseexec.ProcessProbe
 	Load             func(context.Context) (work.State, error)
 	Checkpoint       func(context.Context, phaseexec.Change) (work.State, error)
-	Observed         func(pullrequest.State) error
 	Reporter         progress.Reporter
 	Logger           *slog.Logger
 
@@ -39,7 +38,6 @@ type Service struct {
 	afterExecute    func(work.State, error)
 	reconciled      bool
 	status          *pullrequest.PullRequestStatus
-	presented       bool
 	checkpointed    bool
 	branchResult    *branchsync.TaskBranchSyncResult
 	resolver        *phaseexec.PreparedConflictResolution
@@ -149,9 +147,6 @@ func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.S
 	}
 	if s.status == nil {
 		return phaseexec.Run[Request, Outcome](s.pollOperation(url)), nil
-	}
-	if !s.presented {
-		return phaseexec.Run[Request, Outcome](s.presentationOperation()), nil
 	}
 	if s.outcome != nil {
 		outcome := *s.outcome
@@ -308,20 +303,6 @@ func (s *Service) pollOperation(url string) phaseexec.Operation {
 			default:
 				return phaseexec.Result{Err: fmt.Errorf("task %s PR %s has unsupported provider state %q", s.Task.ID, status.URL, status.State)}
 			}
-		}}, nil
-	}}
-}
-
-func (s *Service) presentationOperation() phaseexec.Operation {
-	return phaseexec.Operation{Name: "present pull request observation", Prepare: func(*work.State) (phaseexec.Prepared, error) {
-		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
-			if s.Observed != nil {
-				if err := s.Observed(s.status.State); err != nil {
-					return phaseexec.Result{Err: err}
-				}
-			}
-			s.presented = true
-			return phaseexec.Result{}
 		}}, nil
 	}}
 }

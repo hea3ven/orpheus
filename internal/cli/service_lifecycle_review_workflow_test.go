@@ -110,8 +110,8 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 
 	stdout, stderr := fixture.run("a\nVerified direct repair.\nw\nAccepted compatibility risk.\n", "task", "run", taskID)
 
-	is.Contains(stdout, "fresh pipeline")
-	is.Contains(stdout, "Review passed for "+taskID)
+	is.Equal("fresh pipeline\n", stdout)
+	is.Contains(stderr, "◆ PUBLICATION\n")
 	is.Contains(stderr, "Open blocking findings from the latest review")
 	is.Contains(stderr, "Manual address reason")
 	is.Contains(stderr, "Waiver reason")
@@ -206,12 +206,13 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	fixture.mustExecute("task", "start", "--repo-root", "--agent", "pi-impl", taskID)
 	runStdout, runStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(runStdout, "Recorded completion for "+taskID+"")
-	is.Contains(runStderr, "Review for "+taskID+" is waiting for manual step \"approval\"")
+	is.Contains(runStderr, "  ◇ 1/2 · approval · manual\n    ⏸ Review paused\n")
 	fixture.mustExecute("task", "config", taskID, "--interactive")
 	reviewStdout, reviewStderr := fixture.run("a\nk\na\n", "task", "run", taskID)
 
-	is.Contains(reviewStdout, "Review passed for "+taskID+"")
-	is.Contains(reviewStderr, "Autonomous review follow-up for "+taskID+" targets review attempt 1 finding(s) 1.")
+	is.Contains(reviewStdout, "Recorded completion for "+taskID)
+	is.Contains(reviewStderr, "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: pi-impl\n  Follow-up: R1 · finding 1\n")
+	is.Contains(reviewStderr, "◆ PUBLICATION\n")
 	must.Len(fixture.agent.launches, 2)
 	must.Len(fixture.agent.contexts, 2)
 	is.Contains(fixture.agent.contexts[0], "- **Implementation attempt:** 1")

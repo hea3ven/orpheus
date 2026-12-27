@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
@@ -29,7 +28,7 @@ type externalReviewMerged struct{ PRURL string }
 func (publicationDelivered) phaseOutcome() {}
 func (externalReviewMerged) phaseOutcome() {}
 
-func (s Controller) newPublicationPhase(base ReviewContext, resumed bool) (*delivery.Service, error) {
+func (s Controller) newPublicationPhase(base ReviewContext) (*delivery.Service, error) {
 	backend, err := s.BackendFactory(base.Source)
 	if err != nil {
 		return nil, err
@@ -47,14 +46,13 @@ func (s Controller) newPublicationPhase(base ReviewContext, resumed bool) (*deli
 		PRProvider:       s.PRProvider,
 		Commit:           runner.Commit,
 		PromptRecovery:   s.PublicationPrompt,
-		Progress:         func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
 		Reporter:         s.reporter(),
 		Logger:           s.Logger,
 	}, nil
 }
 
 func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
-	phase, err := s.newPublicationPhase(base, true)
+	phase, err := s.newPublicationPhase(base)
 	if err != nil {
 		return phaseDriver{}, err
 	}
@@ -97,9 +95,6 @@ func (s Controller) newExternalReviewService(base ReviewContext, runner phaseexe
 		Checkpoint:       runner.Commit,
 		Reporter:         s.reporter(),
 		Logger:           s.Logger,
-		Observed: func(prState pullrequest.State) error {
-			return s.notify(base.RepoID(), base.Task, true, applyObservedPRState(prState))
-		},
 	}
 }
 
@@ -125,11 +120,11 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 				return runPhase(op), nil
 			}
 			outcome, _ := selected.Outcome()
-			return s.finishExternalReview(inv, current, outcome)
+			return s.finishExternalReview(inv, outcome)
 		}}
 }
 
-func (s Controller) finishExternalReview(inv *advanceInvocation, current work.State, outcome externalreview.Outcome) (phaseSelection, error) {
+func (s Controller) finishExternalReview(inv *advanceInvocation, outcome externalreview.Outcome) (phaseSelection, error) {
 	base := inv.base
 	switch outcome := outcome.(type) {
 	case externalreview.Reconciled:
@@ -144,14 +139,8 @@ func (s Controller) finishExternalReview(inv *advanceInvocation, current work.St
 		}
 		return endPhase(phaseStopped{}), nil
 	case externalreview.Merged:
-		if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
-			return phaseSelection{}, err
-		}
 		return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
 	case externalreview.ClosedUnmerged:
-		if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
-			return phaseSelection{}, err
-		}
 		return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
 	default:
 		return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
@@ -170,7 +159,6 @@ func (s Controller) finalizationDriver(inv *advanceInvocation, resumed, liveHand
 		Task:        base.Task,
 		Backend:     backend,
 		Git:         s.CleanupGit,
-		Progress:    func(snapshot work.State) error { return s.notifySnapshot(base.Task, snapshot, resumed, nil) },
 		Reporter:    s.reporter(),
 		LiveHandoff: liveHandoff,
 	}
@@ -218,28 +206,17 @@ func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDri
 				return runPhase(op), nil
 			}
 			s.reporter().Outcome(progress.Info("Awaiting external review"))
-			return endPhase(phaseStopped{}), s.notifySnapshot(delivered.Task, current, false, nil)
+			return endPhase(phaseStopped{}), nil
 		},
 	}
 }
 
 func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemptContext) (phaseDriver, error) {
-	phase, err := s.newPublicationPhase(inv.base, false)
+	phase, err := s.newPublicationPhase(inv.base)
 	if err != nil {
 		return phaseDriver{}, err
 	}
 	phase.StartAfter(passed.Review.Address)
 	inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePassed, Context: passed}
 	return s.publicationPhaseDriver(inv.base, phase, false), nil
-}
-
-func applyObservedPRState(prState pullrequest.State) func(*View) {
-	return func(view *View) {
-		if view.Publication != nil && prState != "" {
-			view.Publication.PRState = string(prState)
-			if prState == pullrequest.StateClosed {
-				view.Publication.PRState = "closed without merge"
-			}
-		}
-	}
 }

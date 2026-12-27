@@ -169,7 +169,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	}
 	_, stderr = f.run("p\n", "task", "run", taskID)
 	f.agent.afterStart = nil
-	assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")
+	assert.Contains(t, stderr, "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
 	afterFirstRun, activeTask := f.loadFinalTask(taskID)
 	assert.Equal(t, taskmodel.StatusInProgress, activeTask.Status)
 	assert.Equal(t, "Updated during execution", activeTask.Title)
@@ -191,7 +191,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	// The update made during execution applies to repair, not to the existing reservation.
 	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "v2\n") })
 	_, stderr = f.run("k\np\n", "task", "run", taskID)
-	assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")
+	assert.Contains(t, stderr, "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
 
 	afterRepair, _ := f.loadFinalTask(taskID)
 	require.Len(t, afterRepair.Runs, 2)
@@ -214,8 +214,9 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 
 	f.queueRepair(repo, aRepairCompletion(), func(w *memoryWorktree) { w.write("filters.conf", "v3\n") })
 	stdout, stderr = f.run("k\na\n", "task", "run", taskID)
-	assert.Contains(t, stderr, "Resuming review attempt 2")
-	assert.Contains(t, stdout, "Review passed for "+taskID)
+	assert.Contains(t, stdout, "Recorded completion for "+taskID)
+	assert.Contains(t, stderr, "◆ REVIEW · resumed\n  Attempt: 2\n")
+	assert.Contains(t, stderr, "◆ PUBLICATION\n")
 
 	afterCleared, _ := f.loadFinalTask(taskID)
 	require.Len(t, afterCleared.Runs, 3)

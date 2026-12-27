@@ -39,11 +39,6 @@ func Pending(current work.State) *Request {
 }
 
 func (s *Service) recoverPublication(ctx context.Context, current work.State, selected committedPublication) (PhaseSelection, error) {
-	if s.Progress != nil {
-		if err := s.Progress(current); err != nil {
-			return PhaseSelection{}, err
-		}
-	}
 	w, p := selected.workflow, selected.publication
 	if err := s.verifyDirectRecoveryExecution(p); err != nil {
 		return PhaseSelection{}, err

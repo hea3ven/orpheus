@@ -49,7 +49,7 @@ func TestIntegrationWorkflowTaskRunRecordsExitAndUsageDespiteSharedContention(t 
 		_, stderr, err := fixture.execute("task", "run", taskID)
 
 		require.NoError(t, err)
-		assert.Contains(t, stderr, "-- STEP: implement (agent) --")
+		assert.Contains(t, stderr, "◆ IMPLEMENTATION\n")
 		final, _ := fixture.loadFinalTask(taskID)
 		require.Len(t, final.Runs, 1)
 		assert.Equal(t, taskstate.RunStatusSucceeded, final.Runs[0].Status)
@@ -131,7 +131,7 @@ func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChi
 	assert.ErrorIs(t, err, startErr)
 	assert.Zero(t, captures)
 	assert.Empty(t, stdout)
-	assert.Contains(t, stderr, "-- STEP: implement (agent) --")
+	assert.Contains(t, stderr, "◆ IMPLEMENTATION\n")
 	assert.Contains(t, stderr, "✗ Agent failed to start\n")
 	assert.Contains(t, stderr, "Retry with: orpheus task run "+taskID)
 	assert.NotContains(t, stderr, "Agent failed to start (")
@@ -147,55 +147,34 @@ func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChi
 }
 
 func TestIntegrationWorkflowTaskRunHeaderFailurePreventsLaunchAndRecordsFailedStart(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		writer          func(error) io.Writer
-		wantErrContains string
-	}{
-		{
-			name:            "legacy step header",
-			writer:          func(err error) io.Writer { return failingReviewHeaderWriter{"implement", err} },
-			wantErrContains: "render workflow context",
-		},
-		{
-			name:   "progress implementation context",
-			writer: func(err error) io.Writer { return failingOutputWriter{trigger: "Implementer: recorder", err: err} },
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newCommandWorkflow(t).withTaskRunner()
-			taskID := fixture.withOpenTask()
-			fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
-			captures := 0
-			fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				captures++
-				return aCapturedPiUsage()
-			}
-			writeErr := errors.New("output unavailable")
-			command := cli.NewRootCommandWithOptions(fixture.options)
-			command.SetIn(bytes.NewReader(nil))
-			command.SetOut(new(bytes.Buffer))
-			command.SetErr(tc.writer(writeErr))
-			command.SetArgs([]string{"task", "run", taskID})
-
-			err := command.Execute()
-
-			require.ErrorIs(t, err, writeErr)
-			if tc.wantErrContains != "" {
-				assert.ErrorContains(t, err, tc.wantErrContains)
-			}
-			assert.Zero(t, captures)
-			assert.Empty(t, fixture.agent.launches)
-			final, _ := fixture.loadFinalTask(taskID)
-			require.Len(t, final.Runs, 1)
-			assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
-			assert.Zero(t, final.Runs[0].Execution.ChildPID)
-			assert.NotNil(t, final.Runs[0].Execution.FinishedAt)
-			assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
-			assert.Contains(t, final.Events[2].Error, "output unavailable")
-		})
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID := fixture.withOpenTask()
+	fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-agent"})
+	captures := 0
+	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		captures++
+		return aCapturedPiUsage()
 	}
+	writeErr := errors.New("output unavailable")
+	command := cli.NewRootCommandWithOptions(fixture.options)
+	command.SetIn(bytes.NewReader(nil))
+	command.SetOut(new(bytes.Buffer))
+	command.SetErr(failingOutputWriter{trigger: "Implementer: recorder", err: writeErr})
+	command.SetArgs([]string{"task", "run", taskID})
+
+	err := command.Execute()
+
+	require.ErrorIs(t, err, writeErr)
+	assert.Zero(t, captures)
+	assert.Empty(t, fixture.agent.launches)
+	final, _ := fixture.loadFinalTask(taskID)
+	require.Len(t, final.Runs, 1)
+	assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
+	assert.Zero(t, final.Runs[0].Execution.ChildPID)
+	assert.NotNil(t, final.Runs[0].Execution.FinishedAt)
+	assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
+	assert.Contains(t, final.Events[2].Error, "output unavailable")
 }
 
 func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWriteErrors(t *testing.T) {

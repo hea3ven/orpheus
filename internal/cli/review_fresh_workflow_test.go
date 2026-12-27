@@ -68,7 +68,7 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 
 			fixture.mustExecute("task", "start", "--repo-root", "--agent", "selected", taskID)
 			_, stderr := fixture.run("p\n", "task", "run", taskID)
-			assert.Contains(t, stderr, "Automated blocker decisions for "+taskID+" are paused")
+			assert.Contains(t, stderr, "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
 			paused, item := fixture.loadFinalTask(taskID)
 			require.Len(t, paused.Reviews, 1)
 			assert.Equal(t, taskstate.ReviewStatusWaitingForAutomatedDecision, paused.Reviews[0].Status)
@@ -94,10 +94,11 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 			item.AcceptanceCriteria = "Retain the original scope and capture this scope for the new review."
 			fixture.backend.tasks[item.ID] = item
 
-			stdout, stderr, err := fixture.runError("k\n", "task", "run", taskID)
+			_, stderr, err := fixture.runError("k\n", "task", "run", taskID)
 			require.NoError(t, err, "stderr: %s", stderr)
 
-			assert.Contains(t, stderr, "Resuming review attempt 1 at automated blocker decision for step \"correctness\".")
+			assert.Contains(t, stderr, "◆ REVIEW · resumed\n")
+			assert.Contains(t, stderr, "  Failed check: correctness (exit code 7)\n")
 			final, item := fixture.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 2)
 			assert.Equal(t, "selected", final.Runs[1].Execution.Agent)
@@ -126,7 +127,7 @@ func TestIntegrationWorkflowTaskRunPausedCheckBlockerRepairStartsFreshReview(t *
 				assert.Equal(t, wantChecks, script.checkCalls)
 				return
 			}
-			assert.Contains(t, stdout, "Review passed for "+taskID)
+			assert.Contains(t, stderr, "◆ PUBLICATION\n")
 			assert.NotContains(t, stderr, "repair-assessment")
 			require.Len(t, final.Reviews, 2)
 			fresh := final.Reviews[1]

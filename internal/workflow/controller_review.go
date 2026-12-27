@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -33,11 +32,6 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 		Runner:       s.runner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe,
 		PipelineOptions: func(ctx context.Context, admitted review.AdmittedReview) (review.PipelineRunOptions, error) {
 			attempt := reviewAttemptContext(base, admitted)
-			if attempt.Resumed() {
-				if err := s.Frontend.ReviewResumed(attempt); err != nil {
-					return review.PipelineRunOptions{}, fmt.Errorf("%w: %w", review.ErrPresentationUnavailable, err)
-				}
-			}
 			return s.pipelineRunOptions(ctx, attempt)
 		},
 		PriorFindings: func(blockers []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error) {
@@ -50,7 +44,6 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 			return review.CheckoutRecoveryOptions{Owner: latest.Address, Restore: s.ReviewEffects.RestoreCandidate,
 				Prompt: presentation.PromptCheckoutRecovery, Output: presentation.Stderr}, err
 		},
-		Progress: func() error { return s.notify(base.RepoID(), base.Task, true, nil) },
 		Finished: func(r review.AdmittedReview, status taskstate.ReviewStatus) {
 			inv.result.Review = &ReviewLifecycleOutcome{Kind: lifecycleKind(status), Context: reviewAttemptContext(base, r)}
 		},
@@ -58,7 +51,6 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 			outcome := reviewLifecycleOutcome(ReviewAttemptContext{ReviewContext: base, Review: r}, inspection)
 			inv.result.Review = &outcome
 		},
-		PreserveFailure: func(err error) bool { return errors.Is(err, ErrProgressUnavailable) },
 	}, entry)
 }
 

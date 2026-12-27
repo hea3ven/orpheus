@@ -42,7 +42,7 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			}
 			stdout, stderr := f.run("", "task", "run", taskID)
 
-			assert.Contains(t, stderr, "Review for "+taskID+" is waiting for manual step \"local-review\"")
+			assert.Contains(t, stderr, "  ◇ 1/1 · local-review · manual\n    ⏸ Review paused\n      Resume with: orpheus task run "+taskID+"\n")
 			assert.Contains(t, stdout, "Recorded completion for "+taskID)
 			require.Len(t, f.agent.contexts, 1)
 			assert.Contains(t, f.agent.contexts[0], "orpheus repo config get alpha summary-guidance --json")
@@ -64,8 +64,9 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			}
 			stdout, stderr = f.run("a\n", "task", "run", taskID)
 
-			assert.Contains(t, stderr, "TASK")
-			assert.Contains(t, stdout, "observed PR "+fixturePRURL)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, taskID+"  Configure publication\n")
+			assert.Contains(t, stderr, "  ✓ Created PR "+fixturePRURL+"\n")
 			public := repo.originHeads["orpheus/"+taskID]
 			assert.Equal(t, "Replaced the config for abc\n\nReplaced the config used for publication validation.", repo.commits[public].message)
 			require.NotNil(t, pr.request)
@@ -106,7 +107,7 @@ func TestIntegrationWorkflowMissingPublicationExternalReferenceBlocksDispatchAnd
 	assert.Empty(t, state.Runs)
 	f.run("", "repo", "config", "set", "alpha", "title-template", "")
 	stdout, stderr = f.run("", "task", "run", taskID)
-	assert.Contains(t, stderr, "is waiting for manual step")
+	assert.Contains(t, stderr, "  ◇ 1/1 · local-review · manual\n    ⏸ Review paused\n")
 	assert.Contains(t, stdout, "Recorded completion for "+taskID)
 	state, _ = f.loadFinalTask(taskID)
 	_, ok := taskstate.LatestRun(state)
@@ -116,15 +117,16 @@ func TestIntegrationWorkflowMissingPublicationExternalReferenceBlocksDispatchAnd
 	stdout, stderr, err = f.runError("a\n", "task", "run", taskID)
 
 	require.ErrorContains(t, err, "requires a task external reference")
-	assert.NotContains(t, stdout, "Published "+taskID)
+	assert.Empty(t, stdout)
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, repo.originHeads, "orpheus/"+taskID)
 	item := f.backend.tasks[taskID]
 	item.ExternalRef = "TREX-4321"
 	f.backend.tasks[taskID] = item
 	stdout, stderr = f.run("", "task", "run", taskID)
-	assert.Contains(t, stdout, "Published "+taskID)
-	assert.Contains(t, stderr, "TASK")
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, taskID+"  An open task\n")
+	assert.Contains(t, stderr, "  ✓ Created PR "+fixturePRURL+"\n")
 	_, item = f.loadFinalTask(taskID)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	require.NotNil(t, pr.request)

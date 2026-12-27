@@ -33,9 +33,10 @@ func TestIntegrationWorkflowPRSyncUsesVerifiedDeliveryAndOnlyRemovesDedicatedChe
 			published, item := f.loadFinalTask(f.taskID)
 			delete(item.Metadata, taskmodel.MetadataPRURL)
 			f.backend.tasks[item.ID] = item
-			stdout, _ = f.run("", "task", "run", f.taskID)
-			assert.Contains(t, stdout, fixturePRURL)
-			assert.Contains(t, stdout, "is still open for review")
+			stdout, stderr = f.run("", "task", "run", f.taskID)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "  PR: "+fixturePRURL+"\n")
+			assert.Contains(t, stderr, "  PR still open\n")
 			afterRun, item := f.loadFinalTask(f.taskID)
 			assert.Equal(t, published.Runs, afterRun.Runs)
 			assert.Equal(t, published.Reviews, afterRun.Reviews)
@@ -43,10 +44,12 @@ func TestIntegrationWorkflowPRSyncUsesVerifiedDeliveryAndOnlyRemovesDedicatedChe
 			assert.Equal(t, observations+1, f.pr.statusReads)
 			f.pr.state = pullrequest.StateMerged
 
-			stdout, _ = f.run("", "task", "run", f.taskID)
+			stdout, stderr = f.run("", "task", "run", f.taskID)
 
-			assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
-			assert.Contains(t, stdout, "Backend task was closed")
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "  PR: "+fixturePRURL+"\n")
+			assert.Contains(t, stderr, "  ✓ PR merged\n")
+			assert.Contains(t, stderr, "  ✓ Closed task\n")
 			state, item := f.loadFinalTask(f.taskID)
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.Empty(t, item.OrpheusMetadata().PRURL)
@@ -57,7 +60,7 @@ func TestIntegrationWorkflowPRSyncUsesVerifiedDeliveryAndOnlyRemovesDedicatedChe
 				assert.Contains(t, f.pr.repo.worktrees, f.checkout.dir)
 				assertMergedAudit(t, state.Events[last], fixturePRURL)
 			} else {
-				assert.Contains(t, stdout, "Worktree "+f.checkout.dir+" was removed")
+				assert.Contains(t, stderr, "  ✓ Removed worktree "+f.checkout.dir+"\n")
 				assert.NotContains(t, f.pr.repo.worktrees, f.checkout.dir)
 				assertMergedAudit(t, state.Events[last-1], fixturePRURL)
 				assert.Equal(t, taskstate.EventWorktreeRemoved, state.Events[last].Type)

@@ -61,9 +61,12 @@ func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMet
 	stdout, stderr := f.run("", "task", "sync")
 	require.NoError(t, state.WithGlobalMutationLock(f.paths, "next mutation", func() error { return nil }))
 
+	assert.Empty(t, stdout)
 	assert.Equal(t, 1, strings.Count(stderr, f.taskID+"  An open task"))
 	assert.Contains(t, stderr, f.taskID+"  An open task\n\n◆ EXTERNAL REVIEW · resumed\n")
-	assert.Contains(t, stdout, "Synced "+f.taskID+": PR "+fixturePRURL+" is still open for review")
+	assert.Contains(t, stderr, "  PR: "+fixturePRURL+"\n")
+	assert.Contains(t, stderr, "  PR still open\n")
+	assert.NotContains(t, stderr, "No published tasks awaiting sync")
 	for _, omitted := range []string{unpublished, unexpectedPROpen, unexpectedPRInProgress, epic, closed} {
 		assert.NotContains(t, stdout, omitted)
 		assert.NotContains(t, stderr, omitted, "skipped batch candidate must get no progress banner")
@@ -99,10 +102,11 @@ func TestIntegrationWorkflowTaskSyncSkipsCandidateResetDuringEarlierResolver(t *
 		return nil
 	}
 
-	stdout, _ := f.run("", "task", "sync")
+	stdout, stderr := f.run("", "task", "sync")
 
-	assert.Contains(t, stdout, "Synced "+f.taskID)
-	assert.NotContains(t, stdout, later)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, f.taskID+"  An open task\n")
+	assert.NotContains(t, stderr, later)
 	final, _ := f.loadFinalTask(later)
 	assert.NotNil(t, final.Work.ActiveWorkflow().ResetRequestedAt)
 	assert.Equal(t, head, checkout.head)
@@ -134,10 +138,12 @@ func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t 
 			stdout, stderr, err := f.runError("", "task", "sync")
 
 			require.ErrorContains(t, err, "task sync failed for 1 item", "stdout: %s; stderr: %s", stdout, stderr)
+			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, "EXTERNAL REVIEW")
 			assert.Contains(t, stderr, "Error: "+f.taskID+" (alpha): sync:")
 			assert.Contains(t, stderr, "repair unavailable")
-			assert.Contains(t, stdout, "Synced "+current+": PR https://github.test/org/alpha/pull/99 is still open for review")
+			assert.Contains(t, stderr, current+"  Task "+current+"\n\n◆ EXTERNAL REVIEW · resumed\n  PR: https://github.test/org/alpha/pull/99\n")
+			assert.Contains(t, stderr, "  PR still open\n")
 			assert.Equal(t, head, f.checkout.head)
 			assert.Equal(t, remote, f.remoteHead())
 			state, item := f.loadFinalTask(f.taskID)
@@ -271,9 +277,8 @@ func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfte
 				assert.NotContains(t, finalizationSection, "Confirmed worktree absent", "repo-root execution must stop at closure")
 				assert.NotContains(t, finalizationSection, "Retained worktree", "repo-root execution must stop at closure")
 			}
-			assert.Contains(t, stdout, "Synced "+openID+": PR "+fixturePRURL+" is still open for review")
-			assert.Contains(t, stdout, "Finalized beta-merged: PR "+mergedURL+" is merged. Backend task was closed.")
-			assert.NotContains(t, stdout, unpublished)
+			assert.Empty(t, stdout)
+			assert.NotContains(t, stderr, unpublished)
 			assert.Contains(t, stderr, "Error: repo gamma:")
 			assert.Contains(t, stderr, "task source unavailable")
 			assert.Contains(t, stderr, "Error: beta-closed (beta): sync:")

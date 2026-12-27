@@ -85,7 +85,7 @@ func TestReviewVerifiesCheckoutAfterRejectedProcessCheckpoint(t *testing.T) {
 
 			if driver == "phase" {
 				phase := &Phase{pipeline: pipelineExecution, attempt: AdmittedReview{Review: attempt}, opts: PhaseOptions{
-					Runner: runner, PreserveFailure: func(error) bool { return false },
+					Runner: runner,
 				}}
 				current, err = phase.Execute(ctx, current, op)
 				require.NoError(t, err, "recovered state must reach the final checkout check")

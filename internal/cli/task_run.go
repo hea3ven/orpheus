@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"strings"
 	"sync"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -17,7 +15,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
-	"github.com/hea3ven/orpheus/internal/workflow/finalization"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/spf13/cobra"
 )
@@ -54,145 +51,9 @@ func runTaskRun(
 		reader := newPromptInput(command.InOrStdin(), deps.terminal)
 		controller := newTaskWorkflowController(command, opts, deps, taskCtx, reader)
 		controller.PublicationPrompt = publicationRecoveryPrompt(command, reader, deps.terminal)
-		return executeTaskRun(command, controller, workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
+		_, err = controller.Advance(command.Context(), workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
+		return err
 	})
-}
-
-func executeTaskRun(command *cobra.Command, controller workflow.Controller, opts workflow.AdvanceOptions) error {
-	result, advanceErr := controller.Advance(command.Context(), opts)
-	if result.Inspection.Condition == phaseexec.AttachedExecutionRecoverable {
-		if _, err := fmt.Fprintf(command.ErrOrStderr(), "Task %s: reconciled interrupted implementation attempt (%s).\n", opts.TaskID, result.Inspection.Reason); err != nil {
-			return errors.Join(advanceErr, err)
-		}
-	}
-	if advanceErr != nil {
-		if result.Delivery != nil || result.Finalization != nil || result.ExternalReview != nil {
-			return errors.Join(advanceErr, renderTaskRunAdvanceResult(command, opts.TaskID, result))
-		}
-		return advanceErr
-	}
-	return renderTaskRunAdvanceResult(command, opts.TaskID, result)
-}
-
-func renderTaskRunAdvanceResult(command *cobra.Command, taskID string, result workflow.AdvanceResult) error {
-	output := command.OutOrStdout()
-	if result.Review != nil {
-		if err := renderTaskReviewLifecycleOutcome(command, *result.Review); err != nil {
-			return err
-		}
-	}
-	if result.Delivery != nil {
-		if err := renderPublicationResult(output, *result.Delivery); err != nil {
-			return err
-		}
-	}
-	if result.Finalization != nil {
-		if result.Finalization.PRURL != "" && result.Delivery == nil {
-			_, err := fmt.Fprintf(output, "Finalized %s: PR %s is merged. Backend task was closed.%s\n", result.Finalization.Task.ID, result.Finalization.PRURL, formatWorktreeCleanup(result.Finalization.Cleanup))
-			return err
-		}
-		_, err := fmt.Fprintf(output, "Finalized %s: backend task was closed.%s\n", result.Finalization.Task.ID, formatWorktreeCleanup(result.Finalization.Cleanup))
-		return err
-	}
-	if result.Delivery != nil {
-		return nil
-	}
-	if result.ExternalReview != nil {
-		return renderExternalReviewResult(output, *result.ExternalReview)
-	}
-	if result.Review != nil || result.Implementation != nil {
-		return nil
-	}
-	return renderTaskRunRoute(output, taskID, result.Route)
-}
-
-func renderExternalReviewResult(output io.Writer, result workflow.ExternalReviewResult) error {
-	if result.Reconciled {
-		_, err := fmt.Fprintf(output, "Reconciled %s: branch sync recovery completed for closed task.\n", result.TaskID)
-		return err
-	}
-	if result.Updated {
-		_, err := fmt.Fprintf(output, "Synced %s: PR %s is still open for review. %s.\n", result.TaskID, result.PRURL, result.Reason)
-		return err
-	}
-	_, err := fmt.Fprintf(output, "Synced %s: PR %s is still open for review. %s. No backend changes were made.\n", result.TaskID, result.PRURL, result.Reason)
-	return err
-}
-
-func renderTaskRunRoute(output io.Writer, taskID string, route workflow.TaskRunRoute) error {
-	if route.Advice != "" {
-		_, err := fmt.Fprintln(output, route.Advice)
-		return err
-	}
-	var message string
-	switch route.Action {
-	case workflow.TaskRunActionStartImplementation:
-		message = fmt.Sprintf("Task %s: launching implementation work.\n", taskID)
-	case workflow.TaskRunActionTargetedRepair:
-		message = fmt.Sprintf("Task %s: launching targeted repair for review attempt %d.\n", taskID, route.Attempt)
-	case workflow.TaskRunActionReviewFollowUp:
-		message = fmt.Sprintf("Task %s: launching follow-up for review attempt %d.\n", taskID, route.Attempt)
-	case workflow.TaskRunActionFinishImplementation:
-		message = fmt.Sprintf("Task %s: recording completed implementation output.\n", taskID)
-	case workflow.TaskRunActionStartReview:
-		message = fmt.Sprintf("Task %s: starting a fresh review.\n", taskID)
-	case workflow.TaskRunActionResumeReview:
-		message = fmt.Sprintf("Task %s: resuming review attempt %d at step %q.\n", taskID, route.Attempt, route.Step)
-	case workflow.TaskRunActionPreparePublication:
-		message = fmt.Sprintf("Task %s: preparing publication.\n", taskID)
-	case workflow.TaskRunActionNeedsAttention:
-		message = fmt.Sprintf("Task %s: %s\n", taskID, route.Advice)
-	case workflow.TaskRunActionAwaitDecision:
-		return nil // The operator left the decision pending.
-	case workflow.TaskRunActionPublish:
-		message = fmt.Sprintf("Task %s: continuing publication.\n", taskID)
-	case workflow.TaskRunActionRetryFinalization:
-		message = fmt.Sprintf("Task %s: delivery verified; run `orpheus task run %s` for source closure and cleanup.\n", taskID, taskID)
-	case workflow.TaskRunActionImplementationActive:
-		message = fmt.Sprintf("Task %s: implementation attempt %d is active; wait for it to finish.\n", taskID, route.Attempt)
-	case workflow.TaskRunActionReviewActive:
-		message = fmt.Sprintf("Task %s: review attempt %d is active; inspect `orpheus task show review %s`.\n", taskID, route.Attempt, taskID)
-	case workflow.TaskRunActionOpenPR:
-		message = fmt.Sprintf("Task %s: pull request %s is open; run `orpheus task run %s` to reconcile it.\n", taskID, route.PRURL, taskID)
-	case workflow.TaskRunActionCompleted:
-		message = fmt.Sprintf("Task %s is already finalized.\n", taskID)
-	default:
-		return fmt.Errorf("unsupported task run workflow action %q", route.Action)
-	}
-	_, err := fmt.Fprint(output, message)
-	return err
-}
-
-func renderPublicationResult(output io.Writer, published workflow.PublicationResult) error {
-	if published.PRURL != "" {
-		_, err := fmt.Fprintf(output, "Published %s: delivered commit %s, pushed %s, and observed PR %s. Backend task remains open for PR review.\n", published.TaskID, published.DeliveredCommit, published.Branch, published.PRURL)
-		return err
-	}
-	_, err := fmt.Fprintf(output, "Published %s: delivered commit %s and pushed %s.\n", published.TaskID, published.DeliveredCommit, published.Branch)
-	return err
-}
-
-func formatWorktreeCleanup(cleanup *finalization.WorktreeCleanupResult) string {
-	if cleanup == nil {
-		return ""
-	}
-	worktree := formatTaskStatsField(cleanup.Worktree)
-	switch cleanup.Outcome {
-	case finalization.WorktreeCleanupRemoved, finalization.WorktreeCleanupAlreadyAbsent:
-		status := "removed"
-		if cleanup.Outcome == finalization.WorktreeCleanupAlreadyAbsent {
-			status = "already absent"
-		}
-		if reason := strings.TrimSpace(cleanup.Reason); reason != "" {
-			return fmt.Sprintf(" Worktree %s was %s. Cleanup issue: %s.", worktree, status, reason)
-		}
-		return fmt.Sprintf(" Worktree %s was %s.", worktree, status)
-	case finalization.WorktreeCleanupUnsafe, finalization.WorktreeCleanupFailed:
-		reason := formatTaskStatsField(cleanup.Reason)
-		return fmt.Sprintf(" Worktree %s was retained; cleanup needs attention: %s.", worktree, reason)
-	default:
-		return ""
-	}
 }
 
 func newInvocationGHProvider(deps *invocationDependencies, logger *slog.Logger) pullrequest.Provider {

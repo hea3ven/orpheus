@@ -45,8 +45,7 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 			return json.NewEncoder(command.OutOrStdout()).Encode(read)
 		}
 		headers := newWorkflowHeaders(command, deps.terminal, deps.noColor())
-		headers.output = command.OutOrStdout()
-		if err := headers.Render(workflow.Progress{View: view}); err != nil {
+		if err := headers.Render(view); err != nil {
 			return err
 		}
 		if err := renderWorkflowConfig(command.OutOrStdout(), view.Config); err != nil {

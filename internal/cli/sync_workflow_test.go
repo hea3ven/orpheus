@@ -58,8 +58,7 @@ func TestIntegrationWorkflowTaskSyncPollsExistingPRURLWithoutPushOrMutation(t *t
 			}
 			assert.NotContains(t, stderr, "Branch up to date")
 			assert.NotContains(t, stderr, "Pushed "+checkout.branch)
-			assert.Contains(t, stdout, "Synced "+taskID)
-			assert.Contains(t, stdout, "PR "+fixturePRURL+" is still open for review")
+			assert.Empty(t, stdout)
 			assert.Equal(t, reads+1, pr.statusReads)
 			after, task := f.loadFinalTask(taskID)
 			assert.Equal(t, before, after, "polling does not alter the delivered workflow")
@@ -144,8 +143,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			require.NotEqual(t, -1, pushedIdx)
 			assert.Less(t, conflictsIdx, resolvedIdx)
 			assert.Less(t, resolvedIdx, pushedIdx)
-			assert.Contains(t, stdout, f.taskID)
-			assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
+			assert.Empty(t, stdout)
 			assert.True(t, f.syncGit.resolved)
 			assert.NotEqual(t, before, f.checkout.head)
 			assert.Equal(t, f.checkout.head, f.remoteHead())
@@ -287,9 +285,7 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 	assert.NotContains(t, finalizationSection, "Confirmed task closed")
 	assert.NotContains(t, finalizationSection, "Confirmed worktree absent")
 	assert.NotContains(t, finalizationSection, "Retained worktree")
-	assert.Contains(t, stdout, "Finalized "+f.taskID)
-	assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
-	assert.Contains(t, stdout, "Backend task was closed")
+	assert.Empty(t, stdout)
 	assert.Equal(t, reads+1, f.pr.statusReads)
 	state, item := f.loadFinalTask(item.ID)
 	assert.Equal(t, taskmodel.StatusClosed, item.Status)
@@ -298,8 +294,8 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 	_, _, retryRunErr := f.runError("", "task", "run", item.ID)
 	require.ErrorContains(t, retryRunErr, "task is closed")
 	retrySyncOut, retrySyncErr := f.run("", "task", "sync")
-	assert.Empty(t, retrySyncErr)
-	assert.Contains(t, retrySyncOut, "No published tasks awaiting sync across registered repositories.")
+	assert.Empty(t, retrySyncOut)
+	assert.Contains(t, retrySyncErr, "No published tasks awaiting sync across registered repositories.")
 	after, _ := f.loadFinalTask(item.ID)
 	assert.Equal(t, state, after)
 	assert.Equal(t, reads+1, f.pr.statusReads)
@@ -424,8 +420,8 @@ func TestIntegrationWorkflowTaskSyncSkipsUnpublishedTargetsWithoutEffects(t *tes
 
 			stdout, stderr := f.run("", "task", "sync")
 
-			assert.Empty(t, stderr)
-			assert.Contains(t, stdout, "No published tasks awaiting sync across registered repositories.")
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, "No published tasks awaiting sync across registered repositories.")
 			after, got := f.loadFinalTask(item.ID)
 			assert.Equal(t, before, after)
 			assert.Equal(t, item, got)
@@ -450,10 +446,11 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 
 		stdout, stderr := f.run("", "task", "run", f.taskID)
 
-		assert.Contains(t, stderr, "EXTERNAL REVIEW")
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed\n")
+		assert.Contains(t, stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
+		assert.Contains(t, stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
 		assert.NotContains(t, stderr, "session attribution is ambiguous")
-		assert.Contains(t, stdout, f.taskID)
-		assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
 		assert.True(t, f.syncGit.resolved)
 		assert.NotEqual(t, before, f.checkout.head)
 		assert.Equal(t, f.checkout.head, f.remoteHead())
@@ -509,8 +506,10 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 
 		stdout, stderr := f.run("", "task", "run", f.taskID)
 
-		assert.Contains(t, stderr, "EXTERNAL REVIEW")
-		assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed\n")
+		assert.Contains(t, stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
+		assert.Contains(t, stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
 		launch := f.agent.launches[len(f.agent.launches)-1]
 		sessionName := "sync-conflict-" + f.taskID
 		capture := sessions.onlyCapture(t)

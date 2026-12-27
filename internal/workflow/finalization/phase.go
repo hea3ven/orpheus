@@ -30,11 +30,9 @@ type Service struct {
 	Task        task.Task
 	Backend     Backend
 	Git         tasktarget.CleanupGit
-	Progress    func(work.State) error
 	Reporter    progress.Reporter
 	LiveHandoff bool
 
-	reported        bool
 	contextReported bool
 	afterExecute    func(error)
 	observed        *Outcome
@@ -113,12 +111,6 @@ func (s *Service) Next(current work.State) (phaseexec.Operation, error) {
 	w, final, _ := selected(&current)
 	if final == nil || final.ClosureIntentAt == nil {
 		return recordClosureIntent(), nil
-	}
-	if !s.reported && s.Progress != nil {
-		if err := s.Progress(current); err != nil {
-			return phaseexec.Operation{}, err
-		}
-		s.reported = true
 	}
 	if final.Closure == nil {
 		return s.closeOperation(), nil

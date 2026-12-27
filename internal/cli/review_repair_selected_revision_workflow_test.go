@@ -58,7 +58,8 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 
 	stdout, stderr2 := f.run("", "task", "run", taskID)
 
-	assert.Contains(t, stdout, "Review passed for "+taskID)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr2, "◆ PUBLICATION\n")
 	assert.Contains(t, stderr2, "◆ IMPLEMENTATION · resumed\n  Attempt: 2\n")
 	assert.Contains(t, stderr2, "  ✓ Retained R3 for review ("+committed[:7]+")\n")
 	assert.NotContains(t, stderr2, "Committed R3", "adopting an existing retained ref must not claim a fresh commit")

@@ -52,7 +52,7 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 	_, notice, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, git.observeError)
 	git.observeError = nil
-	assert.Contains(t, notice, advanced)
+	assert.Contains(t, notice, advanced[:7])
 	refreshed := inspectTaskRunWorkflow(t, f, id)
 	assert.Equal(t, advanced, refreshed.Publication.Destination.Commit)
 	assert.True(t, *refreshed.Publication.PRDraft, "selection survives refreshed input context")
@@ -434,12 +434,24 @@ func TestIntegrationWorkflowPublicationInputChangingBeforePackagingIsReselectedO
 	taskID, checkout, pr := f.withCapturedPRInput()
 	reviewed := checkout.head
 	var moved string
-	var diagnostics bytes.Buffer
-	writer := &publicationConsentMutation{Writer: &diagnostics, mutate: func() {
-		checkout.write("operator.txt", "operator race output\n")
-		moved = f.commitOperatorChanges(checkout, "Operator change between consent and delivery")
-	}}
-	err := f.runWithWriters("a\n", io.Discard, writer, "task", "run", taskID)
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+		if moved != "" {
+			return nil
+		}
+		snapshot, decodeErr := workstate.Decode(data)
+		if decodeErr != nil {
+			return nil
+		}
+		if w := snapshot.ActiveWorkflow(); w != nil {
+			if p, ok := w.LastPhase().(*work.PublicationPhase); ok && p.Consent != nil && p.Operation == nil {
+				checkout.write("operator.txt", "operator race output\n")
+				moved = f.commitOperatorChanges(checkout, "Operator change between consent and delivery")
+			}
+		}
+		return nil
+	}))
+	_, _, err := f.runError("a\n", "task", "run", taskID)
+	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	require.ErrorIs(t, err, revisions.ErrCheckoutIdentityMismatch)
 	require.NotEmpty(t, moved)
 	assert.Nil(t, pr.request)
@@ -470,11 +482,7 @@ type publicationConsentMutation struct {
 }
 
 func (w *publicationConsentMutation) Write(p []byte) (int, error) {
-	trigger := w.trigger
-	if trigger == "" {
-		trigger = "deliver-plan"
-	}
-	if w.mutate != nil && strings.Contains(string(p), trigger) {
+	if w.mutate != nil && w.trigger != "" && strings.Contains(string(p), w.trigger) {
 		w.mutate()
 		w.mutate = nil
 	}
@@ -876,7 +884,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 					assert.NotContains(t, notice, "Left checkout untouched", "input %q", input)
 				}
 				outputFault := errors.New("recovery output unavailable")
-				for _, trigger := range []string{"-- STEP: recover-publication (", "PUBLICATION RECOVERY", "Recovery ["} {
+				for _, trigger := range []string{"◆ PUBLICATION · resumed", "Flow:", "PUBLICATION RECOVERY", "Recovery ["} {
 					piped := &countedDecisionInput{Reader: strings.NewReader("r\n")}
 					command := cli.NewRootCommandWithOptions(f.options)
 					command.SetIn(piped)
@@ -1040,10 +1048,10 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 
 type publicationSourceFault struct {
 	*memoryTaskBackend
-	metadataError                                error
-	metadataReadError                            error
-	closeError, afterCloseError, closedReadError error
-	beforeClose                                  func()
+	metadataError                                                      error
+	metadataReadError                                                  error
+	beforeCloseReadError, closeError, afterCloseError, closedReadError error
+	beforeClose                                                        func()
 }
 
 func (b publicationSourceFault) Close(ctx context.Context, id string) error {
@@ -1060,6 +1068,9 @@ func (b publicationSourceFault) Close(ctx context.Context, id string) error {
 }
 
 func (b publicationSourceFault) Get(ctx context.Context, id string) (taskmodel.Task, error) {
+	if b.beforeCloseReadError != nil {
+		return taskmodel.Task{}, b.beforeCloseReadError
+	}
 	item, err := b.memoryTaskBackend.Get(ctx, id)
 	if err == nil && item.Status == taskmodel.StatusClosed && b.closedReadError != nil {
 		return taskmodel.Task{}, b.closedReadError

@@ -2,15 +2,13 @@ package workflow
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"maps"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
@@ -111,13 +109,6 @@ type PublicationView struct {
 	PublicCommit        string
 	PublicTree          string
 	Delivered           *work.CodeIdentity
-}
-
-// Progress is a synchronous notification, separate from attached process stdio.
-// Resumed means this invocation is continuing an existing effort, not a new attempt.
-type Progress struct {
-	View    View
-	Resumed bool
 }
 
 // Inspect reads without recovery, reservation, prompting, or external effects.
@@ -406,42 +397,3 @@ func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
 	}
 	v.Publication = info
 }
-
-func (s Controller) notify(repoID string, item task.Task, resumed bool, adjust func(*View)) error {
-	if s.Progress == nil {
-		return nil
-	}
-	snapshot, err := s.RunStore.Load(repoID, item.ID)
-	if err != nil {
-		return err
-	}
-	view, err := InspectTask(item, snapshot)
-	if err != nil {
-		return fmt.Errorf("inspect workflow progress: %w", err)
-	}
-	return s.emitProgress(view, resumed, adjust)
-}
-
-func (s Controller) notifySnapshot(item task.Task, snapshot work.State, resumed bool, adjust func(*View)) error {
-	if s.Progress == nil {
-		return nil
-	}
-	view, err := interactionView(item, snapshot)
-	if err != nil {
-		return err
-	}
-	return s.emitProgress(view, resumed, adjust)
-}
-
-func (s Controller) emitProgress(view View, resumed bool, adjust func(*View)) error {
-	if adjust != nil {
-		adjust(&view)
-	}
-	if err := s.Progress(Progress{View: view, Resumed: resumed}); err != nil {
-		return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
-	}
-	return nil
-}
-
-// ErrProgressUnavailable means frontend output failed without answering a decision.
-var ErrProgressUnavailable = errors.New("render workflow context")

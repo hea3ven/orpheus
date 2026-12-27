@@ -10,50 +10,33 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// workflowHeaders is invocation-scoped. It retains presentation state only;
-// attempts and continuation always come from workflow facts.
+// workflowHeaders renders a workflow inspection snapshot for `task show workflow`.
 type workflowHeaders struct {
-	output      io.Writer
-	terminal    TerminalCapabilities
-	style       manualReviewStyle
-	lastContext string
-	lastStep    string
+	output   io.Writer
+	terminal TerminalCapabilities
+	style    manualReviewStyle
 }
 
 type workflowHeaderField struct{ label, value string }
 
 func newWorkflowHeaders(command *cobra.Command, terminal TerminalCapabilities, noColor bool) *workflowHeaders {
 	return &workflowHeaders{
-		output:   command.ErrOrStderr(),
+		output:   command.OutOrStdout(),
 		terminal: terminal.withDefaults(),
 		style:    newManualReviewStyle(command, terminal, noColor),
 	}
 }
 
-func (h *workflowHeaders) Render(progress workflow.Progress) error {
-	v := progress.View
+func (h *workflowHeaders) Render(v workflow.View) error {
 	fields := workflowHeaderFields(v)
 	phase := strings.ToUpper(strings.ReplaceAll(string(v.Phase), "_", " "))
 	if v.PhaseAttempt > 1 {
 		phase += fmt.Sprintf(" | attempt %d", v.PhaseAttempt)
 	}
-	contextKey := fmt.Sprintf("%v/%v/%s/%v", v.Workflow, v.Owner, phase, fields)
-	// Compare containment values rather than pointer addresses in the key.
-	if v.Owner != nil {
-		contextKey = fmt.Sprintf("%d/%d/%s/%v", v.Owner.Workflow, v.Owner.Phase, phase, fields)
-	}
-	if contextKey != h.lastContext {
-		if err := h.phase(phase, fields, progress.Resumed); err != nil {
-			return err
-		}
-		h.lastContext = contextKey
-		h.lastStep = ""
+	if err := h.phase(phase, fields); err != nil {
+		return err
 	}
 	if v.Step == nil {
-		return nil
-	}
-	key := fmt.Sprintf("%s/%s/%d", v.Step.Name, v.Step.Kind, v.Step.Attempt)
-	if key == h.lastStep {
 		return nil
 	}
 	heading := fmt.Sprintf("STEP: %s (%s)", v.Step.Name, v.Step.Kind)
@@ -70,23 +53,14 @@ func (h *workflowHeaders) Render(progress workflow.Progress) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintln(h.output); err != nil {
-		return err
-	}
-	h.lastStep = key
-	return nil
+	_, err := fmt.Fprintln(h.output)
+	return err
 }
 
-func (h *workflowHeaders) phase(phase string, fields []workflowHeaderField, resumed bool) error {
+func (h *workflowHeaders) phase(phase string, fields []workflowHeaderField) error {
 	heading := "== " + phase + " =="
-	if resumed {
-		heading = "== " + phase + " | resumed =="
-	}
 	if h.style.enabled {
 		heading = "◆ " + phase
-		if resumed {
-			heading += " · resumed"
-		}
 	}
 	if _, err := fmt.Fprintln(h.output); err != nil {
 		return err

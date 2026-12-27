@@ -35,11 +35,9 @@ type Service struct {
 	ConflictResolver         phaseexec.ConflictResolver
 	ProcessProbe             phaseexec.ProcessProbe
 	Commit                   func(context.Context, phaseexec.Change) (work.State, error)
-	Progress                 func(work.State) error
 	Reporter                 progress.Reporter
 	PromptRecovery           RecoveryPrompt
 	Logger                   *slog.Logger
-	reported                 bool
 	reportedContext          *reportedPublicationContext
 	disclosedPackagingCommit string
 	afterExecute             func(error)
@@ -118,15 +116,6 @@ func (s *Service) Next(ctx context.Context, current work.State) (selection Phase
 	}
 	if p.Consent == nil {
 		return run(s.authorize(owner)), nil
-	}
-	if !s.reported && s.Progress != nil {
-		return run(operation("report publication", owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
-			return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
-				err := s.Progress(*snapshot)
-				s.reported = err == nil
-				return phaseexec.Result{Err: err}
-			}}, nil
-		})), nil
 	}
 	if p.Delivery == nil {
 		if err := s.disclosePackagingChanges(p); err != nil {

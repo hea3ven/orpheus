@@ -49,8 +49,7 @@ func TestIntegrationWorkflowTaskReviewCheckBlockerReasonEOFRecordsInterrupted(t 
 
 			is.Empty(stdout)
 			is.Contains(stderr, test.label)
-			is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
-			is.NotContains(stderr, "Review blocked for "+taskID+" by check \"unit\".")
+			is.Contains(stderr, "    ! Decision input unavailable\n      Resume with: orpheus task run "+taskID+"\n")
 
 			state, _ := fixture.loadFinalTask(taskID)
 			latest, ok := taskstate.LatestReview(state)
@@ -85,7 +84,7 @@ func TestIntegrationWorkflowTaskReviewCheckStartFailureMarksOperationalFailure(t
 
 	must.Error(err)
 	is.Empty(stdout)
-	is.Contains(stderr, "-- STEP: missing (check) --")
+	is.Contains(stderr, "  ◇ 1/1 · missing · check\n")
 	is.Contains(stderr, "    ✗ Failed to start\n      Retry with: orpheus task run "+taskID+"\n")
 	is.NotContains(stderr, "Failed to start (")
 	is.NotContains(stderr, "Failed with exit code")
@@ -130,9 +129,9 @@ func TestIntegrationWorkflowTaskRunRecoversHardStoppedAutomatedBlockerDecision(t
 	stdout, stderr := fixture.run("k\n", "task", "run", taskID)
 
 	is.Empty(stdout)
-	is.Contains(stderr, "Resuming review attempt 1 at automated blocker decision")
+	is.Contains(stderr, "◆ REVIEW · resumed\n")
+	is.Contains(stderr, "  Failed check: unit (exit code 7)\n")
 	is.Contains(stderr, "Finding 1:")
-	is.NotContains(stderr, "== Agent run: implementation")
 	is.Len(fixture.agent.launches, 2)
 
 	state, _ = fixture.loadFinalTask(taskID)
@@ -165,18 +164,18 @@ func TestIntegrationWorkflowTaskReviewInterruptedAutomatedBlockerRecoveryReusesR
 	firstStdout, firstStderr := fixture.run("", "task", "run", taskID)
 	is.Contains(firstStdout, "strict pipeline")
 	is.NotContains(firstStdout, "default pipeline")
-	is.Contains(firstStderr, "Automated blocker decisions for "+taskID+" were interrupted")
+	is.Contains(firstStderr, "    ! Decision input unavailable\n      Resume with: orpheus task run "+taskID+"\n")
 
 	recoveryStdout, recoveryStderr := fixture.run("d\nStrict failure accepted.\n", "task", "run", taskID)
 
-	is.NotContains(recoveryStdout, "strict pipeline", "the completed native check is not rerun")
-	is.NotContains(recoveryStdout, "default pipeline")
-	is.Contains(recoveryStdout, "Review passed for "+taskID)
-	is.Contains(recoveryStderr, "Resuming review attempt 1 at automated blocker decision for step \"strict\".")
+	is.Empty(recoveryStdout)
+	is.Contains(recoveryStderr, "◆ REVIEW · resumed\n")
+	is.Contains(recoveryStderr, "  Pipeline: strict\n")
+	is.Contains(recoveryStderr, "  Failed check: strict (exit code 7)\n")
 	is.Contains(recoveryStderr, "Finding 1:")
 	is.Contains(recoveryStderr, "Title: Check \"strict\" failed")
-	is.Contains(recoveryStderr, "-- STEP: strict (check) --")
-	is.NotContains(recoveryStderr, "-- STEP: default (check) --")
+	is.Contains(recoveryStderr, "  ! Finding 1 downgraded to advisory: Strict failure accepted.\n")
+	is.Contains(recoveryStderr, "◆ PUBLICATION\n")
 
 	state, _ := fixture.loadFinalTask(taskID)
 	must.Len(state.Reviews, 1)
@@ -283,9 +282,6 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 			if test.interrupted || test.noninteractive || test.cancel {
 				assert.Contains(t, stderr, "      Resume with: orpheus task run "+taskID+"\n")
 			}
-			if !test.interrupted {
-				assert.NotContains(t, stderr, "Automated blocker decisions for "+taskID+" were interrupted")
-			}
 			state, _ := fixture.loadFinalTask(taskID)
 			latest, ok := taskstate.LatestReview(state)
 			require.True(t, ok)
@@ -311,11 +307,12 @@ func TestIntegrationWorkflowTaskReviewCheckDecisionsPersistDispositionAndContinu
 				assert.Empty(t, taskstate.FinalizationFacts(state).Commit)
 			default:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
-				assert.Contains(t, stdout, "Review passed for "+taskID)
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, "◆ PUBLICATION\n")
 				assertPRDelivered(t, state)
 				assertCheckException(t, fixture, taskID, test.waiver, test.downgrade)
 				if test.manual {
-					assert.Contains(t, stderr, "-- STEP: approval (manual)")
+					assert.Contains(t, stderr, "  ◇ 2/2 · approval · manual\n")
 				}
 			}
 		})
@@ -369,13 +366,13 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 		fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
 		stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
-		is.Contains(stdout, "check stdout 1 unit")
-		is.Contains(stdout, "Review passed for "+taskID)
-		is.Contains(stderr, "-- STEP: unit (check) --")
+		is.Equal("check stdout 1 unit\n", stdout)
+		is.Contains(stderr, "  ◇ 1/2 · unit · check\n")
 		is.Contains(stderr, "    ✓ Passed (12s)\n")
 		is.NotContains(stderr, "(15s)")
 		is.NotContains(stderr, "(19s)")
-		is.Contains(stderr, "-- STEP: approval (manual)")
+		is.Contains(stderr, "  ◇ 2/2 · approval · manual\n")
+		is.Contains(stderr, "    ✓ Approved\n")
 		is.Contains(stderr, "check stderr review")
 		state, _ := fixture.loadFinalTask(taskID)
 		latest, ok := taskstate.LatestReview(state)
@@ -415,12 +412,11 @@ func TestIntegrationWorkflowTaskReviewNonZeroCheckRecordsBlockingFindingAndStops
 		must.NoError(cmd1.Execute())
 		stdout, stderr := out1.String(), err1.String()
 
-		is.Contains(stdout, "failing check output")
-		is.Contains(stderr, "-- STEP: unit (check) --")
+		is.Equal("failing check output\n", stdout)
+		is.Contains(stderr, "  ◇ 1/2 · unit · check\n")
 		is.Contains(stderr, "    ✗ Failed with exit code 7 (8s)\n")
 		is.NotContains(stderr, "(28s)")
-		is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
-		is.NotContains(stderr, "Review blocked for "+taskID+" by check \"unit\".")
+		is.Contains(stderr, "    ! Decision input unavailable\n      Resume with: orpheus task run "+taskID+"\n")
 		is.NotContains(stderr, "Review action")
 		state, _ := fixture.loadFinalTask(taskID)
 		latest, ok := taskstate.LatestReview(state)
@@ -451,7 +447,6 @@ func TestIntegrationWorkflowTaskReviewNonZeroCheckRecordsBlockingFindingAndStops
 		cmd2.SetArgs([]string{"task", "run", taskID})
 		must.NoError(cmd2.Execute())
 		stderr = err2.String()
-		is.Contains(stderr, "Automated blocker decisions for "+taskID+" were interrupted")
 		is.Contains(stderr, "  Failed check: unit (exit code 7)\n")
 		is.Contains(stderr, "  ! Decision input unavailable\n    Resume with: orpheus task run "+taskID+"\n")
 		is.Empty(extractStepHeadings(stderr))

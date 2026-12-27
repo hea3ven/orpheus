@@ -25,7 +25,7 @@ func TestIntegrationWorkflowTaskRunReviewFollowUpAllowsDirtyTaskBranch(t *testin
 	// Simulate retained edits after review submits its decision, but before the
 	// repair reads its input. Review itself still requires a clean checkout.
 	var diagnostics strings.Builder
-	stderr := &publicationConsentMutation{Writer: &diagnostics, trigger: "sent " + taskID + " back for follow-up", mutate: func() {
+	stderr := &publicationConsentMutation{Writer: &diagnostics, trigger: "◆ IMPLEMENTATION", mutate: func() {
 		checkout.write("filters.conf", "operator changes awaiting repair\n")
 	}}
 	fixture.configureImplementer("recorder", agent.Profile{Command: "unused-implementer"})
@@ -34,7 +34,8 @@ func TestIntegrationWorkflowTaskRunReviewFollowUpAllowsDirtyTaskBranch(t *testin
 	stdout := &strings.Builder{}
 	must.NoError(fixture.runWithWriters("b\n", stdout, stderr, "task", "run", taskID))
 
-	is.Contains(diagnostics.String(), "Review attempt 1 sent "+taskID+" back for follow-up.")
+	is.Contains(diagnostics.String(), "    ↩ Sent back for changes\n")
+	is.Contains(diagnostics.String(), "◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: recorder\n  Follow-up: R1\n")
 	is.Empty(stdout.String())
 	is.Equal("operator changes awaiting repair\n", checkout.files["filters.conf"])
 	is.NotEqual(checkout.files, checkout.index)
@@ -104,7 +105,9 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepCapturesUsage(t *testing.T)
 				wantStatus = taskstate.RunStatusFailed
 			} else {
 				must.NoError(err, "task run; stderr: %s", stderr)
-				is.Contains(stdout, "Review passed for "+taskID)
+				is.Empty(stdout)
+				is.Contains(stderr, "    ✓ Approved (")
+				is.Contains(stderr, "◆ PUBLICATION\n")
 			}
 			state, _ := fixture.loadFinalTask(taskID)
 			latest, ok := taskstate.LatestReview(state)

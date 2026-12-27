@@ -252,7 +252,7 @@ func TestIntegrationWorkflowTaskSyncConflictRecoversObservedPushWithoutRepeating
 	}, "\n")+"\n")
 	assert.Contains(t, stderr, "  ✓ Branch up to date\n")
 	assert.NotContains(t, stderr, "  ✓ Pushed "+f.checkout.branch)
-	assert.Contains(t, stdout, "is still open for review")
+	assert.Empty(t, stdout)
 	assert.Len(t, f.agent.launches, 2)
 	assert.Equal(t, 1, observed.commits)
 	assert.Equal(t, 1, observed.pushes)

@@ -32,8 +32,8 @@ func TestIntegrationWorkflowReviewPipelineReviewerPassesRedirectedOutputThroughC
 
 	stdout, stderr := fixture.run("", "task", "run", taskID)
 
-	is.Contains(stdout, "attached stdout")
-	is.Contains(stdout, "Review passed for "+taskID)
+	is.Equal("attached stdout\n", stdout)
+	is.Contains(stderr, "    ✓ Approved (")
 	is.Contains(stderr, "attached stderr")
 	is.NotContains(stderr, "\x1b[31mattached stderr")
 	must.Len(fixture.agent.launches, 2)
@@ -107,19 +107,18 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.Less(t, strings.Index(visible, "agent stdout 35"), sendBackIdx, "send-back verdict must follow expanded tail teardown")
 				assert.Less(t, sendBackIdx, threadsIdx)
 				assert.NotContains(t, visible, "    ✗ ", "a send-back must not be reported as a process failure")
-				require.Contains(t, visible, "Review blocked for "+taskID)
-				assert.Less(t, strings.Index(visible, "agent stdout 35"), strings.Index(visible, "Review blocked for "+taskID))
 			default:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
 				assert.NotContains(t, visible, "agent stdout")
 				assert.Contains(t, visible, "    ✓ Approved (")
 				assert.NotContains(t, visible, "    Threads:")
 			}
+			assert.Empty(t, stdout.String())
 			if tc.failure || tc.findingType == taskstate.FindingTypeBlocking {
 				state, item := fixture.loadFinalTask(taskID)
 				assertTaskNotPublished(t, state, item)
 			} else {
-				assert.Contains(t, stdout.String(), "Review passed for "+taskID)
+				assert.Contains(t, visible, "◆ PUBLICATION\n")
 			}
 		})
 	}
@@ -140,16 +139,15 @@ func TestIntegrationWorkflowReviewPipelinePassingCheckClearsOnlyAnInteractiveTai
 			err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
 
 			require.NoError(t, err)
-			assert.Contains(t, stdout.String(), "Review passed for "+taskID)
 			if redirected {
-				assert.Contains(t, stdout.String(), "passing stdout\n")
+				assert.Equal(t, "passing stdout\n", stdout.String())
 				assert.Contains(t, stderr.Visible(), "passing stderr")
+				assert.Contains(t, stderr.Visible(), "  ◇ 1/1 · unit · check\n")
 				assert.NotContains(t, stdout.String(), "\x1b[")
 				return
 			}
-			assert.NotContains(t, stdout.String(), "passing stdout")
+			assert.Empty(t, stdout.String())
 			visible := stderr.Visible()
-			assert.Contains(t, visible, "STEP · unit (check)")
 			assert.NotContains(t, visible, "passing stdout")
 			assert.NotContains(t, visible, "passing stderr")
 			assert.Contains(t, stderr.Raw(), "\x1b[31mpassing stderr\x1b[0m")
@@ -185,7 +183,6 @@ func TestIntegrationWorkflowReviewPipelineBlockedCheckExpandsRollingTailThroughC
 	is.Contains(visible, "blocked stdout 06")
 	is.Contains(visible, "blocked stdout 35")
 	is.NotContains(visible, "blocked stdout 05")
-	is.NotContains(visible, "Review blocked for "+taskID+" by check \"unit\".")
 	tailEndIdx := strings.Index(visible, "blocked stdout 35")
 	failIdx := strings.Index(visible, "    ✗ Failed with exit code 7 (")
 	promptIdx := strings.Index(visible, "Decision for finding 1")

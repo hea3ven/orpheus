@@ -144,8 +144,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputClearsOnVerifiedResolut
 		stderr := newCLIVisualTerminal(80)
 		require.NoError(t, f.runWithWriters("", &stdout, stderr, "task", "run", f.taskID))
 
-		assert.NotContains(t, stdout.String(), "ext resolver")
-		assert.Contains(t, stdout.String(), "Synced "+f.taskID)
+		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.Raw(), "\x1b[31mext resolver stderr 14\x1b[0m", "external review resolver must use shared rolling display")
 
 		visible := stderr.Visible()
@@ -232,9 +231,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputClearsOnVerifiedResolut
 		err := f.runWithWriters("", &stdout, stderr, "task", "sync")
 		require.ErrorContains(t, err, "task sync failed for 1 item")
 
-		assert.NotContains(t, stdout.String(), "batch fail")
-		assert.NotContains(t, stdout.String(), "batch ok")
-		assert.Contains(t, stdout.String(), "Synced "+secondID)
+		assert.Empty(t, stdout.String())
 
 		raw := stderr.Raw()
 		assert.Contains(t, raw, "\x1b[31mbatch ok stderr 13\x1b[0m", "batch sync resolver must use rolling display")

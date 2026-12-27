@@ -241,9 +241,11 @@ func TestIntegrationWorkflowTaskRunRecoversInterruptedCaptureWithoutRecommitting
 			assert.Equal(t, wantRun, final.Runs[0], "recovery only adds the captured commit to the successful run")
 			assertTaskNotPublished(t, final, item)
 
-			stdout, _ := fixture.run("a\n", "task", "run", taskID)
+			stdout, approveStderr := fixture.run("a\n", "task", "run", taskID)
 
-			assert.Contains(t, stdout, "Review passed for "+taskID)
+			assert.Empty(t, stdout)
+			assert.Contains(t, approveStderr, "    ✓ Approved\n")
+			assert.Contains(t, approveStderr, "◆ PUBLICATION\n")
 			publication := inspectTaskRunWorkflow(t, fixture, taskID)
 			require.Nil(t, publication.Pending)
 			require.NotNil(t, publication.Publication)

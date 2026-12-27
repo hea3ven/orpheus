@@ -50,7 +50,7 @@ func TestIntegrationWorkflowTaskRunRepeatedCheckDecisionPausePreservesTarget(t *
 
 			_, stderr := fixture.run("p\n", "task", "run", taskID)
 
-			assert.Contains(t, stderr, "Resuming review attempt 1 at automated blocker decision for step \"pending\".")
+			assert.Contains(t, stderr, "◆ REVIEW · resumed\n")
 			assert.Contains(t, stderr, paused.Findings[0].Title)
 			assert.Contains(t, stderr, "  Failed check: pending (exit code 7)\n")
 			assert.Contains(t, stderr, "  ⏸ Decision paused\n    Resume with: orpheus task run "+taskID+"\n")
@@ -161,7 +161,7 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "first", "command": first}, {"kind": "check", "name": "blocked", "command": blocked}}})
 	firstStdout, firstStderr := fixture.run("p\n", "task", "run", taskID)
 	is.Empty(firstStdout)
-	is.Contains(firstStderr, "Automated blocker decisions for "+taskID+" are paused; resume with `orpheus task run "+taskID+"`.")
+	is.Contains(firstStderr, "    ⏸ Decision paused\n      Resume with: orpheus task run "+taskID+"\n")
 
 	stateStore := fixture.taskStore
 	state, err := stateStore.Load("alpha", taskID)
@@ -174,10 +174,10 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 
 	secondStdout, secondStderr := fixture.run("r\np\n", "task", "run", taskID)
 	is.Empty(secondStdout)
-	is.Contains(secondStderr, "Resuming review attempt 1 at automated blocker decision for step \"blocked\".")
+	is.Contains(secondStderr, "◆ REVIEW · resumed\n")
+	is.Contains(secondStderr, "  Failed check: blocked (exit code 7)\n")
 	is.Contains(secondStderr, "Finding 1:")
 	is.Contains(secondStderr, "Decision for finding 1 [k=keep, d=downgrade advisory, w=waive/cancel, r=restart step, p=pause]:")
-	is.Contains(secondStderr, "Automated blocker decisions for "+taskID+" are paused; resume with `orpheus task run "+taskID+"`.")
 	retryIdx := strings.Index(secondStderr, "  ◇ 2/2 · blocked · check · attempt 2\n")
 	must.NotEqual(-1, retryIdx)
 	beforeRetry := strings.ToLower(secondStderr[:retryIdx])
@@ -205,8 +205,8 @@ func TestIntegrationWorkflowTaskRunResumesPausedAutomatedBlockerDecision(t *test
 	is.Nil(pausedAgain.FinishedAt, "a recorded result does not finish a paused attempt")
 
 	finalStdout, finalStderr := fixture.run("w\nAccepted for this task.\n", "task", "run", taskID)
-	is.Contains(finalStdout, "Review passed for "+taskID)
-	is.Contains(finalStderr, "Resuming review attempt 1 at automated blocker decision for step \"blocked\".")
+	is.Empty(finalStdout)
+	is.Contains(finalStderr, "◆ REVIEW · resumed\n")
 	is.Contains(finalStderr, "Finding 1:")
 	is.Contains(finalStderr, "  Failed check: blocked (exit code 7)\n")
 	is.Contains(finalStderr, "  ! Finding 1 waived: Accepted for this task.\n")

@@ -54,7 +54,6 @@ type Controller struct {
 	ScanFactory        task.BackendFactory
 	RunStore           ControllerStore
 	WorkStore          phaseexec.Store
-	Progress           func(Progress) error
 	Reporter           progress.Reporter
 	Logger             *slog.Logger
 	ProcessProbe       phaseexec.ProcessProbe
@@ -195,6 +194,9 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 	err = s.advance(ctx, runner, current, &inv)
 	return s.inspectAdvanceResult(ctx, opts.TaskID, inv.result, err)
 }
+
+// ErrProgressUnavailable means frontend output failed without answering a decision.
+var ErrProgressUnavailable = errors.New("render workflow context")
 
 func (s Controller) reporter() progress.Reporter {
 	return progress.OrNop(s.Reporter)
@@ -381,10 +383,6 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	case implementationRetry:
 		return s.retryImplementation(current, inv, outcome.RetryRequested)
 	case repairRequested:
-		prior := ReviewAttemptContext{ReviewContext: inv.base, Review: outcome.Review}
-		if err := s.Frontend.AutonomousFollowUp(prior, prior.Review.Attempt, outcome.FollowUp.FindingIndexes); err != nil {
-			return phaseDriver{}, err
-		}
 		if !outcome.PipelineRanThisInvocation {
 			return s.preparationDriver(inv, &outcome.FollowUp, false)
 		}
