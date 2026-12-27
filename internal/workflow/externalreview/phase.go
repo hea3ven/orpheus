@@ -92,8 +92,8 @@ func HasActiveSync(current work.State) bool {
 	return sync != nil
 }
 
-// Execute runs one external-review operation and invokes any operation-registered
-// post-commit progress reporting hook.
+// Execute runs one external-review operation, expands unverified resolver
+// output on failure, and reports progress against the saved state.
 func (s *Service) Execute(
 	ctx context.Context,
 	current work.State,
@@ -102,6 +102,9 @@ func (s *Service) Execute(
 ) (work.State, error) {
 	s.afterExecute = nil
 	saved, err := execute(ctx, current, op)
+	if err != nil && s.pendingResolver != nil {
+		s.finishUnverifiedResolver(ctx, err)
+	}
 	afterExecute := s.afterExecute
 	s.afterExecute = nil
 	if afterExecute != nil {
@@ -156,22 +159,6 @@ func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.S
 		return phaseexec.Return[Request, Outcome](outcome), nil
 	}
 	return s.nextBranch(current, intent, url)
-}
-
-// Execute runs one external-review operation and ensures any open conflict
-// resolver display is finished once with expanded output if execution fails
-// before merge verification settles.
-func (s *Service) Execute(
-	ctx context.Context,
-	current work.State,
-	op phaseexec.Operation,
-	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error),
-) (work.State, error) {
-	saved, err := execute(ctx, current, op)
-	if err != nil && s.pendingResolver != nil {
-		s.finishUnverifiedResolver(ctx, err)
-	}
-	return saved, err
 }
 
 func (s *Service) nextBranch(current work.State, intent Intent, url string) (phaseexec.Selection[Request, Outcome], error) {
@@ -477,26 +464,19 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
 			pending := s.takePendingResolver()
 			if err != nil {
-				if observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0 {
+				pending.Finish(phaseexec.OutputExpanded)
+				unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
+				if unresolved {
 					s.reportUnresolvedConflicts(observed.ConflictFiles)
 				} else {
 					s.reportCommitResolutionFailed()
 				}
-				if pending != nil {
-					pending.Finish(phaseexec.OutputExpanded)
-				}
 				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
-				if pending != nil {
-					unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
-					pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
-				}
+				pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
 				return res
 			}
-			if pending != nil {
-				pending.Finish(phaseexec.OutputClear)
-				pending.ReportVerified(s.reporter())
-			}
-			}
+			pending.Finish(phaseexec.OutputClear)
+			pending.ReportVerified(s.reporter())
 			head := observed.Head
 			s.afterExecute = func(_ work.State, err error) {
 				if err != nil {
