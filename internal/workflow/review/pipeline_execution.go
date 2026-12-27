@@ -44,7 +44,9 @@ type pipelineStep struct {
 	blockedNoticePending   bool
 	answeredFindings       []answeredFinding
 	terminal               *stepOutcome
-	submitted              *ManualSubmission
+	manualOwner            work.AttemptRef
+	manualResultReported   bool
+	pendingNoticePending   bool
 	safetyVersion          *work.StateVersion
 	verified               bool
 	outputFinished         bool
@@ -121,6 +123,21 @@ func (s *PipelineExecution) reportReviewerActivityAndUsage(current work.State, c
 		}
 	}
 	if outcome, ok := reviewerUsageOutcome(c.record); ok {
+		s.reporter().Outcome(outcome)
+	}
+}
+
+func (s *PipelineExecution) reportManualOutcome(current work.State) {
+	a := s.active
+	if a == nil || a.manualOwner.Step == nil || !a.notified || a.manualResultReported {
+		return
+	}
+	outcomes, ok := manualVerifiedOutcomes(current, a.manualOwner, s.opts.TaskID)
+	if !ok {
+		return
+	}
+	a.manualResultReported = true
+	for _, outcome := range outcomes {
 		s.reporter().Outcome(outcome)
 	}
 }
@@ -417,6 +434,9 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	owner := pending.Steps[len(pending.Steps)-1].Address
 	s.opts.Attempt = pending
 	s.opts.Attempt.Address = owner
+	if s.opts.Execution.kind != executionLimit {
+		a.manualOwner = owner
+	}
 	if !a.notified {
 		return pipelineOperation(s.noticeOperation(func() error {
 			return s.notifyManualStart(current, owner, a.step)
@@ -424,7 +444,8 @@ func (s *PipelineExecution) nextManual(current work.State) (phaseexec.Selection[
 	}
 	if s.opts.PauseBeforeManual {
 		a.terminal = &stepOutcome{status: pending.Status, stop: true}
-		return pipelineOperation(s.noticeOperation(s.pendingNotice, nil)), nil
+		a.pendingNoticePending = true
+		return s.finishStep(current)
 	}
 	if s.opts.PromptManualStep == nil {
 		return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, ErrInteractionRequired
@@ -545,14 +566,18 @@ func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[
 	if a.blockedNoticePending {
 		return pipelineOperation(s.noticeOperation(func() error { return reportNotice(s.opts, NoticeBlocked, a.step) }, func() { a.blockedNoticePending = false })), nil
 	}
-	if (a.submitted != nil || a.route != "") && s.opts.ManualSubmitted != nil {
-		receipt := a.prompt.receipt(current.ActiveWorkflow(), a.submitted, a.route)
+	s.reportManualOutcome(current)
+	if a.pendingNoticePending {
+		return pipelineOperation(s.noticeOperation(s.pendingNotice, func() { a.pendingNoticePending = false })), nil
+	}
+	if a.route != "" && s.opts.ManualSubmitted != nil {
+		receipt := a.prompt.routeReceipt(a.route)
 		return pipelineOperation(s.noticeOperation(func() error {
 			if err := s.opts.ManualSubmitted(receipt); err != nil {
 				return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
 			}
 			return nil
-		}, func() { a.submitted = nil; a.route = "" })), nil
+		}, func() { a.route = "" })), nil
 	}
 	result := *a.terminal
 	if result.stop {
@@ -640,8 +665,9 @@ func (s *PipelineExecution) manualAnswer(id phaseexec.InputID, answer ManualAsse
 		return s.responseOperation(id, RouteAnswer{Route: result.Route}, nil, stepOutcome{stop: true})
 	}
 	if result.Submission == nil {
-		return s.noticeOperation(s.pendingNotice, func() {
+		return s.noticeOperation(func() error { return nil }, func() {
 			s.active.terminal = &stepOutcome{status: s.opts.Attempt.Status, stop: true}
+			s.active.pendingNoticePending = true
 		}), nil
 	}
 	if s.active.inputID.Version != id.Version || s.active.inputID.Kind != id.Kind || !s.active.inputID.Owner.Equal(id.Owner) {
@@ -699,9 +725,6 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 					a.route = route.Route
 					a.verified = true
 					s.opts.Attempt.Address.Step = nil
-				}
-				if manual, ok := answer.(ManualSubmission); ok && manual.Decision != ManualAbort {
-					a.submitted = &manual
 				}
 			}
 			return result

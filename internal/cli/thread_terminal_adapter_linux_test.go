@@ -169,6 +169,7 @@ func TestIntegrationAdapterContractThreadBrowserRestoresTerminalAfterPasteAndDec
 			if tc.failOn == "" {
 				require.Contains(t, output.String(), "\x1b[?1049h")
 				require.Contains(t, output.String(), "\x1b[?1049l")
+				require.NotContains(t, output.String(), "draft edits discarded")
 				if tc.color {
 					require.Contains(t, output.String(), "\x1b[36m")
 				} else {

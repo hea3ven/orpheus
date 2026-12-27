@@ -328,6 +328,9 @@ func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessm
 					}
 					_, stderr, err := f.runError("", "task", "run", id)
 					require.ErrorIs(t, err, failure)
+					assert.NotContains(t, stderr, "✓ Approved")
+					assert.NotContains(t, stderr, "↩ Sent back")
+					assert.NotContains(t, stderr, "⏸ Review paused")
 					assert.NotContains(t, stderr, "Submitted manual review")
 					retained, _ := f.loadFinalTask(id)
 					assert.Equal(t, before, retained, "presentation failure must not save a decision or mark the review failed")

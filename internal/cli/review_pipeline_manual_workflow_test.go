@@ -43,7 +43,11 @@ func TestIntegrationWorkflowViewerFailureAndInterruptedAssessmentKeepPriorCheckA
 		require.ErrorIs(t, err, failure)
 		return review.ManualResult{}, review.ErrManualInputUnavailable
 	}
-	f.run("", "task", "run", id)
+	_, firstStderr := f.run("", "task", "run", id)
+	assert.Contains(t, firstStderr, "    ⏸ Review paused\n      Resume with: orpheus task run "+id+"\n")
+	assert.NotContains(t, firstStderr, "✓ Approved")
+	assert.NotContains(t, firstStderr, "Threads:")
+	assert.NotContains(t, firstStderr, "Submitted manual review")
 	paused, item := f.loadFinalTask(id)
 	assertTaskNotPublished(t, paused, item)
 	require.Len(t, paused.Reviews, 1)
@@ -61,7 +65,10 @@ func TestIntegrationWorkflowViewerFailureAndInterruptedAssessmentKeepPriorCheckA
 
 	f.options.Dependencies.Terminal.AssessReview = scriptedAssessment
 	_, stderr := f.run("a\n", "task", "run", id)
-	assert.Contains(t, stderr, "R1 ("+selected[:7]+")")
+	assert.Contains(t, stderr, "Full task: base → R2 ("+selected[:7]+")")
+	assert.Contains(t, stderr, "    ✓ Approved\n")
+	assert.NotContains(t, stderr, "✓ Approved (")
+	assert.NotContains(t, stderr, "Submitted manual review")
 	assert.NotContains(t, stderr, "Git status")
 	resumed, _ := f.loadFinalTask(id)
 	require.Len(t, resumed.Reviews, 1)

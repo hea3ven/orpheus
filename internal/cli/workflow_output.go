@@ -45,21 +45,11 @@ func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalD
 }
 
 func renderManualReceipt(output io.Writer, receipt review.ManualReceipt) error {
-	decision := "Approve"
-	if receipt.Decision == review.ManualRequestChanges {
-		decision = "Send back"
+	skipped := "none"
+	if len(receipt.Skipped) > 0 {
+		skipped = strings.Join(receipt.Skipped, ", ")
 	}
-	ids := func(values []string) string {
-		if len(values) == 0 {
-			return "none"
-		}
-		return strings.Join(values, ", ")
-	}
-	if receipt.Route != "" {
-		_, err := fmt.Fprintf(output, "Repair limit · %s · %s: %s. Skipped: %s. No approval. Next: %s.\n", receipt.Identity, receipt.Step, receipt.Route, ids(receipt.Skipped), receipt.Next)
-		return err
-	}
-	_, err := fmt.Fprintf(output, "Submitted manual review %q: %s. Opened: %s; updated: %s; %d replies, %d status changes. %s · %d open · %d skipped. Next: %s.\n", receipt.Step, decision, ids(receipt.Openings), ids(receipt.Updated), receipt.Replies, receipt.StatusChanges, receipt.Identity, receipt.Open, len(receipt.Skipped), receipt.Next)
+	_, err := fmt.Fprintf(output, "Repair limit · %s · %s: %s. Skipped: %s. No approval. Next: %s.\n", receipt.Identity, receipt.Step, receipt.Route, skipped, receipt.Next)
 	return err
 }
 

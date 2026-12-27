@@ -337,17 +337,26 @@ func (s *PipelineExecution) FinishError(current work.State, cause error) (Pipeli
 // executing a check, writing a receipt or starting another attempt. A failed
 // safety check is not a pause.
 func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (PipelineOutcome, error) {
-	if s.active != nil && s.active.safetyVersion == nil && (s.active.step.Kind == KindManual || s.opts.Execution.kind == executionLimit) && !errors.Is(cause, ErrInteractionRequired) && (s.opts.Context.Err() != nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, ErrManualInputUnavailable)) {
-		s.opts.current = &current
-		latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
-		if err != nil {
-			return PipelineOutcome{}, errors.Join(cause, err)
-		}
-		if latest.Status != taskstate.ReviewStatusFailed {
-			return PipelineOutcome{Status: latest.Status, Paused: true}, nil
-		}
+	if s.active == nil || s.active.safetyVersion != nil || (s.active.step.Kind != KindManual && s.opts.Execution.kind != executionLimit) {
+		return PipelineOutcome{}, cause
 	}
-	return PipelineOutcome{}, cause
+	if errors.Is(cause, ErrInteractionRequired) {
+		s.reportManualOutcome(current)
+		return PipelineOutcome{}, cause
+	}
+	if s.opts.Context.Err() == nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) && !errors.Is(cause, ErrManualInputUnavailable) {
+		return PipelineOutcome{}, cause
+	}
+	s.opts.current = &current
+	latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
+	if err != nil {
+		return PipelineOutcome{}, errors.Join(cause, err)
+	}
+	if latest.Status == taskstate.ReviewStatusFailed {
+		return PipelineOutcome{}, cause
+	}
+	s.reportManualOutcome(current)
+	return PipelineOutcome{Status: latest.Status, Paused: true}, nil
 }
 
 func reviewPipelineDiagnosticStatus(ctx context.Context, outcome PipelineOutcome, err error) string {
