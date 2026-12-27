@@ -15,7 +15,7 @@ import (
 )
 
 type reviewerCommand struct {
-	output         StepOutput
+	output         phaseexec.ProcessOutput
 	outputFinished bool
 	launched       bool
 	address        work.AttemptRef
@@ -30,12 +30,12 @@ type reviewerCommand struct {
 	usageReported  bool
 }
 
-func (c *reviewerCommand) finishOutput(disposition OutputDisposition, report func(string, taskstate.RecordRunUsageOptions)) {
+func (c *reviewerCommand) finishOutput(disposition phaseexec.OutputDisposition, report func(string, taskstate.RecordRunUsageOptions)) {
 	if c.outputFinished {
 		return
 	}
 	c.outputFinished = true
-	c.output.finish(disposition)
+	c.output.Close(disposition)
 	if c.usageReported || report == nil || c.usage.UsageCapture.Status != taskstate.UsageCaptureAmbiguous {
 		return
 	}

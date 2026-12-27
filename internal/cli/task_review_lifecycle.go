@@ -3,18 +3,18 @@ package cli
 import (
 	"context"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"log/slog"
+	"sync"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -91,15 +91,18 @@ func (f taskReviewLifecycleFrontend) PromptFreshReviewBlockerDispositions(
 }
 
 type taskImplementationRunner struct {
-	command *cobra.Command
-	deps    *invocationDependencies
-	logger  *slog.Logger
+	command     *cobra.Command
+	deps        *invocationDependencies
+	logger      *slog.Logger
+	diagnostics *terminalDiagnostics
 }
 
 func (r taskImplementationRunner) RunImplementation(
 	ctx context.Context,
 	run implementation.ImplementationRun,
-) agent.ExecutionResult {
+) implementation.ImplementationExecution {
+	outputMode := workflowOutputMode(r.command, r.logger, r.deps.terminal)
+	output := openProcessOutput(outputMode, r.diagnostics, !run.Start.Attempt.Execution.Interactive)
 	span := logging.Start(ctx, r.logger, "attached agent process", taskRunProcessAttrs(run.RepoID, run.TaskID, run.Start)...)
 	runner := phaseexec.Runner{Store: r.deps.taskStateStore.Workflows, Paths: r.deps.paths, RepositoryID: run.RepoID, TaskID: run.TaskID, Logger: r.logger}
 	attached := phaseexec.AttachedAgents{Launcher: r.deps.agentLauncher, RecordPID: func(owner work.AttemptRef, pid int) error {
@@ -108,17 +111,23 @@ func (r taskImplementationRunner) RunImplementation(
 	result := attached.Run(ctx, run.Start.Attempt.Address, phaseexec.AgentRun{
 		Prepared: run.Start.Prepared, Execution: run.Start.Attempt.Execution, Workdir: run.Start.ExecutionDir, Branch: run.Start.Setup.Branch,
 		Environment: stateEnvironmentEntries(r.deps.paths),
-		Stdin:       r.command.InOrStdin(), Stdout: r.command.OutOrStdout(), Stderr: r.command.ErrOrStderr(),
+		Stdin:       r.command.InOrStdin(), Stdout: output.Stdout, Stderr: output.Stderr,
 		UsageEnvironment: r.deps.usageCaptureEnvironment(), CaptureUsage: r.deps.captureUsage,
 		Logger: r.logger, Attempt: run.Start.Attempt.Attempt,
 	})
-	reportAmbiguousUsageCapture(r.command.ErrOrStderr(), run.Start.Attempt.Execution.Harness, result.Usage)
 	if result.Err == nil {
 		span.Finish(ctx, logging.StatusSuccess, slog.String("lifecycle_outcome", "success"), slog.Int("exit_code", 0))
 	} else {
 		span.Finish(ctx, taskRunProcessStatus(ctx, result.Err), taskRunProcessOutcomeAttrs(ctx, result.Err)...)
 	}
-	return result
+	var finishOnce sync.Once
+	finish := func(disposition phaseexec.OutputDisposition) {
+		finishOnce.Do(func() {
+			output.Close(disposition)
+			reportAmbiguousUsageCapture(r.command.ErrOrStderr(), run.Start.Attempt.Execution.Harness, result.Usage)
+		})
+	}
+	return implementation.ImplementationExecution{Result: result, FinishOutput: finish}
 }
 
 func taskReviewStartFromWorkflow(ctx workflow.ReviewAttemptContext) taskReviewStart {
@@ -172,7 +181,7 @@ func newTaskWorkflowController(
 		CandidateGit:       deps.reviewCandidateGit,
 		ReviewEffects:      effects,
 
-		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger},
+		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger, diagnostics: root.diagnostics},
 		AgentLauncher:        deps.agentLauncher,
 		Environment:          environmentEntries(deps.environment),
 		UsageCaptureEnv:      deps.usageCaptureEnvironment(),

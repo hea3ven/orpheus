@@ -102,8 +102,9 @@ func (o *rootOptions) configureLogging(command *cobra.Command) (configSource, er
 	return source, nil
 }
 
-// terminalDiagnostics holds stderr diagnostics while a review tail owns the
-// cursor. File records bypass this writer; file sink warnings do not.
+// terminalDiagnostics holds stderr diagnostics while a rolling display or
+// interactive agent owns the terminal. File records bypass this writer; file
+// sink warnings do not.
 type terminalDiagnostics struct {
 	mu      sync.Mutex
 	output  io.Writer

@@ -3,44 +3,97 @@ package cli
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
 
-func reviewOutputFactory(mode taskReviewOutputModeResult, diagnostics *terminalDiagnostics) func() review.StepOutput {
-	return func() review.StepOutput {
-		output := review.StepOutput{Stdout: mode.stdout, Stderr: mode.stderr}
-		if !mode.interactive {
-			return output
+type workflowOutputModeResult struct {
+	stdout      io.Writer
+	stderr      io.Writer
+	interactive bool
+	width       int
+	widthFunc   func() (int, bool)
+}
+
+func workflowOutputMode(command *cobra.Command, logger *slog.Logger, terminal TerminalCapabilities) workflowOutputModeResult {
+	terminal = terminal.withDefaults()
+	stdout := command.OutOrStdout()
+	stderr := command.ErrOrStderr()
+	stdoutInteractive := terminal.OutputIsTerminal(stdout)
+	stderrInteractive := terminal.OutputIsTerminal(stderr)
+	interactiveOutput := stdoutInteractive && stderrInteractive
+	outputWidth, _ := terminal.OutputWidth(stderr)
+	if logger != nil {
+		logger.DebugContext(command.Context(), "resolved workflow output mode",
+			slog.Bool("interactive_output", interactiveOutput),
+			slog.Int("output_width", outputWidth),
+			slog.Bool("stdout_interactive", stdoutInteractive),
+			slog.Bool("stderr_interactive", stderrInteractive),
+		)
+	}
+	return workflowOutputModeResult{
+		stdout:      stdout,
+		stderr:      stderr,
+		interactive: interactiveOutput,
+		width:       outputWidth,
+		widthFunc: func() (int, bool) {
+			return terminal.OutputWidth(stderr)
+		},
+	}
+}
+
+func openProcessOutput(mode workflowOutputModeResult, diagnostics *terminalDiagnostics, rolling bool) phaseexec.ProcessOutput {
+	output := phaseexec.ProcessOutput{Stdout: mode.stdout, Stderr: mode.stderr}
+	if !mode.interactive {
+		return output
+	}
+	var flushDiagnostics func()
+	if diagnostics != nil {
+		flushDiagnostics = diagnostics.deferWrites()
+	}
+	if !rolling {
+		if flushDiagnostics != nil {
+			output.Finish = func(phaseexec.OutputDisposition) {
+				flushDiagnostics()
+			}
 		}
-		tail := newRollingTail(mode.stderr, mode.width, mode.widthFunc)
-		stdout := newTailStreamWriter(tail, tailStreamStdout)
-		stderr := newTailStreamWriter(tail, tailStreamStderr)
-		var flushDiagnostics func()
-		if diagnostics != nil {
-			flushDiagnostics = diagnostics.deferWrites()
-		}
-		output.Stdout, output.Stderr = stdout, stderr
-		output.Finish = func(disposition review.OutputDisposition) {
+		return output
+	}
+	tail := newRollingTail(mode.stderr, mode.width, mode.widthFunc)
+	stdout := newTailStreamWriter(tail, tailStreamStdout)
+	stderr := newTailStreamWriter(tail, tailStreamStderr)
+	var finishOnce sync.Once
+	output.Stdout, output.Stderr = stdout, stderr
+	output.Finish = func(disposition phaseexec.OutputDisposition) {
+		finishOnce.Do(func() {
 			stdout.flush()
 			stderr.flush()
 			finish := tailFinishClear
 			switch disposition {
-			case review.OutputTail:
+			case phaseexec.OutputTail:
 				finish = tailFinishLive
-			case review.OutputExpanded:
+			case phaseexec.OutputExpanded:
 				finish = tailFinishExpanded
 			}
 			tail.finish(finish)
 			if flushDiagnostics != nil {
 				flushDiagnostics()
 			}
-		}
-		return output
+		})
+	}
+	return output
+}
+
+func reviewOutputFactory(mode workflowOutputModeResult, diagnostics *terminalDiagnostics) func() phaseexec.ProcessOutput {
+	return func() phaseexec.ProcessOutput {
+		return openProcessOutput(mode, diagnostics, true)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"sort"
 	"strings"
@@ -191,6 +192,7 @@ type semanticAgentOutcome struct {
 	completion            *agent.CompleteOptions
 	startFailure          error
 	captureContext        bool
+	readStdin             bool
 	exitWithoutCompletion bool
 	err                   error
 }
@@ -199,6 +201,8 @@ type semanticAgentLaunch struct {
 	command     agentexec.Command
 	dir         string
 	environment map[string]string
+	stdin       string
+	hasStdin    bool
 }
 
 type semanticAgentLauncher struct {
@@ -224,7 +228,15 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	if outcome.review != (environment["ORPHEUS_AGENT_PURPOSE"] == "review") {
 		return errors.New("scripted agent outcome does not match launch purpose")
 	}
-	l.launches = append(l.launches, semanticAgentLaunch{command: command, dir: opts.Dir, environment: environment})
+	launch := semanticAgentLaunch{command: command, dir: opts.Dir, environment: environment, hasStdin: opts.Stdin != nil}
+	if outcome.readStdin && opts.Stdin != nil {
+		data, err := io.ReadAll(opts.Stdin)
+		if err != nil {
+			return err
+		}
+		launch.stdin = string(data)
+	}
+	l.launches = append(l.launches, launch)
 	if l.beforeStart != nil {
 		l.beforeStart()
 	}

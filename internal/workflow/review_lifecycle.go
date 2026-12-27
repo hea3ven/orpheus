@@ -24,7 +24,7 @@ type ReviewPipelinePresentation struct {
 	Stdout io.Writer
 	Stderr io.Writer
 
-	OpenOutput           func() review.StepOutput
+	OpenOutput           func() phaseexec.ProcessOutput
 	Report               func(review.Notice, review.Step) error
 	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 

@@ -811,7 +811,7 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 	if len(execOptions) > 0 {
 		execOpts = execOptions[0]
 	}
-	outputMode := taskReviewOutputMode(command, logger, execOpts.terminal)
+	outputMode := workflowOutputMode(command, logger, execOpts.terminal)
 	presentation := workflow.ReviewPipelinePresentation{
 		Stdout:     outputMode.stdout,
 		Stderr:     outputMode.stderr,
@@ -857,41 +857,6 @@ func attachInteractiveReviewHooks(
 		return promptAutomatedBlockerDecisions(command, reviewInput, blockers)
 	}
 	return presentation
-}
-
-type taskReviewOutputModeResult struct {
-	stdout      io.Writer
-	stderr      io.Writer
-	interactive bool
-	width       int
-	widthFunc   func() (int, bool)
-}
-
-func taskReviewOutputMode(command *cobra.Command, logger *slog.Logger, terminal TerminalCapabilities) taskReviewOutputModeResult {
-	terminal = terminal.withDefaults()
-	stdout := command.OutOrStdout()
-	stderr := command.ErrOrStderr()
-	stdoutInteractive := terminal.OutputIsTerminal(stdout)
-	stderrInteractive := terminal.OutputIsTerminal(stderr)
-	interactiveOutput := stdoutInteractive && stderrInteractive
-	outputWidth, _ := terminal.OutputWidth(stderr)
-	if logger != nil {
-		logger.DebugContext(command.Context(), "resolved task review output mode",
-			slog.Bool("interactive_output", interactiveOutput),
-			slog.Int("output_width", outputWidth),
-			slog.Bool("stdout_interactive", stdoutInteractive),
-			slog.Bool("stderr_interactive", stderrInteractive),
-		)
-	}
-	return taskReviewOutputModeResult{
-		stdout:      stdout,
-		stderr:      stderr,
-		interactive: interactiveOutput,
-		width:       outputWidth,
-		widthFunc: func() (int, bool) {
-			return terminal.OutputWidth(stderr)
-		},
-	}
 }
 
 type taskReviewStart struct {
