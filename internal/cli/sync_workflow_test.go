@@ -3,9 +3,11 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strings"
 	"testing"
@@ -41,7 +43,21 @@ func TestIntegrationWorkflowTaskSyncPollsExistingPRURLWithoutPushOrMutation(t *t
 
 			stdout, stderr := f.run("", "task", "run", item.ID)
 
-			assert.Contains(t, stderr, "EXTERNAL REVIEW")
+			assert.Contains(t, stderr, strings.Join([]string{
+				"◆ EXTERNAL REVIEW · resumed",
+				"  PR: " + fixturePRURL,
+				"  Branch: " + checkout.branch + " → main",
+				"",
+				"  PR still open",
+			}, "\n")+"\n")
+			assert.Equal(t, 1, strings.Count(stderr, "  PR still open\n"))
+			if missingMetadata {
+				assert.Contains(t, stderr, "  ! Branch sync skipped: task metadata target is incomplete or unsupported: orpheus.branch is missing\n")
+			} else {
+				assert.Contains(t, stderr, `  ! Branch sync skipped: task metadata target is incomplete or unsupported: orpheus.branch="`+checkout.branch+`" and orpheus.worktree="/fixture/unused-worktree" do not match`)
+			}
+			assert.NotContains(t, stderr, "Branch up to date")
+			assert.NotContains(t, stderr, "Pushed "+checkout.branch)
 			assert.Contains(t, stdout, "Synced "+taskID)
 			assert.Contains(t, stdout, "PR "+fixturePRURL+" is still open for review")
 			assert.Equal(t, reads+1, pr.statusReads)
@@ -112,7 +128,22 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			stdout, stderr := f.run("", command...)
 
 			assert.True(t, lockFreeDuringAgent, "conflict resolver must execute without holding the global mutation lock")
-			assert.Contains(t, stderr, "EXTERNAL REVIEW")
+			assert.Contains(t, stderr, strings.Join([]string{
+				"◆ EXTERNAL REVIEW · resumed",
+				"  PR: " + fixturePRURL,
+				"  Branch: " + f.checkout.branch + " → main",
+				"",
+				"  PR still open",
+			}, "\n")+"\n")
+			assert.Equal(t, 1, strings.Count(stderr, "  PR still open\n"))
+			conflictsIdx := strings.Index(stderr, "  ! Merge conflicts in conflict.txt")
+			resolvedIdx := strings.Index(stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
+			pushedIdx := strings.Index(stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
+			require.NotEqual(t, -1, conflictsIdx)
+			require.NotEqual(t, -1, resolvedIdx)
+			require.NotEqual(t, -1, pushedIdx)
+			assert.Less(t, conflictsIdx, resolvedIdx)
+			assert.Less(t, resolvedIdx, pushedIdx)
 			assert.Contains(t, stdout, f.taskID)
 			assert.Contains(t, stdout, "resolved merge conflicts with the configured agent")
 			assert.True(t, f.syncGit.resolved)
@@ -177,7 +208,11 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.NotContains(t, instructions, "one-time completion handoff")
 			assert.NotContains(t, instructions, "PR-ready completion data")
 			assert.Equal(t, f.checkout.branch, launch.environment["ORPHEUS_BRANCH"])
-			f.run("", "task", "run", f.taskID)
+			_, followUpStderr := f.run("", "task", "run", f.taskID)
+			assert.Contains(t, followUpStderr, "  PR still open\n")
+			assert.Contains(t, followUpStderr, "  ✓ Branch up to date\n")
+			assert.NotContains(t, followUpStderr, "Pushed "+f.checkout.branch)
+			assert.NotContains(t, followUpStderr, "Resolved conflicts locally")
 			assert.Len(t, f.agent.launches, 2)
 			assert.Equal(t, 1, f.syncGit.commits)
 			require.NotEmpty(t, f.syncGit.calls)
@@ -232,6 +267,15 @@ func TestIntegrationWorkflowTaskSyncClosesBackendAndRecordsLocalAuditForMergedPR
 		"◆ EXTERNAL REVIEW · resumed",
 		"◆ FINALIZATION",
 	}, extractPhaseHeadings(stderr))
+	assert.Contains(t, stderr, strings.Join([]string{
+		"◆ EXTERNAL REVIEW · resumed",
+		"  PR: " + fixturePRURL,
+		"  Branch: " + f.checkout.branch + " → main",
+		"",
+		"  ✓ PR merged",
+	}, "\n")+"\n")
+	assert.Equal(t, 1, strings.Count(stderr, "  ✓ PR merged\n"))
+	assert.Less(t, strings.Index(stderr, "  ✓ PR merged\n"), strings.Index(stderr, "◆ FINALIZATION\n"))
 	assert.Contains(t, stdout, "Finalized "+f.taskID)
 	assert.Contains(t, stdout, "PR "+fixturePRURL+" is merged")
 	assert.Contains(t, stdout, "Backend task was closed")
@@ -289,10 +333,20 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				assert.ErrorIs(t, err, f.pr.statusError)
 			}
 			assert.Empty(t, stdout)
-			assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed")
+			assert.Contains(t, stderr, strings.Join([]string{
+				"◆ EXTERNAL REVIEW · resumed",
+				"  PR: " + fixturePRURL,
+				"  Branch: " + f.checkout.branch + " → main",
+			}, "\n")+"\n")
 			assert.Equal(t, reads+1, f.pr.statusReads)
 			assert.Len(t, f.syncGit.calls, syncCalls, "provider failure or closure must not start another branch sync")
 			if message == "closed without merge" {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ! PR closed without merging",
+					"    Task remains open",
+					"    Cancel with: orpheus task cancel " + before.ID,
+				}, "\n")+"\n")
+				assert.Equal(t, 1, strings.Count(stderr, "PR closed without merging"))
 				require.ErrorContains(t, err, "orpheus task cancel "+before.ID)
 				saved, item := f.loadFinalTask(before.ID)
 				assert.Equal(t, before, item)
@@ -316,12 +370,24 @@ func TestIntegrationWorkflowTaskSyncExistingPRErrorsDoNotMutateBackendOrAudit(t 
 				}
 				require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
 				assert.Equal(t, "pr_closed_unmerged", detail.Detail.Kind)
-				_, _, retryErr := f.runError("", "task", "run", before.ID)
+				_, retryStderr, retryErr := f.runError("", "task", "run", before.ID)
 				require.ErrorContains(t, retryErr, "orpheus task cancel "+before.ID)
+				assert.Contains(t, retryStderr, strings.Join([]string{
+					"◆ EXTERNAL REVIEW · resumed",
+					"  PR: " + fixturePRURL,
+					"  Branch: " + f.checkout.branch + " → main",
+					"  Status: PR closed without merging",
+					"    Task remains open",
+					"    Cancel with: orpheus task cancel " + before.ID,
+				}, "\n")+"\n")
+				assert.NotContains(t, retryStderr, "  ! PR closed without merging", "saved terminal outcome is context, not a new observation")
 				assert.Equal(t, reads+1, f.pr.statusReads)
 				assertSyncUnchanged(t, f, saved, item)
 				checkCancellationAfterClosedPR(t, f, saved, item)
 			} else {
+				assert.NotContains(t, stderr, "PR still open")
+				assert.NotContains(t, stderr, "PR merged")
+				assert.NotContains(t, stderr, "PR closed without merging")
 				assertSyncUnchanged(t, f, initial, before)
 			}
 		})
@@ -450,4 +516,76 @@ func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResol
 		assert.Equal(t, "multiple_matching_antigravity_sessions", finished.UsageCapture.Reason)
 		assert.Equal(t, 2, finished.UsageCapture.CandidateCount)
 	})
+}
+
+type failOnStderrToken struct {
+	token string
+	err   error
+	buf   bytes.Buffer
+}
+
+func (w *failOnStderrToken) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(w.token)) {
+		return 0, w.err
+	}
+	return w.buf.Write(p)
+}
+
+func TestIntegrationWorkflowTaskSyncStopsBeforePollingWhenContextWriteFails(t *testing.T) {
+	f := newDeliveredSyncFixture(t)
+	before, beforeItem := f.loadFinalTask(f.taskID)
+	reads := f.pr.statusReads
+	writeErr := errors.New("stderr unavailable")
+	stderr := &failOnStderrToken{token: "  PR: ", err: writeErr}
+
+	err := f.runWithWriters("", io.Discard, stderr, "task", "run", f.taskID)
+
+	require.ErrorIs(t, err, writeErr)
+	assert.Contains(t, stderr.buf.String(), "◆ EXTERNAL REVIEW · resumed\n")
+	assert.Equal(t, reads, f.pr.statusReads, "failed context write must stop before polling the PR provider")
+	assert.Empty(t, f.syncGit.calls, "failed context write must not start branch synchronization")
+	after, afterItem := f.loadFinalTask(f.taskID)
+	assert.Equal(t, before, after)
+	assert.Equal(t, beforeItem, afterItem)
+}
+
+func TestIntegrationWorkflowTaskSyncDistinguishesLocalAheadBranchPolicies(t *testing.T) {
+	f := newDeliveredSyncFixture(t)
+	remoteBefore := f.remoteHead()
+	f.checkout.write("local-followup.txt", "operator commit\n")
+	f.checkout.stageWorkingFiles()
+	require.NoError(t, f.checkout.commitIndex("chore: local follow-up", "operator"))
+	localHead := f.checkout.head
+	require.NotEqual(t, remoteBefore, localHead)
+
+	_, batchStderr := f.run("", "task", "sync")
+	assert.Contains(t, batchStderr, "  PR still open\n")
+	assert.Contains(t, batchStderr, "  Local branch "+f.checkout.branch+" already includes main; batch sync left remote unchanged\n")
+	assert.NotContains(t, batchStderr, "Branch up to date")
+	assert.NotContains(t, batchStderr, "  ✓ Pushed "+f.checkout.branch)
+	assert.Equal(t, remoteBefore, f.remoteHead())
+
+	pushErr := errors.New("origin push unavailable")
+	f.syncGit.pushError = pushErr
+	_, pushFailStderr, err := f.runError("", "task", "run", f.taskID)
+	require.ErrorIs(t, err, pushErr)
+	assert.Contains(t, pushFailStderr, "  Local branch "+f.checkout.branch+" already includes main ("+localHead[:7]+"); remote is behind\n")
+	assert.Contains(t, pushFailStderr, strings.Join([]string{
+		"  ! Local " + f.checkout.branch + " at " + localHead[:7] + " · remote push not confirmed",
+		"    Retry with: orpheus task run " + f.taskID,
+	}, "\n")+"\n")
+	assert.NotContains(t, pushFailStderr, "updated at", "local-ahead push failure must not claim a local branch update")
+	assert.NotContains(t, pushFailStderr, "Merged ")
+	assert.Equal(t, remoteBefore, f.remoteHead())
+
+	f.syncGit.pushError = nil
+	_, runStderr := f.run("", "task", "run", f.taskID)
+	assert.Contains(t, runStderr, "  ✓ Verified branch checkpoint "+localHead[:7]+" unchanged\n")
+	assert.Contains(t, runStderr, "  PR still open\n")
+	aheadIdx := strings.Index(runStderr, "  Local branch "+f.checkout.branch+" already includes main ("+localHead[:7]+"); remote is behind\n")
+	pushedIdx := strings.Index(runStderr, "  ✓ Pushed "+f.checkout.branch+" ("+localHead[:7]+")\n")
+	require.NotEqual(t, -1, aheadIdx)
+	require.NotEqual(t, -1, pushedIdx)
+	assert.Less(t, aheadIdx, pushedIdx)
+	assert.Equal(t, localHead, f.remoteHead())
 }

@@ -150,6 +150,10 @@ func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t 
 			require.NotNil(t, native[0].Rollback, "a failed native begin or resolver can settle only by independently verified restoration")
 			assert.Contains(t, native[0].Rollback.Reason, cause.Error())
 			if failure == "conflict agent" {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ✓ Restored branch checkpoint " + head[:7],
+					"    Retry with: orpheus task run " + f.taskID,
+				}, "\n")+"\n")
 				assert.Equal(t, 1, f.syncGit.rollbacks)
 				assert.False(t, f.syncGit.mergeActive)
 				events := resolverEvents(state.Events)
@@ -157,6 +161,10 @@ func TestIntegrationWorkflowTaskSyncContinuesAfterGitAndConflictAgentFailures(t 
 				assert.Equal(t, taskstate.EventSyncConflictFailed, events[1].Type)
 				assert.Equal(t, taskstate.RunStatusFailed, events[1].Execution.Status)
 			} else {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ✓ Verified branch checkpoint " + head[:7] + " unchanged",
+					"    Retry with: orpheus task run " + f.taskID,
+				}, "\n")+"\n")
 				assert.Empty(t, resolverEvents(state.Events))
 				assert.Len(t, f.agent.launches, 1)
 			}
@@ -234,6 +242,26 @@ func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfte
 				assert.Less(t, openIdx, closedIdx)
 				assert.Less(t, closedIdx, mergedIdx)
 				assert.Less(t, mergedIdx, finalizationIdx)
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  PR: " + fixturePRURL,
+					"  Branch: orpheus/" + openID + " → main",
+					"",
+					"  PR still open",
+				}, "\n")+"\n")
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  PR: " + closedURL,
+					"  Branch: orpheus/beta-closed → main",
+					"",
+					"  ! PR closed without merging",
+					"    Task remains open",
+					"    Cancel with: orpheus task cancel beta-closed",
+				}, "\n")+"\n")
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  PR: " + mergedURL,
+					"  Branch: orpheus/beta-merged → main",
+					"",
+					"  ✓ PR merged",
+				}, "\n")+"\n")
 			}
 			assert.Contains(t, stdout, "Synced "+openID+": PR "+fixturePRURL+" is still open for review")
 			assert.Contains(t, stdout, "Finalized beta-merged: PR "+mergedURL+" is merged. Backend task was closed.")

@@ -97,6 +97,7 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 		ProcessProbe:     s.ProcessProbe,
 		Load:             runner.Load,
 		Checkpoint:       runner.Commit,
+		Reporter:         s.reporter(),
 		Logger:           s.Logger,
 		Observed: func(prState pullrequest.State) error {
 			return s.notify(base.RepoID(), base.Task, true, applyObservedPRState(prState))
@@ -108,6 +109,9 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 	}
 	return phaseDriver{
 		phase: progress.Phase{Kind: progress.PhaseExternalReview, Resumed: true},
+		execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
+			return phase.Execute(ctx, current, op, runner.Execute)
+		},
 		next: func(_ context.Context, current work.State) (phaseSelection, error) {
 			selected, err := phase.Next(current, intent)
 			if err != nil {
@@ -117,32 +121,37 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 				return runPhase(op), nil
 			}
 			outcome, _ := selected.Outcome()
-			switch outcome := outcome.(type) {
-			case externalreview.Reconciled:
-				inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
-				return endPhase(phaseStopped{}), nil
-			case externalreview.Open:
-				inv.result.ExternalReview = &ExternalReviewResult{
-					TaskID:  base.TaskID(),
-					PRURL:   outcome.PRURL,
-					Updated: outcome.Updated,
-					Reason:  outcome.Reason,
-				}
-				return endPhase(phaseStopped{}), nil
-			case externalreview.Merged:
-				if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
-					return phaseSelection{}, err
-				}
-				return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
-			case externalreview.ClosedUnmerged:
-				if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
-					return phaseSelection{}, err
-				}
-				return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
-			default:
-				return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
-			}
+			return s.finishExternalReview(inv, current, outcome)
 		}}
+}
+
+func (s Controller) finishExternalReview(inv *advanceInvocation, current work.State, outcome externalreview.Outcome) (phaseSelection, error) {
+	base := inv.base
+	switch outcome := outcome.(type) {
+	case externalreview.Reconciled:
+		inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
+		return endPhase(phaseStopped{}), nil
+	case externalreview.Open:
+		inv.result.ExternalReview = &ExternalReviewResult{
+			TaskID:  base.TaskID(),
+			PRURL:   outcome.PRURL,
+			Updated: outcome.Updated,
+			Reason:  outcome.Reason,
+		}
+		return endPhase(phaseStopped{}), nil
+	case externalreview.Merged:
+		if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateMerged)); err != nil {
+			return phaseSelection{}, err
+		}
+		return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
+	case externalreview.ClosedUnmerged:
+		if err := s.notifySnapshot(base.Task, current, true, applyObservedPRState(pullrequest.StateClosed)); err != nil {
+			return phaseSelection{}, err
+		}
+		return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
+	default:
+		return phaseSelection{}, fmt.Errorf("unsupported external review outcome %T", outcome)
+	}
 }
 
 func (s Controller) finalizationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
@@ -202,6 +211,7 @@ func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDri
 			if op, pending := externalreview.AdmitDelivery(current, delivered.Publication); pending {
 				return runPhase(op), nil
 			}
+			s.reporter().Outcome(progress.Info("Awaiting external review"))
 			return endPhase(phaseStopped{}), s.notifySnapshot(delivered.Task, current, false, nil)
 		},
 	}

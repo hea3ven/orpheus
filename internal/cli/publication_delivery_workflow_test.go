@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/pullrequest"
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
@@ -54,7 +55,19 @@ func TestIntegrationWorkflowReviewApprovalContinuesToVerifiedPRDelivery(t *testi
 		"  ✓ Pushed " + branch,
 		"  ✓ Created PR " + fixturePRURL,
 		"  ✓ Linked PR to task",
+		"",
+		"◆ EXTERNAL REVIEW",
+		"  Awaiting external review",
 	}, "\n")+"\n")
+	headingIdx := strings.Index(stderr, "◆ EXTERNAL REVIEW\n")
+	require.NotEqual(t, -1, headingIdx)
+	afterHeading := stderr[headingIdx:]
+	legacyIdx := strings.Index(afterHeading, "== EXTERNAL REVIEW ==")
+	if legacyIdx >= 0 {
+		afterHeading = afterHeading[:legacyIdx]
+	}
+	assert.Equal(t, "◆ EXTERNAL REVIEW\n  Awaiting external review\n", strings.TrimRight(afterHeading, "\n")+"\n", "initial External Review handoff must show only Awaiting external review beneath the heading")
+	assert.NotContains(t, stderr, "PR still open")
 	assert.NotContains(t, stderr, "Confirmed remote branch")
 	assert.NotContains(t, stderr, "Recovered PR")
 	assert.NotContains(t, stderr, "Confirmed PR link")
@@ -421,6 +434,35 @@ func TestIntegrationWorkflowPRDeliveryPartialFailuresPreserveVerifiedFactsAndRet
 		assert.Equal(t, fixturePRURL, receipt.PullRequest.URL)
 		assert.NotNil(t, pub.PrivateRefsReleasedAt)
 		assert.Equal(t, otherPR, item.OrpheusMetadata().PRURL)
+	})
+
+	t.Run("failed PR binding save does not claim awaiting external review", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, pr := f.withCapturedPRInput()
+		saveErr := errors.New("external review entry save failed")
+		f.rejectWorkWrite(id, saveErr, func(w *work.Workflow) bool {
+			_, ok := w.LastPhase().(*work.ExternalReviewPhase)
+			return ok
+		})
+
+		_, firstStderr, err := f.runError("a\n", "task", "run", id)
+
+		require.ErrorIs(t, err, saveErr)
+		assert.Contains(t, firstStderr, "◆ EXTERNAL REVIEW\n")
+		assert.NotContains(t, firstStderr, "Awaiting external review", "handoff must not claim waiting before binding is saved")
+		pending, item := f.loadFinalTask(id)
+		pub, ok := pending.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		require.True(t, ok, "failed External Review binding save must keep the workflow in Publication")
+		require.IsType(t, &work.PullRequestDelivery{}, pub.Delivery)
+		assert.NotNil(t, pub.PrivateRefsReleasedAt)
+		assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+		readsAfterDelivery := pr.statusReads
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+		_, retryStderr := f.run("", "task", "run", id)
+		assert.Contains(t, retryStderr, "◆ EXTERNAL REVIEW\n  Awaiting external review\n")
+		assert.Equal(t, readsAfterDelivery, pr.statusReads, "initial handoff retry must bind without polling")
+		assertPRDeliveryCompleted(t, f, id, checkout.head)
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -162,6 +163,8 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 				assert.Equal(t, before, f.checkout.head)
 			}
 			if tc.name == "process outcome" {
+				assert.Contains(t, stderr, "  ! Conflict resolver is still live (")
+				assert.Contains(t, stderr, "    Next: wait for it to finish, then retry with orpheus task run "+f.taskID+"\n")
 				require.ErrorContains(t, err, "sync conflict resolver is still live")
 				require.NotNil(t, view.ActiveSyncConflict.Execution)
 				assert.Contains(t, probed, view.ActiveSyncConflict.Execution.SupervisorPID, "immediate recovery uses the configured probe")
@@ -182,6 +185,11 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 				}
 			}
 			if tc.name == "local result" {
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ! Resolved conflicts locally at " + f.checkout.head[:7] + " · local result not saved",
+					"    Next: inspect checkout, then retry with orpheus task run " + f.taskID,
+				}, "\n")+"\n")
+				assert.NotContains(t, stderr, "  ✓ Resolved conflicts locally at ")
 				shown, _ := f.mustExecute("task", "show", f.taskID)
 				assert.Contains(t, shown, "Status: needs_attention")
 				assert.Contains(t, shown, "unresolved sync conflict recovery; inspect the checkout before retrying task run or task sync")
@@ -193,6 +201,14 @@ func TestIntegrationWorkflowTaskSyncConflictStopsExternalMutationsWhenObservatio
 				require.NoError(t, json.Unmarshal([]byte(shownJSON), &detail))
 				assert.Equal(t, "needs_attention", detail.Status)
 				assert.Equal(t, "sync_conflict_recovery", detail.Detail.Kind)
+			}
+			if tc.name == "remote observation" {
+				assert.Contains(t, stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
+				assert.Contains(t, stderr, strings.Join([]string{
+					"  ! Pushed " + f.checkout.branch + " (" + f.checkout.head[:7] + ") · remote confirmation not saved",
+					"    Retry with: orpheus task run " + f.taskID,
+				}, "\n")+"\n")
+				assert.NotContains(t, stderr, "  ✓ Pushed "+f.checkout.branch)
 			}
 			if tc.name == "resolver usage" {
 				require.NotNil(t, owned.ConflictResolution)
@@ -226,7 +242,16 @@ func TestIntegrationWorkflowTaskSyncConflictRecoversObservedPushWithoutRepeating
 
 	stdout, stderr := f.run("", "task", "run", f.taskID)
 
-	assert.Contains(t, stderr, "EXTERNAL REVIEW")
+	assert.Contains(t, stderr, strings.Join([]string{
+		"◆ EXTERNAL REVIEW · resumed",
+		"  PR: " + fixturePRURL,
+		"  Branch: " + f.checkout.branch + " → main",
+		"",
+		"  ✓ Confirmed PR branch " + f.checkout.branch + " at " + head[:7],
+		"  PR still open",
+	}, "\n")+"\n")
+	assert.Contains(t, stderr, "  ✓ Branch up to date\n")
+	assert.NotContains(t, stderr, "  ✓ Pushed "+f.checkout.branch)
 	assert.Contains(t, stdout, "is still open for review")
 	assert.Len(t, f.agent.launches, 2)
 	assert.Equal(t, 1, observed.commits)
