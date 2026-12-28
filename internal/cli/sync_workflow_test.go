@@ -198,11 +198,14 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 				"# Orpheus Sync Conflict Resolution Context", "- ID: " + f.taskID, "- Pull request: " + fixturePRURL,
 				"- Registered default branch: release/other", "- Integration destination: origin/main at " + f.pr.repo.originHeads["main"],
 				"- Current branch: " + f.checkout.branch, `  - "conflict.txt"`, `  - " café\n.txt "`,
-				"Resolve only the merge conflicts", "Do not implement unrelated task changes", "non-interactive sync conflict-resolution session",
+				"Understand the intent of both branches", "Leave the repository in a working state", "files that Git merged without conflicts",
+				"Do not implement unrelated changes", "context only", "non-interactive sync conflict-resolution session",
 				"Do not run `orpheus agent done` or `orpheus task run`", "Do not create commits, push branches", "Leave the merge in progress", "Orpheus sync will commit and push after you exit",
 			} {
 				assert.Contains(t, instructions, fact)
 			}
+			assert.NotContains(t, instructions, "Resolve only the merge conflicts")
+			assert.NotContains(t, instructions, "AGENTS.md")
 			assert.NotContains(t, instructions, "one-time completion handoff")
 			assert.NotContains(t, instructions, "PR-ready completion data")
 			assert.Equal(t, f.checkout.branch, launch.environment["ORPHEUS_BRANCH"])
