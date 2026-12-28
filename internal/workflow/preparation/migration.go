@@ -171,9 +171,8 @@ func ApplyWorkflowReset(ctx context.Context, git ResetGit, req WorkflowResetRequ
 		return applyWorktreeToRepoRootReset(ctx, git, plan, req)
 	case workflowResetRepoRootToWorktree:
 		return applyRepoRootToWorktreeReset(ctx, git, plan, req)
-	default:
-		return fmt.Errorf("unsupported workflow reset mode")
 	}
+	return nil
 }
 
 func validateCrossModeResetPreflight(ctx context.Context, git ResetGit, plan workflowResetPlan, req WorkflowResetRequest) error {
@@ -220,9 +219,6 @@ func migrateExistingWorktreeToRepoRoot(ctx context.Context, git ResetGit, plan w
 		return err
 	}
 	if err := git.CheckRepoRootIgnoredObstructions(ctx, plan.repoPath, req.Target.Commit); err != nil {
-		return err
-	}
-	if err := tasktarget.CheckWorktree(ctx, git, plan.sourceDir, req.Branch, plan.commonDir); err != nil {
 		return err
 	}
 	if err := checkWorktreeUnlockedForReset(ctx, git, plan.repoPath, plan.sourceDir); err != nil {

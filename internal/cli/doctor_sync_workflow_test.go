@@ -36,7 +36,7 @@ func testDoctorCompletesPushedSyncConflict(t *testing.T) {
 	fixture.options.Dependencies.DoctorEffects.SyncGit = fixture.syncGit
 	store := taskstate.NewStore(fixture.paths)
 	runner := phaseexec.Runner{Store: workstate.NewStore(fixture.paths), Paths: fixture.paths, RepositoryID: "alpha", TaskID: id}
-	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, branchsync.TaskBranchConflictCheckpoint{LocalHead: previous, RemoteHead: previous, MergeSource: fixture.checkout.initial}))
+	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchConflictCheckpoint{LocalHead: previous, RemoteHead: previous, MergeSource: fixture.checkout.initial}))
 	require.NoError(t, err)
 	view, err := store.Load("alpha", id)
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func testDoctorCompletesPushedSyncConflict(t *testing.T) {
 func testDoctorRollsBackSyncConflict(t *testing.T) {
 	t.Helper()
 	fixture := newDeliveredSyncFixture(t)
-	id, branch := fixture.taskID, fixture.checkout.branch
+	id := fixture.taskID
 	taskHead := fixture.checkout.head
 	// The checkpoint and native conflicted merge exist, with no durable
 	// resolver start or local result. Doctor may roll back the native merge.
@@ -90,7 +90,7 @@ func testDoctorRollsBackSyncConflict(t *testing.T) {
 	fixture.options.Dependencies.DoctorEffects.SyncGit = fixture.syncGit
 	store := taskstate.NewStore(fixture.paths)
 	runner := phaseexec.Runner{Store: workstate.NewStore(fixture.paths), Paths: fixture.paths, RepositoryID: "alpha", TaskID: id}
-	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchSyncOptions{Branch: branch, Worktree: fixture.checkout.dir, DefaultBranch: "main"}, branchsync.TaskBranchConflictCheckpoint{LocalHead: taskHead, RemoteHead: taskHead, MergeSource: fixture.checkout.initial}))
+	_, err := runner.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchConflictCheckpoint{LocalHead: taskHead, RemoteHead: taskHead, MergeSource: fixture.checkout.initial}))
 	require.NoError(t, err)
 
 	before, err := store.Load("alpha", id)
@@ -106,6 +106,16 @@ func testDoctorRollsBackSyncConflict(t *testing.T) {
 		assert.True(t, fixture.syncGit.mergeActive)
 	}
 	fixture.syncGit.remoteError = nil
+	fixture.syncGit.mergeSource = "other-merge-source"
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--fix"}} {
+		result, _ := fixture.mustExecute(args...)
+		assertDoctorSyncOutcome(t, result, id, "locally_incompatible")
+		assert.Contains(t, result, "merge source")
+		assert.True(t, fixture.syncGit.mergeActive)
+		assert.Zero(t, fixture.syncGit.rollbacks)
+	}
+	fixture.syncGit.mergeSource = fixture.checkout.initial
+
 	result, stderr := fixture.mustExecute("doctor")
 	assert.Empty(t, stderr)
 	assertDoctorSyncOutcome(t, result, id, "rollbackable")
@@ -133,6 +143,47 @@ func testDoctorRollsBackSyncConflict(t *testing.T) {
 		t.Fatalf("active operation = %#v, want nil", loaded.ActiveSyncConflict)
 	}
 	assertDoctorSyncEvent(t, loaded.Events, taskstate.EventBranchSyncRolledBack, taskHead)
+
+	// A locally completed merge with mismatched HEAD or uncommitted changes must refuse rollback.
+	fixture2 := newDeliveredSyncFixture(t)
+	id2 := fixture2.taskID
+	prev2 := fixture2.checkout.head
+	fixture2.checkout.write("default.txt", "merged\n")
+	localHead2 := fixture2.commitOperatorChanges(fixture2.checkout, "Local merge")
+	fixture2.options.Dependencies.DoctorEffects.SyncGit = fixture2.syncGit
+	runner2 := phaseexec.Runner{Store: workstate.NewStore(fixture2.paths), Paths: fixture2.paths, RepositoryID: "alpha", TaskID: id2}
+	_, err = runner2.Commit(context.Background(), externalreview.CheckpointChange(branchsync.TaskBranchConflictCheckpoint{LocalHead: prev2, RemoteHead: prev2, MergeSource: fixture2.checkout.initial}))
+	require.NoError(t, err)
+	view2, err := taskstate.NewStore(fixture2.paths).Load("alpha", id2)
+	require.NoError(t, err)
+	_, err = runner2.Commit(context.Background(), externalreview.LocalCommitChange(view2.ActiveSyncConflict.Address, localHead2))
+	require.NoError(t, err)
+	before2, err := taskstate.NewStore(fixture2.paths).Load("alpha", id2)
+	require.NoError(t, err)
+	require.NotNil(t, before2.ActiveSyncConflict)
+
+	fixture2.checkout.write("dirty.txt", "uncommitted\n")
+	out2, _ := fixture2.mustExecute("doctor", "--fix")
+	assert.Contains(t, out2, "locally_incompatible")
+	assert.Contains(t, out2, "uncommitted changes")
+	assert.Zero(t, fixture2.syncGit.rollbacks)
+	assert.Equal(t, "uncommitted\n", fixture2.checkout.files["dirty.txt"])
+	assert.Equal(t, localHead2, fixture2.checkout.head)
+	afterDirty2, err := taskstate.NewStore(fixture2.paths).Load("alpha", id2)
+	require.NoError(t, err)
+	assert.Equal(t, before2.ActiveSyncConflict, afterDirty2.ActiveSyncConflict)
+
+	fixture2.checkout.remove("dirty.txt")
+	fixture2.checkout.head = "other-head"
+	out2, _ = fixture2.mustExecute("doctor", "--fix")
+	assertDoctorSyncOutcome(t, out2, id2, "locally_incompatible")
+	assert.Contains(t, out2, "local completed head")
+	assert.Zero(t, fixture2.syncGit.rollbacks)
+	assert.Equal(t, "other-head", fixture2.checkout.head)
+	assert.Equal(t, "merged\n", fixture2.checkout.files["default.txt"])
+	afterMismatch2, err := taskstate.NewStore(fixture2.paths).Load("alpha", id2)
+	require.NoError(t, err)
+	assert.Equal(t, before2.ActiveSyncConflict, afterMismatch2.ActiveSyncConflict)
 }
 
 func assertDoctorSyncOutcome(t *testing.T, output, taskID, want string) {

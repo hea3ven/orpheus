@@ -148,10 +148,7 @@ func validateFindingAnswers(pending DecisionRequest, answer FindingsAnswer) erro
 	return nil
 }
 
-func applyFindingAnswers(current *work.State, pending DecisionRequest, answer FindingsAnswer, at time.Time) (bool, error) {
-	if err := validateFindingAnswers(pending, answer); err != nil {
-		return false, err
-	}
+func applyFindingAnswers(current *work.State, answer FindingsAnswer, at time.Time) (bool, error) {
 	for _, decision := range answer.Decisions {
 		finding, err := current.ActiveWorkflow().Finding(decision.Ref)
 		if err != nil {
@@ -211,7 +208,7 @@ func (s Assessments) Respond(current work.State, id phaseexec.InputID, answer An
 		if id.Kind != LimitInputKind || !slices.Contains(pending.Actions, DecisionAction(answer.Route)) || DecisionAction(answer.Route) == DecisionPause {
 			break
 		}
-		return s.decisionOperation(id, "choose repair limit route", false, func(current *work.State, request DecisionRequest, at time.Time) (bool, error) {
+		return s.decisionOperation(*pending, "choose repair limit route", false, func(current *work.State, request DecisionRequest, at time.Time) (bool, error) {
 			return applyRoute(current, request.ID.Owner, answer.Route, at)
 		}), nil
 	case ManualSubmission:
@@ -220,7 +217,7 @@ func (s Assessments) Respond(current work.State, id phaseexec.InputID, answer An
 		}
 		return s.manualResponse(*pending, answer)
 	case PauseAnswer:
-		return s.decisionOperation(id, "pause review assessment", true, nil), nil
+		return s.decisionOperation(*pending, "pause review assessment", true, nil), nil
 	case FindingsAnswer:
 		if id.Kind != FindingsInputKind {
 			break
@@ -229,18 +226,16 @@ func (s Assessments) Respond(current work.State, id phaseexec.InputID, answer An
 			return phaseexec.Operation{}, err
 		}
 		answer.Decisions = slices.Clone(answer.Decisions)
-		return s.decisionOperation(id, "submit finding dispositions", false, func(current *work.State, pending DecisionRequest, at time.Time) (bool, error) {
-			return applyFindingAnswers(current, pending, answer, at)
+		return s.decisionOperation(*pending, "submit finding dispositions", false, func(current *work.State, _ DecisionRequest, at time.Time) (bool, error) {
+			return applyFindingAnswers(current, answer, at)
 		}), nil
 	}
 	return phaseexec.Operation{}, fmt.Errorf("response does not match pending %s interaction", id.Kind)
 }
 
-func (s Assessments) decisionOperation(id phaseexec.InputID, name string, pause bool, apply func(*work.State, DecisionRequest, time.Time) (bool, error)) phaseexec.Operation {
+func (s Assessments) decisionOperation(pending DecisionRequest, name string, pause bool, apply func(*work.State, DecisionRequest, time.Time) (bool, error)) phaseexec.Operation {
+	id := pending.ID
 	return phaseexec.Operation{Name: name, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		if _, err := validateDecisionInput(*current, id); err != nil {
-			return phaseexec.Prepared{}, err
-		}
 		frozen := *current
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if err := s.validateConfiguration(frozen); err != nil {
@@ -261,11 +256,7 @@ func (s Assessments) decisionOperation(id phaseexec.InputID, name string, pause 
 			}
 			at := time.Now().UTC()
 			return phaseexec.Result{Update: func(current *work.State) (bool, error) {
-				pending, err := validateDecisionInput(*current, id)
-				if err != nil {
-					return false, err
-				}
-				return apply(current, *pending, at)
+				return apply(current, pending, at)
 			}}
 		}}, nil
 	}}

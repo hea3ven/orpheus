@@ -2,16 +2,15 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
 // TaskRunAction describes the work an operator can expect from task run.
@@ -105,8 +104,8 @@ func reconcileTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (Prepared
 		return PreparedTaskRun{}, err
 	}
 	var inspection phaseexec.AttachedExecutionInspection
-	if active, ok := taskstate.ActiveRun(taskState); ok {
-		inspection, err = implementation.ReconcileRun(ctx, opts.Runner, active.Attempt, opts.Trigger, opts.Probe)
+	if _, ok := taskstate.ActiveRun(taskState); ok {
+		inspection, err = implementation.ReconcileRun(ctx, opts.Runner, opts.Trigger, opts.Probe)
 		if err != nil {
 			return PreparedTaskRun{}, err
 		}
@@ -116,8 +115,8 @@ func reconcileTaskRun(ctx context.Context, opts PrepareTaskRunOptions) (Prepared
 		}
 	}
 	var reviewInspection phaseexec.AttachedExecutionInspection
-	if execution, ok := review.ActiveExecution(taskState); ok {
-		reviewInspection, err = review.ReconcileExecution(ctx, opts.Runner, execution.Attempt, opts.Trigger, opts.Probe)
+	if _, ok := review.ActiveExecution(taskState); ok {
+		reviewInspection, err = review.ReconcileExecution(ctx, opts.Runner, opts.Trigger, opts.Probe)
 		if err != nil {
 			return PreparedTaskRun{}, err
 		}
@@ -176,10 +175,7 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 	case nil, *work.PreparationPhase:
 		return TaskRunRoute{Action: TaskRunActionStartImplementation}, nil
 	case *work.ImplementationPhase:
-		run, ok := taskstate.LatestRun(view)
-		if !ok {
-			return TaskRunRoute{}, errors.New("implementation projection is missing its phase owner")
-		}
+		run, _ := taskstate.LatestRun(view)
 		if _, running := p.Execution.Process.(*work.RunningProcess); running {
 			return TaskRunRoute{Action: TaskRunActionImplementationActive, Attempt: run.Attempt}, nil
 		}
@@ -198,10 +194,7 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 		}
 		return TaskRunRoute{Action: TaskRunActionStartImplementation}, nil
 	case *work.ReviewPhase:
-		latest, ok := taskstate.LatestReview(view)
-		if !ok {
-			return TaskRunRoute{}, errors.New("review projection is missing its phase owner")
-		}
+		latest, _ := taskstate.LatestReview(view)
 		return reviewRunAdvice(view, latest), nil
 	case *work.PublicationPhase:
 		if p.NeedsPublicationRecovery() {
@@ -215,9 +208,8 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 			return TaskRunRoute{Action: TaskRunActionCompleted}, nil
 		}
 		return TaskRunRoute{Action: TaskRunActionRetryFinalization}, nil
-	default:
-		return TaskRunRoute{}, errors.New("unsupported workflow phase")
 	}
+	return TaskRunRoute{}, nil
 }
 
 func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) TaskRunRoute {

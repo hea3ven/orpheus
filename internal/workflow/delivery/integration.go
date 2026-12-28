@@ -35,15 +35,9 @@ func PrepareDirectIntegration(ctx context.Context, git DirectGit, req DirectInte
 	if err := gitmeta.CheckBranchRef(ctx, git, dir, "task branch", req.Branch); err != nil {
 		return revisions.Record{}, err
 	}
-	if req.Destination == req.Branch {
-		return revisions.Record{}, fmt.Errorf("integration destination branch %q is the task branch", req.Destination)
-	}
-	current, err := inspectDirectIntegrationSource(ctx, git, req)
+	current, err := InspectPublicationCheckout(ctx, git, req.Directory, req.Branch)
 	if err != nil {
 		return revisions.Record{}, err
-	}
-	if current.Commit != req.Source.Commit || current.Tree != req.Source.Tree {
-		return revisions.Record{}, errors.New("synchronized public checkout changed before integration")
 	}
 	if err := revisions.RequireClean(ctx, git, dir, "direct integration"); err != nil {
 		return revisions.Record{}, err
@@ -55,24 +49,10 @@ func PrepareDirectIntegration(ctx context.Context, git DirectGit, req DirectInte
 	if fetched != req.DestinationCommit {
 		return revisions.Record{}, errors.New("destination advanced after sync; retry task run to reconcile")
 	}
-	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source, current); err != nil {
+	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source); err != nil {
 		return revisions.Record{}, err
 	}
 	return fastForwardDirectDestination(ctx, git, req, current)
-}
-
-func inspectDirectIntegrationSource(ctx context.Context, git DirectGit, req DirectIntegrationRequest) (revisions.Record, error) {
-	if req.Directory == req.Repository.Path {
-		head, err := git.CheckoutIdentity(ctx, req.Directory)
-		if err != nil {
-			return revisions.Record{}, err
-		}
-		// Preparation may already have switched this checkout to the exact result.
-		if head.Ref == "refs/heads/"+req.Destination && head.Commit == req.Source.Commit {
-			return inspectLocalBranchRevision(ctx, git, req.Directory, req.Branch)
-		}
-	}
-	return InspectPublicationCheckout(ctx, git, req.Directory, req.Branch)
 }
 
 func fastForwardDirectDestination(ctx context.Context, git DirectGit, req DirectIntegrationRequest, source revisions.Record) (revisions.Record, error) {
@@ -149,7 +129,7 @@ type DirectPushResult struct {
 // result. Remote advancement never authorizes a different integration.
 func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegrationRequest, result revisions.Record) (DirectPushResult, error) {
 	dir := req.Repository.Path
-	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source, result); err != nil {
+	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source); err != nil {
 		return DirectPushResult{}, err
 	}
 	remote, err := git.ObserveRemoteBranch(ctx, dir, req.Destination)
@@ -164,9 +144,6 @@ func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegra
 	}
 	if remote != req.DestinationCommit {
 		return DirectPushResult{}, errors.New("destination advanced after synchronization; reconcile before delivery, without overwrite")
-	}
-	if err := verifyDirectPushCheckouts(ctx, git, req, result); err != nil {
-		return DirectPushResult{}, err
 	}
 	remote, pushErr := git.PushExactCommit(ctx, dir, req.Destination, result.Commit)
 	if remote == "" && pushErr != nil {
@@ -187,33 +164,6 @@ func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegra
 		Revision: revisions.Record{Commit: remote, Tree: tree},
 		Status:   status,
 	}, nil
-}
-
-func verifyDirectPushCheckouts(ctx context.Context, git DirectGit, req DirectIntegrationRequest, result revisions.Record) error {
-	head, err := InspectPublicationCheckout(ctx, git, req.Repository.Path, req.Destination)
-	if err != nil {
-		return err
-	}
-	if head.Commit != result.Commit || head.Tree != result.Tree {
-		return errors.New("destination checkout differs from recorded integration; repair manually before retry")
-	}
-	source, err := git.Resolve(ctx, req.Repository.Path, "refs/heads/"+req.Branch)
-	if err != nil {
-		return err
-	}
-	if source != req.Source.Commit {
-		return errors.New("public task branch changed after integration")
-	}
-	if req.Directory != req.Repository.Path {
-		actual, err := InspectPublicationCheckout(ctx, git, req.Directory, req.Branch)
-		if err != nil {
-			return err
-		}
-		if actual.Commit != req.Source.Commit || actual.Tree != req.Source.Tree {
-			return errors.New("task checkout changed after integration")
-		}
-	}
-	return nil
 }
 
 // ResumeDirectTaskCheckout returns a restored repo-root destination checkout to

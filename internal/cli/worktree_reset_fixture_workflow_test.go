@@ -4,17 +4,27 @@ package cli_test
 
 import (
 	"context"
+	"io/fs"
 	"maps"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 )
 
 type resetFixtureGit struct {
-	lockedPath  string
-	obstruction error
+	lockedPath        string
+	obstruction       error
+	partialDir        string
+	staleRegistration *gitmeta.Worktree
 	*memoryWorktreeRepo
 	fetchError, cleanError, partialMigrationError error
 	resolutions, applies                          []string
+}
+
+func (g *resetFixtureGit) PathMode(path string) (fs.FileMode, error) {
+	if g.partialDir != "" && path == g.partialDir {
+		return fs.ModeDir, nil
+	}
+	return g.memoryWorktreeRepo.PathMode(path)
 }
 
 func (g *resetFixtureGit) Worktrees(ctx context.Context, dir string) ([]gitmeta.Worktree, error) {
@@ -22,7 +32,26 @@ func (g *resetFixtureGit) Worktrees(ctx context.Context, dir string) ([]gitmeta.
 	for i := range trees {
 		trees[i].Locked = trees[i].Path == g.lockedPath
 	}
+	if g.staleRegistration != nil {
+		trees = append(trees, *g.staleRegistration)
+	}
 	return trees, err
+}
+
+func (g *resetFixtureGit) RemovePartialWorktree(_ context.Context, _, path string) error {
+	if path != g.partialDir {
+		return fs.ErrNotExist
+	}
+	g.partialDir = ""
+	return nil
+}
+
+func (g *resetFixtureGit) RemoveOwnedWorktreeRegistration(_ context.Context, _, path string) error {
+	if g.staleRegistration == nil || g.staleRegistration.Path != path {
+		return fs.ErrNotExist
+	}
+	g.staleRegistration = nil
+	return nil
 }
 
 func (g *resetFixtureGit) CheckRepoRootIgnoredObstructions(context.Context, string, string) error {

@@ -20,9 +20,6 @@ type PublicationRecovery struct {
 // InspectPublicationRecovery describes the saved target and current changes.
 func InspectPublicationRecovery(ctx context.Context, git RecoveryGit, req PublicCommitRequest) (PublicationRecovery, error) {
 	saved := req.Input
-	if !gitmeta.ValidObjectID(saved.Commit) {
-		return PublicationRecovery{}, errors.New("recovery requires recorded exact commit")
-	}
 	if saved.Tree != "" {
 		saved.RetainedRef = req.Ref + "/input"
 		if err := revisions.VerifyRetainedRevision(ctx, git, req.Directory, saved); err != nil {

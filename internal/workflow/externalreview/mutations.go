@@ -2,7 +2,6 @@ package externalreview
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/pullrequest"
@@ -11,15 +10,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func prOutcomeChange(owner work.AttemptRef, status pullrequest.PullRequestStatus) phaseexec.Change {
+func prOutcomeChange(status pullrequest.PullRequestStatus) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
-		if len(current.Workflows) == 0 {
-			return false, errors.New("PR observation requires workflow-owned delivery")
-		}
-		w := current.ActiveWorkflow()
-		if w == nil || owner.Workflow != len(current.Workflows)-1 || owner.Phase != len(w.Phases)-1 {
-			return false, errors.New("PR observation no longer owns external review")
-		}
 		_, external, publication, err := externalAt(current)
 		if err != nil {
 			return false, err
@@ -47,22 +39,11 @@ func branchChange(ref work.AttemptRef, update func(*work.BranchSync) error) phas
 }
 
 // CheckpointChange retains the exact native checkpoint before any merge effect.
-func CheckpointChange(opts branchsync.TaskBranchSyncOptions, checkpoint branchsync.TaskBranchConflictCheckpoint) phaseexec.Change {
+func CheckpointChange(checkpoint branchsync.TaskBranchConflictCheckpoint) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
-		w, external, publication, err := externalAt(current)
+		_, external, _, err := externalAt(current)
 		if err != nil {
 			return false, err
-		}
-		destination, err := w.ReviewDestination(publication.Review)
-		if err != nil {
-			return false, err
-		}
-		prepared := w.Context()
-		if opts.Branch != prepared.TaskBranch || opts.Worktree != prepared.Directory || opts.DefaultBranch != destination.Branch {
-			return false, errors.New("branch-sync observations differ from their owning workflow")
-		}
-		if _, active := activeSync(*current); active != nil {
-			return false, errors.New("branch sync already has an unsettled effort")
 		}
 		external.BranchSyncs = append(external.BranchSyncs, work.BranchSync{StartedAt: time.Now().UTC(), Checkpoint: work.BranchSyncCheckpoint(checkpoint)})
 		return true, nil
@@ -98,9 +79,6 @@ func pushed(ref work.AttemptRef, head string, local bool) phaseexec.Change {
 // RollbackChange consumes a verified native rollback without erasing history.
 func RollbackChange(ref work.AttemptRef, reason string) phaseexec.Change {
 	return branchChange(ref, func(sync *work.BranchSync) error {
-		if strings.TrimSpace(reason) == "" {
-			return errors.New("verified rollback requires a reason")
-		}
 		now := time.Now().UTC()
 		if sync.ConflictResolution != nil {
 			e := &sync.ConflictResolution.Execution

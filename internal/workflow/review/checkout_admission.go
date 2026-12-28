@@ -23,9 +23,6 @@ type admittedCheckout struct {
 
 func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 	return phaseexec.Operation{Name: "admit selected review checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		if err := validateAdmissionOwner(*current, intent); err != nil {
-			return phaseexec.Prepared{}, err
-		}
 		frozen := *current
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			target, err := s.reviewTarget(frozen)
@@ -54,14 +51,6 @@ func checkoutAdmissionFailure(intent AdmissionIntent, err error) phaseexec.Resul
 	}
 	cause := fmt.Errorf("admit committed review revision: %w", err)
 	return phaseexec.Result{Update: AdmissionFailureChange(intent.Owner, cause), Err: cause}
-}
-
-func validateAdmissionOwner(current work.State, intent AdmissionIntent) error {
-	if intent.Mode == AdmissionResume {
-		_, _, err := currentReview(&current, intent.Owner)
-		return err
-	}
-	return validateAdmissionInput(current, intent.Owner)
 }
 
 func (s *Admission) freshPipeline(current work.State) (Pipeline, error) {

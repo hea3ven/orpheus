@@ -134,9 +134,6 @@ func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			if result.Commit != req.Source.Commit || result.Tree != req.Source.Tree {
-				return phaseexec.Result{Err: errors.New("prepared destination differs from synchronized task commit or tree")}
-			}
 			observed := work.CodeIdentity{Commit: result.Commit, Tree: result.Tree}
 			s.afterExecute = func(err error) {
 				if err != nil {
@@ -163,10 +160,6 @@ func (s *Service) pushIntegration(owner work.AttemptRef) phaseexec.Operation {
 			if err != nil {
 				s.reportDirectPushFailure(dest.Branch, result.Commit)
 				return phaseexec.Result{Err: err}
-			}
-			if delivered.Revision.Commit != result.Commit || delivered.Revision.Tree != result.Tree {
-				s.reportDirectPushFailure(dest.Branch, result.Commit)
-				return phaseexec.Result{Err: errors.New("observed destination differs from recorded integration")}
 			}
 			s.afterExecute = func(err error) {
 				if err != nil {

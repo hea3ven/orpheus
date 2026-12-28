@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 )
@@ -77,9 +76,6 @@ func checkWorkingTreeClean(ctx context.Context, git Changes, dir string) error {
 // VerifyRevision admits a recorded revision using the shared checkout contract.
 // Commit/tree existence and retention are checked separately from cleanliness.
 func VerifyRevision(ctx context.Context, git Reader, dir string, expected gitmeta.CheckoutIdentity, revision Record) error {
-	if !gitmeta.ValidObjectID(expected.Commit) || revision.Commit != expected.Commit {
-		return fmt.Errorf("review requires an identified, retained revision")
-	}
 	if err := VerifyRetainedRevision(ctx, git, dir, revision); err != nil {
 		return err
 	}
@@ -97,9 +93,6 @@ func VerifyRevision(ctx context.Context, git Reader, dir string, expected gitmet
 // without requiring HEAD or the checkout to represent that historical revision.
 // It does not establish a safe review checkout or authorize any external effect.
 func VerifyRetainedRevision(ctx context.Context, git Objects, dir string, revision Record) error {
-	if !gitmeta.ValidObjectID(revision.Commit) || !gitmeta.ValidObjectID(revision.Tree) || !strings.HasPrefix(revision.RetainedRef, "refs/orpheus/") {
-		return fmt.Errorf("revision requires native commit/tree identity and an owned retention ref")
-	}
 	retained, err := git.DirectRef(ctx, dir, revision.RetainedRef)
 	if err != nil {
 		return err
@@ -107,12 +100,8 @@ func VerifyRetainedRevision(ctx context.Context, git Objects, dir string, revisi
 	if retained != revision.Commit {
 		return fmt.Errorf("revision retention ref no longer identifies the recorded commit")
 	}
-	tree, err := git.CommitTree(ctx, dir, revision.Commit)
-	if err != nil {
+	if _, err := git.CommitTree(ctx, dir, revision.Commit); err != nil {
 		return err
-	}
-	if tree != revision.Tree {
-		return fmt.Errorf("revision tree differs from the recorded commit tree")
 	}
 	return nil
 }

@@ -17,7 +17,7 @@ func publicationContinuation(p *work.PublicationPhase) work.PublicationPhase {
 	return work.PublicationPhase{Review: p.Review, Input: p.Input, Destination: p.Destination, Comparison: p.Comparison, Target: p.Target}
 }
 
-func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow, owner work.AttemptRef, plan *work.PublicationPhase, consent *work.PublicationConsent) error {
+func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow, owner work.AttemptRef, plan *work.PublicationPhase) error {
 	r := w.Phases[plan.Review.Phase].(*work.ReviewPhase)
 	reviewedRef := r.Scope.RevisionRef(plan.Review.Phase)
 	latest, ok := w.LatestOutput()
@@ -29,13 +29,7 @@ func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow,
 		return err
 	}
 	prepared := w.Context()
-	req := PublicationInputRequest{Directory: prepared.Directory, Branch: prepared.TaskBranch, Destination: w.FixedDestination().Branch, Ref: phaseexec.PublicationInputNamespace(owner), Reviewed: revisions.Record{Commit: reviewed.Commit, Tree: reviewed.Tree, RetainedRef: reviewed.RetainedRef}}
-	_, direct := plan.Target.(*work.DirectMergeTarget)
-	if consent != nil && direct {
-		req.DeliveryRef = phaseexec.RevisionNamespace(owner) + "/delivery"
-		req.AcceptedDestination = plan.Destination.Commit
-		req.Accepted = &revisions.Record{Commit: plan.Input.Code.Commit, Tree: plan.Input.Code.Tree, RetainedRef: plan.Input.Code.RetainedRef}
-	}
+	req := PublicationInputRequest{Directory: prepared.Directory, Branch: prepared.TaskBranch, Ref: phaseexec.PublicationInputNamespace(owner), Reviewed: revisions.Record{Commit: reviewed.Commit, Tree: reviewed.Tree, RetainedRef: reviewed.RetainedRef}}
 	observed, err := ObservePublicationInput(ctx, s.Git, req)
 	if err != nil {
 		return err
@@ -51,12 +45,6 @@ func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow,
 	}
 	plan.Input = work.PublicationInput{Code: code, Provenance: provenance}
 	plan.Comparison = work.PublicationComparison{Relationship: observed.Relationship, Changes: observed.Changes}
-
-	// An accepted unchanged operation reconciles against its original destination
-	// checkpoint; observing its own delivery must not replace its valid grant.
-	if consent != nil && unchanged && observed.Recovering {
-		return nil
-	}
 	plan.Destination, err = revisions.ObserveDestination(ctx, s.Git, prepared.Directory, w.FixedDestination().Branch)
 	return err
 }
@@ -80,7 +68,7 @@ func (s *Service) refreshPublicationChange(ctx context.Context, owner work.Attem
 	}
 
 	plan := publicationContinuation(p)
-	if err := s.observePublicationInput(ctx, w, owner, &plan, p.Consent); err != nil {
+	if err := s.observePublicationInput(ctx, w, owner, &plan); err != nil {
 		return nil, err
 	}
 	if p.Operation != nil && plan.Input == p.Input {
@@ -138,7 +126,7 @@ func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.Stat
 		return nil
 	}
 	observed := publicationContinuation(p)
-	if err := s.observePublicationInput(ctx, w, owner, &observed, nil); err != nil {
+	if err := s.observePublicationInput(ctx, w, owner, &observed); err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(observed, publicationContinuation(p)) {

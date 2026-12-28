@@ -61,19 +61,6 @@ func BuildPublicationPullRequestContent(titleTemplate string, taskItem task.Task
 	return PullRequestContent{Title: title, Body: authored.PRDescription}, nil
 }
 
-// BuildPublicationPullRequestContentFromState returns PR text from the
-// workflow publication content plus any recorded review process.
-func BuildPublicationPullRequestContentFromState(
-	titleTemplate string,
-	taskItem task.Task,
-	state taskstate.TaskState,
-) (PullRequestContent, error) {
-	return BuildPublicationPullRequestContentFromStateWithOptions(PublicationOptions{
-		TitleTemplate:        titleTemplate,
-		IncludeReviewProcess: true,
-	}, taskItem, state)
-}
-
 // BuildPublicationPullRequestContentFromStateWithOptions returns PR text from
 // workflow publication content and optional review-process history.
 func BuildPublicationPullRequestContentFromStateWithOptions(

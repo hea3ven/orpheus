@@ -255,11 +255,7 @@ func (s *Service) branchOptions(current work.State, intent Intent) (branchsync.T
 }
 
 func (s *Service) pollOperation(url string) phaseexec.Operation {
-	return phaseexec.Operation{Name: "observe pull request", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		owner := work.AttemptRef{RepositoryID: current.RepositoryID, TaskID: current.TaskID, Workflow: len(current.Workflows) - 1}
-		if w := current.ActiveWorkflow(); w != nil {
-			owner.Phase = len(w.Phases) - 1
-		}
+	return phaseexec.Operation{Name: "observe pull request", Prepare: func(*work.State) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			span := logging.Start(ctx, s.Logger, "pull request poll", slog.String("component", "workflow"), slog.String("operation", "poll_pr"), slog.String("repo_id", s.Repository.ID), slog.String("task_id", s.Task.ID))
 			status, err := s.PRProvider.StatusByURL(ctx, pullrequest.StatusByURLRequest{URL: url, Diagnostics: pullrequest.DiagnosticContext{RepoID: s.Repository.ID, TaskID: s.Task.ID, Branch: strings.TrimSpace(s.Task.OrpheusMetadata().Branch), HasPR: true}})
@@ -290,7 +286,7 @@ func (s *Service) pollOperation(url string) phaseexec.Operation {
 					}
 					s.reportPRMerged()
 				}
-				return phaseexec.Result{Update: prOutcomeChange(owner, status)}
+				return phaseexec.Result{Update: prOutcomeChange(status)}
 			case pullrequest.StateClosed:
 				s.afterExecute = func(_ work.State, err error) {
 					if err != nil {
@@ -299,7 +295,7 @@ func (s *Service) pollOperation(url string) phaseexec.Operation {
 					}
 					s.reportPRClosedUnmerged()
 				}
-				return phaseexec.Result{Update: prOutcomeChange(owner, status)}
+				return phaseexec.Result{Update: prOutcomeChange(status)}
 			default:
 				return phaseexec.Result{Err: fmt.Errorf("task %s PR %s has unsupported provider state %q", s.Task.ID, status.URL, status.State)}
 			}
@@ -315,7 +311,7 @@ func (s *Service) checkpointOperation(opts branchsync.TaskBranchSyncOptions) pha
 				return phaseexec.Result{Err: fmt.Errorf("checkpoint conflict resolution for task %s: %w", s.Task.ID, err)}
 			}
 			s.checkpointed = true
-			return phaseexec.Result{Update: CheckpointChange(opts, checkpoint)}
+			return phaseexec.Result{Update: CheckpointChange(checkpoint)}
 		}}, nil
 	}}
 }

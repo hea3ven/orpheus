@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -36,19 +35,11 @@ type captureResult struct {
 	disposition captureDisposition
 }
 
-// CaptureRevision stages completed output and uses ordinary git commit. Hooks,
+// captureRevision stages completed output and uses ordinary git commit. Hooks,
 // signing and repository configuration are not bypassed. Owned input/result refs
 // and the commit's reflog action allow an interrupted caller to reconcile before
 // repeating a commit. Errors never authorize review or discard checkout changes.
 // The caller must hold exclusive work-directory mutation ownership throughout.
-func CaptureRevision(ctx context.Context, git OutputGit, opts RevisionCapture) (revisions.Record, error) {
-	captured, err := captureRevision(ctx, git, opts)
-	if err != nil {
-		return revisions.Record{}, err
-	}
-	return captured.record, nil
-}
-
 func captureRevision(ctx context.Context, git OutputGit, opts RevisionCapture) (captureResult, error) {
 	if err := validateCapture(ctx, git, opts); err != nil {
 		return captureResult{}, err
@@ -57,17 +48,11 @@ func captureRevision(ctx context.Context, git OutputGit, opts RevisionCapture) (
 	if err != nil {
 		return captureResult{}, err
 	}
-	if checkpoint != "" && checkpoint != opts.Input.Commit {
-		return captureResult{}, fmt.Errorf("revision capture input ref differs from this effort's input")
-	}
 	retained, err := git.DirectRef(ctx, opts.Directory, opts.Ref+"/output")
 	if err != nil {
 		return captureResult{}, err
 	}
 	if retained != "" {
-		if checkpoint == "" {
-			return captureResult{}, fmt.Errorf("retained revision has no capture input checkpoint")
-		}
 		record, err := verifyCaptured(ctx, git, opts, retained)
 		if err != nil {
 			return captureResult{}, err
@@ -107,12 +92,6 @@ func captureRevision(ctx context.Context, git OutputGit, opts RevisionCapture) (
 }
 
 func validateCapture(ctx context.Context, git OutputGit, opts RevisionCapture) error {
-	if !strings.HasPrefix(opts.Input.Ref, "refs/heads/") || !gitmeta.ValidObjectID(opts.Input.Commit) || strings.TrimSpace(opts.Message) == "" {
-		return fmt.Errorf("revision capture requires an attached input commit and completion message")
-	}
-	if !strings.HasPrefix(opts.Ref, "refs/orpheus/") || strings.HasSuffix(opts.Ref, "/") {
-		return fmt.Errorf("revision capture requires an owned refs/orpheus ref namespace")
-	}
 	for _, ref := range []string{opts.Input.Ref, opts.Ref + "/input", opts.Ref + "/output"} {
 		if err := git.CheckRefFormat(ctx, opts.Directory, ref); err != nil {
 			return err

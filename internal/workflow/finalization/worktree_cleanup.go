@@ -55,9 +55,6 @@ type ClosedTaskWorktreeCleanupOptions struct {
 // status, task metadata, task state, and the deterministic target must agree.
 // Uncertain identities are left untouched. Git decides whether contents block removal.
 func CleanClosedTaskWorktree(ctx context.Context, opts ClosedTaskWorktreeCleanupOptions) WorktreeCleanupResult {
-	if !opts.Task.Status.Terminal() {
-		return WorktreeCleanupResult{Outcome: WorktreeCleanupNotApplicable, Reason: "task source does not confirm closure"}
-	}
 	facts, ok := taskstate.GitFactsFor(opts.Paths, opts.TaskState)
 	if !ok {
 		return WorktreeCleanupResult{Outcome: WorktreeCleanupUnsafe, Reason: "task state has no recorded Git target"}
@@ -169,12 +166,6 @@ func unpublishedLocalWork(view taskstate.TaskState) string {
 	}
 	if publicationIndex < 0 {
 		return "workflow has no observed publication to clean up"
-	}
-	for _, phase := range w.Phases[publicationIndex+1:] {
-		switch phase.(type) {
-		case *work.ImplementationPhase, *work.ReviewPhase:
-			return "newer unpublished local work must be retained even though the earlier PR was merged"
-		}
 	}
 	return ""
 }

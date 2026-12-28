@@ -37,9 +37,6 @@ type EpicLifecycleService struct {
 // Start changes an open epic to in progress after verifying its immediate
 // parent and all blocking dependencies. An in-progress epic is a no-op.
 func (s EpicLifecycleService) Start(ctx context.Context, backend EpicLifecycleBackend, id string) (EpicLifecycleResult, error) {
-	if backend == nil {
-		return EpicLifecycleResult{}, errors.New("epic lifecycle backend is required")
-	}
 	item, err := getEpicLifecycleItem(ctx, backend, id)
 	if err != nil {
 		return EpicLifecycleResult{}, err
@@ -57,10 +54,10 @@ func (s EpicLifecycleService) Start(ctx context.Context, backend EpicLifecycleBa
 	default:
 		return EpicLifecycleResult{}, fmt.Errorf("epic %s can only be started when open; current status is %s", item.ID, lifecycleStatus(item.Status))
 	}
-	if err := verifyEpicParent(ctx, backend, item, s.Relationships); err != nil {
+	if err := verifyEpicParent(ctx, item, s.Relationships); err != nil {
 		return EpicLifecycleResult{}, err
 	}
-	if err := verifyBlockingDependencies(ctx, backend, item, s.Dependencies); err != nil {
+	if err := verifyBlockingDependencies(ctx, item, s.Dependencies); err != nil {
 		return EpicLifecycleResult{}, err
 	}
 	if err := backend.StartEpic(ctx, item.ID); err != nil {
@@ -75,9 +72,6 @@ func (s EpicLifecycleService) Start(ctx context.Context, backend EpicLifecycleBa
 // Close changes an in-progress epic to closed only after verifying every direct
 // child is visible and closed or cancelled. A closed epic is a no-op.
 func (s EpicLifecycleService) Close(ctx context.Context, backend EpicLifecycleBackend, id string) (EpicLifecycleResult, error) {
-	if backend == nil {
-		return EpicLifecycleResult{}, errors.New("epic lifecycle backend is required")
-	}
 	item, err := getEpicLifecycleItem(ctx, backend, id)
 	if err != nil {
 		return EpicLifecycleResult{}, err
@@ -94,12 +88,7 @@ func (s EpicLifecycleService) Close(ctx context.Context, backend EpicLifecycleBa
 		return EpicLifecycleResult{}, fmt.Errorf("epic %s can only be closed when in progress; current status is %s", item.ID, lifecycleStatus(item.Status))
 	}
 
-	var children []task.Task
-	if s.Relationships != nil {
-		children, err = s.Relationships.Children(ctx, item)
-	} else {
-		children, err = task.ReadChildren(ctx, backend, item)
-	}
+	children, err := s.Relationships.Children(ctx, item)
 	if err != nil {
 		return EpicLifecycleResult{}, lifecycleFailure{
 			message: fmt.Sprintf("cannot inspect direct children of epic %s: child information is incomplete", item.ID),
@@ -128,9 +117,6 @@ func (s EpicLifecycleService) Close(ctx context.Context, backend EpicLifecycleBa
 
 func getEpicLifecycleItem(ctx context.Context, backend task.Getter, id string) (task.Task, error) {
 	id = strings.TrimSpace(id)
-	if id == "" {
-		return task.Task{}, errors.New("item id is required")
-	}
 	item, err := backend.Get(ctx, id)
 	if err != nil {
 		message := fmt.Sprintf("cannot inspect epic %s", id)
@@ -149,18 +135,12 @@ func requireEpic(item task.Task) error {
 	return fmt.Errorf("%w: item %s", ErrNotEpic, item.ID)
 }
 
-func verifyEpicParent(ctx context.Context, backend task.Getter, item task.Task, reader *task.RelationshipReader) error {
+func verifyEpicParent(ctx context.Context, item task.Task, reader *task.RelationshipReader) error {
 	parentID := strings.TrimSpace(item.Relations.ParentID)
 	if parentID == "" {
 		return nil
 	}
-	var parent task.Task
-	var err error
-	if reader != nil {
-		parent, err = reader.Get(ctx, parentID)
-	} else {
-		parent, err = task.ReadRelated(ctx, backend, item, parentID)
-	}
+	parent, err := reader.Get(ctx, parentID)
 	if err != nil {
 		return lifecycleFailure{
 			message: fmt.Sprintf("cannot inspect parent epic %s", parentID),
@@ -176,7 +156,7 @@ func verifyEpicParent(ctx context.Context, backend task.Getter, item task.Task, 
 	return nil
 }
 
-func verifyBlockingDependencies(ctx context.Context, backend task.Getter, item task.Task, reader *task.DependencyReader) error {
+func verifyBlockingDependencies(ctx context.Context, item task.Task, reader *task.DependencyReader) error {
 	dependencyIDs := uniqueSortedIDs(item.Relations.DependencyIDs)
 	if item.Relations.BlockedByCount > len(dependencyIDs) {
 		return fmt.Errorf(
@@ -189,13 +169,7 @@ func verifyBlockingDependencies(ctx context.Context, backend task.Getter, item t
 
 	active := make([]string, 0)
 	for _, dependencyID := range dependencyIDs {
-		var dependency task.Task
-		var err error
-		if reader != nil {
-			dependency, err = reader.ReadDependency(ctx, item, dependencyID)
-		} else {
-			dependency, err = task.ReadRelated(ctx, backend, item, dependencyID)
-		}
+		dependency, err := reader.ReadDependency(ctx, item, dependencyID)
 		if err != nil {
 			return lifecycleFailure{
 				message: fmt.Sprintf("cannot inspect blocking dependency %s", dependencyID),

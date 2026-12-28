@@ -141,18 +141,15 @@ func publicCheckpointNamespace(req PublicCommitRequest) string {
 }
 
 // PublicationInputRequest selects existing committed output, never stages or
-// commits files. Accepted permits only the existing direct-merge recovery checkout.
+// commits files.
 type PublicationInputRequest struct {
-	Directory, Branch, Destination, Ref string
-	DeliveryRef, AcceptedDestination    string
-	Reviewed                            revisions.Record
-	Accepted                            *revisions.Record
+	Directory, Branch, Ref string
+	Reviewed               revisions.Record
 }
 
 // PublicationInputObservation keeps native input and comparison separate from
 // review approval. A rewritten commit has no implied agent producer.
 type PublicationInputObservation struct {
-	Recovering   bool
 	Revision     revisions.Record
 	Relationship string
 	Changes      string
@@ -175,20 +172,6 @@ func ObservePublicationInput(ctx context.Context, git InputGit, req PublicationI
 	if err != nil {
 		return PublicationInputObservation{}, err
 	}
-	recovering := false
-	if req.Accepted != nil && req.DeliveryRef != "" {
-		commit, err := git.DirectRef(ctx, req.Directory, req.DeliveryRef)
-		if err != nil {
-			return PublicationInputObservation{}, err
-		}
-		if commit != "" {
-			result := revisions.Record{Commit: commit, Tree: req.Accepted.Tree}
-			if err := VerifyDirectIntegration(ctx, git, req.Directory, req.AcceptedDestination, *req.Accepted, result); err != nil {
-				return PublicationInputObservation{}, err
-			}
-			recovering = true
-		}
-	}
 	relationship := "reviewed"
 	var changes string
 	if input.Commit != req.Reviewed.Commit {
@@ -204,7 +187,7 @@ func ObservePublicationInput(ctx context.Context, git InputGit, req PublicationI
 			changes = "No tree differences; commit identity changed."
 		}
 	}
-	return PublicationInputObservation{Recovering: recovering, Revision: input, Relationship: relationship, Changes: changes}, nil
+	return PublicationInputObservation{Revision: input, Relationship: relationship, Changes: changes}, nil
 }
 
 func selectPublicationHead(ctx context.Context, git InputGit, req PublicationInputRequest, head gitmeta.CheckoutIdentity) (revisions.Record, error) {
@@ -219,15 +202,6 @@ func selectPublicationHead(ctx context.Context, git InputGit, req PublicationInp
 		return revisions.Record{}, err
 	}
 	if head.Ref != "refs/heads/"+req.Branch {
-		// A repo-root integration can have checked out the destination before a
-		// disconnected push. Its delivery adapter still verifies the exact result and
-		// clean destination before any retry; it may not select different input.
-		if req.Accepted != nil && head.Ref == "refs/heads/"+req.Destination {
-			branch, err := git.DirectRef(ctx, req.Directory, "refs/heads/"+req.Branch)
-			if err == nil && branch == req.Accepted.Commit {
-				return *req.Accepted, revisions.VerifyRetainedRevision(ctx, git, req.Directory, *req.Accepted)
-			}
-		}
 		return revisions.Record{}, fmt.Errorf("publication requires HEAD attached to owned task branch %q", req.Branch)
 	}
 	tree, err := git.CommitTree(ctx, req.Directory, head.Commit)
@@ -273,19 +247,12 @@ func PublishedRevision(ctx context.Context, git PublishedGit, dir, branch string
 	return revisions.Record{Commit: commit, Tree: tree}, nil
 }
 
-func VerifyDirectIntegration(ctx context.Context, git IntegrationReader, dir, destination string, source, result revisions.Record) error {
+func VerifyDirectIntegration(ctx context.Context, git IntegrationReader, dir, destination string, source revisions.Record) error {
 	if !gitmeta.ValidObjectID(source.Commit) || !gitmeta.ValidObjectID(source.Tree) || !gitmeta.ValidObjectID(destination) {
 		return errors.New("integration requires exact synchronized commit, tree, and destination checkpoint")
 	}
-	if result.Commit != source.Commit || result.Tree != source.Tree {
-		return errors.New("integration result differs from the synchronized task commit or tree")
-	}
-	tree, err := git.CommitTree(ctx, dir, source.Commit)
-	if err != nil {
+	if _, err := git.CommitTree(ctx, dir, source.Commit); err != nil {
 		return err
-	}
-	if tree != source.Tree {
-		return errors.New("integration tree differs from the synchronized task tree")
 	}
 	contains, err := git.Contains(ctx, dir, source.Commit, destination)
 	if err != nil {

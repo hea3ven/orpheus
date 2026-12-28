@@ -29,6 +29,8 @@ type memoryWorktree struct {
 	afterCommit                func(*memoryWorktree) error
 	nextIdentityError          error
 	restoreError               error
+	operationErr               error
+	commitHookErr              error
 }
 
 type memoryCommit struct {
@@ -128,7 +130,7 @@ func (w *memoryWorktree) CommitTree(_ context.Context, _ string, commit string) 
 }
 
 func (*memoryWorktree) CheckRefFormat(context.Context, string, string) error { return nil }
-func (*memoryWorktree) CheckNoOperation(context.Context, string) error       { return nil }
+func (w *memoryWorktree) CheckNoOperation(context.Context, string) error     { return w.operationErr }
 
 func (w *memoryWorktree) StageAll(context.Context, string) error {
 	w.stageWorkingFiles()
@@ -140,6 +142,9 @@ func (w *memoryWorktree) IndexTree(context.Context, string) (string, error) {
 }
 
 func (w *memoryWorktree) CommitIndex(ctx context.Context, dir string, _ gitmeta.CheckoutIdentity, message, action string) (string, error) {
+	if w.commitHookErr != nil {
+		return "", w.commitHookErr
+	}
 	if maps.Equal(w.index, w.commits[w.head].files) {
 		return "", errors.New("nothing staged to commit")
 	}

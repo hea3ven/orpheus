@@ -1217,3 +1217,151 @@ func TestIntegrationWorkflowDirectDestinationPushDistinguishesConfirmationAndPre
 		require.NotNil(t, taskstate.FinalizationFacts(final).PushedAt)
 	})
 }
+
+func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRemoteDrift(t *testing.T) {
+	assertDirectNotDelivered := func(t *testing.T, stateAfter taskstate.TaskState, itemAfter taskmodel.Task) {
+		t.Helper()
+		assert.NotEqual(t, taskmodel.StatusClosed, itemAfter.Status)
+		assert.Empty(t, itemAfter.OrpheusMetadata().PRURL)
+		finalization := taskstate.FinalizationFacts(stateAfter)
+		assert.Nil(t, finalization.PushedAt)
+		assert.Nil(t, finalization.ClosedAt)
+		assert.Empty(t, finalization.Commit)
+		assert.Empty(t, finalization.MergeCommit)
+	}
+
+	t.Run("local sync rejects dirty repo root and advanced destination", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _, direct := f.withCapturedDirectInput()
+		root := direct.worktrees[taskWorkflowRepoRoot]
+		require.NotNil(t, root)
+		headBefore := root.head
+		originBefore := direct.originHeads["main"]
+		root.write("scratch.txt", "dirty root\n")
+
+		_, _, err := f.runError("a\n", "task", "run", id)
+		require.ErrorContains(t, err, "uncommitted")
+		assert.Zero(t, direct.pushCalls)
+		assert.Equal(t, "dirty root\n", root.files["scratch.txt"])
+		assert.Equal(t, headBefore, root.head)
+		assert.Equal(t, originBefore, direct.originHeads["main"])
+		stateAfter, itemAfter := f.loadFinalTask(id)
+		assertDirectNotDelivered(t, stateAfter, itemAfter)
+		if pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase); ok {
+			if pub.DirectSync != nil {
+				assert.Nil(t, pub.DirectSync.Result)
+			}
+			assert.Nil(t, pub.Integration)
+			assert.Nil(t, pub.Delivery)
+		}
+
+		// Fresh fixture: simulate origin/main advancing between publication consent and local sync merge.
+		f2 := newCommandWorkflow(t).withTaskRunner()
+		id2, _, direct2 := f2.withCapturedDirectInput()
+		root2 := direct2.worktrees[taskWorkflowRepoRoot]
+		require.NotNil(t, root2)
+		headBefore2 := root2.head
+		var advancedOrigin string
+		f2.rejectWorkWrite(id2, nil, func(w *work.Workflow) bool {
+			p, ok := w.LastPhase().(*work.PublicationPhase)
+			if ok && p.DirectSync != nil && p.DirectSync.Result == nil {
+				direct2.advanceOriginMain("advanced before sync")
+				advancedOrigin = direct2.originHeads["main"]
+			}
+			return false
+		})
+		_, _, err = f2.runError("a\n", "task", "run", id2)
+		require.ErrorContains(t, err, "destination advanced")
+		assert.Zero(t, direct2.pushCalls)
+		require.NotEmpty(t, advancedOrigin)
+		assert.Equal(t, advancedOrigin, direct2.originHeads["main"])
+		assert.Equal(t, headBefore2, root2.head)
+		state2, item2 := f2.loadFinalTask(id2)
+		assertDirectNotDelivered(t, state2, item2)
+		pub2, ok := state2.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		require.True(t, ok)
+		require.NotNil(t, pub2.DirectSync)
+		assert.Nil(t, pub2.DirectSync.Result)
+		assert.Nil(t, pub2.Integration)
+		assert.Nil(t, pub2.Delivery)
+	})
+
+	t.Run("integration rejects unrecorded local destination commits", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _, direct := f.withCapturedDirectInput()
+		root := direct.worktrees[taskWorkflowRepoRoot]
+		require.NotNil(t, root)
+		originBefore := direct.originHeads["main"]
+		root.write("local-only.txt", "unpushed main commit\n")
+		unrecorded := f.commitOperatorChanges(root, "Unrecorded local main commit")
+		assert.NotEqual(t, originBefore, unrecorded)
+
+		_, _, err := f.runError("a\n", "task", "run", id)
+		require.ErrorContains(t, err, "local destination has unrecorded work")
+		assert.Zero(t, direct.pushCalls)
+		assert.Equal(t, unrecorded, root.head)
+		assert.Equal(t, "unpushed main commit\n", root.files["local-only.txt"])
+		assert.Equal(t, originBefore, direct.originHeads["main"])
+		stateAfter, itemAfter := f.loadFinalTask(id)
+		assertDirectNotDelivered(t, stateAfter, itemAfter)
+		pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		require.True(t, ok)
+		if pub.Integration != nil {
+			assert.Nil(t, pub.Integration.Result)
+		}
+		assert.Nil(t, pub.Delivery)
+	})
+
+	t.Run("integration rejects remote destination advancing before local integration or push", func(t *testing.T) {
+		for _, beforePush := range []bool{false, true} {
+			name := "before local integration"
+			wantErr := "destination advanced after sync"
+			if beforePush {
+				name = "before destination push"
+				wantErr = "destination advanced after synchronization"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newCommandWorkflow(t).withTaskRunner()
+				id, _, direct := f.withCapturedDirectInput()
+				root := direct.worktrees[taskWorkflowRepoRoot]
+				require.NotNil(t, root)
+				headBefore := root.head
+				var advancedOrigin string
+				f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
+					p, ok := w.LastPhase().(*work.PublicationPhase)
+					if !ok || p.Integration == nil {
+						return false
+					}
+					if !beforePush && p.Integration.Result == nil {
+						direct.advanceOriginMain("remote moved before integration")
+						advancedOrigin = direct.originHeads["main"]
+					}
+					if beforePush && p.Integration.Result != nil && p.Delivery == nil {
+						direct.advanceOriginMain("remote moved before push")
+						advancedOrigin = direct.originHeads["main"]
+					}
+					return false
+				})
+
+				_, _, err := f.runError("a\n", "task", "run", id)
+				require.ErrorContains(t, err, wantErr)
+				assert.Zero(t, direct.pushCalls)
+				require.NotEmpty(t, advancedOrigin)
+				assert.Equal(t, advancedOrigin, direct.originHeads["main"])
+				stateAfter, itemAfter := f.loadFinalTask(id)
+				assertDirectNotDelivered(t, stateAfter, itemAfter)
+				pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+				require.True(t, ok)
+				require.NotNil(t, pub.Integration)
+				assert.Nil(t, pub.Delivery)
+				if beforePush {
+					require.NotNil(t, pub.Integration.Result)
+					assert.Equal(t, pub.Integration.Result.Commit, root.head)
+				} else {
+					assert.Nil(t, pub.Integration.Result)
+					assert.Equal(t, headBefore, root.head)
+				}
+			})
+		}
+	})
+}

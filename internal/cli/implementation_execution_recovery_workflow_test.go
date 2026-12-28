@@ -11,6 +11,9 @@ import (
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -257,5 +260,149 @@ func TestIntegrationWorkflowTaskRunRepoRootContinuationBlocksUnresolvedProcesses
 				assert.Len(t, fixture.backend.markCalls, mutations)
 			})
 		}
+	}
+}
+
+func TestIntegrationWorkflowDoctorRecoversImplementationRunExecution(t *testing.T) {
+	at := workflowTime("2026-07-07T10:00:00Z")
+	for _, tc := range []struct {
+		name          string
+		supervisorPID int
+		childPID      int
+		probe         phaseexec.ProcessProbe
+		wantDryRun    string
+		wantFixed     string
+		wantReason    string
+		wantRecovered bool
+	}{
+		{
+			name:          "absent supervisor and child recover on fix",
+			supervisorPID: 10,
+			childPID:      11,
+			probe: func(int) (agentexec.ProcessLiveness, error) {
+				return agentexec.ProcessAbsent, nil
+			},
+			wantDryRun:    "recoverable",
+			wantFixed:     "interrupted",
+			wantReason:    "supervisor_and_child_pids_absent",
+			wantRecovered: true,
+		},
+		{
+			name:          "absent supervisor with missing child PID recovers as not started",
+			supervisorPID: 10,
+			childPID:      0,
+			probe: func(int) (agentexec.ProcessLiveness, error) {
+				return agentexec.ProcessAbsent, nil
+			},
+			wantDryRun:    "recoverable",
+			wantFixed:     "interrupted",
+			wantReason:    "supervisor_absent_child_pid_not_recorded_assume_not_started",
+			wantRecovered: true,
+		},
+		{
+			name:          "live supervisor stays running",
+			supervisorPID: 10,
+			childPID:      0,
+			probe: func(int) (agentexec.ProcessLiveness, error) {
+				return agentexec.ProcessLive, nil
+			},
+			wantDryRun: "live",
+			wantFixed:  "live",
+			wantReason: "supervisor_pid_live",
+		},
+		{
+			name:          "live child stays running",
+			supervisorPID: 10,
+			childPID:      11,
+			probe: func(pid int) (agentexec.ProcessLiveness, error) {
+				if pid == 11 {
+					return agentexec.ProcessLive, nil
+				}
+				return agentexec.ProcessAbsent, nil
+			},
+			wantDryRun: "live",
+			wantFixed:  "live",
+			wantReason: "child_pid_live",
+		},
+		{
+			name:          "legacy run without supervisor PID is unverifiable",
+			supervisorPID: 0,
+			childPID:      0,
+			probe: func(int) (agentexec.ProcessLiveness, error) {
+				return agentexec.ProcessAbsent, nil
+			},
+			wantDryRun: "unverifiable",
+			wantFixed:  "unverifiable",
+			wantReason: "missing_supervisor_pid_legacy_run",
+		},
+		{
+			name:          "probe error is unverifiable",
+			supervisorPID: 10,
+			childPID:      11,
+			probe: func(int) (agentexec.ProcessLiveness, error) {
+				return agentexec.ProcessUnknown, errors.New("permission denied")
+			},
+			wantDryRun: "unverifiable",
+			wantFixed:  "unverifiable",
+			wantReason: "supervisor_pid_probe_failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id := f.withOpenTask()
+			f.options.Dependencies.ProcessProbe = tc.probe
+			snapshot := workmodel.State{
+				RepositoryID: "alpha",
+				TaskID:       id,
+				Workflows: []workmodel.Workflow{{
+					Phases: []workmodel.Phase{
+						&workmodel.PreparationPhase{
+							Context: &workmodel.WorkContext{
+								Directory:     taskWorkflowRepoRoot,
+								TaskBranch:    "orpheus/" + id,
+								CheckpointRef: "refs/orpheus/baselines/" + id + "/0",
+								Baseline:      workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"},
+							},
+							EstablishedAt: &at,
+						},
+						&workmodel.ImplementationPhase{
+							Execution: workmodel.AgentExecution{
+								Profile:       "implementer",
+								Command:       "agent",
+								StartedAt:     at,
+								SupervisorPID: tc.supervisorPID,
+								ChildPID:      tc.childPID,
+								Process:       &workmodel.RunningProcess{},
+							},
+						},
+					},
+				}},
+			}
+			_, err := workstate.NewStore(f.paths).Save(snapshot, 0)
+			require.NoError(t, err)
+
+			dryOut, stderr := f.mustExecute("doctor")
+			assert.Empty(t, stderr)
+			assert.Contains(t, dryOut, tc.wantDryRun)
+			assert.Contains(t, dryOut, tc.wantReason)
+			afterDry, _ := f.loadFinalTask(id)
+			require.Len(t, afterDry.Runs, 1)
+			assert.Equal(t, taskstate.RunStatusRunning, afterDry.Runs[0].Status, "dry run must never mutate running execution")
+
+			fixOut, stderr := f.mustExecute("doctor", "--fix")
+			assert.Empty(t, stderr)
+			assert.Contains(t, fixOut, tc.wantFixed)
+			assert.Contains(t, fixOut, tc.wantReason)
+			afterFix, _ := f.loadFinalTask(id)
+			require.Len(t, afterFix.Runs, 1)
+			if tc.wantRecovered {
+				assert.Equal(t, taskstate.RunStatusInterrupted, afterFix.Runs[0].Status)
+				interrupted, ok := afterFix.Runs[0].Execution.Process.(*workmodel.InterruptedProcess)
+				require.True(t, ok)
+				assert.Equal(t, tc.wantReason, interrupted.Reason)
+			} else {
+				assert.Equal(t, taskstate.RunStatusRunning, afterFix.Runs[0].Status)
+			}
+		})
 	}
 }

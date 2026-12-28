@@ -18,9 +18,6 @@ type Operation struct {
 	// SharedMutation coordinates shared repository or lifecycle effects.
 	// Never hold this lock across an attached-agent handoff.
 	SharedMutation bool
-	// ReloadBeforePrepare adopts independently recorded facts at an existing
-	// recovery or response boundary.
-	ReloadBeforePrepare bool
 	// Prepare may edit owned state but must report those edits with Changed.
 	Prepare func(*work.State) (Prepared, error)
 }

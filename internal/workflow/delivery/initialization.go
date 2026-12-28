@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -13,11 +12,11 @@ import (
 func (s *Service) reserve(review work.AttemptRef) phaseexec.Operation {
 	wi, pi := review.Workflow, review.Phase
 	return phaseexec.Operation{Name: "reserve publication", Prepare: func(snapshot *work.State) (phaseexec.Prepared, error) {
-		if review.RepositoryID != snapshot.RepositoryID || review.TaskID != snapshot.TaskID || review.Step != nil || review.BranchSync != nil {
-			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
-		}
-		view, err := admitPublication(*snapshot, wi, pi)
+		view, err := taskstate.Project(*snapshot)
 		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		if _, err := taskstate.CompletionRunsForReview(view); err != nil {
 			return phaseexec.Prepared{}, err
 		}
 		w := snapshot.ActiveWorkflow()
@@ -29,46 +28,11 @@ func (s *Service) reserve(review work.AttemptRef) phaseexec.Operation {
 			}
 			return phaseexec.Result{Update: func(next *work.State) (bool, error) {
 				active := next.ActiveWorkflow()
-				if active == nil || len(next.Workflows)-1 != wi || len(active.Phases)-1 != pi {
-					return false, phaseexec.ErrStaleInput
-				}
 				active.Phases = append(active.Phases, plan)
 				return true, nil
 			}}
 		}}, nil
 	}}
-}
-
-func admitPublication(snapshot work.State, wi, pi int) (taskstate.TaskState, error) {
-	w := snapshot.ActiveWorkflow()
-	if w == nil || len(snapshot.Workflows)-1 != wi || len(w.Phases)-1 != pi {
-		return taskstate.TaskState{}, phaseexec.ErrStaleInput
-	}
-	if _, ok := w.LastPhase().(*work.ReviewPhase); !ok {
-		return taskstate.TaskState{}, phaseexec.ErrStaleInput
-	}
-	result, err := w.ReviewOutcome(work.ReviewRef{Phase: pi})
-	if err != nil {
-		return taskstate.TaskState{}, err
-	}
-	if result != work.ReviewPassed && result != work.ReviewPassedWithWaivers {
-		return taskstate.TaskState{}, errors.New("publication requires the complete passed review")
-	}
-	view, err := taskstate.Project(snapshot)
-	if err != nil {
-		return taskstate.TaskState{}, err
-	}
-	if _, err := taskstate.CompletionRunsForReview(view); err != nil {
-		return taskstate.TaskState{}, err
-	}
-	for _, phase := range w.Phases {
-		if p, ok := phase.(*work.PublicationPhase); ok {
-			if _, delivered := p.Delivery.(*work.PullRequestDelivery); delivered {
-				return taskstate.TaskState{}, errors.New("initial PR publication is complete; later work must continue on public history")
-			}
-		}
-	}
-	return view, nil
 }
 
 func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owner work.AttemptRef, view taskstate.TaskState) (*work.PublicationPhase, error) {
@@ -85,7 +49,7 @@ func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owne
 		target = &work.PullRequestTarget{Draft: publication.ResolvePRDraft(w.Config.PRDraft, s.Source.Repository.PRDraft, config.PRDraft)}
 	}
 	plan := &work.PublicationPhase{Review: work.ReviewRef{Phase: owner.Phase - 1}, Target: target}
-	if err := s.observePublicationInput(ctx, w, owner, plan, nil); err != nil {
+	if err := s.observePublicationInput(ctx, w, owner, plan); err != nil {
 		return nil, err
 	}
 	return plan, nil

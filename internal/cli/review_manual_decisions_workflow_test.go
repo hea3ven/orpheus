@@ -397,6 +397,28 @@ func TestIntegrationWorkflowManualAssessmentReceipts(t *testing.T) {
 		assert.Empty(t, retained.Work.ActiveWorkflow().Threads)
 	})
 
+	t.Run("invalid blank thread edit rejects submission without mutating state", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, _ := f.withCapturedImplementation()
+		f.pipelines("standard", map[string][]map[string]any{
+			"standard": {{"kind": "manual", "name": "inspect"}},
+		})
+		f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+			return threadAssessment(review.ManualApprove, review.ThreadEdits{
+				Openings: [][]string{{"   "}},
+			}), nil
+		}
+
+		_, stderr, err := f.runError("", "task", "run", id)
+		require.ErrorContains(t, err, "thread comment must not be blank")
+		assert.NotContains(t, stderr, "✓ Approved")
+		retained, item := f.loadFinalTask(id)
+		assertTaskNotPublished(t, retained, item)
+		phase := retained.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		assert.Nil(t, phase.Steps[0].(*work.ManualReviewStep).Decision)
+		assert.Empty(t, retained.Work.ActiveWorkflow().Threads)
+	})
+
 	t.Run("approval retains open thread without selecting publication and refuses late reviewer callback", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
 		id, checkout := f.withCapturedImplementation()

@@ -4,10 +4,8 @@ package implementation
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
@@ -28,10 +26,7 @@ type OutputGit interface {
 }
 
 type Service struct {
-	Paths  state.Paths
-	Store  phaseexec.Store
-	Git    OutputGit
-	Logger *slog.Logger
+	Git OutputGit
 }
 
 type Intent struct{ Owner work.AttemptRef }
@@ -46,12 +41,6 @@ type captureObservation struct {
 	hasInput     bool
 	gitConfirmed bool
 	result       captureResult
-}
-
-// Next selects capture or verification from committed facts. Handoff and an
-// observed successful process remain independent prerequisites for either.
-func (s Service) Next(current work.State, intent Intent) (phaseexec.Selection[Request, OutputCaptured], error) {
-	return s.next(current, intent, nil)
 }
 
 func (s Service) next(current work.State, intent Intent, obs *captureObservation) (phaseexec.Selection[Request, OutputCaptured], error) {
@@ -73,9 +62,6 @@ func (s Service) next(current work.State, intent Intent, obs *captureObservation
 
 func (s Service) captureOperation(ref work.AttemptRef, obs *captureObservation) phaseexec.Operation {
 	return phaseexec.Operation{Name: "capture implementation output", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		if err := current.CheckOutputCapture(ref); err != nil {
-			return phaseexec.Prepared{}, err
-		}
 		w := &current.Workflows[ref.Workflow]
 		p := w.Phases[ref.Phase].(*work.ImplementationPhase)
 		prepared := w.Context()
@@ -112,9 +98,6 @@ func (s Service) runCapture(
 		return phaseexec.Result{Err: err}
 	}
 	revision := captured.record
-	if revision.Reused && (revision.Commit != input.Commit || revision.Tree != input.Tree) {
-		return phaseexec.Result{Err: fmt.Errorf("unchanged output does not match this effort's exact input revision")}
-	}
 	// Reuse inherits the earlier owner's retained ref, not a new checkpoint.
 	retained := revision
 	if revision.Reused && p.Input != nil {
@@ -136,13 +119,7 @@ func (s Service) runCapture(
 
 func capturedOutput(ref work.AttemptRef, revision revisions.Record) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
-		if err := current.CheckOutputCapture(ref); err != nil {
-			return false, err
-		}
 		effort := current.Workflows[ref.Workflow].Phases[ref.Phase].(*work.ImplementationPhase)
-		if effort.Output != nil {
-			return false, nil
-		}
 		effort.Output = &work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: revision.Commit, Tree: revision.Tree}, RetainedRef: revision.RetainedRef}
 		if revision.Reused && effort.Input != nil {
 			effort.Output = &work.ReusedOutput{Input: *effort.Input}
@@ -159,32 +136,6 @@ func ExecuteCapture(ctx context.Context, current work.State, op phaseexec.Operat
 		err = fmt.Errorf("retained Git output could not be saved; retry this effort without changing its input: %w", err)
 	}
 	return saved, err
-}
-
-// Capture drives the phase boundary for callers that only need retained output.
-// Existing output is still verified on retry; no checkout admission is imposed.
-func (s Service) Capture(ctx context.Context, ref work.AttemptRef) (work.CodeOutput, error) {
-	runner := phaseexec.Runner{Store: s.Store, Paths: s.Paths, RepositoryID: ref.RepositoryID, TaskID: ref.TaskID, Logger: s.Logger}
-	current, err := runner.Load(ctx)
-	if err != nil {
-		return work.CodeOutput{}, err
-	}
-	for {
-		selected, err := s.Next(current, Intent{Owner: ref})
-		if err != nil {
-			return work.CodeOutput{}, err
-		}
-		if op, ok := selected.Operation(); ok {
-			current, err = ExecuteCapture(ctx, current, op, runner.Execute)
-			if err != nil {
-				return work.CodeOutput{}, err
-			}
-			continue
-		}
-		outcome, _ := selected.Outcome()
-		err = revisions.VerifyRetainedRevision(ctx, s.Git, current.Workflows[ref.Workflow].Context().Directory, revisions.Record{Commit: outcome.Output.Commit, Tree: outcome.Output.Tree, RetainedRef: outcome.Output.RetainedRef})
-		return outcome.Output, err
-	}
 }
 
 func implementationInput(w *work.Workflow, prepared *work.WorkContext, p *work.ImplementationPhase) (work.CodeIdentity, error) {

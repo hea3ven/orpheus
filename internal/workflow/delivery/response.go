@@ -131,7 +131,7 @@ func (s *Service) manualRepair(ctx context.Context, w *work.Workflow, p *work.Pu
 	plan := publicationContinuation(p)
 	nextOwner := owner
 	nextOwner.Phase++
-	if err := s.observePublicationInput(ctx, w, nextOwner, &plan, nil); err != nil {
+	if err := s.observePublicationInput(ctx, w, nextOwner, &plan); err != nil {
 		return phaseexec.Result{Err: err}
 	}
 	commit := plan.Input.Code.Commit

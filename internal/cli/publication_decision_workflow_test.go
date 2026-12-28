@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 
@@ -1106,4 +1107,75 @@ func (w failingOutputWriter) Write(p []byte) (int, error) {
 		return w.out.Write(p)
 	}
 	return len(p), nil
+}
+
+func TestIntegrationWorkflowPublicationInputAndRestoreRefuseWrongBranchAndMissingCommit(t *testing.T) {
+	t.Run("publication input requires checkout on owned task branch", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, pr := f.withCapturedPRInput()
+		// Stop right after manual review approval so the next invocation enters publication directly.
+		stopBeforePub := errors.New("stop before publication")
+		f.rejectWorkWrite(id, stopBeforePub, func(w *work.Workflow) bool {
+			_, isPub := w.LastPhase().(*work.PublicationPhase)
+			return isPub
+		})
+		_, _, err := f.runError("a\n", "task", "run", id)
+		require.ErrorIs(t, err, stopBeforePub)
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+		before, _ := f.loadFinalTask(id)
+		headBefore := checkout.head
+		refsBefore := maps.Clone(pr.repo.refs)
+		checkout.branch = "operator-branch"
+		_, _, err = f.runError("", "task", "run", id)
+		require.ErrorContains(t, err, "requires HEAD attached to owned task branch")
+
+		after, itemAfter := f.loadFinalTask(id)
+		assert.Equal(t, before, after)
+		_, isPub := after.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		assert.False(t, isPub, "refused publication input must not record a PublicationPhase")
+		assertTaskNotPublished(t, after, itemAfter)
+		assert.Equal(t, headBefore, checkout.head)
+		assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
+		assert.Equal(t, refsBefore, pr.repo.refs)
+		for ref := range pr.repo.refs {
+			assert.False(t, strings.HasPrefix(ref, "refs/orpheus/publication-inputs/"), "refused publication input must not create ref %q", ref)
+		}
+	})
+
+	t.Run("publication recovery refuses restore off target branch, wrong worktree root, and missing saved commit", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, pr := f.withCapturedPRInput()
+		git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+		interrupted := errors.New("packaging interrupted")
+		git.hook = func(*memoryWorktree) error { return interrupted }
+		_, _, err := f.runError("a\n", "task", "run", id)
+		require.ErrorIs(t, err, interrupted)
+		git.hook = nil
+
+		savedBranch := checkout.branch
+		checkout.branch = "operator-other"
+		checkout.write("notes.txt", "operator edits\n")
+		_, _, err = f.runError("r\n", "task", "run", id)
+		require.ErrorContains(t, err, "target branch to be checked out")
+		assert.Equal(t, "operator edits\n", checkout.files["notes.txt"])
+
+		checkout.branch = savedBranch
+		headBeforeRecovery := checkout.head
+		git.worktreeRootOverride = "/fixture/enclosing-repo"
+		_, _, err = f.runError("r\n", "task", "run", id)
+		require.ErrorContains(t, err, "recovery requires the owned worktree root")
+		assert.Equal(t, "operator edits\n", checkout.files["notes.txt"])
+		assert.Equal(t, headBeforeRecovery, checkout.head)
+		git.worktreeRootOverride = ""
+
+		for ref := range pr.repo.refs {
+			if strings.HasSuffix(ref, "/input") {
+				delete(pr.repo.refs, ref)
+			}
+		}
+		_, _, err = f.runError("r\n", "task", "run", id)
+		require.ErrorContains(t, err, "retention ref no longer identifies")
+		assert.Equal(t, "operator edits\n", checkout.files["notes.txt"])
+	})
 }

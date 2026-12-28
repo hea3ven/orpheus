@@ -51,13 +51,6 @@ func (r Runner) execute(ctx context.Context, current *work.State, op Operation) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if op.ReloadBeforePrepare {
-		latest, err := r.Store.Load(r.RepositoryID, r.TaskID)
-		if err != nil {
-			return err
-		}
-		*current = latest
-	}
 	prepared, err := op.Prepare(current)
 	if err != nil {
 		return r.discardEdit(current, err)

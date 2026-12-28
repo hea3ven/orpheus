@@ -3,12 +3,15 @@
 package cli_test
 
 import (
+	"io/fs"
 	"maps"
 	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -126,6 +129,58 @@ func snapshotFixtureCheckout(checkout *memoryWorktree) *fixtureCheckoutSnapshot 
 		return nil
 	}
 	return &fixtureCheckoutSnapshot{branch: checkout.branch, head: checkout.head, files: maps.Clone(checkout.files), index: maps.Clone(checkout.index)}
+}
+
+func TestIntegrationWorkflowTaskConfigRepoRootChecksPreparedBaselineDetachedAndFilePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setup     func(t *testing.T, repo *memoryWorktreeRepo, id, branch, dir string)
+		wantError string
+	}{
+		{
+			name: "retained baseline alone blocks switching work directory mode",
+			setup: func(t *testing.T, repo *memoryWorktreeRepo, id, _, _ string) {
+				ref := preparation.BaselineRef("alpha", id, 0)
+				require.NoError(t, repo.CreateRef(t.Context(), repo.root, ref, repo.originHeads["main"]))
+			},
+			wantError: "has prepared a checkout",
+		},
+		{
+			name: "detached worktree at deterministic path does not block switching",
+			setup: func(t *testing.T, repo *memoryWorktreeRepo, _, branch, dir string) {
+				addOperatorWorktree(t, repo, dir, branch)
+				repo.worktrees[dir].branch = ""
+			},
+		},
+		{
+			name: "ordinary file at deterministic path does not block switching",
+			setup: func(_ *testing.T, repo *memoryWorktreeRepo, _, _, dir string) {
+				repo.pathModes = map[string]fs.FileMode{dir: 0}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+			f.mustExecute("task", "start", id)
+			before, _ := f.loadFinalTask(id)
+			branch, dir := f.expectedTarget(id)
+			tc.setup(t, repo, id, branch, dir)
+
+			_, _, err := f.execute("task", "config", id, "--repo-root")
+			after, _ := f.loadFinalTask(id)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				assert.Equal(t, before, after)
+				assert.NotEqual(t, work.WorkDirectoryRepoRoot, after.Work.ActiveWorkflow().Config.EffectiveWorkDirectory())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, work.WorkDirectoryRepoRoot, after.Work.ActiveWorkflow().Config.WorkDirectory)
+			assert.Equal(t, work.WorkDirectoryRepoRoot, after.Work.ActiveWorkflow().Config.EffectiveWorkDirectory())
+		})
+	}
 }
 
 func fixtureLocalBranches(refs map[string]string) map[string]string {

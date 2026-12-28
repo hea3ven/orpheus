@@ -163,11 +163,73 @@ func TestIntegrationWorkflowDoctorReportsPendingThenAttemptsCleanupAndPreservesR
 	}
 }
 
+func TestIntegrationWorkflowDoctorRefusesWorktreeCleanupWhenMetadataIsInvalidOrDisagreesWithState(t *testing.T) {
+	const id = "op-mismatch"
+	for _, tc := range []struct {
+		name       string
+		metadata   func(repo, worktree string) taskmodel.Metadata
+		wantReason string
+	}{
+		{
+			name: "metadata does not identify an Orpheus target",
+			metadata: func(_, worktree string) taskmodel.Metadata {
+				return taskmodel.Metadata{taskmodel.MetadataBranch: "foreign", taskmodel.MetadataWorktree: worktree}
+			},
+			wantReason: "task metadata does not identify an Orpheus target",
+		},
+		{
+			name: "metadata target disagrees with task state",
+			metadata: func(repo, _ string) taskmodel.Metadata {
+				return taskmodel.Metadata{taskmodel.MetadataBranch: "orpheus/" + id, taskmodel.MetadataWorktree: repo}
+			},
+			wantReason: "task metadata and task state do not both identify the deterministic dedicated worktree",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t)
+			repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha Repo", "op")
+			paths := fixture.paths
+			store := taskstate.NewStore(paths)
+			git := &doctorWorktrees{states: map[string]tasktarget.ClosedTaskWorktreeInspection{}, failures: map[string]string{}}
+			fixture.options.Dependencies.CleanupGit = git
+			fixture.options.Dependencies.DoctorEffects.WorktreeExists = func(string) bool { return true }
+
+			worktree, err := paths.DataPath("repos/alpha/worktrees/" + id)
+			require.NoError(t, err)
+			snapshot := readerDeliveredHistory(t, "alpha", id, worktree, "orpheus/"+id, workflowTime("2026-07-07T10:00:00Z"))
+			at := workflowTime("2026-07-07T10:30:00Z")
+			snapshot.Workflows[0].LastPhase().(*workmodel.ExternalReviewPhase).Outcome = &workmodel.PROutcome{State: workmodel.PRMerged, ObservedAt: at}
+			snapshot.Workflows[0].Phases = append(snapshot.Workflows[0].Phases, &workmodel.FinalizationPhase{ClosureIntentAt: &at, Closure: &workmodel.TaskClosure{At: at, Reason: taskstate.CloseReasonPRMerged}})
+			saveReaderHistory(t, fixture, snapshot)
+			before, err := store.Load("alpha", id)
+			require.NoError(t, err)
+
+			git.states[worktree] = tasktarget.ClosedTaskWorktreeInspection{Outcome: tasktarget.ClosedTaskWorktreeEligible, Worktree: worktree}
+			mismatched := taskmodel.Task{
+				ID: id, Title: id, Status: taskmodel.StatusClosed, IssueType: taskmodel.IssueTypeTask,
+				Metadata: tc.metadata(repo, worktree),
+			}
+			withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{mismatched}}})
+
+			output, stderr := fixture.mustExecute("doctor", "--fix")
+			assert.Empty(t, stderr)
+			assert.Contains(t, output, "unsafe")
+			assert.Contains(t, output, tc.wantReason)
+			assert.Zero(t, git.inspected, "refused cleanup must not inspect Git")
+			assert.Empty(t, git.attempted, "refused cleanup must not attempt worktree removal")
+			after, err := store.Load("alpha", id)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "refused cleanup must leave persisted state unchanged")
+		})
+	}
+}
+
 type doctorWorktrees struct {
 	cleanupIdentity
 	states    map[string]tasktarget.ClosedTaskWorktreeInspection
 	removed   []string
 	attempted []string
+	inspected int
 	failures  map[string]string
 }
 
@@ -182,7 +244,23 @@ func (cleanupIdentity) CurrentBranch(_ context.Context, dir string) (string, err
 	return "orpheus/" + filepath.Base(dir), nil
 }
 
+func (g *doctorWorktrees) WorktreeRoot(ctx context.Context, dir string) (string, error) {
+	g.inspected++
+	return g.cleanupIdentity.WorktreeRoot(ctx, dir)
+}
+
+func (g *doctorWorktrees) CommonDir(ctx context.Context, dir string) (string, error) {
+	g.inspected++
+	return g.cleanupIdentity.CommonDir(ctx, dir)
+}
+
+func (g *doctorWorktrees) CurrentBranch(ctx context.Context, dir string) (string, error) {
+	g.inspected++
+	return g.cleanupIdentity.CurrentBranch(ctx, dir)
+}
+
 func (g *doctorWorktrees) PathMode(path string) (fs.FileMode, error) {
+	g.inspected++
 	if outcome := g.states[path].Outcome; outcome != tasktarget.ClosedTaskWorktreeEligible && outcome != tasktarget.ClosedTaskWorktreeUnsafe {
 		return 0, fs.ErrNotExist
 	}
@@ -190,6 +268,7 @@ func (g *doctorWorktrees) PathMode(path string) (fs.FileMode, error) {
 }
 
 func (g *doctorWorktrees) Worktrees(context.Context, string) ([]gitmeta.Worktree, error) {
+	g.inspected++
 	var result []gitmeta.Worktree
 	for path, st := range g.states {
 		if st.Outcome != tasktarget.ClosedTaskWorktreeAbsent {

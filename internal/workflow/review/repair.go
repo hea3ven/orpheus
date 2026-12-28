@@ -1,7 +1,6 @@
 package review
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 
@@ -28,33 +27,17 @@ type RepairAdmission struct {
 	Repository task.Repository
 }
 
-// Next presents an existing manual assessment before considering another repair.
-// A new required assessment is saved before Next can return its input request.
+// Next checks autonomous repair limits and either requires a manual assessment
+// or authorizes the next repair.
 func (s RepairAdmission) Next(current work.State) (phaseexec.Selection[DecisionRequest, RepairNeeded], error) {
 	var none phaseexec.Selection[DecisionRequest, RepairNeeded]
 	w := current.ActiveWorkflow()
-	if _, ok := w.LastPhase().(*work.ReviewPhase); !ok {
-		return none, errors.New("repair admission requires the active review")
-	}
-	pending, err := PendingDecision(current)
-	if err != nil {
-		return none, err
-	}
-	if pending != nil && pending.ID.Kind == ManualInputKind {
-		return phaseexec.Await[DecisionRequest, RepairNeeded](*pending), nil
-	}
 	view, err := taskstate.Project(current)
 	if err != nil {
 		return none, err
 	}
-	latest, ok := taskstate.LatestReview(view)
-	if !ok {
-		return none, errors.New("repair admission requires the active review")
-	}
-	followUp, ok := RepairTargets(view, latest)
-	if !ok {
-		return none, errors.New("active review is not ready to request repair")
-	}
+	latest, _ := taskstate.LatestReview(view)
+	followUp, _ := RepairTargets(view, latest)
 	config, err := LoadConfig(s.Paths)
 	if err != nil {
 		return none, err

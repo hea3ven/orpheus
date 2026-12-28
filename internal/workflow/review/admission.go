@@ -121,9 +121,6 @@ func (s *Admission) Next(current work.State, intent AdmissionIntent) (phaseexec.
 		return phaseexec.Selection[PriorFindingsRequest, AdmissionOutcome]{}, err
 	}
 	ready := *s.configured
-	if err := ready.Execution.ValidateRunning(ready.Pipeline, latest); err != nil {
-		return phaseexec.Selection[PriorFindingsRequest, AdmissionOutcome]{}, err
-	}
 	ready.Review = latest
 	return phaseexec.Return[PriorFindingsRequest, AdmissionOutcome](ready), nil
 }
@@ -135,22 +132,6 @@ func (s *Admission) Respond(current work.State, id phaseexec.InputID, answer Pri
 func isAdmissionInput(current work.State, owner work.AttemptRef) bool {
 	w := current.ActiveWorkflow()
 	return w != nil && owner.RepositoryID == current.RepositoryID && owner.TaskID == current.TaskID && owner.Workflow == len(current.Workflows)-1 && owner.Phase == len(w.Phases)-1 && owner.BranchSync == nil
-}
-
-func validateAdmissionInput(current work.State, owner work.AttemptRef) error {
-	if !isAdmissionInput(current, owner) {
-		return errors.New("review advancement is stale; current work changed")
-	}
-	switch phase := current.ActiveWorkflow().LastPhase().(type) {
-	case *work.ImplementationPhase:
-		if owner.Step == nil && phase.Output != nil {
-			return nil
-		}
-	case *work.ReviewPhase:
-		_, _, err := currentReview(&current, owner)
-		return err
-	}
-	return errors.New("review requires captured implementation output")
 }
 
 func implementationOutputForAdmission(w *work.Workflow, owner work.AttemptRef) work.OutputRef {
@@ -169,8 +150,6 @@ func (s *Admission) configure(intent AdmissionIntent) phaseexec.Operation {
 			if err != nil {
 				return phaseexec.Prepared{}, err
 			}
-		} else if err := validateAdmissionInput(*current, intent.Owner); err != nil {
-			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
 			ready, err := s.configuration(intent, latest)
@@ -201,18 +180,15 @@ func (s *Admission) configuration(intent AdmissionIntent, paused taskstate.Revie
 	case len(paused.Steps) == 0:
 		pipeline = remaining
 	case paused.Status == taskstate.ReviewStatusRunning:
-		request, err = ContinueExecution(pipeline, paused)
+		request = ContinueExecution(paused)
 		if request.kind == executionContinue {
 			remaining.Steps = pipeline.Steps[start+1:]
 		}
 	default:
-		request, err = ResumeExecution(pipeline, paused)
+		request = ResumeExecution(paused)
 		if savedAgentCapStop(paused) {
 			remaining.Steps = nil
 		}
-	}
-	if err != nil {
-		return AdmittedReview{}, err
 	}
 	return s.prepareConfiguration(pipeline, remaining, request)
 }
@@ -233,9 +209,6 @@ func (s *Admission) prepareConfiguration(pipeline, remaining Pipeline, request E
 func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 	owner := intent.Owner
 	return phaseexec.Operation{Name: "reserve task review", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		if err := validateAdmissionInput(*current, owner); err != nil {
-			return phaseexec.Prepared{}, err
-		}
 		w := current.ActiveWorkflow()
 		output := implementationOutputForAdmission(w, owner)
 		effort := w.Phases[output.Phase].(*work.ImplementationPhase)

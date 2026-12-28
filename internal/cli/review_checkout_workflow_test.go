@@ -658,6 +658,33 @@ func TestIntegrationWorkflowTaskReviewMarksFailedWhenCandidateChangesMutateDurin
 	is.NotContains(stderr, "⏸ Review paused", "failed verification is not a pause")
 	is.NotContains(stderr, "Submitted manual review", "failed verification is not a successful Finish")
 	is.Empty(taskstate.FinalizationFacts(state).Commit)
+
+	// Canceling context while manual review mutates checkout still runs the
+	// WithoutCancel final checkout check and records CheckoutRecovery instead of pausing.
+	f2 := newCommandWorkflow(t).withTaskRunner()
+	id2, checkout2 := f2.withCapturedImplementation()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f2.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+		checkout2.write("filters.conf", "mutated before cancel\n")
+		cancel()
+		return review.ManualResult{}, context.Canceled
+	}
+	cmd := cli.NewRootCommandWithOptions(f2.options)
+	cmd.SetContext(ctx)
+	cmd.SetIn(strings.NewReader("q\n"))
+	var cancelStderr bytes.Buffer
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(&cancelStderr)
+	cmd.SetArgs([]string{"task", "run", id2})
+	err = cmd.Execute()
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "review step changed the checkout")
+	assert.NotContains(t, cancelStderr.String(), "Review paused")
+	saved2, _ := f2.loadFinalTask(id2)
+	phase2 := saved2.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	require.NotNil(t, phase2.CheckoutRecovery)
+	assert.Nil(t, phase2.Steps[0].(*work.ManualReviewStep).Decision)
 }
 
 func assertSelectedReviewStops(t *testing.T, f *taskWorkflowFixture, taskID, selected string) *work.ReviewPhase {
@@ -703,6 +730,13 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 
 	// When Git restoration succeeds but saving the local receipt fails, distinguish
 	// the unsaved receipt from a verified restoration without authorizing delivery.
+	restoreCalls := 0
+	origRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
+	f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
+		restoreCalls++
+		return origRestore(ctx, dir, candidate)
+	}
+	stepsBefore := beforeReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps
 	receiptFault := errors.New("recovery receipt save failed")
 	f.rejectWorkWrite(taskID, receiptFault, func(w *work.Workflow) bool {
 		phase, ok := w.LastPhase().(*work.ReviewPhase)
@@ -711,11 +745,13 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 	_, receiptStderr, err := f.runError("r\n", "task", "run", taskID)
 	require.ErrorIs(t, err, receiptFault)
 	require.ErrorContains(t, err, "review remains failed")
+	assert.Equal(t, 1, restoreCalls, "failed receipt save must not automatically retry restoration")
 	assert.Equal(t, "alpha\n", checkout.files["filters.conf"], "checkout restoration effect succeeded despite save failure")
 	assert.Contains(t, receiptStderr, "  ! Checkout restored, but the local recovery receipt could not be saved\n    The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 	assert.NotContains(t, receiptStderr, "Checkout restored. The review step remains failed")
 	afterReceiptFault, item := f.loadFinalTask(taskID)
 	assert.Nil(t, afterReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).CheckoutRecovery.RestoredAt)
+	assert.Equal(t, stepsBefore, afterReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps)
 	assert.Equal(t, taskstate.ReviewStatusFailed, afterReceiptFault.Reviews[0].Status)
 	assertTaskNotPublished(t, afterReceiptFault, item)
 
@@ -724,10 +760,12 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	_, verifiedStderr, err := f.runError("r\n", "task", "run", taskID)
 	require.ErrorContains(t, err, "review remains failed")
+	assert.Equal(t, 2, restoreCalls)
 	assert.Contains(t, verifiedStderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 	assert.NotContains(t, verifiedStderr, "local recovery receipt could not be saved")
 	verified, item := f.loadFinalTask(taskID)
 	require.NotNil(t, verified.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).CheckoutRecovery.RestoredAt)
+	assert.Equal(t, stepsBefore, verified.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps)
 	assert.Equal(t, reviewed, checkout.head)
 	assert.Equal(t, taskstate.ReviewStatusFailed, verified.Reviews[0].Status)
 	assertTaskNotPublished(t, verified, item)
