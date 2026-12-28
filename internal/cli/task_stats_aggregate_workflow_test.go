@@ -33,6 +33,24 @@ func TestIntegrationWorkflowTaskStatsAggregateSixTaskReconciliationAcrossAllSeve
 
 	windowArgs := []string{"--from", "2026-07-06", "--to", "2026-07-12"}
 
+	// 0. Default weekly recap (compact + detail) reconciles with throughput, consumption, and review on the same selection.
+	recap, stderr := fixture.mustExecute(append([]string{"task", "stats", "--detail"}, windowArgs...)...)
+	is.Empty(stderr)
+	assertMaxDisplayWidth(t, recap, 80)
+	is.Contains(recap, "Recap · completed tasks · UTC · by completion week")
+	is.Regexp(`(?m)^2026-W28\s+6\s+42m\s+2/6\s+100k\s+\$2\.00$`, recap)
+	is.Contains(recap, "Flow is median launch to closure. Estimated USD, not invoices.")
+	is.NotContains(recap, "Flow: 2026-W28", "complete W28 flow needs no coverage warning")
+	is.NotContains(recap, "Tokens: 2026-W28", "complete W28 tokens needs no coverage warning")
+	is.NotContains(recap, "Cost: 2026-W28", "complete W28 cost needs no coverage warning")
+	is.Contains(recap, "--detail  2026-W28")
+	is.Contains(recap, "Flow mean 42m · median 42m · p75 50m · 6/6")
+	is.Contains(recap, "Full mean 18h40m · median 18h · p75 24h · 6/6")
+	is.Contains(recap, "Agent mean 15m · median 14m · p75 18m · 5/6")
+	is.Contains(recap, "Tokens 600k (600000) known · mean 100k · median 100k · p75 120k · 6/6")
+	is.Contains(recap, "Cost $12.00 known · mean $2.00 · median $2.00 · p75 $2.40 · 6/6")
+	is.Contains(strings.Join(strings.Fields(recap), " "), "Reviewed 6/6 · first pass 3/6 · repaired 2/6 · repair cycles 2 total")
+
 	// 1. Throughput (compact + detail)
 	throughput, stderr := fixture.mustExecute(append([]string{"task", "stats", "--view", "throughput", "--group", "week", "--detail"}, windowArgs...)...)
 	is.Empty(stderr)
@@ -487,11 +505,14 @@ func TestIntegrationWorkflowTaskStatsAggregateLayoutAndFlagValidation(t *testing
 	is.Contains(stackedBlocks[1].fields, "  Flow: 2h")
 	is.Contains(stackedBlocks[1].fields, "  Mean $: $1.50")
 
-	// Default grouping for omitted --view / --group with --detail selects throughput by week.
+	// Default bare / filter-only invocation selects recap by week; explicit --view throughput keeps throughput by week.
 	fixture.options.Dependencies.Terminal.OutputWidth = originalOutputWidth
-	defaultThru, stderr := fixture.mustExecute("task", "stats", "--from", "2026-07-06", "--to", "2026-07-12", "--detail")
+	defaultRecap, stderr := fixture.mustExecute("task", "stats", "--from", "2026-07-06", "--to", "2026-07-12", "--detail")
 	is.Empty(stderr)
-	is.Contains(defaultThru, "Throughput · completed tasks · UTC · by completion week")
+	is.Contains(defaultRecap, "Recap · completed tasks · UTC · by completion week")
+	explicitThru, stderr := fixture.mustExecute("task", "stats", "--view", "throughput", "--from", "2026-07-06", "--to", "2026-07-12")
+	is.Empty(stderr)
+	is.Contains(explicitThru, "Throughput · completed tasks · UTC · by completion week")
 
 	// Reject invalid flag combinations and bad inputs with actionable errors.
 	for _, tc := range []struct {
@@ -501,6 +522,7 @@ func TestIntegrationWorkflowTaskStatsAggregateLayoutAndFlagValidation(t *testing
 	}{
 		{"task id with --detail", []string{"task", "stats", "op-long-a", "--detail"}, "cannot be combined with a task id"},
 		{"task id with --view", []string{"task", "stats", "op-long-a", "--view", "throughput"}, "cannot be combined with a task id"},
+		{"multiple positional args", []string{"task", "stats", "op-long-a", "op-long-b"}, "accepts at most 1 arg(s)"},
 		{"unknown view", []string{"task", "stats", "--view", "bogus"}, "unsupported stats view"},
 		{"unsupported group", []string{"task", "stats", "--group", "quarter"}, "unsupported stats group"},
 		{"malformed --from", []string{"task", "stats", "--from", "2026/07/01"}, "invalid --from date"},
@@ -513,6 +535,131 @@ func TestIntegrationWorkflowTaskStatsAggregateLayoutAndFlagValidation(t *testing
 			assert.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestIntegrationWorkflowTaskStatsBareRecapFiltersGroupingAndIncompleteData(t *testing.T) {
+	t.Parallel()
+	fixture := newCommandWorkflow(t)
+	is := assert.New(t)
+	fixture.options.Dependencies.Now = func() time.Time { return workflowTime("2026-07-15T12:00:00Z") } // Wed of 2026-W29
+
+	repos := saveTaskWorkflowRepos(t, fixture,
+		taskWorkflowRepoSpec("alpha", "Alpha", "op"),
+		taskWorkflowRepoSpec("beta", "Beta", "bt"),
+	)
+
+	// W26 (alpha): op-w26-a built+repaired (Flow 30m, 40k tok, $1.00 API-eq); beta op-w26-b closed directly with no executions.
+	cW26A := workflowTime("2026-06-24T12:00:00Z")
+	sW26A := cW26A.Add(-30 * time.Minute)
+	w26ASnap := newStatsWork(t, "alpha", "op-w26-a", repos["alpha"], []statsRunSpec{
+		{harness: "codex", model: "gpt-5", start: sW26A, doneAt: sW26A.Add(10 * time.Minute), tokens: 25_000, costMicroUSD: 600_000, costKind: workmodel.UsageCostKindEstimatedAPIEquivalent, workMin: 8, toolMin: 3},
+		{harness: "codex", model: "gpt-5", start: sW26A.Add(18 * time.Minute), doneAt: sW26A.Add(24 * time.Minute), tokens: 15_000, costMicroUSD: 400_000, costKind: workmodel.UsageCostKindEstimatedAPIEquivalent, workMin: 6, toolMin: 2, followUpReviewIdx: 1},
+	}, []statsReviewSpec{
+		{kind: "manual", start: sW26A.Add(11 * time.Minute), end: sW26A.Add(15 * time.Minute), blocked: true},
+		{kind: "manual", start: sW26A.Add(25 * time.Minute), end: sW26A.Add(28 * time.Minute), passed: true},
+	}, nil, &cW26A)
+
+	// W27: intentionally empty full week (0 tasks, NOT partial).
+
+	// W28 (alpha):
+	//   op-w28-a: Flow 1h, 100k tokens, $2.00 API-eq (complete).
+	//   op-w28-b: Flow 2h, 100k tokens (50k+50k), $1.00 Pi-reported + unknown cost on 2nd run -> partial subtotal $3.00*, mean $2.00 (1/2 complete), mixed bases!
+	cW28A := workflowTime("2026-07-08T12:00:00Z")
+	w28ASnap := newStatsWork(t, "alpha", "op-w28-a", repos["alpha"], []statsRunSpec{
+		{harness: "codex", model: "gpt-5", start: cW28A.Add(-1 * time.Hour), doneAt: cW28A.Add(-45 * time.Minute), tokens: 100_000, costMicroUSD: 2_000_000, costKind: workmodel.UsageCostKindEstimatedAPIEquivalent, workMin: 10, toolMin: 4},
+	}, nil, nil, &cW28A)
+
+	cW28B := workflowTime("2026-07-09T12:00:00Z")
+	w28BSnap := newStatsWork(t, "alpha", "op-w28-b", repos["alpha"], []statsRunSpec{
+		{harness: "pi", model: "gpt-5", start: cW28B.Add(-2 * time.Hour), doneAt: cW28B.Add(-110 * time.Minute), tokens: 50_000, costMicroUSD: 1_000_000, costKind: workmodel.UsageCostKindPiReportedEstimated, workMin: 5, toolMin: 2},
+		{harness: "pi", model: "gpt-5", start: cW28B.Add(-100 * time.Minute), interrupted: true, tokens: 50_000, costMicroUSD: -1},
+	}, nil, nil, nil)
+
+	// W29: empty current partial week.
+
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{
+		repos["alpha"]: {tasks: []taskmodel.Task{
+			taskWFTask("op-w26-a", "W26 built", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-06-24T06:00:00Z"), taskWFClosed("2026-06-24T12:00:00Z")),
+			taskWFTask("op-w28-a", "W28 complete", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-08T00:00:00Z"), taskWFClosed("2026-07-08T12:00:00Z")),
+			taskWFTask("op-w28-b", "W28 partial cost", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-07-09T00:00:00Z"), taskWFClosed("2026-07-09T12:00:00Z")),
+			taskWFTask("op-nodate", "No close date", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+		}},
+		repos["beta"]: {tasks: []taskmodel.Task{
+			taskWFTask("bt-w26-b", "W26 manual close", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFCreated("2026-06-25T00:00:00Z"), taskWFClosed("2026-06-25T12:00:00Z")),
+		}},
+	})
+	saveReaderHistory(t, fixture, w26ASnap)
+	saveReaderHistory(t, fixture, w28ASnap)
+	saveReaderHistory(t, fixture, w28BSnap)
+
+	// 1. Bare `orpheus task stats` (zero args, zero flags): default 4-week recap distinguishing empty, partial, and incomplete weeks.
+	bare, stderr := fixture.mustExecute("task", "stats")
+	is.Empty(stderr)
+	assertMaxDisplayWidth(t, bare, 80)
+	is.Contains(bare, "Recap · completed tasks · UTC · by completion week")
+	is.Contains(bare, "Window: 2026-06-22 to 2026-07-15 (default 4 weeks)")
+	is.Contains(bare, "Excluded: 1 closed task without completion date.")
+	is.Regexp(`(?m)^2026-W26\s+2\s+30m\s+1/2\s+40k\s+\$1\.00$`, bare)
+	is.Regexp(`(?m)^2026-W27\s+0\s+-\s+-\s+-\s+-$`, bare, "empty full week shows 0 and dashes")
+	is.Regexp(`(?m)^2026-W28\s+2\s+1h30m\s+0/2\s+100k\s+\$2\.00$`, bare)
+	is.Regexp(`(?m)^2026-W29\s+0\s+-\s+-\s+-\s+-$`, bare, "empty current week shows 0 and dashes")
+	is.Contains(bare, "2026-W29 partial.")
+	is.NotContains(bare, "2026-W27 partial.")
+	is.Contains(strings.Join(strings.Fields(bare), " "), "Cost bases: mixed (harness-reported + API-equivalent).")
+	is.Contains(strings.Join(strings.Fields(bare), " "), "Flow: 2026-W26 1/2 (1 built).")
+	is.Contains(strings.Join(strings.Fields(bare), " "), "Tokens: 2026-W26 1/2 (1 with execs).")
+	is.Contains(strings.Join(strings.Fields(bare), " "), "Cost: 2026-W26 1/2 (1 with execs), 2026-W28 1/2.")
+
+	// 2. Bare `orpheus task stats --detail` exposes exact totals, partial subtotal flag, distributions, and coverage.
+	detailed, stderr := fixture.mustExecute("task", "stats", "--detail")
+	is.Empty(stderr)
+	assertMaxDisplayWidth(t, detailed, 80)
+	is.Contains(detailed, "--detail  2026-W26")
+	is.NotContains(detailed, "--detail  2026-W27")
+	is.Contains(detailed, "--detail  2026-W28")
+	is.NotContains(detailed, "--detail  2026-W29")
+	flatDetail := strings.Join(strings.Fields(detailed), " ")
+	is.Contains(flatDetail, "Flow mean 30m · median 30m · p75 30m · 1/1 built; 2 done")
+	is.Contains(flatDetail, "Tokens 40k (40000) known · mean 40k · median 40k · p75 40k · 1/1 with executions; 2 done")
+	is.Contains(flatDetail, "Cost $3.00 partial known · mean $2.00 · median $2.00 · p75 $2.00 · 1/2 · basis mixed (harness-reported + API-equivalent)")
+	is.Contains(flatDetail, "Reviewed 1/2 · first pass 0/1 · repaired 1/2 · repair cycles 1 total")
+
+	// 3. Pooled grouping (--group all) computes true individual-task means:
+	// Tokens: (40k + 100k + 100k) / 3 = 80k (NOT (40k + 100k)/2 = 70k!).
+	// Cost: ($1.00 + $2.00) / 2 = $1.50 (2 complete of 3 with execs, 4 done).
+	// Flow: sorted [30m, 1h, 2h] -> median 1h (3 built of 4 done).
+	pooled, stderr := fixture.mustExecute("task", "stats", "--group", "all", "--from", "2026-06-22", "--to", "2026-07-12")
+	is.Empty(stderr)
+	is.Contains(pooled, "Recap · completed tasks · UTC · pooled")
+	is.Regexp(`(?m)^All\s+4\s+1h\s+1/4\s+80k\s+\$1\.50$`, pooled)
+
+	// 4. Repository + date boundary truncation on recap marks truncated week partial and excludes beta.
+	filtered, stderr := fixture.mustExecute("task", "stats", "--repo", "alpha", "--from", "2026-06-24", "--to", "2026-07-08")
+	is.Empty(stderr)
+	assertMaxDisplayWidth(t, filtered, 80)
+	is.Contains(filtered, "Window: 2026-06-24 to 2026-07-08 · repo: alpha")
+	is.Regexp(`(?m)^2026-W26\s+1\s+30m\s+1/1\s+40k\s+\$1\.00$`, filtered)
+	is.Regexp(`(?m)^2026-W27\s+0\s+-\s+-\s+-\s+-$`, filtered)
+	is.Regexp(`(?m)^2026-W28\s+1\s+1h\s+0/1\s+100k\s+\$2\.00$`, filtered)
+	is.Contains(strings.Join(strings.Fields(filtered), " "), "2026-W26, 2026-W28 partial.")
+
+	// 5. Direct single-task inspection remains reachable alongside bare recap.
+	single, stderr := fixture.mustExecute("task", "stats", "op-w28-a")
+	is.Empty(stderr)
+	is.Contains(single, "Executions")
+	is.Contains(single, "100000")
+
+	// 6. Partial repo failure on bare `orpheus task stats` renders available recap on stdout, reports failure on stderr, and exits nonzero.
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{
+		repos["alpha"]: {tasks: []taskmodel.Task{
+			taskWFTask("op-w28-a", "W28 complete", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-08T12:00:00Z")),
+		}},
+		repos["beta"]: {err: errors.New("beta source offline")},
+	})
+	partialOut, partialErr, err := fixture.execute("task", "stats")
+	require.Error(t, err)
+	is.Regexp(`(?m)^2026-W28\s+1\s+1h\s+0/1\s+100k\s+\$2\.00$`, partialOut)
+	is.Contains(partialErr, "beta source offline")
 }
 
 func assertMaxDisplayWidth(t *testing.T, text string, maxWidth int) {

@@ -53,7 +53,7 @@ func BuildReport(
 ) (Report, []taskmodel.RepoFailure) {
 	view := opts.View
 	if view == "" {
-		view = ViewThroughput
+		view = ViewRecap
 	}
 	group := opts.Group
 	if group == "" {
@@ -86,7 +86,7 @@ func ReportFromSelection(
 	now time.Time,
 ) Report {
 	if view == "" {
-		view = ViewThroughput
+		view = ViewRecap
 	}
 	if group == "" {
 		group = DefaultGroup(view)
