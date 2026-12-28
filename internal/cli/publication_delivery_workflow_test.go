@@ -351,7 +351,11 @@ func TestIntegrationWorkflowPRDeliveryPartialFailuresPreserveVerifiedFactsAndRet
 
 	t.Run("read-back failure after task link write confirms existing match on retry without closing task", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
-		id, checkout, _ := f.withCapturedPRInput()
+		id, checkout, pr := f.withCapturedPRInput()
+		git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+		var pushes, creates int
+		git.beforePush = func() { pushes++ }
+		pr.beforeCreate = func() { creates++ }
 		readBackErr := errors.New("task read-back unavailable")
 		var faultErr = readBackErr
 		f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
@@ -361,27 +365,40 @@ func TestIntegrationWorkflowPRDeliveryPartialFailuresPreserveVerifiedFactsAndRet
 		_, firstStderr, err := f.runError("a\n", "task", "run", id)
 		require.ErrorIs(t, err, readBackErr)
 		public := checkout.head
+		created := pr.request
+		require.NotNil(t, created)
+		assert.Equal(t, 1, pushes)
+		assert.Equal(t, 1, creates)
 		assert.Contains(t, firstStderr, strings.Join([]string{
 			"  ✓ Pushed " + checkout.branch,
 			"  ✓ Created PR " + fixturePRURL,
-			"  ! PR published at " + fixturePRURL + "; task link not saved",
+			"  ! PR published at " + fixturePRURL + "; task link not confirmed",
 			"    Retry with: orpheus task run " + id,
 		}, "\n")+"\n")
+		assert.NotContains(t, firstStderr, "task link not saved")
 		assert.NotContains(t, firstStderr, "Linked PR to task")
 		assert.NotContains(t, firstStderr, "Confirmed PR link on task")
-		interrupted, _ := f.loadFinalTask(id)
+		assert.NotContains(t, firstStderr, "Closed task")
+		interrupted, item := f.loadFinalTask(id)
 		pub, ok := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 		require.True(t, ok)
 		receipt, ok := pub.Delivery.(*work.PullRequestDelivery)
 		require.True(t, ok)
 		assert.Equal(t, fixturePRURL, receipt.PullRequest.URL)
 		assert.NotNil(t, pub.PrivateRefsReleasedAt)
+		assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 
 		faultErr = nil
 		_, retryStderr := f.run("", "task", "run", id)
+		assert.Equal(t, 1, pushes)
+		assert.Equal(t, 1, creates)
+		assert.Same(t, created, pr.request)
 		assert.Contains(t, retryStderr, "  PR: "+fixturePRURL+"\n")
 		assert.Contains(t, retryStderr, "  ✓ Confirmed PR link on task\n")
 		assert.NotContains(t, retryStderr, "Linked PR to task")
+		assert.NotContains(t, retryStderr, "task link not saved")
+		assert.NotContains(t, retryStderr, "task link not confirmed")
 		assert.NotContains(t, retryStderr, "Squashed changes into public commit")
 		assert.NotContains(t, retryStderr, "Pushed "+checkout.branch)
 		assert.NotContains(t, retryStderr, "Confirmed remote branch")
@@ -393,15 +410,25 @@ func TestIntegrationWorkflowPRDeliveryPartialFailuresPreserveVerifiedFactsAndRet
 
 	t.Run("conflicting existing PR URL on task refuses overwrite while preserving delivered URL", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
-		id, checkout, _ := f.withCapturedPRInput()
+		id, checkout, pr := f.withCapturedPRInput()
+		git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+		var pushes, creates int
+		git.beforePush = func() { pushes++ }
+		pr.beforeCreate = func() { creates++ }
 		writeErr := errors.New("task backend offline")
 		var faultErr = writeErr
 		f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 			return publicationSourceFault{memoryTaskBackend: f.backend, metadataError: faultErr}, nil
 		}
 
-		_, _, err := f.runError("a\n", "task", "run", id)
+		_, firstStderr, err := f.runError("a\n", "task", "run", id)
 		require.ErrorIs(t, err, writeErr)
+		assert.Contains(t, firstStderr, strings.Join([]string{
+			"  ! PR published at " + fixturePRURL + "; task link not confirmed",
+			"    Retry with: orpheus task run " + id,
+		}, "\n")+"\n")
+		assert.NotContains(t, firstStderr, "task link not saved")
+		assert.NotContains(t, firstStderr, "Closed task")
 
 		faultErr = nil
 		otherPR := "https://github.test/org/alpha/pull/999"
@@ -409,14 +436,20 @@ func TestIntegrationWorkflowPRDeliveryPartialFailuresPreserveVerifiedFactsAndRet
 
 		_, conflictStderr, err := f.runError("", "task", "run", id)
 		require.ErrorContains(t, err, "different PR")
+		assert.Equal(t, 1, pushes)
+		assert.Equal(t, 1, creates)
 		assert.Contains(t, conflictStderr, "  PR: "+fixturePRURL+"\n")
 		assert.Contains(t, conflictStderr, strings.Join([]string{
-			"  ! PR published at " + fixturePRURL + "; task link not saved",
+			"  ! PR published at " + fixturePRURL + "; conflicting task PR metadata",
 			"    Next: reconcile task PR metadata, then run orpheus task run " + id,
 		}, "\n")+"\n")
+		assert.NotContains(t, conflictStderr, "task link not saved")
+		assert.NotContains(t, conflictStderr, "task link not confirmed")
 		assert.NotContains(t, conflictStderr, "Pushed "+checkout.branch)
 		assert.NotContains(t, conflictStderr, "Created PR")
 		assert.NotContains(t, conflictStderr, "Linked PR to task")
+		assert.NotContains(t, conflictStderr, "Confirmed PR link on task")
+		assert.NotContains(t, conflictStderr, "Closed task")
 		conflictState, item := f.loadFinalTask(id)
 		pub, ok := conflictState.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 		require.True(t, ok, "conflicting PR metadata must keep the workflow in Publication")
@@ -425,6 +458,7 @@ func TestIntegrationWorkflowPRDeliveryPartialFailuresPreserveVerifiedFactsAndRet
 		assert.Equal(t, fixturePRURL, receipt.PullRequest.URL)
 		assert.NotNil(t, pub.PrivateRefsReleasedAt)
 		assert.Equal(t, otherPR, item.OrpheusMetadata().PRURL)
+		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 	})
 
 	t.Run("failed PR binding save does not claim awaiting external review", func(t *testing.T) {

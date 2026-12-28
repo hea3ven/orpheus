@@ -289,7 +289,7 @@ func appendPublication(owner work.AttemptRef, plan *work.PublicationPhase) phase
 type prLinkResult uint8
 
 const (
-	prLinkNone prLinkResult = iota
+	prLinkUnconfirmed prLinkResult = iota
 	prLinkCreated
 	prLinkConfirmed
 	prLinkConflict
@@ -319,17 +319,17 @@ func recordPublicationPR(ctx context.Context, backend Backend, item task.Task, u
 		return item, prLinkConfirmed, nil
 	}
 	if backend == nil {
-		return task.Task{}, prLinkNone, errors.New("publication task source is required")
+		return task.Task{}, prLinkUnconfirmed, errors.New("publication task source is required")
 	}
 	if err := backend.SetPRURL(ctx, item.ID, url); err != nil {
-		return task.Task{}, prLinkNone, err
+		return task.Task{}, prLinkUnconfirmed, err
 	}
 	observed, err := backend.Get(ctx, item.ID)
 	if err != nil {
-		return task.Task{}, prLinkNone, err
+		return task.Task{}, prLinkUnconfirmed, err
 	}
 	if observed.OrpheusMetadata().PRURL != url {
-		return task.Task{}, prLinkNone, errors.New("task-source PR update was not independently observed")
+		return task.Task{}, prLinkUnconfirmed, errors.New("task-source PR update was not independently observed")
 	}
 	return observed, prLinkCreated, nil
 }
