@@ -36,6 +36,9 @@ type ownershipAuthoringBackend struct {
 	started             []string
 	closed              []string
 	createdID           string
+	createErr           error
+	createPartial       taskmodel.Task
+	getErrors           map[string]error
 	startError          error
 	closeError          error
 	listError           error
@@ -55,6 +58,9 @@ func (b *ownershipAuthoringBackend) Get(_ context.Context, id string) (taskmodel
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.getCalls = append(b.getCalls, id)
+	if err := b.getErrors[id]; err != nil {
+		return taskmodel.Task{}, err
+	}
 	item, ok := b.tasks[id]
 	if !ok {
 		return taskmodel.Task{}, taskmodel.ErrNotFound
@@ -88,6 +94,9 @@ func (b *ownershipAuthoringBackend) List(context.Context) ([]taskmodel.Task, err
 func (b *ownershipAuthoringBackend) Create(_ context.Context, opts taskmodel.CreateOptions) (taskmodel.Task, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.createErr != nil {
+		return b.createPartial, b.createErr
+	}
 	b.creates = append(b.creates, opts)
 	id := strings.TrimSpace(b.createdID)
 	if id == "" {

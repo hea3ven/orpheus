@@ -1,33 +1,12 @@
 package task_test
 
 import (
-	"context"
-	"errors"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/task"
 )
-
-type fakeReadBackend struct {
-	tasks []task.Task
-}
-
-func (b fakeReadBackend) Get(_ context.Context, id string) (task.Task, error) {
-	for _, candidate := range b.tasks {
-		if candidate.ID == id {
-			return candidate.Clone(), nil
-		}
-	}
-	return task.Task{}, task.ErrNotFound
-}
-
-func (b fakeReadBackend) List(context.Context) ([]task.Task, error) {
-	return cloneTasks(b.tasks), nil
-}
-
-var _ task.ReadBackend = fakeReadBackend{}
 
 func TestListFilterComposesQueryTypeAndTimeConstraints(t *testing.T) {
 	created := time.Date(2026, 6, 3, 12, 0, 0, 0, time.UTC)
@@ -228,52 +207,4 @@ func TestTaskOrpheusMetadataProjectsKnownAndAbsentFields(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestQueryResultRepresentsRowsAndRepoFailures(t *testing.T) {
-	queryErr := errors.New("bd list failed")
-	result := task.QueryResult{
-		Rows: []task.RepoTask{{
-			Repository: task.Repository{ID: "repo-a", Name: "Repo A", TaskIDPrefix: "ra"},
-			Task: task.Task{
-				ID:       "ra-1",
-				Title:    "ready task",
-				Labels:   []string{"m2"},
-				Metadata: task.Metadata{task.MetadataWorktree: "/fixture/worktree"},
-			},
-		}},
-		Failures: []task.RepoFailure{{
-			Repository: task.Repository{ID: "repo-b", Name: "Repo B", TaskIDPrefix: "rb"},
-			Err:        queryErr,
-		}},
-	}
-
-	if !result.HasFailures() {
-		t.Fatal("HasFailures returned false, want true")
-	}
-	if result.Rows[0].Repository.ID != "repo-a" || result.Rows[0].Task.ID != "ra-1" {
-		t.Fatalf("row = %#v, want repo-a task ra-1", result.Rows[0])
-	}
-	if result.Failures[0].Repository.ID != "repo-b" || !errors.Is(result.Failures[0].Err, queryErr) {
-		t.Fatalf("failure = %#v, want repo-b query error", result.Failures[0])
-	}
-
-	clone := result.Clone()
-	clone.Rows[0].Task.Labels[0] = "changed"
-	clone.Rows[0].Task.Metadata[task.MetadataWorktree] = "changed"
-
-	if result.Rows[0].Task.Labels[0] != "m2" {
-		t.Fatalf("original row label changed to %q", result.Rows[0].Task.Labels[0])
-	}
-	if result.Rows[0].Task.Metadata[task.MetadataWorktree] != "/fixture/worktree" {
-		t.Fatalf("original row metadata changed to %q", result.Rows[0].Task.Metadata[task.MetadataWorktree])
-	}
-}
-
-func cloneTasks(tasks []task.Task) []task.Task {
-	clone := make([]task.Task, len(tasks))
-	for i, taskItem := range tasks {
-		clone[i] = taskItem.Clone()
-	}
-	return clone
 }

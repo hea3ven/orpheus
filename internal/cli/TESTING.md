@@ -79,10 +79,10 @@ saved; real session-file, SQLite, or canonical-path inspection belongs in
 `*_adapter_test.go`. Two other useful patterns:
 
 - **Interruption and retry:** Inject the fault at the fact being saved or
-  reported, not at “the third save.” In [follow-up creation](review_manual_follow_up_workflow_test.go),
-  a failed receipt write leaves a backend task but no recorded or printed ID.
-  A failure printing the ID *after* the save leaves the receipt intact: the
-  next invocation must offer only the uncreated proposal.
+  reported, not at “the third save.” In [checkout recovery](review_checkout_workflow_test.go),
+  a failed recovery receipt write leaves the checkout restored without recording
+  the receipt or replaying restoration, and once persistence recovers the next
+  invocation verifies restoration and persists the receipt cleanly.
 - **Instructions:** If the destination matters, follow the command the operator
   or agent was given. The [repair context test](agent_context_workflow_test.go)
   runs the printed lookup after a reset and checks the finding it returns, not

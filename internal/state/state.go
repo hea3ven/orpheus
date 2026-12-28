@@ -131,9 +131,13 @@ func (p Paths) PropagateEnvironment(environment map[string]string) {
 
 // CanonicalPath resolves a path in the filesystem used by this invocation.
 // This also applies to paths outside the state roots, such as a checkout.
+// A zero Paths value cleans absolute paths lexically without touching the host filesystem.
 func (p Paths) CanonicalPath(path string) (string, error) {
 	if p.backend == nil {
-		return osBackend{}.canonicalPath(path)
+		if !filepath.IsAbs(path) {
+			return "", fmt.Errorf("path %q must be absolute", path)
+		}
+		return filepath.Clean(path), nil
 	}
 	return p.backend.canonicalPath(path)
 }

@@ -185,9 +185,6 @@ func dependencyRelationshipFailure(deps []string, failures []task.RelationshipCo
 	}
 	for _, failure := range failures {
 		refID := strings.TrimSpace(failure.ReferenceID)
-		if refID == "" {
-			return failure, true
-		}
 		if _, exists := depSet[refID]; exists {
 			return failure, true
 		}

@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -66,6 +67,17 @@ func newCommandWorkflow(t *testing.T) *workflowFixture {
 	fixture.options.Dependencies.CleanupGit = &memoryWorktreeRepo{}
 	fixture.options.Dependencies.InspectWorktree = func(string) error { return fs.ErrNotExist }
 	fixture.options.Dependencies.DoctorEffects.WorktreeExists = func(string) bool { return false }
+	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
+		if left == nil || right == nil {
+			return false, nil
+		}
+		leftID, rightID := strings.TrimSpace(left.ID), strings.TrimSpace(right.ID)
+		leftPath, rightPath := strings.TrimSpace(left.LogPath), strings.TrimSpace(right.LogPath)
+		if leftID == "" || rightID == "" || leftPath == "" || rightPath == "" {
+			return false, nil
+		}
+		return leftID == rightID && filepath.Clean(leftPath) == filepath.Clean(rightPath), nil
+	}
 	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 		return nil, fmt.Errorf("unexpected task backend for %s", source.Repository.ID)
 	}
@@ -83,6 +95,18 @@ func commandWorkflowRoot(t *testing.T) string {
 func (f *workflowFixture) execute(args ...string) (string, string, error) {
 	f.t.Helper()
 	return executeRootCommand(cli.NewRootCommandWithOptions(f.options), args...)
+}
+
+func (f *workflowFixture) executeContext(ctx context.Context, args ...string) (string, string, error) {
+	f.t.Helper()
+	var stdout, stderr bytes.Buffer
+	command := cli.NewRootCommandWithOptions(f.options)
+	command.SetIn(bytes.NewReader(nil))
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	command.SetArgs(args)
+	err := command.ExecuteContext(ctx)
+	return stdout.String(), stderr.String(), err
 }
 
 func (f *workflowFixture) mustExecute(args ...string) (string, string) {

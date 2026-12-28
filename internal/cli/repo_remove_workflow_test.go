@@ -342,3 +342,105 @@ func TestIntegrationWorkflowRepositoryRemovalReportsDataAndRegistryPersistenceRe
 		})
 	}
 }
+
+func TestIntegrationWorkflowRepositoryRemovalChecksAllDirectionsAndRelationshipCompleteness(t *testing.T) {
+	t.Run("refuses cross-repository dependencies and epic membership in both directions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			relations task.RelationSummary
+			want      []string
+		}{
+			{"outgoing dependency", task.RelationSummary{DependencyIDs: []string{"beta-2"}}, []string{"alpha/a-closed depends on beta/beta-2"}},
+			{"incoming dependency", task.RelationSummary{DependentIDs: []string{"beta-2"}}, []string{"beta/beta-2 depends on alpha/a-closed"}},
+			{"outgoing epic membership", task.RelationSummary{ParentID: "beta-2"}, []string{"alpha/a-closed belongs to epic beta/beta-2"}},
+			{"incoming epic membership", task.RelationSummary{ChildIDs: []string{"beta-2"}}, []string{"beta/beta-2 belongs to epic alpha/a-closed"}},
+		} {
+			for _, target := range []string{"alpha", "beta"} {
+				t.Run(tc.name+"/remove "+target, func(t *testing.T) {
+					repo := removableRepository()
+					f, g, alphaBackend := newRepositoryRemovalFixture(t, repo)
+					relations := tc.relations
+					relations.Complete = true
+					alphaBackend.tasks["a-closed"] = task.Task{ID: "a-closed", Status: task.StatusClosed, Relations: relations}
+
+					stdout, _, err := f.execute("repo", "remove", target)
+
+					require.Error(t, err)
+					assert.Empty(t, stdout)
+					assert.Empty(t, g.removed)
+					for _, want := range tc.want {
+						assert.ErrorContains(t, err, want)
+					}
+					assert.ErrorContains(t, err, "remove these relationships before deleting the repository")
+					assertRemovalDataRetained(t, f, repo)
+					for _, rel := range []string{"repos/beta/tasks/beta-work.yaml", "repos/beta/sessions/beta-work/keep.yaml"} {
+						var preserved map[string]string
+						require.NoError(t, f.paths.ReadDataYAML(rel, &preserved))
+						assert.Equal(t, map[string]string{"keep": rel}, preserved)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("completes partial list relationships via detail read and fails closed on unreadable or unknown relationships", func(t *testing.T) {
+		failure := errors.New("relationship read unavailable")
+		for _, scenario := range []string{"partial inventory completes", "factory failure", "detail failure", "incomplete detail", "unknown relationship"} {
+			t.Run(scenario, func(t *testing.T) {
+				repo := removableRepository()
+				f, g, _ := newRepositoryRemovalFixture(t, repo)
+				localItem := task.Task{ID: "a-open", Relations: task.RelationSummary{Complete: true, ParentID: "a-epic", DependencyIDs: []string{"a-closed"}}}
+				listedItem := localItem
+				detailItem := localItem
+				var getErr error
+				switch scenario {
+				case "partial inventory completes":
+					listedItem.Relations.Complete = false
+				case "detail failure":
+					listedItem.Relations.Complete = false
+					getErr = failure
+				case "incomplete detail":
+					listedItem.Relations.Complete = false
+					detailItem.Relations.Complete = false
+				case "unknown relationship":
+					listedItem.Relations.ParentID = "unknown-2"
+				}
+				f.options.Dependencies.TaskBackendFactory = func(source task.RepositorySource) (task.ReadBackend, error) {
+					if source.Repository.ID == "beta" {
+						return newOwnershipAuthoringBackend(), nil
+					}
+					if scenario == "factory failure" {
+						return nil, failure
+					}
+					return removalDetailBackend{listed: []task.Task{listedItem}, detail: detailItem, getErr: getErr}, nil
+				}
+
+				_, _, err := f.execute("repo", "remove", repo.ID)
+
+				if scenario == "partial inventory completes" {
+					require.NoError(t, err)
+					assert.ElementsMatch(t, []string{"a-open", "a-closed", "a-orphan"}, g.removed)
+					return
+				}
+				require.ErrorContains(t, err, "cannot complete cross-repository relationship check")
+				assert.ErrorContains(t, err, "repair task-source reads before retrying")
+				if scenario == "factory failure" || scenario == "detail failure" {
+					assert.ErrorIs(t, err, failure)
+				}
+				assert.Empty(t, g.removed)
+				assertRemovalDataRetained(t, f, repo)
+			})
+		}
+	})
+}
+
+type removalDetailBackend struct {
+	listed []task.Task
+	detail task.Task
+	getErr error
+}
+
+func (b removalDetailBackend) List(context.Context) ([]task.Task, error) { return b.listed, nil }
+func (b removalDetailBackend) Get(context.Context, string) (task.Task, error) {
+	return b.detail, b.getErr
+}

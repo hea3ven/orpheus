@@ -3,18 +3,23 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/mattn/go-runewidth"
-	"io"
-	"strings"
-	"testing"
-
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -486,6 +491,303 @@ func TestIntegrationWorkflowTaskViewsApplySharedSortModesAcrossRepositories(t *t
 		require.EqualError(t, err, `invalid --sort "priority"; expected status, created, or updated`)
 		assert.Empty(t, stdout)
 	}
+}
+
+func TestIntegrationWorkflowStatusSnapshotConcurrencyBoundingAndCancellation(t *testing.T) {
+	t.Run("overlaps distinct workspaces and preserves repository failure order", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		saveTaskWorkflowRepos(t, fixture,
+			taskWorkflowRepoSpec("alpha", "Alpha", "a"),
+			taskWorkflowRepoSpec("beta", "Beta", "b"),
+			taskWorkflowRepoSpec("gamma", "Gamma", "g"),
+		)
+		started := make(chan string, 3)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(unblock)
+		createErr := errors.New("create alpha backend")
+		listErr := errors.New("list beta backend")
+		fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+			return &concurrentSnapshotBackend{id: source.Repository.ID, started: started, release: release}, nil
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		type outcome struct {
+			stdout, stderr string
+			err            error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			out, errOut, err := fixture.executeContext(ctx, "status", "--json")
+			done <- outcome{out, errOut, err}
+		}()
+
+		var entered []string
+		for len(entered) < 2 {
+			select {
+			case id := <-started:
+				entered = append(entered, id)
+			case <-ctx.Done():
+				t.Fatal("distinct workspaces did not overlap before deadline")
+			}
+		}
+		require.NotEqual(t, entered[0], entered[1], "distinct workspaces must overlap concurrently")
+		unblock()
+		var got outcome
+		select {
+		case got = <-done:
+		case <-ctx.Done():
+			t.Fatal("concurrent status snapshot did not finish before deadline")
+		}
+		require.NoError(t, got.err)
+		var rows []taskViewJSONTaskEntry
+		require.NoError(t, json.Unmarshal([]byte(got.stdout), &rows))
+		require.Len(t, rows, 3)
+		assert.Equal(t, []string{"a-1", "b-1", "g-1"}, []string{rows[0].ID, rows[1].ID, rows[2].ID})
+
+		// Delay alpha's factory failure until after beta's List failure completes
+		// so registration order is verified even when completion order is reversed.
+		failCtx, failCancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer failCancel()
+		betaFailed := make(chan struct{})
+		var betaFailedOnce sync.Once
+		fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+			switch source.Repository.ID {
+			case "alpha":
+				select {
+				case <-betaFailed:
+				case <-failCtx.Done():
+					return nil, failCtx.Err()
+				}
+				return nil, createErr
+			case "beta":
+				return &signalingFailureSnapshotBackend{
+					err: listErr,
+					onFail: func() {
+						betaFailedOnce.Do(func() { close(betaFailed) })
+					},
+				}, nil
+			default:
+				return workflowReadBackend{result: taskSourceResult{tasks: []taskmodel.Task{taskWFTask("g-1", "Gamma", taskmodel.StatusOpen, taskmodel.IssueTypeTask)}}, reads: &taskSourceReads{}}, nil
+			}
+		}
+		stdout, stderr, err := fixture.executeContext(failCtx, "status", "--json")
+		require.ErrorContains(t, err, "status completed with 2 repo failure(s)")
+		alphaIndex := strings.Index(stderr, "status: repo alpha")
+		betaIndex := strings.Index(stderr, "status: repo beta")
+		require.NotEqual(t, -1, alphaIndex)
+		require.NotEqual(t, -1, betaIndex)
+		assert.Less(t, alphaIndex, betaIndex, "failure diagnostics must preserve repository order")
+		assert.Contains(t, stderr, "operation=create_backend")
+		assert.Contains(t, stderr, "create alpha backend")
+		assert.Contains(t, stderr, "operation=snapshot")
+		assert.Contains(t, stderr, "list beta backend")
+		require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
+		require.Len(t, rows, 1)
+		assert.Equal(t, "g-1", rows[0].ID)
+	})
+
+	t.Run("bounds concurrent workspace reads", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		specs := make([]taskWorkflowRepo, 32)
+		for i := range specs {
+			specs[i] = taskWorkflowRepoSpec(fmt.Sprintf("repo-%02d", i), fmt.Sprintf("Repo %02d", i), fmt.Sprintf("r%02d", i))
+		}
+		saveTaskWorkflowRepos(t, fixture, specs...)
+		started := make(chan struct{}, len(specs))
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(unblock)
+		fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+			return &boundedSnapshotBackend{prefix: source.Repository.TaskIDPrefix, started: started, release: release}, nil
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := fixture.executeContext(ctx, "status")
+			done <- err
+		}()
+
+		entered := 0
+		for entered < 2 {
+			select {
+			case <-started:
+				entered++
+			case <-ctx.Done():
+				t.Fatal("distinct workspace reads did not overlap before deadline")
+			}
+		}
+		idle := time.NewTimer(50 * time.Millisecond)
+		defer idle.Stop()
+	saturate:
+		for {
+			select {
+			case <-started:
+				entered++
+				idle.Reset(50 * time.Millisecond)
+			case <-idle.C:
+				break saturate
+			case <-ctx.Done():
+				t.Fatal("snapshot did not reach a bounded pool before deadline")
+			}
+		}
+		assert.GreaterOrEqual(t, entered, 2)
+		assert.Less(t, entered, len(specs), "worker pool must bound concurrent workspace reads")
+		unblock()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("snapshot workers did not finish")
+		}
+	})
+
+	t.Run("cancellation waits for workers and reports per-repo failures", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		specs := make([]taskWorkflowRepo, 6)
+		for i := range specs {
+			specs[i] = taskWorkflowRepoSpec(fmt.Sprintf("repo-%d", i), fmt.Sprintf("Repo %d", i), fmt.Sprintf("r%d", i))
+		}
+		saveTaskWorkflowRepos(t, fixture, specs...)
+		started := make(chan struct{}, 4)
+		var active, calls atomic.Int32
+		fixture.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+			return &cancelingSnapshotBackend{started: started, active: &active, calls: &calls}, nil
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		waitCtx, waitCancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer waitCancel()
+		type outcome struct {
+			stderr string
+			err    error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			_, stderr, err := fixture.executeContext(ctx, "status")
+			done <- outcome{stderr, err}
+		}()
+		for range cap(started) {
+			select {
+			case <-started:
+			case <-waitCtx.Done():
+				t.Fatal("snapshot workers did not start before deadline")
+			}
+		}
+		cancel()
+		var got outcome
+		select {
+		case got = <-done:
+		case <-waitCtx.Done():
+			t.Fatal("canceled status snapshot did not finish before deadline")
+		}
+
+		assert.Zero(t, active.Load(), "active workers must drain before status returns")
+		assert.Equal(t, int32(len(specs)), calls.Load(), "cancellation preserves per-repository partial failure reporting")
+		require.ErrorContains(t, got.err, "status completed with 6 repo failure(s)")
+		lines := strings.Split(got.stderr, "\n")
+		for _, spec := range specs {
+			var matched string
+			for _, line := range lines {
+				if strings.Contains(line, "status: repo "+spec.id) {
+					matched = line
+					break
+				}
+			}
+			require.NotEmpty(t, matched, "missing diagnostic for %s in:\n%s", spec.id, got.stderr)
+			assert.Contains(t, matched, "operation=snapshot")
+			assert.Contains(t, matched, context.Canceled.Error())
+		}
+	})
+}
+
+type concurrentSnapshotBackend struct {
+	id      string
+	started chan<- string
+	release <-chan struct{}
+}
+
+func (b *concurrentSnapshotBackend) Get(context.Context, string) (taskmodel.Task, error) {
+	return taskmodel.Task{}, taskmodel.ErrNotFound
+}
+
+func (b *concurrentSnapshotBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
+	select {
+	case b.started <- b.id:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return []taskmodel.Task{taskWFTask(b.id[:1]+"-1", b.id, taskmodel.StatusOpen, taskmodel.IssueTypeTask)}, nil
+}
+
+type signalingFailureSnapshotBackend struct {
+	err    error
+	onFail func()
+}
+
+func (b *signalingFailureSnapshotBackend) Get(context.Context, string) (taskmodel.Task, error) {
+	return taskmodel.Task{}, taskmodel.ErrNotFound
+}
+
+func (b *signalingFailureSnapshotBackend) List(context.Context) ([]taskmodel.Task, error) {
+	if b.onFail != nil {
+		b.onFail()
+	}
+	return nil, b.err
+}
+
+type boundedSnapshotBackend struct {
+	prefix  string
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (b *boundedSnapshotBackend) Get(context.Context, string) (taskmodel.Task, error) {
+	return taskmodel.Task{}, taskmodel.ErrNotFound
+}
+
+func (b *boundedSnapshotBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return []taskmodel.Task{taskWFTask(b.prefix+"-1", b.prefix, taskmodel.StatusOpen, taskmodel.IssueTypeTask)}, nil
+}
+
+type cancelingSnapshotBackend struct {
+	started chan<- struct{}
+	active  *atomic.Int32
+	calls   *atomic.Int32
+}
+
+func (b *cancelingSnapshotBackend) Get(context.Context, string) (taskmodel.Task, error) {
+	return taskmodel.Task{}, taskmodel.ErrNotFound
+}
+
+func (b *cancelingSnapshotBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
+	b.calls.Add(1)
+	b.active.Add(1)
+	defer b.active.Add(-1)
+	select {
+	case b.started <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // flatTaskTableIDs reads IDs from a table without epic tree markers.

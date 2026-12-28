@@ -66,25 +66,6 @@ func ExpectedTargetsForTask(repo task.Repository, taskID string, paths state.Pat
 	return ExpectedTargetsForTaskBranch(repo, taskID, "", paths)
 }
 
-// ExpectedTargetsForLegacyMainSolo returns the sole target supported by an
-// older main/solo task state that predates work-directory selection.
-func ExpectedTargetsForLegacyMainSolo(repo task.Repository) (ExpectedTargets, error) {
-	repoTarget, err := newRepoRootPlan(RepoRootOptions{
-		RepoID:        repo.ID,
-		RepoName:      repo.Name,
-		RepoPath:      repo.Path,
-		DefaultBranch: repo.DefaultBranch,
-	})
-	if err != nil {
-		return ExpectedTargets{}, fmt.Errorf("resolve registered repo-root target: %w", err)
-	}
-	return ExpectedTargets{MainSolo: Target{
-		Kind:     TargetMainSolo,
-		Branch:   repoTarget.DefaultBranch,
-		Worktree: pathutil.CleanPath(repoTarget.RepoPath, pathutil.CanonicalAbs),
-	}}, nil
-}
-
 // ExpectedTargetsForTaskItem renders the effective repository branch template
 // using task data before building strict execution targets.
 func ExpectedTargetsForTaskItem(repo task.Repository, taskItem task.Task, paths state.Paths) (ExpectedTargets, error) {

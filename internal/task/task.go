@@ -767,12 +767,6 @@ type RepoTask struct {
 	Task       Task
 }
 
-// Clone returns a copy of the repo task row.
-func (r RepoTask) Clone() RepoTask {
-	r.Task = r.Task.Clone()
-	return r
-}
-
 // RepoFailure is a per-repository query failure for partial global results.
 type RepoFailure struct {
 	Repository Repository
@@ -803,15 +797,6 @@ type RepositorySnapshot struct {
 	IncompleteEpicIDs []string
 }
 
-// Clone returns a copy of the repository snapshot and mutable task fields.
-func (s RepositorySnapshot) Clone() RepositorySnapshot {
-	s.Tasks = cloneTasks(s.Tasks)
-	s.RelationshipTasks = cloneTasks(s.RelationshipTasks)
-	s.RelationshipContextFailures = cloneRelationshipContextFailures(s.RelationshipContextFailures)
-	s.IncompleteEpicIDs = cloneStrings(s.IncompleteEpicIDs)
-	return s
-}
-
 // SnapshotResult represents a cross-repository read of active and ready task snapshots.
 type SnapshotResult struct {
 	Repositories []RepositorySnapshot
@@ -821,35 +806,6 @@ type SnapshotResult struct {
 // HasFailures reports whether at least one repository snapshot query failed.
 func (r SnapshotResult) HasFailures() bool {
 	return len(r.Failures) > 0
-}
-
-// Clone returns a copy of the snapshot result and its mutable task fields.
-func (r SnapshotResult) Clone() SnapshotResult {
-	clone := SnapshotResult{
-		Repositories: cloneSnapshots(r.Repositories),
-		Failures:     cloneFailures(r.Failures),
-	}
-	return clone
-}
-
-// QueryResult represents a cross-repository read with successful rows and failures.
-type QueryResult struct {
-	Rows     []RepoTask
-	Failures []RepoFailure
-}
-
-// HasFailures reports whether at least one repository query failed.
-func (r QueryResult) HasFailures() bool {
-	return len(r.Failures) > 0
-}
-
-// Clone returns a copy of the query result and its mutable task fields.
-func (r QueryResult) Clone() QueryResult {
-	clone := QueryResult{
-		Rows:     cloneRows(r.Rows),
-		Failures: cloneFailures(r.Failures),
-	}
-	return clone
 }
 
 // IsTaskSourceItem reports whether taskItem belongs inside the task-source
@@ -890,49 +846,6 @@ func FilterTaskSourceItems(tasks []Task) []Task {
 // but active task commands must not act on them.
 func IsM2TaskViewItem(taskItem Task) bool {
 	return !taskItem.Status.Terminal()
-}
-
-func cloneRows(rows []RepoTask) []RepoTask {
-	if rows == nil {
-		return nil
-	}
-
-	clone := make([]RepoTask, len(rows))
-	for i, row := range rows {
-		clone[i] = row.Clone()
-	}
-	return clone
-}
-
-func cloneSnapshots(snapshots []RepositorySnapshot) []RepositorySnapshot {
-	if snapshots == nil {
-		return nil
-	}
-
-	clone := make([]RepositorySnapshot, len(snapshots))
-	for i, snapshot := range snapshots {
-		clone[i] = snapshot.Clone()
-	}
-	return clone
-}
-
-func cloneFailures(failures []RepoFailure) []RepoFailure {
-	if failures == nil {
-		return nil
-	}
-
-	clone := make([]RepoFailure, len(failures))
-	copy(clone, failures)
-	return clone
-}
-
-func cloneRelationshipContextFailures(failures []RelationshipContextFailure) []RelationshipContextFailure {
-	if failures == nil {
-		return nil
-	}
-	clone := make([]RelationshipContextFailure, len(failures))
-	copy(clone, failures)
-	return clone
 }
 
 func cloneTasks(tasks []Task) []Task {
