@@ -156,8 +156,7 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 type executionRecord struct {
 	completionKnown bool
 	completed       bool
-	usageSaved      bool
-	costSaved       bool
+	usage           phaseexec.UsageReceipt
 	err             error
 }
 
@@ -204,7 +203,7 @@ func recordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner
 	if usageErr != nil {
 		usageErr = fmt.Errorf("record implementation usage: %w", usageErr)
 	} else {
-		rec.usageSaved, rec.costSaved = usageRecordSaved(result.Usage)
+		rec.usage = phaseexec.ConfirmedUsage(result.Started, result.Usage)
 	}
 	if p, ok := implementationAt(&committed, owner); ok {
 		rec.completionKnown = true

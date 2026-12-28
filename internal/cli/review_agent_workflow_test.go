@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -119,6 +120,8 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 				require.NotEqual(t, -1, usageIdx)
 				assert.Less(t, failIdx, threadsIdx)
 				assert.Less(t, threadsIdx, usageIdx)
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer exited with error"))
+				assert.Equal(t, 1, strings.Count(stderr, "Captured agent usage"))
 				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
 			case "signal after approval":
 				failIdx := strings.Index(stderr, "    ✗ Reviewer terminated by signal (")
@@ -129,16 +132,22 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 				require.NotEqual(t, -1, usageIdx)
 				assert.Less(t, failIdx, threadsIdx)
 				assert.Less(t, threadsIdx, usageIdx)
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer terminated by signal"))
+				assert.Equal(t, 1, strings.Count(stderr, "Captured agent usage"))
 				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
 			case "canceled":
-				cancelIdx := strings.Index(stderr, "    ! Reviewer canceled\n")
+				cancelIdx := strings.Index(stderr, "    ! Reviewer canceled (")
 				usageIdx := strings.Index(stderr, "    ✓ Captured agent usage and costs\n")
 				require.NotEqual(t, -1, cancelIdx)
 				require.NotEqual(t, -1, usageIdx)
 				assert.Less(t, cancelIdx, usageIdx)
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer canceled"))
+				assert.Equal(t, 1, strings.Count(stderr, "Captured agent usage"))
 				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
 			case "start failure":
 				assert.Contains(t, stderr, "    ✗ Reviewer failed to start\n")
+				assert.NotContains(t, stderr, "Reviewer failed to start (")
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer failed to start"))
 				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
 				assert.NotContains(t, stderr, "Captured agent usage")
 			}
@@ -195,6 +204,8 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 
 		require.ErrorContains(t, err, "reviewer exit is unresolved")
 		assert.Contains(t, stderr, "    ! Reviewer process outcome unknown\n")
+		assert.NotContains(t, stderr, "Reviewer process outcome unknown (")
+		assert.Equal(t, 1, strings.Count(stderr, "Reviewer process outcome unknown"))
 		assert.Contains(t, stderr, "      Next: inspect `orpheus task show review "+id+"` before retrying `orpheus task run "+id+"`")
 		assert.NotContains(t, stderr, "✓ Approved")
 		assert.NotContains(t, stderr, "Captured agent usage")
@@ -241,6 +252,8 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		require.ErrorContains(t, err, "changes preserved")
 		assert.Equal(t, 1, verifyCalls, "unresolved reviewer exit must verify checkout once")
 		assert.Contains(t, stderr, "    ! Reviewer process outcome unknown\n")
+		assert.NotContains(t, stderr, "Reviewer process outcome unknown (")
+		assert.Equal(t, 1, strings.Count(stderr, "Reviewer process outcome unknown"))
 		assert.Contains(t, stderr, "  ! Review checkout violation:")
 		assert.Contains(t, stderr, "[r] Roll back")
 		assert.NotContains(t, stderr, "✓ Approved")
@@ -284,7 +297,8 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		_, stderr, err := f.runError("", "task", "run", id)
 
 		require.ErrorIs(t, err, checkpointErr)
-		assert.Contains(t, stderr, "    ! Reviewer process checkpoint not saved; outcome unknown\n")
+		assert.Contains(t, stderr, "    ! Reviewer process checkpoint not saved; outcome unknown (")
+		assert.Equal(t, 1, strings.Count(stderr, "Reviewer process checkpoint not saved; outcome unknown"))
 		assert.Contains(t, stderr, "      Next: confirm the reviewer has stopped, then inspect `orpheus task show review "+id+"` before retrying `orpheus task run "+id+"`")
 		assert.NotContains(t, stderr, "Reviewer terminated by signal")
 		assert.NotContains(t, stderr, "✓ Approved")
@@ -301,88 +315,110 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 	})
 
 	t.Run("post-execution cancellation after submitted verdict reports canceled not missing verdict", func(t *testing.T) {
-		f := newCommandWorkflow(t).withTaskRunner()
-		id, _ := f.withCapturedImplementation()
-		f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
-		f.reviewers(semanticAgentOutcome{verdict: "approve"})
+		synctest.Test(t, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, _ := f.withCapturedImplementation()
+			f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
+			f.reviewers(semanticAgentOutcome{
+				verdict: "approve",
+				runCommands: func(cli.CommandOptions) error {
+					time.Sleep(5 * time.Second)
+					return nil
+				},
+			})
 
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		verifyCalls := 0
-		origCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(c context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-			check, err := origCapture(c, dir, candidate, logger, attrs...)
-			if err != nil {
-				return nil, err
-			}
-			return func() error {
-				verifyCalls++
-				if err := check(); err != nil {
-					return err
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			verifyCalls := 0
+			origCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
+			f.options.Dependencies.ReviewEffects.CaptureCandidate = func(c context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				check, err := origCapture(c, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
 				}
-				cancel()
-				return nil
-			}, nil
-		}
+				return func() error {
+					verifyCalls++
+					time.Sleep(11 * time.Second)
+					if err := check(); err != nil {
+						return err
+					}
+					cancel()
+					return nil
+				}, nil
+			}
 
-		var stdout, stderr bytes.Buffer
-		command := cli.NewRootCommandWithOptions(f.options)
-		command.SetIn(strings.NewReader(""))
-		command.SetOut(&stdout)
-		command.SetErr(&stderr)
-		command.SetArgs([]string{"task", "run", id})
-		err := command.ExecuteContext(ctx)
+			var stdout, stderr bytes.Buffer
+			command := cli.NewRootCommandWithOptions(f.options)
+			command.SetIn(strings.NewReader(""))
+			command.SetOut(&stdout)
+			command.SetErr(&stderr)
+			command.SetArgs([]string{"task", "run", id})
+			err := command.ExecuteContext(ctx)
 
-		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, 1, verifyCalls, "cancellation after completed verification must not repeat checkout verification")
-		assert.Contains(t, stderr.String(), "    ! Reviewer canceled\n")
-		assert.Contains(t, stderr.String(), "      Retry with: orpheus task run "+id)
-		assert.NotContains(t, stderr.String(), "submitted no usable verdict")
-		assert.NotContains(t, stderr.String(), "✓ Approved")
-		loaded, item := f.loadFinalTask(id)
-		require.Len(t, loaded.Reviews, 1)
-		assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
-		require.Len(t, loaded.Reviews[0].Steps, 1)
-		require.NotNil(t, loaded.Reviews[0].Steps[0].Verdict)
-		assert.Equal(t, work.VerdictApprove, loaded.Reviews[0].Steps[0].Verdict.Decision)
-		assertTaskNotPublished(t, loaded, item)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 1, verifyCalls, "cancellation after completed verification must not repeat checkout verification")
+			assert.Contains(t, stderr.String(), "    ! Reviewer canceled (5s)\n")
+			assert.NotContains(t, stderr.String(), "(16s)", "execution duration must exclude subsequent checkout verification")
+			assert.Equal(t, 1, strings.Count(stderr.String(), "Reviewer canceled"))
+			assert.Contains(t, stderr.String(), "      Retry with: orpheus task run "+id)
+			assert.NotContains(t, stderr.String(), "submitted no usable verdict")
+			assert.NotContains(t, stderr.String(), "✓ Approved")
+			loaded, item := f.loadFinalTask(id)
+			require.Len(t, loaded.Reviews, 1)
+			assert.Equal(t, taskstate.ReviewStatusFailed, loaded.Reviews[0].Status)
+			require.Len(t, loaded.Reviews[0].Steps, 1)
+			require.NotNil(t, loaded.Reviews[0].Steps[0].Verdict)
+			assert.Equal(t, work.VerdictApprove, loaded.Reviews[0].Steps[0].Verdict.Decision)
+			assertTaskNotPublished(t, loaded, item)
+		})
 	})
 
 	t.Run("state read failure after observed exit with submitted approval reports unsaved result", func(t *testing.T) {
-		f := newCommandWorkflow(t).withTaskRunner()
-		id, _ := f.withCapturedImplementation()
-		f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
-		f.reviewers(semanticAgentOutcome{verdict: "approve"})
-		readErr := errors.New("review state unreadable after exit")
-		f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-			require.NoError(t, state.SetMemoryDataReadError(f.paths, func(path string) error {
-				if path == "repos/alpha/tasks/"+id+".yaml" {
-					return readErr
-				}
-				return nil
-			}))
-			return aCapturedPiUsage()
-		}
-		t.Cleanup(func() { require.NoError(t, state.SetMemoryDataReadError(f.paths, nil)) })
+		synctest.Test(t, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, _ := f.withCapturedImplementation()
+			f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
+			f.reviewers(semanticAgentOutcome{
+				verdict: "approve",
+				runCommands: func(cli.CommandOptions) error {
+					time.Sleep(4 * time.Second)
+					return nil
+				},
+			})
+			readErr := errors.New("review state unreadable after exit")
+			f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				time.Sleep(9 * time.Second)
+				require.NoError(t, state.SetMemoryDataReadError(f.paths, func(path string) error {
+					if path == "repos/alpha/tasks/"+id+".yaml" {
+						return readErr
+					}
+					return nil
+				}))
+				return aCapturedPiUsage()
+			}
+			t.Cleanup(func() { require.NoError(t, state.SetMemoryDataReadError(f.paths, nil)) })
 
-		_, stderr, err := f.runError("", "task", "run", id)
-		require.NoError(t, state.SetMemoryDataReadError(f.paths, nil))
+			_, stderr, err := f.runError("", "task", "run", id)
+			require.NoError(t, state.SetMemoryDataReadError(f.paths, nil))
 
-		require.ErrorIs(t, err, readErr)
-		assert.Contains(t, stderr, "    ! Reviewer result not saved; outcome unknown\n")
-		assert.Contains(t, stderr, "      Next: confirm the reviewer has stopped, then inspect `orpheus task show review "+id+"` before retrying `orpheus task run "+id+"`")
-		assert.NotContains(t, stderr, "submitted no usable verdict")
-		assert.NotContains(t, stderr, "✓ Approved")
-		assert.NotContains(t, stderr, "Captured agent usage")
-		loaded, item := f.loadFinalTask(id)
-		require.Len(t, loaded.Reviews, 1)
-		require.Len(t, loaded.Reviews[0].Steps, 1)
-		require.NotNil(t, loaded.Reviews[0].Steps[0].Execution)
-		assert.Equal(t, taskstate.RunStatusRunning, loaded.Reviews[0].Steps[0].Execution.Status)
-		assert.Nil(t, loaded.Reviews[0].Steps[0].Execution.Usage)
-		require.NotNil(t, loaded.Reviews[0].Steps[0].Verdict)
-		assert.Equal(t, work.VerdictApprove, loaded.Reviews[0].Steps[0].Verdict.Decision)
-		assertTaskNotPublished(t, loaded, item)
+			require.ErrorIs(t, err, readErr)
+			assert.Contains(t, stderr, "    ! Reviewer result not saved; outcome unknown (4s)\n")
+			assert.NotContains(t, stderr, "(13s)", "execution duration must exclude post-exit usage capture")
+			assert.Equal(t, 1, strings.Count(stderr, "Reviewer result not saved; outcome unknown"))
+			assert.Contains(t, stderr, "      Next: confirm the reviewer has stopped, then inspect `orpheus task show review "+id+"` before retrying `orpheus task run "+id+"`")
+			assert.NotContains(t, stderr, "submitted no usable verdict")
+			assert.NotContains(t, stderr, "✓ Approved")
+			assert.NotContains(t, stderr, "Captured agent usage")
+			loaded, item := f.loadFinalTask(id)
+			require.Len(t, loaded.Reviews, 1)
+			require.Len(t, loaded.Reviews[0].Steps, 1)
+			require.NotNil(t, loaded.Reviews[0].Steps[0].Execution)
+			assert.Equal(t, taskstate.RunStatusRunning, loaded.Reviews[0].Steps[0].Execution.Status)
+			assert.Nil(t, loaded.Reviews[0].Steps[0].Execution.Usage)
+			require.NotNil(t, loaded.Reviews[0].Steps[0].Verdict)
+			assert.Equal(t, work.VerdictApprove, loaded.Reviews[0].Steps[0].Verdict.Decision)
+			assertTaskNotPublished(t, loaded, item)
+		})
 	})
 }
 

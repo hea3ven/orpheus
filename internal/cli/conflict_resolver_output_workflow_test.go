@@ -336,6 +336,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 			cancelCtx    bool
 			agentErr     error
 			wantOutcome  string
+			wantLabel    string
 			wantErrSub   string
 			wantUsage    bool
 			wantExpanded bool
@@ -344,6 +345,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 				name:         "unresolved conflicts after zero exit",
 				unresolved:   true,
 				wantOutcome:  "  ✗ Conflict resolver exited with unresolved conflicts (",
+				wantLabel:    "Conflict resolver exited with unresolved conflicts",
 				wantErrSub:   "unresolved merge conflicts remain",
 				wantUsage:    true,
 				wantExpanded: true,
@@ -352,6 +354,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 				name:         "nonzero exit",
 				agentErr:     errors.New("resolver failed"),
 				wantOutcome:  "  ✗ Conflict resolver exited with code 1 (",
+				wantLabel:    "Conflict resolver exited with code 1",
 				wantErrSub:   "resolver failed",
 				wantUsage:    true,
 				wantExpanded: true,
@@ -361,6 +364,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 				cancelCtx:    true,
 				agentErr:     context.Canceled,
 				wantOutcome:  "  ! Conflict resolver canceled (",
+				wantLabel:    "Conflict resolver canceled",
 				wantErrSub:   context.Canceled.Error(),
 				wantUsage:    true,
 				wantExpanded: true,
@@ -369,6 +373,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 				name:         "start failure",
 				startFailure: true,
 				wantOutcome:  "  ✗ Conflict resolver failed to start\n",
+				wantLabel:    "Conflict resolver failed to start",
 				wantErrSub:   "spawn failed",
 				wantUsage:    false,
 				wantExpanded: false,
@@ -511,10 +516,12 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 					assert.Less(t, strings.Index(visible, "fail partial 36"), strings.Index(visible, tc.wantOutcome))
 				}
 				assert.Contains(t, visible, tc.wantOutcome)
+				assert.Equal(t, 1, strings.Count(visible, tc.wantLabel))
 				assert.Contains(t, visible, "    Retry with: orpheus task run "+taskID)
 				assert.NotContains(t, visible, "  ✓ Conflict resolver exited successfully")
 				if tc.wantUsage {
 					assert.Contains(t, visible, "  ✓ Captured agent usage and costs")
+					assert.Equal(t, 1, strings.Count(visible, "Captured agent usage"))
 					assert.Less(t, strings.Index(visible, tc.wantOutcome), strings.Index(visible, "  ✓ Captured agent usage and costs"))
 				} else {
 					assert.NotContains(t, visible, "Captured agent usage")

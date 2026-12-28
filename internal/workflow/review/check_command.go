@@ -70,12 +70,11 @@ func (c *checkCommand) run(ctx context.Context, owner work.AttemptRef, heading p
 	opts.Context = ctx
 	startedAt := time.Now()
 	exitCode, err := runStepCommandWithOutput(opts, c.step, c.env, c.output.Stdout, c.output.Stderr)
-	elapsed := time.Since(startedAt)
+	exitedAt := time.Now()
 	c.err = err
 	c.canceled = ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-	if exitCode != nil && !c.canceled {
-		c.elapsed = elapsed
-		c.hasDuration = true
+	if exitCode != nil {
+		c.elapsed, c.hasDuration = phaseexec.ObservedDuration(startedAt, exitedAt)
 	}
 	if errors.As(c.err, &c.exitErr) {
 		c.findings = []taskstate.ReviewFinding{{Type: taskstate.FindingTypeBlocking, Title: fmt.Sprintf("Check %q failed", c.step.Name), Description: fmt.Sprintf("%s exited with status %d.", commandLine(c.step), c.exitErr.ExitCode()), Step: c.step.Name, SuggestedAction: "Inspect the check output, fix the issue, then rerun task run."}}

@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
-	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -193,12 +191,15 @@ func resumedAutomatedCheckFields(current work.State, owner work.AttemptRef) ([]p
 	return []progress.Field{progress.Fieldf("Failed check", "%s (exit code %d)", name, code)}, nil
 }
 
-func checkPassOutcome(c *checkCommand) progress.Outcome {
-	outcome := progress.Success("Passed")
+func withCheckDuration(outcome progress.Outcome, c *checkCommand) progress.Outcome {
 	if c != nil && c.hasDuration {
-		outcome = outcome.WithDuration(c.elapsed)
+		return outcome.WithDuration(c.elapsed)
 	}
 	return outcome
+}
+
+func checkPassOutcome(c *checkCommand) progress.Outcome {
+	return withCheckDuration(progress.Success("Passed"), c)
 }
 
 func checkFailureOutcome(taskID string, c *checkCommand) (progress.Outcome, bool) {
@@ -206,9 +207,9 @@ func checkFailureOutcome(taskID string, c *checkCommand) (progress.Outcome, bool
 		return progress.Outcome{}, false
 	}
 	if c.canceled {
-		return progress.Warning("Check canceled").WithDetails(
+		return withCheckDuration(progress.Warning("Check canceled").WithDetails(
 			progress.Fieldf("Retry with", "orpheus task run %s", taskID),
-		), true
+		), c), true
 	}
 	if c.exitErr != nil {
 		code := c.exitErr.ExitCode()
@@ -218,20 +219,17 @@ func checkFailureOutcome(taskID string, c *checkCommand) (progress.Outcome, bool
 		} else {
 			outcome = progress.Failure("Failed with exit code %d", code)
 		}
-		if c.hasDuration {
-			outcome = outcome.WithDuration(c.elapsed)
-		}
-		return outcome, true
+		return withCheckDuration(outcome, c), true
 	}
 	return progress.Failure("Failed to start").WithDetails(
 		progress.Fieldf("Retry with", "orpheus task run %s", taskID),
 	), true
 }
 
-func checkResultUnsavedOutcome(taskID string) progress.Outcome {
-	return progress.Warning("Check result not saved; outcome unknown").WithDetails(
+func checkResultUnsavedOutcome(taskID string, c *checkCommand) progress.Outcome {
+	return withCheckDuration(progress.Warning("Check result not saved; outcome unknown").WithDetails(
 		progress.Fieldf("Next", "confirm the command has stopped, then retry `orpheus task run %s`", taskID),
-	)
+	), c)
 }
 
 func automatedDecisionOutcomes(answered []answeredFinding, ambiguous bool) []progress.Outcome {
@@ -367,34 +365,6 @@ func workflowAt(current work.State, owner work.AttemptRef) *work.Workflow {
 	return &current.Workflows[owner.Workflow]
 }
 
-func observedReviewerDuration(startedAt time.Time, exit *agentexec.ProcessExit) (time.Duration, bool) {
-	if exit == nil || exit.At.IsZero() || startedAt.IsZero() || exit.At.Before(startedAt) {
-		return 0, false
-	}
-	return exit.At.Sub(startedAt), true
-}
-
-func usageRecordSaved(opts taskstate.RecordRunUsageOptions) (usageSaved, costSaved bool) {
-	if opts.Usage == nil {
-		return false, false
-	}
-	switch opts.UsageCapture.Status {
-	case taskstate.UsageCaptureUnknown, taskstate.UsageCaptureAmbiguous:
-		return false, false
-	}
-	return true, opts.UsageCost != nil
-}
-
-func reviewerUsageOutcome(rec reviewerExecutionRecord) (progress.Outcome, bool) {
-	if !rec.usageSaved {
-		return progress.Outcome{}, false
-	}
-	if rec.costSaved {
-		return progress.Success("Captured agent usage and costs"), true
-	}
-	return progress.Success("Captured agent usage"), true
-}
-
 func reviewerVerifiedOutcome(current work.State, c *reviewerCommand) (progress.Outcome, bool) {
 	if c == nil || !c.launched || c.address.Step == nil {
 		return progress.Outcome{}, false
@@ -418,10 +388,7 @@ func reviewerVerifiedOutcome(current work.State, c *reviewerCommand) (progress.O
 	default:
 		return progress.Outcome{}, false
 	}
-	if d, known := observedReviewerDuration(step.Execution.StartedAt, c.result.Exit); known {
-		outcome = outcome.WithDuration(d)
-	}
-	return outcome, true
+	return phaseexec.WithObservedProcessDuration(outcome, step.Execution.StartedAt, c.result.Exit), true
 }
 
 func reviewerMissingVerdictOutcome(taskID string, c *reviewerCommand) (progress.Outcome, bool) {
@@ -433,10 +400,7 @@ func reviewerMissingVerdictOutcome(taskID string, c *reviewerCommand) (progress.
 	if c.result.Exit.Code > 0 {
 		outcome = progress.Failure("Reviewer exited with exit code %d without a usable verdict", c.result.Exit.Code)
 	}
-	if d, ok := observedReviewerDuration(c.startedAt, c.result.Exit); ok {
-		outcome = outcome.WithDuration(d)
-	}
-	return outcome.WithDetails(retry), true
+	return phaseexec.WithObservedProcessDuration(outcome, c.startedAt, c.result.Exit).WithDetails(retry), true
 }
 
 func reviewerFailureOutcome(taskID string, c *reviewerCommand, contextCanceled bool, cause error) (progress.Outcome, bool) {
@@ -445,53 +409,49 @@ func reviewerFailureOutcome(taskID string, c *reviewerCommand, contextCanceled b
 	}
 	retry := progress.Fieldf("Retry with", "orpheus task run %s", taskID)
 	inspectAndRetry := progress.Fieldf("Next", "confirm the reviewer has stopped, then inspect `orpheus task show review %s` before retrying `orpheus task run %s`", taskID, taskID)
-	withDuration := func(outcome progress.Outcome) progress.Outcome {
-		if d, ok := observedReviewerDuration(c.startedAt, c.result.Exit); ok {
-			return outcome.WithDuration(d)
-		}
-		return outcome
-	}
 
-	switch {
-	case !c.result.Started:
+	if !c.result.Started {
 		return progress.Failure("Reviewer failed to start").WithDetails(retry), true
-	case c.result.Exit == nil:
+	}
+	if c.result.Exit == nil {
 		return progress.Warning("Reviewer process outcome unknown").WithDetails(
 			progress.Fieldf("Next", "inspect `orpheus task show review %s` before retrying `orpheus task run %s`", taskID, taskID),
 		), true
+	}
+
+	var outcome progress.Outcome
+	switch {
 	case c.record.terminalErr != nil:
-		return progress.Warning("Reviewer result not saved; outcome unknown").WithDetails(inspectAndRetry), true
+		outcome = progress.Warning("Reviewer result not saved; outcome unknown").WithDetails(inspectAndRetry)
 	case phaseexec.IsSaveError(c.processErr):
-		return progress.Warning("Reviewer process checkpoint not saved; outcome unknown").WithDetails(inspectAndRetry), true
+		outcome = progress.Warning("Reviewer process checkpoint not saved; outcome unknown").WithDetails(inspectAndRetry)
 	case c.checkoutErr != nil:
 		if classifyCheckoutFailure(c.checkoutErr) == work.CheckoutFailureInspection {
-			return withDuration(progress.Warning("Checkout verification failed")), true
+			outcome = progress.Warning("Checkout verification failed")
+		} else {
+			outcome = progress.Failure("Reviewer modified read-only checkout")
 		}
-		return withDuration(progress.Failure("Reviewer modified read-only checkout")), true
 	case c.canceled:
-		return progress.Warning("Reviewer canceled").WithDetails(retry), true
+		outcome = progress.Warning("Reviewer canceled").WithDetails(retry)
 	case c.result.Exit.Code < 0:
-		return withDuration(progress.Failure("Reviewer terminated by signal")).WithDetails(retry), true
+		outcome = progress.Failure("Reviewer terminated by signal").WithDetails(retry)
 	case c.processErr != nil:
-		return reviewerProcessErrorOutcome(c, withDuration, retry), true
+		outcome = reviewerProcessErrorOutcome(c, retry)
 	case c.record.usageErr != nil:
-		return withDuration(progress.Warning("Reviewer usage not saved; review stopped")).WithDetails(retry), true
+		outcome = progress.Warning("Reviewer usage not saved; review stopped").WithDetails(retry)
 	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || contextCanceled:
-		return progress.Warning("Reviewer canceled").WithDetails(retry), true
+		outcome = progress.Warning("Reviewer canceled").WithDetails(retry)
 	default:
-		return progress.Warning("Reviewer verification failed; outcome unknown").WithDetails(inspectAndRetry), true
+		outcome = progress.Warning("Reviewer verification failed; outcome unknown").WithDetails(inspectAndRetry)
 	}
+	return phaseexec.WithObservedProcessDuration(outcome, c.startedAt, c.result.Exit), true
 }
 
-func reviewerProcessErrorOutcome(
-	c *reviewerCommand,
-	withDuration func(progress.Outcome) progress.Outcome,
-	retry progress.Field,
-) progress.Outcome {
+func reviewerProcessErrorOutcome(c *reviewerCommand, retry progress.Field) progress.Outcome {
 	if c.result.Exit.Code == 0 {
-		return withDuration(progress.Failure("Reviewer execution failed")).WithDetails(retry)
+		return progress.Failure("Reviewer execution failed").WithDetails(retry)
 	}
-	return withDuration(progress.Failure("Reviewer exited with error")).WithDetails(retry)
+	return progress.Failure("Reviewer exited with error").WithDetails(retry)
 }
 
 func manualVerifiedOutcomes(current work.State, owner work.AttemptRef, taskID string) ([]progress.Outcome, bool) {
