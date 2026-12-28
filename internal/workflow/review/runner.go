@@ -63,7 +63,7 @@ type PipelineRunOptions struct {
 
 	PromptManualStep        func(ManualStepPrompt) (ManualResult, error)
 	PromptAutomatedBlockers func(review AutomatedBlockerReview) ([]AutomatedBlockerDecision, error)
-	PromptCheckoutRecovery  func(CheckoutViolation) (bool, error)
+	PromptCheckoutRecovery  func(CheckoutFailure) (bool, error)
 }
 
 // PipelineOutcome records the terminal status from a pipeline execution.
@@ -387,7 +387,7 @@ type reviewerExecutionRecord struct {
 	err         error
 }
 
-func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, mutationErr error) reviewerExecutionRecord {
+func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, checkoutErr error) reviewerExecutionRecord {
 	var process work.ProcessResult
 	childPID := 0
 	switch {
@@ -411,11 +411,15 @@ func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 		return reviewerExecutionRecord{err: errors.Join(result.Err, errors.New("reviewer exit is unresolved; inspect execution recovery before retrying"))}
 	}
 	observation := ProcessObservation{Address: address, Process: process, ChildPID: childPID}
-	if _, exited := process.(*work.ExitedProcess); exited && mutationErr == nil && !phaseexec.IsSaveError(result.Err) {
+	if _, exited := process.(*work.ExitedProcess); exited && checkoutErr == nil && !phaseexec.IsSaveError(result.Err) {
 		observation.CheckoutVerifiedAt = new(time.Now().UTC())
 	}
-	if mutationErr != nil {
-		observation.ReadOnlyFailure = &work.ReadOnlyFailure{At: time.Now().UTC(), Reason: mutationErr.Error()}
+	if checkoutErr != nil {
+		observation.ReadOnlyFailure = &work.ReadOnlyFailure{
+			At:     time.Now().UTC(),
+			Kind:   classifyCheckoutFailure(checkoutErr),
+			Reason: checkoutErr.Error(),
+		}
 	}
 	if result.Err != nil && result.Exit != nil && result.Exit.Code == 0 {
 		observation.ExecutionFailure = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: result.Err.Error()}

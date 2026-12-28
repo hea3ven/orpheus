@@ -805,11 +805,11 @@ func taskReviewPipelinePresentation(command *cobra.Command,
 	if !execOpts.interactiveManual {
 		return presentation
 	}
-	presentation.PromptCheckoutRecovery = func(_ review.CheckoutViolation) (bool, error) {
+	presentation.PromptCheckoutRecovery = func(failure review.CheckoutFailure) (bool, error) {
 		if err := requireOperatorInput(command, execOpts.terminal, start.taskID()); err != nil {
 			return false, err
 		}
-		return promptCheckoutRecovery(command.ErrOrStderr(), reviewInput)
+		return promptCheckoutRecovery(command.ErrOrStderr(), reviewInput, failure)
 	}
 	return attachInteractiveReviewHooks(command, start, reviewInput, presentation, execOpts)
 }
@@ -1156,9 +1156,13 @@ func promptRequiredReviewReasonWithReadError(
 	}
 }
 
-func promptCheckoutRecovery(output io.Writer, reader *promptInput) (bool, error) {
+func promptCheckoutRecovery(output io.Writer, reader *promptInput, failure review.CheckoutFailure) (bool, error) {
+	prompt := "[r] Roll back (discard changes), [q] Quit without restoring: "
+	if failure.IsInspectionFailure() {
+		prompt = "[r] Roll back (discard any changes), [q] Quit without restoring: "
+	}
 	for {
-		if err := reader.showPrompt(output, "[r] Roll back (discard changes), [q] Quit without restoring: "); err != nil {
+		if err := reader.showPrompt(output, "%s", prompt); err != nil {
 			return false, err
 		}
 		line, err := reader.readLine()

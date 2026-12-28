@@ -35,7 +35,7 @@ type ReviewPhase struct {
 	Contract          int
 	Scope             ReviewScope
 	StartedAt         time.Time
-	AdmissionFailure  *ReadOnlyFailure
+	AdmissionFailure  *ReviewAdmissionFailure
 	CheckoutRecovery  *CheckoutRecovery
 	RepairBudgetStops []RepairBudgetStop
 	AgentHandoff      *AgentReviewHandoff

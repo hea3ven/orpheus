@@ -22,9 +22,10 @@ func ReadOnlyFailureChange(owner work.AttemptRef, cause error) phaseexec.Change 
 		if owner.Step == nil || *owner.Step < 0 || *owner.Step != len(phase.Steps)-1 {
 			return false, errors.New("read-only observation requires the current last step")
 		}
-		failure := work.ReadOnlyFailure{At: time.Now().UTC(), Reason: cause.Error()}
+		kind := classifyCheckoutFailure(cause)
+		failure := work.ReadOnlyFailure{At: time.Now().UTC(), Kind: kind, Reason: cause.Error()}
 		if phase.CheckoutRecovery == nil {
-			phase.CheckoutRecovery = &work.CheckoutRecovery{At: failure.At, Reason: failure.Reason}
+			phase.CheckoutRecovery = &work.CheckoutRecovery{At: failure.At, Kind: kind, Reason: failure.Reason}
 		}
 		switch step := phase.Steps[*owner.Step].(type) {
 		case *work.CheckStep:
@@ -52,7 +53,7 @@ func AdmissionFailureChange(owner work.AttemptRef, cause error) phaseexec.Change
 		if phase.AdmissionFailure != nil {
 			return false, nil
 		}
-		phase.AdmissionFailure = &work.ReadOnlyFailure{At: time.Now().UTC(), Reason: cause.Error()}
+		phase.AdmissionFailure = &work.ReviewAdmissionFailure{At: time.Now().UTC(), Reason: cause.Error()}
 		return true, nil
 	}
 }

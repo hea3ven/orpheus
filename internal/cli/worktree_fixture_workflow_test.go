@@ -28,6 +28,7 @@ type memoryWorktree struct {
 	reflog                     gitmeta.ReflogEntry
 	afterCommit                func(*memoryWorktree) error
 	nextIdentityError          error
+	nextStatusError            error
 	restoreError               error
 	operationErr               error
 	commitHookErr              error
@@ -106,6 +107,10 @@ func (w *memoryWorktree) CheckoutIdentity(ctx context.Context, dir string) (gitm
 }
 
 func (w *memoryWorktree) HasWorkingTreeChanges(context.Context, string) (bool, error) {
+	if err := w.nextStatusError; err != nil {
+		w.nextStatusError = nil
+		return false, err
+	}
 	return !maps.Equal(w.files, w.index) || !maps.Equal(w.index, w.commits[w.head].files), nil
 }
 

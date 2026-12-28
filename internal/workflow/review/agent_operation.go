@@ -24,7 +24,7 @@ type reviewerCommand struct {
 	result         agent.ExecutionResult
 	canceled       bool
 	processErr     error
-	mutationErr    error
+	checkoutErr    error
 	record         reviewerExecutionRecord
 	usage          taskstate.RecordRunUsageOptions
 	usageReported  bool
@@ -92,21 +92,21 @@ func (c *reviewerCommand) run(
 	c.canceled = ctx.Err() != nil || errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded)
 	// A failed PID checkpoint still leaves process and usage facts to
 	// record, but must not trigger a checkout check.
-	var mutationErr error
+	var checkoutErr error
 	if !phaseexec.IsSaveError(result.Err) {
-		mutationErr = checkCandidate()
-		if mutationErr == nil {
+		checkoutErr = checkCandidate()
+		if checkoutErr == nil {
 			setVerification(checkoutVerified)
 		} else {
 			setVerification(checkoutVerificationFailed)
 		}
 	}
-	c.mutationErr = mutationErr
-	rec := recordAgentReviewExecution(runOpts, step, execution.Address, result, mutationErr)
+	c.checkoutErr = checkoutErr
+	rec := recordAgentReviewExecution(runOpts, step, execution.Address, result, checkoutErr)
 	c.record = rec
 	var update phaseexec.Change
-	if result.Started && result.Exit == nil && mutationErr != nil {
-		update = ReadOnlyFailureChange(execution.Address, mutationErr)
+	if result.Started && result.Exit == nil && checkoutErr != nil {
+		update = ReadOnlyFailureChange(execution.Address, checkoutErr)
 	}
 	processErr := result.Err
 	if result.Started && result.Exit != nil && result.Exit.Code > 0 && ctx.Err() == nil {
@@ -116,7 +116,7 @@ func (c *reviewerCommand) run(
 		}
 	}
 	c.processErr = processErr
-	err := errors.Join(processErr, mutationErr, rec.err)
+	err := errors.Join(processErr, checkoutErr, rec.err)
 	if err != nil {
 		err = fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, err)
 	}

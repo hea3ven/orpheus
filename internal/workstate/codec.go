@@ -367,6 +367,12 @@ func decodeStruct(node *yaml.Node, into reflect.Value) error {
 	if into.Type() == reflect.TypeFor[work.ReviewPhase]() {
 		upgradeLegacyFormat3ReviewPhase(fields, into.Addr().Interface().(*work.ReviewPhase))
 	}
+	if into.Type() == reflect.TypeFor[work.CheckoutRecovery]() && fields["kind"] == nil {
+		into.FieldByName("Kind").SetString(string(work.CheckoutFailureViolation))
+	}
+	if into.Type() == reflect.TypeFor[work.ReadOnlyFailure]() && fields["kind"] == nil {
+		into.FieldByName("Kind").SetString(string(work.CheckoutFailureViolation))
+	}
 	return nil
 }
 
