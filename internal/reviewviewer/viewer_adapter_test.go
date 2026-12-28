@@ -6,6 +6,7 @@ package reviewviewer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -435,5 +436,24 @@ while :; do sleep 0.05; done
 				assert.Equal(t, agentexec.ProcessAbsent, pagerState, "canceled viewer pager must not remain alive")
 			}
 		})
+	}
+}
+
+func TestIntegrationAdapterContractRunHunkBackedManualCommandCanceledBeforeStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	exitCode, notes, err := runViewer(ctx, Options{
+		Workdir: testutil.CanonicalTempDir(t),
+		Stderr:  io.Discard,
+	}, "sh", []string{"-c", "true"}, nil, true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runViewer error = %v, want context canceled", err)
+	}
+	if exitCode != nil {
+		t.Fatalf("exit code = %v, want nil", *exitCode)
+	}
+	if notes != nil {
+		t.Fatalf("notes = %#v, want nil", notes)
 	}
 }

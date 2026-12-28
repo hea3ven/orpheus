@@ -5,6 +5,7 @@ package taskstate_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/state"
@@ -38,4 +39,20 @@ func TestIntegrationAdapterContractTaskIDsListsOnlyDirectValidYAMLNamesInReposit
 	assert.Empty(t, missing)
 	_, err = store.TaskIDs("../escape")
 	require.Error(t, err)
+}
+
+func TestIntegrationAdapterContractStoreValidatesTaskStatePathComponents(t *testing.T) {
+	root := testutil.CanonicalTempDir(t)
+	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
+	require.NoError(t, err)
+	store := taskstate.NewStore(paths)
+
+	_, err = store.Path("alpha", "../op-1")
+	if err == nil || !strings.Contains(err.Error(), "task id") {
+		t.Fatalf("path error = %v, want task id validation", err)
+	}
+	_, err = store.Load("alpha/other", "op-1")
+	if err == nil || !strings.Contains(err.Error(), "repository id") {
+		t.Fatalf("load error = %v, want repo id validation", err)
+	}
 }

@@ -43,14 +43,24 @@ func TestIntegrationWorkflowConcurrentInvocationsKeepTheirSelectedRepositories(t
 
 func TestIntegrationWorkflowRootCommandUsesProcessEnvironmentOnlyWhenNotSupplied(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "invalid-process-root")
+	t.Setenv("ORPHEUS_REPO_ID", "leaked-process-repo")
 
 	_, _, defaultErr := executeRootCommand(cli.NewRootCommand(), "repo", "list")
 	_, _, emptyEnvErr := executeRootCommand(cli.NewRootCommandWithOptions(cli.CommandOptions{
 		Environment: map[string]string{},
 	}), "repo", "list")
 
+	paths, err := state.NewMemoryPaths("/fixture/config", "/fixture/data")
+	require.NoError(t, err)
+	_, _, isolatedAgentErr := executeRootCommand(cli.NewRootCommandWithOptions(cli.CommandOptions{
+		Paths:       &paths,
+		Environment: map[string]string{},
+	}), "agent", "context")
+
 	assert.ErrorContains(t, defaultErr, "XDG_CONFIG_HOME must be an absolute path")
 	assert.ErrorContains(t, emptyEnvErr, "home directory is required")
+	assert.ErrorContains(t, isolatedAgentErr, "ORPHEUS_REPO_ID")
+	assert.NotContains(t, isolatedAgentErr.Error(), "leaked-process-repo")
 }
 
 func seedRegisteredRepo(t *testing.T, paths state.Paths, repoID string) {

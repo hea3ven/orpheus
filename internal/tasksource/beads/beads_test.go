@@ -3,19 +3,17 @@ package beads_test
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
-	"github.com/hea3ven/orpheus/internal/testutil"
 )
+
+const fixtureBeadsDir = "/fixture/beads"
 
 type fakeRunner struct {
 	calls []fakeCall
@@ -58,14 +56,6 @@ const listVisibleTasksStdout = `[
 	{"id":"op-3","title":"Bug","status":"open","priority":2,"issue_type":"bug"}
 ]`
 
-func canonicalFakePath(path string) string {
-	canonicalPath, err := pathutil.CanonicalAbs(path)
-	if err != nil {
-		return filepath.Clean(path)
-	}
-	return canonicalPath
-}
-
 func (r *fakeRunner) Run(dir string, args ...string) (beads.Result, error) {
 	if len(r.calls) == 0 {
 		return beads.Result{}, errors.New("unexpected bd call")
@@ -76,7 +66,7 @@ func (r *fakeRunner) Run(dir string, args ...string) (beads.Result, error) {
 	if strings.TrimSpace(dir) == "" {
 		return beads.Result{}, errors.New("runner dir is empty")
 	}
-	if call.wantDir != "" && canonicalFakePath(dir) != canonicalFakePath(call.wantDir) {
+	if call.wantDir != "" && filepath.Clean(dir) != filepath.Clean(call.wantDir) {
 		return beads.Result{}, errors.New("unexpected dir: " + dir)
 	}
 	if strings.Join(args, "\x00") != strings.Join(call.wantArgs, "\x00") {
@@ -85,163 +75,8 @@ func (r *fakeRunner) Run(dir string, args ...string) (beads.Result, error) {
 	return call.result, call.err
 }
 
-func TestInspectLocalWithRunnerDetectsPrefix(t *testing.T) {
-	root := newRootWithBeadsDir(t)
-	runner := &fakeRunner{calls: []fakeCall{
-		{
-			wantArgs: []string{"--json", "--readonly", "context"},
-			result:   beads.Result{Stdout: `{"beads_dir":"` + filepath.ToSlash(filepath.Join(root, ".beads")) + `"}`},
-		},
-		{
-			wantArgs: []string{"--json", "--readonly", "config", "get", "issue_prefix"},
-			result:   beads.Result{Stdout: `{"key":"issue_prefix","value":"op"}`},
-		},
-	}}
-
-	got, err := beads.InspectLocalWithRunner(root, runner)
-	if err != nil {
-		t.Fatalf("inspect local: %v", err)
-	}
-	if got.Root != root || got.BeadsDir != filepath.Join(root, ".beads") || got.Prefix != "op" {
-		t.Fatalf("inspection = %#v, want root %q beads dir .beads prefix op", got, root)
-	}
-	if len(runner.calls) != 0 {
-		t.Fatalf("runner has %d unused calls", len(runner.calls))
-	}
-}
-
-func TestInspectLocalDistinguishesAbsenceFromActionableFailures(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		noDirectory bool
-		result      beads.Result
-		cause       error
-		noLocal     bool
-		wants       []string
-	}{
-		{name: "no directory", noDirectory: true, noLocal: true},
-		{name: "no workspace JSON", result: beads.Result{Stdout: `{"error":"no_beads_directory","message":"No active beads workspace found."}`}, cause: errors.New("exit status 1"), noLocal: true},
-		{name: "missing executable", cause: exec.ErrNotFound, wants: []string{"bd executable not found"}},
-		{name: "invalid JSON", result: beads.Result{Stdout: "not-json"}, wants: []string{"parse bd context JSON", "not-json"}},
-		{name: "command failure", result: beads.Result{Stderr: "database locked"}, cause: errors.New("exit status 1"), wants: []string{"run bd --json --readonly context", "database locked"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := testutil.CanonicalTempDir(t)
-			runner := &fakeRunner{}
-			if !tc.noDirectory {
-				root = newRootWithBeadsDir(t)
-				runner.calls = []fakeCall{{wantArgs: []string{"--json", "--readonly", "context"}, result: tc.result, err: tc.cause}}
-			}
-
-			_, err := beads.InspectLocalWithRunner(root, runner)
-
-			if err == nil {
-				t.Fatal("inspection succeeded, want diagnostic")
-			}
-			if errors.Is(err, beads.ErrNoLocal) != tc.noLocal {
-				t.Fatalf("inspection error = %v, no-local = %t", err, tc.noLocal)
-			}
-			for _, want := range tc.wants {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("error = %v, want %q", err, want)
-				}
-			}
-			if len(runner.calls) != 0 {
-				t.Fatalf("unused calls = %d", len(runner.calls))
-			}
-		})
-	}
-}
-
-func TestInspectLocalWithRunnerRequiresPrefix(t *testing.T) {
-	root := newRootWithBeadsDir(t)
-	runner := &fakeRunner{calls: []fakeCall{
-		{
-			wantArgs: []string{"--json", "--readonly", "context"},
-			result:   beads.Result{Stdout: `{"beads_dir":"` + filepath.ToSlash(filepath.Join(root, ".beads")) + `"}`},
-		},
-		{
-			wantArgs: []string{"--json", "--readonly", "config", "get", "issue_prefix"},
-			result:   beads.Result{Stdout: `{"key":"issue_prefix","value":"   "}`},
-		},
-	}}
-
-	_, err := beads.InspectLocalWithRunner(root, runner)
-	if err == nil {
-		t.Fatal("inspect local succeeded, want error")
-	}
-	if !strings.Contains(err.Error(), "issue_prefix is empty") {
-		t.Fatalf("error = %v, want prefix guidance", err)
-	}
-}
-
-func TestInitializeManagedWithRunnerRejectsExistingStateBeforeRunningBD(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
-	if err := os.WriteFile(filepath.Join(dir, "leftover"), []byte("state"), 0o644); err != nil {
-		t.Fatalf("write leftover: %v", err)
-	}
-	runner := &fakeRunner{}
-
-	err := beads.InitializeManagedWithRunner(dir, "alpha", runner)
-	if err == nil {
-		t.Fatal("initialize managed succeeded, want existing state error")
-	}
-	if !strings.Contains(err.Error(), "directory already exists and is not empty") {
-		t.Fatalf("error = %v, want existing state guidance", err)
-	}
-}
-
-func TestInitializeManagedDirectoryCreationAndCommandResults(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		name := "success"
-		if fail {
-			name = "command failure"
-		}
-		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(testutil.CanonicalTempDir(t), "beads")
-			runner := &fakeRunner{calls: []fakeCall{{
-				wantDir: dir,
-				wantArgs: []string{
-					"init",
-					"--non-interactive",
-					"--prefix",
-					"alpha",
-					"--skip-agents",
-					"--skip-hooks",
-					"--quiet",
-				},
-			}}}
-
-			if fail {
-				runner.calls[0].result.Stderr = "cannot initialize"
-				runner.calls[0].err = errors.New("exit status 1")
-			}
-			err := beads.InitializeManagedWithRunner(dir, "alpha", runner)
-			if !fail {
-				if err != nil {
-					t.Fatal(err)
-				}
-				info, statErr := os.Stat(dir)
-				if statErr != nil || !info.IsDir() {
-					t.Fatalf("managed directory missing: %v", statErr)
-				}
-				if len(runner.calls) != 0 {
-					t.Fatalf("unused calls = %d", len(runner.calls))
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("initialize managed succeeded, want command failure")
-			}
-			if !strings.Contains(err.Error(), "run bd init") || !strings.Contains(err.Error(), "cannot initialize") {
-				t.Fatalf("error = %v, want actionable command failure", err)
-			}
-		})
-	}
-}
-
 func TestTaskBackendListParsesVisibleTasksAndMetadata(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{
 		{
 			wantDir:  dir,
@@ -278,7 +113,7 @@ func TestTaskBackendListParsesVisibleTasksAndMetadata(t *testing.T) {
 }
 
 func TestTaskBackendListFilteredPushesSupportedFieldsAndMatchesQueryAtSource(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	createdAfter := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	createdBefore := time.Date(2026, 6, 5, 0, 0, 0, 0, time.UTC)
 	updatedAfter := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
@@ -325,7 +160,7 @@ func TestTaskBackendListFilteredPushesSupportedFieldsAndMatchesQueryAtSource(t *
 }
 
 func TestManagedTaskBackendRepairsBehindSchemaAndRetriesRead(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{
 		{
 			wantDir:  dir,
@@ -370,7 +205,7 @@ func TestManagedTaskBackendRepairsBehindSchemaAndRetriesRead(t *testing.T) {
 }
 
 func TestLocalTaskBackendDoesNotRepairBehindSchema(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{{
 		wantDir:  dir,
 		wantArgs: []string{"--json", "--readonly", "--sandbox", "list", "--all", "--limit", "0", "--type", "task"},
@@ -401,7 +236,7 @@ func TestManagedTaskBackendDoesNotRepairForwardOrUnrelatedFailures(t *testing.T)
 		"unrelated":      "database temporarily unavailable",
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := testutil.CanonicalTempDir(t)
+			dir := fixtureBeadsDir
 			runner := &fakeRunner{calls: []fakeCall{{
 				wantDir:  dir,
 				wantArgs: []string{"--json", "--readonly", "--sandbox", "list", "--all", "--limit", "0", "--type", "task"},
@@ -454,7 +289,7 @@ func TestManagedTaskBackendReportsMigrationAndRetryFailures(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := testutil.CanonicalTempDir(t)
+			dir := fixtureBeadsDir
 			for index := range calls {
 				calls[index].wantDir = dir
 			}
@@ -481,7 +316,7 @@ func TestManagedTaskBackendReportsMigrationAndRetryFailures(t *testing.T) {
 }
 
 func TestTaskBackendListExcludesUnsupportedTypesAndPreservesRelations(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{
 		{
 			wantDir:  dir,
@@ -526,7 +361,7 @@ func TestTaskBackendListExcludesUnsupportedTypesAndPreservesRelations(t *testing
 }
 
 func TestTaskBackendCreateCreatesStandaloneTask(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{{
 		wantDir: dir,
 		wantArgs: []string{
@@ -569,7 +404,7 @@ func TestTaskBackendCreateCreatesStandaloneTask(t *testing.T) {
 }
 
 func TestTaskBackendCreatePassesGraphAndOptionalFields(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{{
 		wantDir: dir,
 		wantArgs: []string{
@@ -626,7 +461,7 @@ func assertParsedVisibleTask(t *testing.T, taskItem task.Task) {
 }
 
 func TestTaskBackendGetParsesShowJSON(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{{
 		wantDir:  dir,
 		wantArgs: []string{"--json", "--readonly", "--sandbox", "show", "--id", "op-9wh.2", "--include-dependents"},
@@ -688,7 +523,7 @@ func TestTaskBackendGetParsesShowJSON(t *testing.T) {
 }
 
 func TestTaskBackendGetReturnsClosedItemsAndRejectsUnsupportedTypes(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{
 		{
 			wantDir:  dir,
@@ -745,7 +580,7 @@ func TestTaskBackendGetReturnsClosedItemsAndRejectsUnsupportedTypes(t *testing.T
 }
 
 func TestTaskBackendMarkInProgressUpdatesOpenTaskStatusAndMetadata(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{
 		{
 			wantDir:  dir,
@@ -783,7 +618,7 @@ func TestTaskBackendMarkInProgressUpdatesOpenTaskStatusAndMetadata(t *testing.T)
 }
 
 func TestTaskBackendMarkInProgressTreatsMatchingInProgressTaskAsSuccess(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{{
 		wantDir:  dir,
 		wantArgs: []string{"--json", "--readonly", "--sandbox", "show", "--id", "op-2", "--include-dependents"},
@@ -805,7 +640,7 @@ func TestTaskBackendMarkInProgressTreatsMatchingInProgressTaskAsSuccess(t *testi
 }
 
 func TestTaskBackendMarkInProgressUpdatesWorktreeMetadataForSameBranchMigration(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{
 		{
 			wantDir:  dir,
@@ -871,7 +706,7 @@ func TestTaskBackendMarkInProgressReportsMutationConflicts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := testutil.CanonicalTempDir(t)
+			dir := fixtureBeadsDir
 			runner := &fakeRunner{calls: []fakeCall{{
 				wantDir:  dir,
 				wantArgs: []string{"--json", "--readonly", "--sandbox", "show", "--id", "op-3", "--include-dependents"},
@@ -903,7 +738,7 @@ func TestTaskBackendStartMutationReportsCommandOutcome(t *testing.T) {
 			name = "failed write"
 		}
 		t.Run(name, func(t *testing.T) {
-			dir := testutil.CanonicalTempDir(t)
+			dir := fixtureBeadsDir
 			runner := &fakeRunner{calls: []fakeCall{
 				{
 					wantDir:  dir,
@@ -966,7 +801,7 @@ func TestTaskBackendStartEpicLifecycle(t *testing.T) {
 		{"ordinary task", "open", "task", "item is not an epic", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := testutil.CanonicalTempDir(t)
+			dir := fixtureBeadsDir
 			runner := &fakeRunner{calls: []fakeCall{{
 				wantDir: dir, wantArgs: []string{"--json", "--readonly", "--sandbox", "show", "--id", "op-epic", "--include-dependents"},
 				result: beads.Result{Stdout: `[{"id":"op-epic","status":"` + tc.status + `","issue_type":"` + tc.kind + `"}]`},
@@ -1006,7 +841,7 @@ func TestTaskBackendSetPRURLValidatesBeforeExternalMutation(t *testing.T) {
 			if tc.wantError == "" {
 				runner.calls = []fakeCall{{wantArgs: []string{"--json", "--sandbox", "update", "op-5", "--set-metadata", "orpheus.pr_url=https://github.test/org/repo/pull/5"}}}
 			}
-			backend, err := beads.NewTaskBackendWithRunner(testutil.CanonicalTempDir(t), runner)
+			backend, err := beads.NewTaskBackendWithRunner(fixtureBeadsDir, runner)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1028,7 +863,7 @@ func TestTaskBackendSetPRURLValidatesBeforeExternalMutation(t *testing.T) {
 }
 
 func TestTaskBackendCloseRetriesWithoutRepeatedMutation(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	show := []string{"--json", "--readonly", "--sandbox", "show", "--id", "op-1", "--include-dependents"}
 	runner := &fakeRunner{calls: []fakeCall{
 		{wantDir: dir, wantArgs: show, result: beads.Result{Stdout: `[{"id":"op-1","status":"in_progress","issue_type":"task"}]`}},
@@ -1052,7 +887,7 @@ func TestTaskBackendCloseRetriesWithoutRepeatedMutation(t *testing.T) {
 }
 
 func TestTaskBackendReportsCommandFailureWithOutput(t *testing.T) {
-	dir := testutil.CanonicalTempDir(t)
+	dir := fixtureBeadsDir
 	runner := &fakeRunner{calls: []fakeCall{{
 		wantDir:  dir,
 		wantArgs: []string{"--json", "--readonly", "--sandbox", "list", "--all", "--limit", "0", "--type", "task"},
@@ -1074,14 +909,4 @@ func TestTaskBackendReportsCommandFailureWithOutput(t *testing.T) {
 		!strings.Contains(err.Error(), "database locked") {
 		t.Fatalf("error = %v, want command and output context", err)
 	}
-}
-
-func newRootWithBeadsDir(t *testing.T) string {
-	t.Helper()
-
-	root := testutil.CanonicalTempDir(t)
-	if err := os.Mkdir(filepath.Join(root, ".beads"), 0o755); err != nil {
-		t.Fatalf("mkdir .beads: %v", err)
-	}
-	return root
 }

@@ -1,3 +1,6 @@
+//go:build adapter
+
+//nolint:testpackage // Exercises private CLI authoring file helpers directly.
 package cli
 
 import (
@@ -10,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResolveCreateContentReadsFilesVerbatimAndReportsErrors(t *testing.T) {
+func TestIntegrationAdapterContractResolveCreateContentReadsFilesVerbatimAndReportsErrors(t *testing.T) {
 	dir := testutil.CanonicalTempDir(t)
 	path := filepath.Join(dir, "planning.md")
 	require.NoError(t, os.WriteFile(path, []byte("# Description\n\nLong form.\n"), 0o644))
@@ -32,7 +35,7 @@ func TestResolveCreateContentReadsFilesVerbatimAndReportsErrors(t *testing.T) {
 	assert.Contains(t, err.Error(), "read --description-file")
 }
 
-func TestResolveTextReadsFilesVerbatimAndValidatesPresence(t *testing.T) {
+func TestIntegrationAdapterContractResolveTextReadsFilesVerbatimAndValidatesPresence(t *testing.T) {
 	dir := testutil.CanonicalTempDir(t)
 	path := filepath.Join(dir, "finding.md")
 	emptyPath := filepath.Join(dir, "empty.md")
@@ -62,4 +65,30 @@ func TestResolveTextReadsFilesVerbatimAndValidatesPresence(t *testing.T) {
 	_, err = resolveText("description", "", filepath.Join(dir, "missing.md"), os.ReadFile)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "read description file")
+}
+
+func TestIntegrationAdapterContractTaskEditRecognizesExplicitlyEmptyPlanningInput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("flag", func(t *testing.T) {
+		opts := buildTaskEditUpdateOptions("op-1", taskEditOptions{titleSet: true})
+		if opts.Title == nil || *opts.Title != "" {
+			t.Fatalf("title option = %#v, want explicit empty value", opts.Title)
+		}
+	})
+
+	t.Run("file", func(t *testing.T) {
+		path := filepath.Join(testutil.CanonicalTempDir(t), "acceptance.md")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := loadTaskEditFileInputs(taskEditOptions{acceptanceFile: path}, "op-1")
+		if err != nil {
+			t.Fatalf("loadTaskEditFileInputs() error = %v", err)
+		}
+		opts := buildTaskEditUpdateOptions("op-1", loaded)
+		if opts.AcceptanceCriteria == nil || *opts.AcceptanceCriteria != "" {
+			t.Fatalf("acceptance option = %#v, want explicit empty value", opts.AcceptanceCriteria)
+		}
+	})
 }

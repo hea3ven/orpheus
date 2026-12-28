@@ -301,13 +301,15 @@ func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *tes
 		{"ORPHEUS_WORKFLOW", "1", "active last work"}, {"ORPHEUS_PHASE", "", "ORPHEUS_PHASE"}, {"ORPHEUS_PHASE", "0", "active last work"},
 		{"ORPHEUS_STEP_INDEX", "0", "workflow-owned address"}, {"ORPHEUS_BRANCH_SYNC_INDEX", "0", "workflow-owned address"}, {"ORPHEUS_WORKTREE", "/another", "ORPHEUS_WORKTREE"},
 		{"cwd", "/outside", "outside the worktree"}, {"closed", "", "task op-1 is closed"}, {"metadata", "other", "inconsistent Orpheus metadata"},
-		{"metadata", "main", "does not match taskstate target"}, {"taskstate_target", "/fixture/manual-worktree", "does not match an expected workflow target"},
+		{"metadata", "main", "does not match taskstate target"}, {"local_default_backend_branch", "feature/Original-branch", `metadata target "feature/Original-branch"`},
+		{"taskstate_target", "/fixture/manual-worktree", "does not match an expected workflow target"},
 		{"exited", "", "active last work"}, {"absent", "", "load task op-1 in repo alpha"},
 	} {
 		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
 			f := newCommandWorkflow(t)
 			var backend *ownershipAuthoringBackend
-			if tc.field == "taskstate_target" {
+			switch tc.field {
+			case "taskstate_target":
 				repo := ownershipAuthoringRepo()
 				expectedWorktree, err := f.paths.DataPath("repos/alpha/worktrees/op-1")
 				require.NoError(t, err)
@@ -342,13 +344,47 @@ func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *tes
 				setWorkflowEnvironment(t, f, "ORPHEUS_TASK_ID", "op-1")
 				setWorkflowEnvironment(t, f, "ORPHEUS_WORKTREE", tc.value)
 				setWorkflowEnvironment(t, f, "ORPHEUS_BRANCH", "orpheus/op-1")
-			} else {
+			case "local_default_backend_branch":
+				repo := ownershipAuthoringRepo()
+				repo.BranchTemplate = "changed/{{task_title}}"
+				backend = newOwnershipAuthoringBackend(taskmodel.Task{
+					ID:        "op-1",
+					Title:     "Original branch",
+					Status:    taskmodel.StatusInProgress,
+					Priority:  2,
+					IssueType: taskmodel.IssueTypeTask,
+					Metadata: taskmodel.Metadata{
+						taskmodel.MetadataBranch:   tc.value,
+						taskmodel.MetadataWorktree: repo.Path,
+					},
+				})
+				setupOwnershipAuthoringWorkflow(t, f, repo, backend)
+				_, err := workfixture.NewStore(f.paths).SeedImplementation("alpha", "op-1", implementation.Reservation{
+					Context: &workmodel.WorkContext{
+						Directory:     repo.Path,
+						TaskBranch:    "main",
+						CheckpointRef: "refs/orpheus/fixture-baseline",
+						Baseline:      workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"},
+					},
+					Agent:    "recorder",
+					Branch:   "main",
+					Worktree: repo.Path,
+				})
+				require.NoError(t, err)
+				f.options.AgentWorkingDirectory = repo.Path
+				setWorkflowEnvironment(t, f, "ORPHEUS_WORKFLOW", "0")
+				setWorkflowEnvironment(t, f, "ORPHEUS_PHASE", "1")
+				setWorkflowEnvironment(t, f, "ORPHEUS_REPO_ID", "alpha")
+				setWorkflowEnvironment(t, f, "ORPHEUS_TASK_ID", "op-1")
+				setWorkflowEnvironment(t, f, "ORPHEUS_WORKTREE", repo.Path)
+				setWorkflowEnvironment(t, f, "ORPHEUS_BRANCH", "main")
+			default:
 				backend, _ = setupOwnershipAgentImplementation(t, f, true, nil)
 			}
 			store := workfixture.NewStore(f.paths)
 			item := backend.task("op-1")
 			switch tc.field {
-			case "taskstate_target":
+			case "taskstate_target", "local_default_backend_branch":
 			case "cwd":
 				f.options.AgentWorkingDirectory = tc.value
 			case "closed":
@@ -374,6 +410,10 @@ func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *tes
 			require.ErrorContains(t, err, tc.want)
 			if tc.field == "taskstate_target" {
 				assert.ErrorContains(t, err, "inconsistent taskstate target")
+			}
+			if tc.field == "local_default_backend_branch" {
+				assert.ErrorContains(t, err, "does not match taskstate target")
+				assert.NotContains(t, err.Error(), "inconsistent Orpheus metadata", "backend-recorded branch must take precedence over changed branch template after local default")
 			}
 			if tc.field == "absent" {
 				assert.ErrorIs(t, err, taskmodel.ErrNotFound)

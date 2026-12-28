@@ -12,6 +12,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -394,5 +395,73 @@ func TestIntegrationWorkflowManualAssessmentReceipts(t *testing.T) {
 		require.Len(t, phase.Steps, 1)
 		assert.Nil(t, phase.Steps[0].(*work.ManualReviewStep).Decision)
 		assert.Empty(t, retained.Work.ActiveWorkflow().Threads)
+	})
+
+	t.Run("approval retains open thread without selecting publication and refuses late reviewer callback", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout := f.withCapturedImplementation()
+		f.pipelines("review", map[string][]map[string]any{
+			"review": {
+				{"kind": "agent_review", "name": "ai"},
+				{"kind": "manual", "name": "approval"},
+			},
+		})
+		var reviewerOpts cli.CommandOptions
+		f.reviewers(semanticAgentOutcome{runCommands: func(opts cli.CommandOptions) error {
+			reviewerOpts = opts
+			return recordThreadFixture(opts, "Optional improvement")
+		}})
+		f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+			return threadAssessment(review.ManualApprove, review.ThreadEdits{}), nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		canceledOnApproval := false
+		f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
+			if !canceledOnApproval && isManualApprovedWrite(w) {
+				canceledOnApproval = true
+				cancel()
+			}
+			return false
+		})
+		var outBuf, errBuf bytes.Buffer
+		command := cli.NewRootCommandWithOptions(f.options)
+		command.SetContext(ctx)
+		command.SetIn(strings.NewReader(""))
+		command.SetOut(&outBuf)
+		command.SetErr(&errBuf)
+		command.SetArgs([]string{"task", "run", id})
+
+		err := command.Execute()
+		require.True(t, canceledOnApproval, "expected cancellation right after approval commit")
+		require.ErrorIs(t, err, context.Canceled)
+
+		approved, item := f.loadFinalTask(id)
+		assertTaskNotPublished(t, approved, item)
+		require.Len(t, approved.Reviews, 1)
+		assert.Equal(t, taskstate.ReviewStatusPassed, approved.Reviews[0].Status)
+		wf := approved.Work.ActiveWorkflow()
+		require.Len(t, wf.Phases, 3, "approval does not select or authorize publication")
+		phase := wf.LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, phase.Scope.Destination)
+		assert.Equal(t, "main", phase.Scope.Destination.Branch)
+		assert.Equal(t, checkout.initial, phase.Scope.Destination.Commit)
+		require.Len(t, wf.Threads, 1)
+		assert.False(t, wf.Threads[0].Resolved(), "approval retains open threads")
+
+		// Advance past review into publication, then verify a late reviewer thread callback is refused without mutation.
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+		f.run("", "task", "run", id)
+		downstream, _ := f.loadFinalTask(id)
+		require.Greater(t, len(downstream.Work.ActiveWorkflow().Phases), 3, "workflow must advance past review into publication")
+
+		lateOpts := reviewerOpts
+		lateOpts.Dependencies.ReadAgentInputFile = func(string) ([]byte, error) {
+			return []byte("Late callback"), nil
+		}
+		_, err = agentSubcommand(lateOpts, "agent", "thread", "reply", "T-01", "--body-file", "/fixture/report/late.md")
+		require.Error(t, err)
+		refused, _ := f.loadFinalTask(id)
+		assert.Equal(t, downstream, refused, "refused late reviewer callback must not mutate persisted workflow state")
 	})
 }

@@ -5,9 +5,13 @@ package taskbranch_test
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskbranch"
+	"github.com/hea3ven/orpheus/internal/testutil"
 )
 
 func TestIntegrationAdapterContractRejectedRenderedBranchesFailGitCheckRefFormat(t *testing.T) {
@@ -59,5 +63,39 @@ func TestIntegrationAdapterContractRenderedBranchesPassGitCheckRefFormat(t *test
 				t.Fatalf("git check-ref-format --branch %q: %v\n%s", branch, err, output)
 			}
 		})
+	}
+}
+
+func TestIntegrationAdapterContractLoadConfigReadsAndValidatesGlobalTemplate(t *testing.T) {
+	root := testutil.CanonicalTempDir(t)
+	paths, err := state.NewPaths(
+		filepath.Join(root, "config", state.AppName),
+		filepath.Join(root, "data", state.AppName),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.WriteConfigYAML(paths, "config.yaml", map[string]any{
+		"tasks":  map[string]any{"branch_template": "global/{{task_title}}"},
+		"agents": map[string]any{"defaults": map[string]any{"implementer": "ignored"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	config, err := taskbranch.LoadConfig(paths)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if config.Template != "global/{{task_title}}" {
+		t.Fatalf("template = %q", config.Template)
+	}
+
+	if err := testutil.WriteConfigYAML(paths, "config.yaml", map[string]any{
+		"tasks": map[string]any{"branch_template": "global/{{unknown}}"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = taskbranch.LoadConfig(paths)
+	if err == nil || !strings.Contains(err.Error(), "unsupported placeholder") {
+		t.Fatalf("LoadConfig() error = %v, want validation error", err)
 	}
 }

@@ -1,14 +1,10 @@
 package taskstate_test
 
 import (
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -308,22 +304,6 @@ func TestFailedAutomatedFollowUpTargetsRemainEligible(t *testing.T) {
 	indexes, eligible := taskstate.UntargetedBlockingFindingIndexesForFollowUpInState(state, review)
 	if !eligible || !reflect.DeepEqual(indexes, []int{0}) {
 		t.Fatalf("indexes = %#v, eligible %v; want failed target eligible", indexes, eligible)
-	}
-}
-
-func TestStoreValidatesTaskStatePathComponents(t *testing.T) {
-	root := testutil.CanonicalTempDir(t)
-	paths, err := state.NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
-	require.NoError(t, err)
-	store := taskstate.NewStore(paths)
-
-	_, err = store.Path("alpha", "../op-1")
-	if err == nil || !strings.Contains(err.Error(), "task id") {
-		t.Fatalf("path error = %v, want task id validation", err)
-	}
-	_, err = store.Load("alpha/other", "op-1")
-	if err == nil || !strings.Contains(err.Error(), "repository id") {
-		t.Fatalf("load error = %v, want repo id validation", err)
 	}
 }
 
