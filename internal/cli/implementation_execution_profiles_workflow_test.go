@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,7 +107,7 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 			InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 800, TotalTokens: 22_800,
 		}, execution.Usage)
 		require.NotNil(t, execution.UsageCost)
-		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, execution.UsageCost.Kind)
+		assert.Equal(t, work.UsageCostKindEstimatedAPIEquivalent, execution.UsageCost.Kind)
 		assert.Equal(t, int64(49_500), execution.UsageCost.AmountMicroUSD)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, execution.UsageCapture.Status)
 		assert.Equal(t, "matched_antigravity_session", execution.UsageCapture.Reason)
@@ -118,9 +120,16 @@ func TestIntegrationWorkflowTaskRunStructuredAntigravityProfileBuildsAttachedCom
 		assert.Contains(t, statsOut, "total=22800 input=12000 cached_input=10000 output=800 reasoning_output=0")
 		assert.Contains(t, statsOut, "estimated API-equivalent cost=$0.049500 kind=estimated_api_equivalent pricing=google/gemini-4-neon/standard")
 
-		cohortOut, cohortErr := fixture.mustExecute("task", "stats", "--group", "day", "--view", "implementation-model")
+		closedAt := time.Now().UTC()
+		item := fixture.backend.tasks[taskID]
+		item.Status = taskmodel.StatusClosed
+		item.ClosedAt = &closedAt
+		fixture.backend.tasks[taskID] = item
+
+		cohortOut, cohortErr := fixture.mustExecute("task", "stats", "--group", "day", "--view", "implementation-model", "--detail")
 		assert.Empty(t, cohortErr)
-		assert.Contains(t, cohortOut, "gemini-4-neon-high (harness=antigravity, thinking=default)")
+		assert.Contains(t, cohortOut, "gemini-4-neon-high")
+		assert.Contains(t, cohortOut, "Model gemini-4-neon-high · antigravity · default")
 	})
 
 	t.Run("ambiguous match reports candidate details without selecting session", func(t *testing.T) {

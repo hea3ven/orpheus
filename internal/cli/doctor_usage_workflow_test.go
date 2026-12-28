@@ -34,7 +34,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 
 	store := workfixture.NewStore(paths)
 	snapshot := readerDeliveredHistory(t, "alpha", "op-1", repoDir, "orpheus/op-1", workflowTime("2026-07-07T10:00:00Z"))
-	storedCost := &workmodel.UsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42, Pricing: &workmodel.UsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "old pricing snapshot"}}
+	storedCost := &workmodel.UsageCost{Kind: workmodel.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42, Pricing: &workmodel.UsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "old pricing snapshot"}}
 	snapshot.Workflows[0].Phases[1].(*workmodel.ImplementationPhase).Execution.Cost = storedCost
 	review := &snapshot.Workflows[0].Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution
 	review.Model, review.ObservedModel = "gpt-5.5", "gpt-5.5"
@@ -60,7 +60,7 @@ func TestIntegrationWorkflowDoctorRecoversCodexUsageForImplementationAndReviewAg
 			result.Model = "gpt-5.5"
 			result.Usage = &taskstate.AgentUsage{InputTokens: 2_000, CachedInputTokens: 1_024, OutputTokens: 50, TotalTokens: 2_050}
 			result.UsageCost = &taskstate.AgentUsageCost{
-				Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+				Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 				Currency:       "USD",
 				AmountMicroUSD: 6_892,
 				Pricing:        &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5.5", ServiceTier: "standard", Source: "capture fixture"},
@@ -165,7 +165,7 @@ func TestIntegrationWorkflowDoctorRecalculatesCompleteUsageOnClosedTask(t *testi
 		execution.Timing = &workmodel.ExecutionTiming{WorkingMillis: 60000}
 		execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "original", CapturedAt: &at}
 		execution.Usage = &workmodel.Usage{InputTokens: 10, TotalTokens: 10}
-		execution.Cost = &workmodel.UsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42, Source: "obsolete"}
+		execution.Cost = &workmodel.UsageCost{Kind: workmodel.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42, Source: "obsolete"}
 	}
 	saveReaderHistory(t, f, snapshot)
 	store := workfixture.NewStore(f.paths)
@@ -215,8 +215,10 @@ func TestIntegrationWorkflowDoctorRecalculatesCompleteUsageOnClosedTask(t *testi
 	assert.Contains(t, stats, "total=120")
 	assert.Contains(t, stats, "total=230")
 	assert.Contains(t, stats, "unknown: cost was not recorded")
-	aggregate, _ := f.mustExecute("task", "stats", "--group", "day", "--view", "consumption")
-	assert.Regexp(t, `(?m)^2026-07-07\s+1\s+2\s+350\s+350\s+1/1\s+\$0\.000099\s+\S+\s+0/1$`, aggregate)
+	aggregate, _ := f.mustExecute("task", "stats", "--group", "day", "--view", "consumption", "--from", "2026-07-07", "--to", "2026-07-07", "--detail")
+	assert.Regexp(t, `(?m)^2026-07-07\s+1\s+350\s+350\s+<\$0\.01\*\s+-$`, aggregate)
+	assert.Contains(t, aggregate, "$0.000099 partial")
+	assert.Contains(t, aggregate, "0/1")
 }
 
 func TestIntegrationWorkflowDoctorBoundsInterruptedSharedSessionWithUpperBoundAt(t *testing.T) {
@@ -254,7 +256,7 @@ func TestIntegrationWorkflowDoctorBoundsInterruptedSharedSessionWithUpperBoundAt
 	}
 	wantTokens := &taskstate.AgentUsage{InputTokens: 100, CachedInputTokens: 80, OutputTokens: 10, TotalTokens: 110}
 	wantCost := &taskstate.AgentUsageCost{
-		Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+		Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 		Currency:       "USD",
 		AmountMicroUSD: 135,
 		Pricing:        &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "capture fixture"},
@@ -424,7 +426,7 @@ func assertDoctorCodexCostSnapshot(t *testing.T, cost *taskstate.AgentUsageCost)
 	must := require.New(t)
 	must.NotNil(cost)
 	must.NotNil(cost.Pricing)
-	must.Equal(agent.UsageCostKindEstimatedAPIEquivalent, cost.Kind)
+	must.Equal(workmodel.UsageCostKindEstimatedAPIEquivalent, cost.Kind)
 	must.Equal("gpt-5", cost.Pricing.Model)
 	must.NotEmpty(cost.Pricing.Source)
 }
@@ -1136,7 +1138,7 @@ func TestIntegrationWorkflowDoctorRecoversSyncConflictTerminalUsage(t *testing.T
 			captured := doctorCapturedUsage("codex", "sync-codex-session", 165)
 			captured.Usage = &taskstate.AgentUsage{InputTokens: 120, CachedInputTokens: 20, OutputTokens: 45, ReasoningOutputTokens: 4, TotalTokens: 165}
 			captured.UsageCost = &taskstate.AgentUsageCost{
-				Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+				Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 				Currency:       "USD",
 				AmountMicroUSD: 578,
 				Pricing:        &taskstate.AgentUsagePricing{Provider: "openai", Model: "gpt-5", ServiceTier: "standard", Source: "capture fixture"},
@@ -1334,7 +1336,7 @@ func testDoctorSyncExecutionDirectory(t *testing.T, harness string, logInWorktre
 		args = append(args, "--recalculate-usage")
 		resolver := &w.Phases[4].(*workmodel.ExternalReviewPhase).BranchSyncs[0].ConflictResolution.Execution
 		resolver.Usage = &workmodel.Usage{TotalTokens: 17}
-		resolver.Cost = &workmodel.UsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42}
+		resolver.Cost = &workmodel.UsageCost{Kind: workmodel.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 42}
 		resolver.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured}
 	}
 	saveReaderHistory(t, fixture, snapshot)
@@ -1724,7 +1726,7 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 	multiSessionImpl := antigravityWorkflowSession("mixed-providers-impl")
 	multiSessionReview := antigravityWorkflowSession("mixed-providers-review")
 	multiCost := &taskstate.AgentUsageCost{
-		Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+		Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 		Currency:       "USD",
 		AmountMicroUSD: 20_600,
 		Source:         "Google Gemini API pricing; Anthropic API pricing",
@@ -1936,7 +1938,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 	}
 	codexAggregateCost := func(amount int64, contributors ...taskstate.AgentUsagePricing) *taskstate.AgentUsageCost {
 		return &taskstate.AgentUsageCost{
-			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 			Currency:       "USD",
 			AmountMicroUSD: amount,
 			Source:         "OpenAI API pricing",
@@ -1968,7 +1970,7 @@ func TestIntegrationWorkflowDoctorRollsUpCodexAndAntigravitySubagentUsage(t *tes
 	}
 	agyAggregateCost := func(amount int64, contributors ...taskstate.AgentUsagePricing) *taskstate.AgentUsageCost {
 		return &taskstate.AgentUsageCost{
-			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 			Currency:       "USD",
 			AmountMicroUSD: amount,
 			Source:         "Google Gemini API pricing; Anthropic API pricing",

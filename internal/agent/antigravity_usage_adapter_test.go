@@ -16,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -162,7 +163,7 @@ func TestIntegrationAdapterContractAntigravitySessionMatching(t *testing.T) {
 			InputTokens: 200, CachedInputTokens: 0, OutputTokens: 40, TotalTokens: 240,
 		}, got.Usage, "matched root session rolls up linked child conv-sub-parent while ignoring orphan conv-sub-depth")
 		require.NotNil(t, got.UsageCost)
-		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
+		assert.Equal(t, work.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
 		assert.Equal(t, int64(1_200), got.UsageCost.AmountMicroUSD)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 		assert.Equal(t, "matched_antigravity_session", got.UsageCapture.Reason)
@@ -401,7 +402,7 @@ func TestIntegrationAdapterContractAntigravitySessionFixtures(t *testing.T) {
 			InputTokens: 12_000, CachedInputTokens: 10_000, OutputTokens: 800, TotalTokens: 22_800,
 		}, got.Usage)
 		require.NotNil(t, got.UsageCost)
-		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
+		assert.Equal(t, work.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
 		assert.Equal(t, int64(49_500), got.UsageCost.AmountMicroUSD)
 		require.NotNil(t, got.UsageCost.Pricing)
 		assert.Equal(t, "google", got.UsageCost.Pricing.Provider)

@@ -92,7 +92,7 @@ func TestIntegrationAdapterContractPiSessionFixtures(t *testing.T) {
 		assert.Equal(t, &taskstate.AgentUsage{
 			InputTokens: 4500, CachedInputTokens: 2000, OutputTokens: 450, ReasoningOutputTokens: 70, TotalTokens: 6950,
 		}, got.Usage)
-		assert.Equal(t, agent.UsageCostKindPiReportedEstimated, got.UsageCost.Kind)
+		assert.Equal(t, work.UsageCostKindPiReportedEstimated, got.UsageCost.Kind)
 		assert.Equal(t, int64(6440), got.UsageCost.AmountMicroUSD)
 	})
 
@@ -115,7 +115,7 @@ func TestIntegrationAdapterContractPiSessionFixtures(t *testing.T) {
 		require.Equal(t, &taskstate.AgentUsage{}, got.Usage)
 		require.NotNil(t, got.UsageCost)
 		assert.Equal(t, int64(0), got.UsageCost.AmountMicroUSD)
-		assert.Equal(t, agent.UsageCostKindPiReportedEstimated, got.UsageCost.Kind)
+		assert.Equal(t, work.UsageCostKindPiReportedEstimated, got.UsageCost.Kind)
 		assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 	})
 

@@ -50,6 +50,7 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 		"br-epic-running\tRunning epic (beta)",
 		"br-open\tBeta task (beta)",
 	})
+	assertCompletionChoices(t, fixture, []string{"task", "stats", "--detail", ""}, []string{})
 	assertCompletionChoices(t, fixture, []string{"task", "show", "review", ""}, []string{
 		"ar-closed\tClosed task (alpha)",
 		"ar-epic-open\tOpen epic (alpha)",

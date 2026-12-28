@@ -11,6 +11,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,7 +55,7 @@ func doctorCapturedUsage(harness, session string, total int) taskstate.RecordRun
 		Model:        "gpt-5",
 		Usage:        &taskstate.AgentUsage{InputTokens: 1, CachedInputTokens: 2, OutputTokens: 3, ReasoningOutputTokens: 4, TotalTokens: total},
 		UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session", CandidateCount: 1},
-		UsageCost:    &taskstate.AgentUsageCost{Currency: "USD", Kind: agent.UsageCostKindEstimatedAPIEquivalent, AmountMicroUSD: 99, Pricing: &taskstate.AgentUsagePricing{Model: "gpt-5", Source: "capture fixture"}},
+		UsageCost:    &taskstate.AgentUsageCost{Currency: "USD", Kind: work.UsageCostKindEstimatedAPIEquivalent, AmountMicroUSD: 99, Pricing: &taskstate.AgentUsagePricing{Model: "gpt-5", Source: "capture fixture"}},
 	}
 	if harness == "pi" {
 		result.Model = "openai-codex/gpt-5.5"

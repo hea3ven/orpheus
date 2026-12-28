@@ -108,7 +108,7 @@ func TestIntegrationAdapterContractCodexSessionFixtures(t *testing.T) {
 		// Turn 1: 50k non-read @ $12.50 + 100k cached @ $1 + 1k out @ $50 = 625k + 100k + 50k = 775_000
 		// Turn 2: 20k non-read @ $12.50 + 180k cached @ $1 + 2k out @ $50 = 250k + 180k + 100k = 530_000
 		// Total = 1_305_000 micro-USD ($1.305000)
-		assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
+		assert.Equal(t, work.UsageCostKindEstimatedAPIEquivalent, got.UsageCost.Kind)
 		assert.Equal(t, int64(1_305_000), got.UsageCost.AmountMicroUSD)
 		assert.Contains(t, got.UsageCost.Notes, "30m cache-write rate")
 
