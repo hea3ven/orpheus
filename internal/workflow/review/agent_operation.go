@@ -43,7 +43,7 @@ func (c *reviewerCommand) finishOutput(disposition phaseexec.OutputDisposition, 
 	report(c.harness, c.usage)
 }
 
-func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared agent.PreparedExecution, checkCandidate CandidateCheck) phaseexec.Operation {
+func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared agent.PreparedExecution, checkCandidate CandidateCheck, setVerification func(checkoutVerification)) phaseexec.Operation {
 	return phaseexec.Operation{Name: "run review agent", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		execution := prepared.Execution()
 		execution.StartedAt, execution.SupervisorPID = time.Now().UTC(), os.Getpid()
@@ -59,7 +59,7 @@ func (c *reviewerCommand) operation(opts PipelineRunOptions, step Step, prepared
 			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Changed: changed, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			return c.run(ctx, opts, step, prepared, execution, heading, checkCandidate)
+			return c.run(ctx, opts, step, prepared, execution, heading, checkCandidate, setVerification)
 		}}, nil
 	}}
 }
@@ -72,6 +72,7 @@ func (c *reviewerCommand) run(
 	execution taskstate.AgentExecution,
 	heading progress.Step,
 	checkCandidate CandidateCheck,
+	setVerification func(checkoutVerification),
 ) phaseexec.Result {
 	if err := announceStep(opts, heading); err != nil {
 		_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
@@ -79,6 +80,7 @@ func (c *reviewerCommand) run(
 	}
 	c.output = openStepOutput(opts)
 	c.launched = true
+	setVerification(checkoutUnverified)
 	c.address = execution.Address
 	c.startedAt = execution.StartedAt
 	runOpts := opts
@@ -93,10 +95,19 @@ func (c *reviewerCommand) run(
 	var mutationErr error
 	if !phaseexec.IsSaveError(result.Err) {
 		mutationErr = checkCandidate()
+		if mutationErr == nil {
+			setVerification(checkoutVerified)
+		} else {
+			setVerification(checkoutVerificationFailed)
+		}
 	}
 	c.mutationErr = mutationErr
 	rec := recordAgentReviewExecution(runOpts, step, execution.Address, result, mutationErr)
 	c.record = rec
+	var update phaseexec.Change
+	if result.Started && result.Exit == nil && mutationErr != nil {
+		update = ReadOnlyFailureChange(execution.Address, mutationErr)
+	}
 	processErr := result.Err
 	if result.Started && result.Exit != nil && result.Exit.Code > 0 && ctx.Err() == nil {
 		var exitError interface{ ExitCode() int }
@@ -109,5 +120,5 @@ func (c *reviewerCommand) run(
 	if err != nil {
 		err = fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, err)
 	}
-	return phaseexec.Result{Err: err}
+	return phaseexec.Result{Update: update, Err: err}
 }

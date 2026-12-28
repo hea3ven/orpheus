@@ -344,6 +344,7 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 		taskID, _ := fixture.withCapturedImplementation()
 		script := fixture.withReviewCommands()
 		check := script.check("check", checkResult{stdout: "check stdout 1 unit\n", stderr: "check stderr review\n"})
+		verifyCalls := 0
 		baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
 		fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
 			time.Sleep(4 * time.Second)
@@ -352,6 +353,7 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 				return nil, err
 			}
 			return func() error {
+				verifyCalls++
 				time.Sleep(3 * time.Second)
 				return verify()
 			}, nil
@@ -366,6 +368,7 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 		fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
 		stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
+		is.Equal(2, verifyCalls, "one post-execution verification for check and one post-interaction verification for manual")
 		is.Equal("check stdout 1 unit\n", stdout)
 		is.Contains(stderr, "  ◇ 1/2 · unit · check\n")
 		is.Contains(stderr, "    ✓ Passed (12s)\n")

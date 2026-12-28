@@ -188,13 +188,15 @@ func (s *PipelineExecution) finishSaveError(cause error) error {
 	}
 	// Ordinary check errors are interpreted after saving the result. If that
 	// save fails, report the observed command error without advancing to that step.
-	if a := s.active; a != nil && !a.commandChecked && a.checkCommand != nil {
-		if a.checkCommand.ranCommand && !a.checkResultReported {
+	if a := s.active; a != nil && a.checkCommand != nil && a.checkCommand.ranCommand {
+		if a.verification == checkoutUnverified && !a.checkResultReported {
 			a.checkResultReported = true
 			s.reporter().Outcome(checkResultUnsavedOutcome(s.opts.TaskID))
-		}
-		if a.checkCommand.err != nil {
-			return errors.Join(cause, a.checkCommand.err)
+			if a.checkCommand.err != nil {
+				return errors.Join(cause, a.checkCommand.err)
+			}
+		} else if a.checkCommand.err != nil {
+			s.reportCheckFailure(a.checkCommand)
 		}
 	}
 	return cause
@@ -221,8 +223,8 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 }
 
 // VerifyAfterError selects the final read-only check after a failed step,
-// including a failed response or presentation. A previously attempted safety
-// receipt is never retried in this invocation.
+// including a failed response or presentation. A previously completed
+// verification is never repeated in this invocation.
 func (s *PipelineExecution) VerifyAfterError(current work.State, cause error) (phaseexec.Operation, bool) {
 	s.expandFailedStepOutput()
 	if a := s.active; a != nil && a.checkCommand != nil && a.ran && a.checkCommand.err != nil {
@@ -232,17 +234,23 @@ func (s *PipelineExecution) VerifyAfterError(current work.State, cause error) (p
 		s.reportReviewerFailure(current, cause)
 	}
 	a := s.active
-	if a == nil || a.check == nil || a.safetyVersion != nil {
+	if a == nil || a.check == nil || a.verification != checkoutUnverified {
 		return phaseexec.Operation{}, false
 	}
 	s.opts.current = &current
-	return s.verifyOperation(nil, true), true
+	return s.verifyOperation(), true
 }
 
-// CheckoutRecoveryAfterError allows a rollback prompt only after the final
-// safety check's receipt has been committed.
+// CheckoutRecoveryAfterError allows a rollback prompt only after the step's
+// checkout violation receipt has been committed.
 func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (CheckoutRecoveryOptions, bool) {
-	if s.active == nil || s.active.safetyVersion == nil || current.Version == *s.active.safetyVersion {
+	if s.active == nil || s.active.verification != checkoutVerificationFailed {
+		return CheckoutRecoveryOptions{}, false
+	}
+	owner := s.opts.Attempt.Address
+	owner.Step = nil
+	_, phase, err := currentReview(&current, owner)
+	if err != nil || phase.CheckoutRecovery == nil || phase.CheckoutRecovery.RestoredAt != nil {
 		return CheckoutRecoveryOptions{}, false
 	}
 	return CheckoutRecoveryOptions{
@@ -259,7 +267,7 @@ func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (Chec
 // executing a check, writing a receipt or starting another attempt. A failed
 // safety check is not a pause.
 func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (PipelineOutcome, error) {
-	if s.active == nil || s.active.safetyVersion != nil || (s.active.step.Kind != KindManual && s.opts.Execution.kind != executionLimit) {
+	if s.active == nil || s.active.verification == checkoutVerificationFailed || (s.active.step.Kind != KindManual && s.opts.Execution.kind != executionLimit) {
 		return PipelineOutcome{}, cause
 	}
 	if errors.Is(cause, ErrInteractionRequired) {

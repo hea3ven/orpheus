@@ -18,6 +18,7 @@ type checkCommand struct {
 	opts           PipelineRunOptions
 	step           Step
 	env            []string
+	onLaunch       func()
 	output         phaseexec.ProcessOutput
 	ranCommand     bool
 	outputFinished bool
@@ -62,6 +63,9 @@ func (c *checkCommand) run(ctx context.Context, owner work.AttemptRef, heading p
 	}
 	c.output = openStepOutput(c.opts)
 	c.ranCommand = true
+	if c.onLaunch != nil {
+		c.onLaunch()
+	}
 	opts := c.opts
 	opts.Context = ctx
 	startedAt := time.Now()

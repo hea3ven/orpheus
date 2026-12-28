@@ -208,6 +208,56 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		assertTaskNotPublished(t, loaded, item)
 	})
 
+	t.Run("unresolved process exit with checkout mutation records checkout recovery", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout := f.withCapturedImplementation()
+		f.configureAgentProfiles(
+			agent.AgentDefaults{Implementer: "impl", Reviewer: "reviewer"},
+			map[string]agent.Profile{"impl": {Command: "impl"}, "reviewer": {Command: "reviewer"}},
+		)
+		f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
+		f.options.Dependencies.AgentLauncher = unresolvedExitLauncher{
+			pid: 5556,
+			onRun: func() {
+				checkout.write("unresolved.txt", "mutated before unresolved exit\n")
+			},
+		}
+		verifyCalls := 0
+		baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
+		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+			check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+			if err != nil {
+				return nil, err
+			}
+			return func() error {
+				verifyCalls++
+				return check()
+			}, nil
+		}
+
+		_, stderr, err := f.runError("q\n", "task", "run", id)
+
+		require.ErrorContains(t, err, "reviewer exit is unresolved")
+		require.ErrorContains(t, err, "changes preserved")
+		assert.Equal(t, 1, verifyCalls, "unresolved reviewer exit must verify checkout once")
+		assert.Contains(t, stderr, "    ! Reviewer process outcome unknown\n")
+		assert.Contains(t, stderr, "  ! Review checkout violation:")
+		assert.Contains(t, stderr, "[r] Roll back")
+		assert.NotContains(t, stderr, "✓ Approved")
+		loaded, item := f.loadFinalTask(id)
+		require.Len(t, loaded.Reviews, 1)
+		phase := loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.Len(t, phase.Steps, 1)
+		step := phase.Steps[0].(*work.AgentReviewStep)
+		assert.IsType(t, &work.RunningProcess{}, step.Execution.Process)
+		assert.Nil(t, step.CheckoutVerifiedAt)
+		assert.Len(t, step.ReadOnlyFailures, 1)
+		require.NotNil(t, phase.CheckoutRecovery)
+		assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+		assert.Equal(t, "mutated before unresolved exit\n", checkout.files["unresolved.txt"])
+		assertTaskNotPublished(t, loaded, item)
+	})
+
 	t.Run("PID checkpoint save failure with killed child reports checkpoint error not signal", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
 		id, _ := f.withCapturedImplementation()
@@ -258,6 +308,7 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		verifyCalls := 0
 		origCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
 		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(c context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
 			check, err := origCapture(c, dir, candidate, logger, attrs...)
@@ -265,6 +316,7 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 				return nil, err
 			}
 			return func() error {
+				verifyCalls++
 				if err := check(); err != nil {
 					return err
 				}
@@ -282,6 +334,7 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		err := command.ExecuteContext(ctx)
 
 		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, verifyCalls, "cancellation after completed verification must not repeat checkout verification")
 		assert.Contains(t, stderr.String(), "    ! Reviewer canceled\n")
 		assert.Contains(t, stderr.String(), "      Retry with: orpheus task run "+id)
 		assert.NotContains(t, stderr.String(), "submitted no usable verdict")
@@ -333,13 +386,19 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 	})
 }
 
-type unresolvedExitLauncher struct{ pid int }
+type unresolvedExitLauncher struct {
+	pid   int
+	onRun func()
+}
 
 func (l unresolvedExitLauncher) Run(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
 	if opts.OnStart != nil {
 		if err := opts.OnStart(l.pid); err != nil {
 			return err
 		}
+	}
+	if l.onRun != nil {
+		l.onRun()
 	}
 	return nil
 }

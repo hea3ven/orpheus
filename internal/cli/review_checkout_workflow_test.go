@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -71,8 +72,21 @@ func TestIntegrationWorkflowMutatingCheckOrViewerStopsBeforeDecisions(t *testing
 					return threadAssessment(review.ManualApprove, review.ThreadEdits{}), nil
 				}
 			}
+			verifyCalls := 0
+			baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
+			fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
+				}
+				return func() error {
+					verifyCalls++
+					return check()
+				}, nil
+			}
 			_, stderr, err := fixture.runError("q\n", "task", "run", taskID)
 			require.ErrorContains(t, err, "changes preserved")
+			assert.Equal(t, 1, verifyCalls, "step verification must run once without repeating on error recovery")
 			assert.NotContains(t, stderr, "Decision for finding")
 			assert.NotContains(t, stderr, "Review action")
 			assert.Equal(t, 1, calls)
@@ -399,8 +413,10 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 func TestIntegrationWorkflowZeroExitCheckFailingFinalVerificationNeverClaimsPass(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID, checkout := f.withCapturedImplementation()
+	f.forceInteractiveReviewOutput(80)
 	f.configureReviewPipeline("standard", []review.Step{
-		{Kind: review.KindCheck, Name: "unit", Command: "late-mutation"},
+		{Kind: review.KindCheck, Name: "unit", Command: "mutating-zero-exit"},
+		{Kind: review.KindCheck, Name: "later-check", Command: "must-not-run"},
 	})
 
 	verifyCalls := 0
@@ -412,29 +428,52 @@ func TestIntegrationWorkflowZeroExitCheckFailingFinalVerificationNeverClaimsPass
 		}
 		return func() error {
 			verifyCalls++
-			if verifyCalls == 2 {
-				checkout.write("late.txt", "mutated before final verification\n")
-			}
 			return check()
 		}, nil
 	}
-	f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
+	var checkCalls []string
+	f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+		checkCalls = append(checkCalls, opts.Step.Name)
+		for i := 1; i <= 35; i++ {
+			fmt.Fprintf(opts.Stdout, "check stdout %02d\n", i)
+		}
+		checkout.write("late.txt", "mutated during zero-exit check\n")
 		return fixtureExitCode(0), nil
 	}
 
-	_, stderr, err := f.runError("q\n", "task", "run", taskID)
+	var stdout bytes.Buffer
+	stderr := newCLIVisualTerminal(80)
+	err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 	require.ErrorContains(t, err, "changes preserved")
-	assert.Equal(t, 2, verifyCalls)
-	assert.NotContains(t, stderr, "✓ Passed", "pass must not be claimed before required final verification succeeds")
+	assert.Equal(t, 1, verifyCalls)
+	assert.Equal(t, []string{"unit"}, checkCalls)
+	assert.Empty(t, stdout.String())
+	visible := stderr.Visible()
+	assert.Contains(t, visible, "check stdout 06")
+	assert.Contains(t, visible, "check stdout 35")
+	assert.NotContains(t, visible, "check stdout 05")
+	tailEndIdx := strings.Index(visible, "check stdout 35")
+	disclosureIdx := strings.Index(visible, "Review checkout violation:")
+	recoveryIdx := strings.Index(visible, "[r] Roll back")
+	require.NotEqual(t, -1, tailEndIdx)
+	require.NotEqual(t, -1, disclosureIdx)
+	require.NotEqual(t, -1, recoveryIdx)
+	assert.Less(t, tailEndIdx, disclosureIdx, "expanded check output must precede checkout violation disclosure")
+	assert.Less(t, disclosureIdx, recoveryIdx)
+	assert.NotContains(t, visible, "✓ Passed", "pass must not be claimed when post-execution verification fails")
 
 	saved, item := f.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(saved)
 	require.True(t, ok)
 	assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+	require.Len(t, latest.Steps, 1)
+	require.NotNil(t, latest.Steps[0].ExitCode)
+	assert.Equal(t, 0, *latest.Steps[0].ExitCode)
 	phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 	require.NotNil(t, phase.CheckoutRecovery)
 	assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
 	assert.Len(t, phase.Steps[0].(*work.CheckStep).ReadOnlyFailures, 1)
+	assert.Equal(t, "mutated during zero-exit check\n", checkout.files["late.txt"])
 	assertTaskNotPublished(t, saved, item)
 }
 
@@ -443,9 +482,30 @@ func TestIntegrationWorkflowAgentReviewFailingFinalVerificationNeverClaimsVerdic
 		t.Run(verdict, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			taskID, checkout := f.withCapturedImplementation()
-			f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
-			f.reviewers(semanticAgentOutcome{verdict: verdict})
+			f.forceInteractiveReviewOutput(80)
+			f.pipelines("standard", map[string][]map[string]any{"standard": {
+				{"kind": "agent_review", "name": "ai-review"},
+				{"kind": "check", "name": "later-check", "command": "must-not-run"},
+			}})
+			var builder strings.Builder
+			for i := 1; i <= 35; i++ {
+				fmt.Fprintf(&builder, "agent stdout %02d\n", i)
+			}
+			f.reviewers(semanticAgentOutcome{
+				verdict: verdict,
+				stdout:  builder.String(),
+				editWorktree: func(dir string) error {
+					require.Equal(t, checkout.dir, dir)
+					checkout.write("late.txt", "mutated during agent review\n")
+					return nil
+				},
+			})
 
+			var checkCalls []string
+			f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+				checkCalls = append(checkCalls, opts.Step.Name)
+				return fixtureExitCode(0), nil
+			}
 			verifyCalls := 0
 			baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
 			f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
@@ -455,29 +515,52 @@ func TestIntegrationWorkflowAgentReviewFailingFinalVerificationNeverClaimsVerdic
 				}
 				return func() error {
 					verifyCalls++
-					if verifyCalls == 2 {
-						checkout.write("late.txt", "mutated before final verification\n")
-					}
 					return check()
 				}, nil
 			}
 
-			_, stderr, err := f.runError("q\n", "task", "run", taskID)
+			var stdout bytes.Buffer
+			stderr := newCLIVisualTerminal(80)
+			err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 			require.ErrorContains(t, err, "changes preserved")
-			assert.Equal(t, 2, verifyCalls)
-			assert.Contains(t, stderr, "    ✗ Reviewer modified read-only checkout (")
-			assert.NotContains(t, stderr, "✓ Approved", "approval must not be claimed before final verification succeeds")
-			assert.NotContains(t, stderr, "↩ Sent back for changes", "send-back must not be claimed before final verification succeeds")
+			assert.Equal(t, 1, verifyCalls)
+			assert.Empty(t, checkCalls, "failed verification must not run subsequent pipeline checks")
+			assert.Empty(t, stdout.String())
+			visible := stderr.Visible()
+			assert.Contains(t, visible, "agent stdout 06")
+			assert.Contains(t, visible, "agent stdout 35")
+			assert.NotContains(t, visible, "agent stdout 05")
+			tailEndIdx := strings.Index(visible, "agent stdout 35")
+			failIdx := strings.Index(visible, "    ✗ Reviewer modified read-only checkout (")
+			disclosureIdx := strings.Index(visible, "Review checkout violation:")
+			recoveryIdx := strings.Index(visible, "[r] Roll back")
+			require.NotEqual(t, -1, tailEndIdx)
+			require.NotEqual(t, -1, failIdx)
+			require.NotEqual(t, -1, disclosureIdx)
+			require.NotEqual(t, -1, recoveryIdx)
+			assert.Less(t, tailEndIdx, failIdx, "expanded reviewer output must precede failure receipt")
+			assert.Less(t, failIdx, disclosureIdx)
+			assert.Less(t, disclosureIdx, recoveryIdx)
+			assert.NotContains(t, visible, "✓ Approved", "approval must not be claimed when post-execution verification fails")
+			assert.NotContains(t, visible, "↩ Sent back for changes", "send-back must not be claimed when post-execution verification fails")
 
 			saved, item := f.loadFinalTask(taskID)
+			require.Len(t, saved.Runs, 1, "failed verification must not dispatch repair")
 			latest, ok := taskstate.LatestReview(saved)
 			require.True(t, ok)
 			assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+			require.Len(t, latest.Steps, 1)
+			require.NotNil(t, latest.Steps[0].Execution)
+			assert.Equal(t, taskstate.RunStatusSucceeded, latest.Steps[0].Execution.Status)
+			require.NotNil(t, latest.Steps[0].Verdict)
+			assert.Equal(t, verdict, string(latest.Steps[0].Verdict.Decision))
 			phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 			require.NotNil(t, phase.CheckoutRecovery)
 			assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
-			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 1)
-			assert.Equal(t, "mutated before final verification\n", checkout.files["late.txt"])
+			step := phase.Steps[0].(*work.AgentReviewStep)
+			assert.Nil(t, step.CheckoutVerifiedAt)
+			assert.Len(t, step.ReadOnlyFailures, 1)
+			assert.Equal(t, "mutated during agent review\n", checkout.files["late.txt"])
 			assertTaskNotPublished(t, saved, item)
 		})
 	}
@@ -552,7 +635,8 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.Contains(t, readThreadFixture(t, fixture, taskID).Comments[0].Body, aBlockingFinding().Description)
 			phase := loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 			require.NotNil(t, phase.CheckoutRecovery)
-			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 2, "independent process safety and final step safety retain their separate receipts")
+			assert.Nil(t, phase.Steps[0].(*work.AgentReviewStep).CheckoutVerifiedAt)
+			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 1, "post-execution verification records the checkout violation once")
 			if tc.restored {
 				require.NotNil(t, phase.CheckoutRecovery.RestoredAt)
 				assert.Contains(t, stderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
@@ -609,7 +693,7 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 				phase = loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 				assert.Equal(t, stepsBeforeRetry, phase.Steps, "restoration preserves findings and read-only violations")
 				require.NotNil(t, phase.CheckoutRecovery.RestoredAt)
-				assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 2, "independent process safety and final step safety retain their separate receipts")
+				assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 1, "restoration preserves the single checkout violation receipt")
 			}
 			assert.Len(t, fixture.agent.launches, 2, "continuation must not launch review again")
 			assert.Len(t, checkout.commits, 2)

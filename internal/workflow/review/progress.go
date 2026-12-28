@@ -439,7 +439,7 @@ func reviewerMissingVerdictOutcome(taskID string, c *reviewerCommand) (progress.
 	return outcome.WithDetails(retry), true
 }
 
-func reviewerFailureOutcome(taskID string, c *reviewerCommand, readOnlyViolation bool, contextCanceled bool, cause error) (progress.Outcome, bool) {
+func reviewerFailureOutcome(taskID string, c *reviewerCommand, contextCanceled bool, cause error) (progress.Outcome, bool) {
 	if c == nil || !c.launched {
 		return progress.Outcome{}, false
 	}
@@ -463,7 +463,7 @@ func reviewerFailureOutcome(taskID string, c *reviewerCommand, readOnlyViolation
 		return progress.Warning("Reviewer result not saved; outcome unknown").WithDetails(inspectAndRetry), true
 	case phaseexec.IsSaveError(c.processErr):
 		return progress.Warning("Reviewer process checkpoint not saved; outcome unknown").WithDetails(inspectAndRetry), true
-	case c.mutationErr != nil || readOnlyViolation:
+	case c.mutationErr != nil:
 		return withDuration(progress.Failure("Reviewer modified read-only checkout")), true
 	case c.canceled:
 		return progress.Warning("Reviewer canceled").WithDetails(retry), true
@@ -475,8 +475,6 @@ func reviewerFailureOutcome(taskID string, c *reviewerCommand, readOnlyViolation
 		return withDuration(progress.Warning("Reviewer usage not saved; review stopped")).WithDetails(retry), true
 	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || contextCanceled:
 		return progress.Warning("Reviewer canceled").WithDetails(retry), true
-	case phaseexec.IsSaveError(cause):
-		return progress.Warning("Reviewer verification not saved; outcome unknown").WithDetails(inspectAndRetry), true
 	default:
 		return progress.Warning("Reviewer verification failed; outcome unknown").WithDetails(inspectAndRetry), true
 	}

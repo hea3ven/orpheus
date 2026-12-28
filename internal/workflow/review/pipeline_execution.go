@@ -24,14 +24,22 @@ type PipelineExecution struct {
 	pending     PipelineRequest
 }
 
+type checkoutVerification uint8
+
+const (
+	checkoutUnverified checkoutVerification = iota
+	checkoutVerified
+	checkoutVerificationFailed
+)
+
 type pipelineStep struct {
 	step                   Step
 	index                  int
 	check                  CandidateCheck
+	verification           checkoutVerification
 	resumedDecision        bool
 	notified               bool
 	opened                 bool
-	commandChecked         bool
 	prompt                 *ManualStepPrompt
 	route                  work.LimitRoute
 	inputID                phaseexec.InputID
@@ -48,9 +56,6 @@ type pipelineStep struct {
 	limitOwner             work.AttemptRef
 	limitResultReported    bool
 	limitStopCause         error
-	safetyVersion          *work.StateVersion
-	verified               bool
-	outputFinished         bool
 }
 
 func (s *PipelineExecution) reporter() progress.Reporter {
@@ -101,7 +106,7 @@ func (s *PipelineExecution) reportReviewerFailure(current work.State, cause erro
 		return
 	}
 	contextCanceled := s.opts.Context != nil && s.opts.Context.Err() != nil
-	outcome, ok := reviewerFailureOutcome(s.opts.TaskID, a.reviewer, a.safetyVersion != nil, contextCanceled, cause)
+	outcome, ok := reviewerFailureOutcome(s.opts.TaskID, a.reviewer, contextCanceled, cause)
 	if !ok {
 		return
 	}
@@ -266,6 +271,9 @@ func (s *PipelineExecution) Next(current work.State) (phaseexec.Selection[Pipeli
 
 func (s *PipelineExecution) await(request PipelineRequest) phaseexec.Selection[PipelineRequest, PipelineOutcome] {
 	s.pending = request
+	if s.active != nil && s.active.check != nil {
+		s.active.verification = checkoutUnverified
+	}
 	return phaseexec.Await[PipelineRequest, PipelineOutcome](request)
 }
 
@@ -309,6 +317,7 @@ func (s *PipelineExecution) captureOperation() phaseexec.Operation {
 				return phaseexec.Result{Update: AdmissionFailureChange(opts.Attempt.Address, cause), Err: cause}
 			}
 			a.check = check
+			a.verification = checkoutVerified
 			return phaseexec.Result{}
 		}}, nil
 	}}
@@ -317,17 +326,22 @@ func (s *PipelineExecution) captureOperation() phaseexec.Operation {
 func (s *PipelineExecution) nextCheck(current work.State) (phaseexec.Selection[PipelineRequest, PipelineOutcome], error) {
 	a := s.active
 	if !a.ran {
-		a.checkCommand = &checkCommand{opts: s.opts, step: a.step, env: stepEnvironment(s.opts, a.step.Name, agent.RenderBootstrapPrompt())}
+		a.checkCommand = &checkCommand{
+			opts:     s.opts,
+			step:     a.step,
+			env:      stepEnvironment(s.opts, a.step.Name, agent.RenderBootstrapPrompt()),
+			onLaunch: func() { a.verification = checkoutUnverified },
+		}
 		op := a.checkCommand.operation()
 		return pipelineOperation(afterEffect(op, func() { a.ran = true })), nil
 	}
 	c := a.checkCommand
-	if !a.commandChecked {
-		return pipelineOperation(s.verifyOperation(func() { a.commandChecked = true }, false)), nil
+	if a.verification == checkoutUnverified {
+		return pipelineOperation(s.verifyOperation()), nil
 	}
-	if !a.outputFinished {
+	if !c.outputFinished {
 		mode := phaseexec.OutputExpanded
-		if c.err == nil {
+		if c.err == nil && a.verification == checkoutVerified {
 			mode = phaseexec.OutputClear
 		}
 		return pipelineOperation(s.noticeOperation(func() error {
@@ -336,7 +350,7 @@ func (s *PipelineExecution) nextCheck(current work.State) (phaseexec.Selection[P
 				s.reportCheckFailure(c)
 			}
 			return nil
-		}, func() { a.outputFinished = true })), nil
+		}, nil)), nil
 	}
 	if c.err == nil {
 		a.terminal = &stepOutcome{}
@@ -365,7 +379,8 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 			return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, errors.New("review agent result recorder is required")
 		}
 		a.reviewer = &reviewerCommand{}
-		return pipelineOperation(afterEffect(a.reviewer.operation(s.opts, a.step, prepared, a.check), func() { a.ran = true })), nil
+		op := a.reviewer.operation(s.opts, a.step, prepared, a.check, func(v checkoutVerification) { a.verification = v })
+		return pipelineOperation(afterEffect(op, func() { a.ran = true })), nil
 	}
 	latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
 	if err != nil {
@@ -373,15 +388,15 @@ func (s *PipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 	}
 	blocked := latest.Status == taskstate.ReviewStatusBlocked
 	failed := latest.Status == taskstate.ReviewStatusFailed
-	if !a.outputFinished {
-		mode := phaseexec.OutputClear
-		if blocked || failed {
-			mode = phaseexec.OutputExpanded
+	if !a.reviewer.outputFinished {
+		mode := phaseexec.OutputExpanded
+		if !blocked && !failed && a.verification == checkoutVerified {
+			mode = phaseexec.OutputClear
 		}
 		return pipelineOperation(s.noticeOperation(func() error {
 			a.reviewer.finishOutput(mode, s.opts.ReportAmbiguousUsage)
 			return nil
-		}, func() { a.outputFinished = true })), nil
+		}, nil)), nil
 	}
 	if failed {
 		s.reportReviewerMissingVerdict(current)
@@ -535,7 +550,7 @@ func (s *PipelineExecution) noticeOperation(effect func() error, done func()) ph
 	}}
 }
 
-func (s *PipelineExecution) verifyOperation(done func(), record bool) phaseexec.Operation {
+func (s *PipelineExecution) verifyOperation() phaseexec.Operation {
 	a, opts := s.active, s.opts
 	return phaseexec.Operation{Name: "verify read-only review checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		opts.current = current
@@ -547,19 +562,13 @@ func (s *PipelineExecution) verifyOperation(done func(), record bool) phaseexec.
 		if len(latest.Steps) > 0 && latest.Steps[len(latest.Steps)-1].Name == a.step.Name {
 			owner = latest.Steps[len(latest.Steps)-1].Address
 		}
-		version := current.Version
 		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
 			err := a.check()
 			if err == nil {
-				if done != nil {
-					done()
-				}
+				a.verification = checkoutVerified
 				return phaseexec.Result{}
 			}
-			if !record {
-				return phaseexec.Result{Err: err}
-			}
-			a.safetyVersion = &version
+			a.verification = checkoutVerificationFailed
 			change := AdmissionFailureChange(opts.Attempt.Address, err)
 			if owner.RepositoryID != "" {
 				change = ReadOnlyFailureChange(owner, err)
@@ -571,8 +580,8 @@ func (s *PipelineExecution) verifyOperation(done func(), record bool) phaseexec.
 
 func (s *PipelineExecution) finishStep(current work.State) (phaseexec.Selection[PipelineRequest, PipelineOutcome], error) {
 	a := s.active
-	if a.check != nil && !a.verified {
-		return pipelineOperation(s.verifyOperation(func() { a.verified = true }, true)), nil
+	if a.check != nil && a.verification == checkoutUnverified {
+		return pipelineOperation(s.verifyOperation()), nil
 	}
 	if a.checkCommand != nil && a.checkCommand.err == nil && !a.checkResultReported {
 		a.checkResultReported = true
@@ -707,8 +716,10 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 		prepared.Run = func(ctx context.Context) phaseexec.Result {
 			if a.check != nil {
 				if err := a.check(); err != nil {
-					return phaseexec.Result{Err: err}
+					a.verification = checkoutVerificationFailed
+					return phaseexec.Result{Update: ReadOnlyFailureChange(id.Owner, err), Err: err}
 				}
+				a.verification = checkoutVerified
 			}
 			// After a long conversation, refresh the task source and validate the
 			// original token before any revision read or accepted submission save.
@@ -727,7 +738,6 @@ func (s *PipelineExecution) responseOperation(id phaseexec.InputID, answer Answe
 				a.terminal = &outcome
 				if route, ok := answer.(RouteAnswer); ok {
 					a.route = route.Route
-					a.verified = true
 					s.opts.Attempt.Address.Step = nil
 				}
 			}
