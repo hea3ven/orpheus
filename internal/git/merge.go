@@ -99,66 +99,26 @@ func (Commands) UnmergedFiles(ctx context.Context, dir string) ([]string, error)
 	return splitNULPaths(output), nil
 }
 
-type conflictResolutionState struct {
-	mergeFiles    map[string]bool
-	conflictFiles map[string]bool
-}
-
-func mergeResolutionState(
-	ctx context.Context,
-	dir string,
-	conflictFiles []string,
-) (conflictResolutionState, error) {
-	output, err := runGitContext(ctx, dir, "diff", "--name-only", "-z", "HEAD", "MERGE_HEAD")
-	if err != nil {
-		return conflictResolutionState{}, fmt.Errorf("inspect merge resolution files: %w%s", err, gitOutputSuffix(output))
-	}
-
-	state := conflictResolutionState{
-		mergeFiles:    map[string]bool{},
-		conflictFiles: map[string]bool{},
-	}
-	for _, file := range splitNULPaths(output) {
-		if path, ok := cleanGitPath(file); ok {
-			state.mergeFiles[path] = true
-		}
-	}
-	for _, file := range conflictFiles {
-		path, ok := cleanGitPath(file)
-		if !ok {
-			continue
-		}
-		state.mergeFiles[path] = true
-		state.conflictFiles[path] = true
-	}
-	return state, nil
-}
-
-func requireExpectedConflictResolutionChanges(
-	ctx context.Context,
-	dir string,
-	state conflictResolutionState,
-) error {
+func inspectResolutionStatus(ctx context.Context, dir string) ([]statusEntry, error) {
 	output, err := runGitContext(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 	if err != nil {
-		return fmt.Errorf("inspect resolved merge status: %w%s", err, gitOutputSuffix(output))
+		return nil, fmt.Errorf("inspect resolved merge status: %w%s", err, gitOutputSuffix(output))
 	}
+	return parseStatusPorcelainZ(output), nil
+}
 
+func requireStagedResolutionChanges(entries []statusEntry) error {
 	unexpected := map[string]bool{}
-	for _, entry := range parseStatusPorcelainZ(output) {
-		for _, file := range entry.contentPaths() {
-			path, ok := cleanGitPath(file)
-			if !ok {
-				unexpected[file] = true
-				continue
-			}
-			if !state.mergeFiles[path] || (!state.conflictFiles[path] && entry.hasWorktreeChange()) {
-				unexpected[path] = true
-			}
+	for _, entry := range entries {
+		if !entry.hasWorktreeChange() {
+			continue
 		}
-	}
-	if err := addUnexpectedCleanMergeIndexChanges(ctx, dir, state, unexpected); err != nil {
-		return err
+		for _, file := range entry.contentPaths() {
+			if path, ok := cleanGitPath(file); ok {
+				file = path
+			}
+			unexpected[file] = true
+		}
 	}
 	if len(unexpected) == 0 {
 		return nil
@@ -170,46 +130,10 @@ func requireExpectedConflictResolutionChanges(
 	}
 	sort.Strings(files)
 	return fmt.Errorf(
-		"complete conflict resolution: unexpected changes outside merge conflict files: %s; "+
-			"resolve only the reported merge conflicts or clean up the extra changes before retrying",
+		"complete conflict resolution: unstaged or untracked changes remain: %s; "+
+			"stage all changes needed for the resolution or clean up extra files before retrying",
 		strings.Join(files, ", "),
 	)
-}
-
-func addUnexpectedCleanMergeIndexChanges(
-	ctx context.Context,
-	dir string,
-	state conflictResolutionState,
-	unexpected map[string]bool,
-) error {
-	cleanMergeFiles := make([]string, 0)
-	for file := range state.mergeFiles {
-		if !state.conflictFiles[file] {
-			cleanMergeFiles = append(cleanMergeFiles, file)
-		}
-	}
-	if len(cleanMergeFiles) == 0 {
-		return nil
-	}
-	exists, err := gitRefExists(ctx, dir, "AUTO_MERGE")
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-
-	args := append([]string{"--literal-pathspecs", "diff", "--cached", "--name-only", "-z", "AUTO_MERGE", "--"}, cleanMergeFiles...)
-	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), dir, "diff_cached", args...)
-	if err != nil {
-		return fmt.Errorf("inspect clean merge index changes: %w%s", err, gitOutputSuffix(output))
-	}
-	for _, file := range splitNULPaths(output) {
-		if path, ok := cleanGitPath(file); ok {
-			unexpected[path] = true
-		}
-	}
-	return nil
 }
 
 type statusEntry struct {
@@ -266,17 +190,6 @@ func splitNULPaths(output string) []string {
 	return paths
 }
 
-func gitRefExists(ctx context.Context, dir string, ref string) (bool, error) {
-	output, err := runGitContext(ctx, dir, "rev-parse", "--verify", "--quiet", ref)
-	if err == nil {
-		return strings.TrimSpace(output) != "", nil
-	}
-	if gitExitCode(err) == 1 {
-		return false, nil
-	}
-	return false, fmt.Errorf("inspect git ref %q: %w%s", ref, err, gitOutputSuffix(output))
-}
-
 func cleanGitPath(file string) (string, bool) {
 	if file == "" || filepath.IsAbs(file) {
 		return "", false
@@ -286,56 +199,6 @@ func cleanGitPath(file string) (string, bool) {
 		return "", false
 	}
 	return path, true
-}
-
-func stageResolvedConflictFiles(ctx context.Context, dir string, conflictFiles []string) error {
-	files := make([]string, 0, len(conflictFiles))
-	seen := map[string]bool{}
-	for _, file := range conflictFiles {
-		if file == "" || seen[file] {
-			continue
-		}
-		if path, ok := cleanGitPath(file); !ok || path != file {
-			return fmt.Errorf("stage resolved conflict files: invalid path %q", file)
-		}
-		seen[file] = true
-		files = append(files, file)
-	}
-	if len(files) == 0 {
-		return nil
-	}
-
-	args := append([]string{"--literal-pathspecs", "ls-files", "--cached", "-z", "--"}, files...)
-	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), dir, "list_conflict_index_paths", args...)
-	if err != nil {
-		return fmt.Errorf("inspect resolved conflict index: %w%s", err, gitOutputSuffix(output))
-	}
-	indexed := make(map[string]bool)
-	for _, file := range splitNULPaths(output) {
-		indexed[file] = true
-	}
-
-	// An absent path with no index entry was already resolved as a deletion.
-	// Keep tracked paths eligible for staging even if absent from the worktree.
-	toStage := files[:0]
-	for _, file := range files {
-		if !indexed[file] {
-			if _, err := os.Lstat(filepath.Join(dir, file)); errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-		}
-		toStage = append(toStage, file)
-	}
-	if len(toStage) == 0 {
-		return nil
-	}
-
-	args = append([]string{"--literal-pathspecs", "add", "--"}, toStage...)
-	output, err = runGitContextLogger(ctx, loggerFromContext(ctx), dir, "stage_resolved_conflicts", args...)
-	if err != nil {
-		return fmt.Errorf("stage resolved conflict files: %w%s", err, gitOutputSuffix(output))
-	}
-	return nil
 }
 
 func rejectConflictMarkers(dir string, conflictFiles []string) error {
@@ -371,7 +234,7 @@ func hasConflictMarker(content []byte) bool {
 }
 
 func (c Commands) CommitResolution(ctx context.Context, dir, branch string, conflictFiles []string) (string, []string, error) {
-	unresolved, err := c.stageResolution(ctx, dir, conflictFiles)
+	unresolved, err := c.verifyResolution(ctx, dir, conflictFiles)
 	if err != nil || len(unresolved) > 0 {
 		return "", unresolved, err
 	}
@@ -384,12 +247,8 @@ func (c Commands) CommitResolution(ctx context.Context, dir, branch string, conf
 	return head, nil, err
 }
 
-func (c Commands) stageResolution(ctx context.Context, dir string, conflictFiles []string) ([]string, error) {
+func (c Commands) verifyResolution(ctx context.Context, dir string, conflictFiles []string) ([]string, error) {
 	if err := requireMergeInProgress(ctx, dir); err != nil {
-		return nil, err
-	}
-	resolutionState, err := mergeResolutionState(ctx, dir, conflictFiles)
-	if err != nil {
 		return nil, err
 	}
 	unresolved, err := c.UnmergedFiles(ctx, dir)
@@ -399,10 +258,11 @@ func (c Commands) stageResolution(ctx context.Context, dir string, conflictFiles
 	if len(unresolved) > 0 {
 		return unresolved, nil
 	}
-	if err := stageResolvedConflictFiles(ctx, dir, conflictFiles); err != nil {
+	entries, err := inspectResolutionStatus(ctx, dir)
+	if err != nil {
 		return nil, err
 	}
-	if err := requireExpectedConflictResolutionChanges(ctx, dir, resolutionState); err != nil {
+	if err := requireStagedResolutionChanges(entries); err != nil {
 		return nil, err
 	}
 	if err := rejectConflictMarkers(dir, conflictFiles); err != nil {

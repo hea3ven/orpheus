@@ -53,15 +53,16 @@ func appendConflictResolutionTargetContext(builder *strings.Builder, ctx Conflic
 }
 
 func appendConflictResolutionGuidance(builder *strings.Builder, ctx ConflictResolutionContext) {
-	builder.WriteString("\nConflict resolution scope:\n")
-	builder.WriteString("- Resolve only the merge conflicts from syncing the recorded integration destination into this task branch.\n")
-	builder.WriteString("- Do not implement unrelated task changes, refactor unrelated code, or address review feedback.\n")
-	builder.WriteString("- Inspect `git status` and the conflicted files, edit only what is needed to resolve those conflicts, and stage the resolved conflict files.\n")
+	builder.WriteString("\nConflict resolution objective:\n")
+	builder.WriteString("- Understand the intent of both branches and resolve the merge conflicts from syncing the recorded integration destination into this task branch in a way that preserves that intent.\n")
+	builder.WriteString("- Leave the repository in a working state. You may modify any files necessary to reconcile the changes from both branches, including files that Git merged without conflicts.\n")
+	builder.WriteString("- Do not implement unrelated changes, perform unrelated refactoring, or address unrelated review feedback.\n")
+	builder.WriteString("- Stage all changes needed to complete the resolution and leave the merge in progress.\n")
 	if len(ctx.ConflictFiles) == 0 {
-		builder.WriteString("- Conflicted files: inspect `git status --short` in the execution target.\n")
+		builder.WriteString("- Initial conflicted files: inspect `git status --short` in the execution target.\n")
 		return
 	}
-	builder.WriteString("- Conflicted files (quoted, with escapes for control characters):\n")
+	builder.WriteString("- Initial conflicted files (context only; not a restriction on which files you may modify; quoted, with escapes for control characters):\n")
 	for _, file := range ctx.ConflictFiles {
 		builder.WriteString("  - ")
 		builder.WriteString(strconv.Quote(file))
@@ -75,9 +76,9 @@ func appendConflictResolutionContract(builder *strings.Builder, ctx ConflictReso
 	builder.WriteString("- Do not run `orpheus agent done` or `orpheus task run`.\n")
 	builder.WriteString("- Do not create commits, push branches, merge pull requests, close tasks, or change task metadata.\n")
 	if ctx.PRURL != "" {
-		builder.WriteString("- Leave the merge in progress after staging the resolved conflict files; Orpheus sync will commit and push after you exit.\n")
+		builder.WriteString("- Leave the merge in progress after staging all changes needed to complete the resolution; Orpheus sync will commit and push after you exit.\n")
 	} else {
-		builder.WriteString("- Leave the merge in progress after staging the resolved conflict files; Orpheus will commit the local sync after you exit. Destination delivery continues automatically; the task branch is not pushed.\n")
+		builder.WriteString("- Leave the merge in progress after staging all changes needed to complete the resolution; Orpheus will commit the local sync after you exit. Destination delivery continues automatically; the task branch is not pushed.\n")
 	}
 	builder.WriteString("- If the conflicts cannot be resolved safely, exit nonzero and explain the blocker in the visible terminal/session output.\n")
 }

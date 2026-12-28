@@ -562,11 +562,21 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 			assert.Equal(t, synced, source.Result.Commit)
 			if conflict {
 				require.Len(t, f.agent.contexts, 2, "the configured resolver must complete its bootstrap context command")
-				assert.Contains(t, f.agent.contexts[1], "Integration destination: origin/main at "+checkout.initial)
-				assert.Contains(t, f.agent.contexts[1], `  - "feature.txt"`)
+				for _, fact := range []string{
+					"Integration destination: origin/main at " + checkout.initial,
+					"Understand the intent of both branches",
+					"Leave the repository in a working state",
+					"files that Git merged without conflicts",
+					"context only",
+					`  - "feature.txt"`,
+					"local sync after you exit",
+				} {
+					assert.Contains(t, f.agent.contexts[1], fact)
+				}
 				assert.NotContains(t, f.agent.contexts[1], "Pull request:")
 				assert.NotContains(t, f.agent.contexts[1], "open PR branch")
-				assert.Contains(t, f.agent.contexts[1], "local sync after you exit")
+				assert.NotContains(t, f.agent.contexts[1], "Resolve only the merge conflicts")
+				assert.NotContains(t, f.agent.contexts[1], "AGENTS.md")
 				require.NotNil(t, source.Execution)
 				assert.Equal(t, "resolver", source.Execution.Profile)
 				assert.Equal(t, "openai-codex/gpt-5.4-mini", source.Execution.Model)
