@@ -127,8 +127,7 @@ func (s *Service) refreshDirectIntegration(ctx context.Context, owner work.Attem
 	// Independently observed delivery wins over later local edits. It is not a
 	// grant to push changed input, and the original exact result is reconciled.
 	if destination.Commit == integration.Result.Commit {
-		result := revisions.Record{Commit: integration.Result.Commit, Tree: integration.Result.Tree}
-		if err := VerifyDirectIntegration(ctx, s.DirectGit, req.Repository.Path, req.DestinationCommit, req.Source, result); err != nil {
+		if err := VerifyDirectIntegration(ctx, s.DirectGit, req.Repository.Path, req.DestinationCommit, req.Source); err != nil {
 			return nil, err
 		}
 		commit := integration.Result.Commit

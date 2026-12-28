@@ -779,7 +779,7 @@ func latestAgentReviewStepName(latest taskstate.ReviewAttempt) string {
 func reviewerRecoveryOutcome(taskID string, latest taskstate.ReviewAttempt, inspection phaseexec.AttachedExecutionInspection) (progress.Outcome, bool) {
 	stepName := latestAgentReviewStepName(latest)
 	switch inspection.Condition {
-	case phaseexec.AttachedExecutionRecoverable, phaseexec.AttachedExecutionAlreadyRecovered:
+	case phaseexec.AttachedExecutionRecoverable:
 		outcome := progress.Warning("Reviewer interrupted (%s); outcome unknown", inspection.Reason)
 		if stepName != "" {
 			outcome = progress.Warning("Reviewer %s interrupted (%s); outcome unknown", stepName, inspection.Reason)

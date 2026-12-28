@@ -3,7 +3,6 @@ package preparation
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
@@ -13,9 +12,6 @@ import (
 // It never creates a commit or preserves uncommitted work as revision evidence.
 // PrepareBaseline retains or verifies the starting commit of a prepared checkout.
 func PrepareBaseline(ctx context.Context, git BaselineGit, dir, branch, ref string, recorded *revisions.Record) (revisions.Record, error) {
-	if !strings.HasPrefix(ref, "refs/orpheus/") {
-		return revisions.Record{}, fmt.Errorf("baseline requires an owned retention ref")
-	}
 	if err := git.CheckRefFormat(ctx, dir, ref); err != nil {
 		return revisions.Record{}, err
 	}
@@ -34,9 +30,6 @@ func PrepareBaseline(ctx context.Context, git BaselineGit, dir, branch, ref stri
 		return revisions.Record{}, fmt.Errorf("baseline checkout is attached to %q, expected task branch %q", head.Ref, branch)
 	}
 	if recorded != nil {
-		if recorded.RetainedRef != ref {
-			return revisions.Record{}, fmt.Errorf("baseline retention does not match its workflow owner")
-		}
 		if err := revisions.VerifyRetainedRevision(ctx, git, dir, *recorded); err != nil {
 			return revisions.Record{}, err
 		}

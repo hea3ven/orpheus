@@ -48,19 +48,27 @@ func (f *taskWorkflowFixture) withPRDelivery(repo *memoryWorktreeRepo) *memoryHo
 
 type worktreePublicationGit struct {
 	*memoryWorktreeRepo
-	beforePackage     func()
-	beforePush        func()
-	afterPush         func(branch, commit string)
-	beforeRelease     func()
-	beforeReset       func()
-	hook              func(*memoryWorktree) error
-	observeError      error
-	observeRemoteFunc func(branch string) error
-	trackError        error
-	diffError         error
-	diffCalls         int
-	losePush          bool
-	releaseError      error
+	beforePackage        func()
+	beforePush           func()
+	afterPush            func(branch, commit string)
+	beforeRelease        func()
+	beforeReset          func()
+	hook                 func(*memoryWorktree) error
+	worktreeRootOverride string
+	observeError         error
+	observeRemoteFunc    func(branch string) error
+	trackError           error
+	diffError            error
+	diffCalls            int
+	losePush             bool
+	releaseError         error
+}
+
+func (g *worktreePublicationGit) WorktreeRoot(ctx context.Context, dir string) (string, error) {
+	if g.worktreeRootOverride != "" {
+		return g.worktreeRootOverride, nil
+	}
+	return g.memoryWorktreeRepo.WorktreeRoot(ctx, dir)
 }
 
 func (g *worktreePublicationGit) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {

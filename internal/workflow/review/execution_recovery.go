@@ -2,8 +2,6 @@ package review
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -44,10 +42,9 @@ func ActiveExecution(taskState taskstate.TaskState) (Execution, bool) {
 // ExecutionRecovery observes the current reviewer under the existing mutation
 // scope. Its observation is invocation-local, not a persisted recovery cursor.
 type ExecutionRecovery struct {
-	ExpectedAttempt int
-	Trigger         string
-	Probe           phaseexec.ProcessProbe
-	observed        *phaseexec.AttachedExecutionInspection
+	Trigger  string
+	Probe    phaseexec.ProcessProbe
+	observed *phaseexec.AttachedExecutionInspection
 }
 
 // Next returns inspection work or its semantic recovery boundary.
@@ -55,31 +52,21 @@ func (s *ExecutionRecovery) Next(current work.State) (phaseexec.Selection[struct
 	if s.observed != nil {
 		return phaseexec.Return[struct{}](*s.observed), nil
 	}
-	execution, missing, err := s.inspectableExecution(current, s.ExpectedAttempt)
+	projected, err := taskstate.Project(current)
 	if err != nil {
 		return phaseexec.Selection[struct{}, phaseexec.AttachedExecutionInspection]{}, err
 	}
-	if missing != nil {
-		return phaseexec.Return[struct{}](*missing), nil
+	execution, ok := ActiveExecution(projected)
+	if !ok {
+		return phaseexec.Return[struct{}](phaseexec.AttachedExecutionInspection{Condition: phaseexec.AttachedExecutionNotRunning}), nil
 	}
-	return phaseexec.Run[struct{}, phaseexec.AttachedExecutionInspection](s.reconcileOperation(execution.Attempt)), nil
+	return phaseexec.Run[struct{}, phaseexec.AttachedExecutionInspection](s.reconcileOperation(execution)), nil
 }
 
-func (s *ExecutionRecovery) reconcileOperation(attempt int) phaseexec.Operation {
+func (s *ExecutionRecovery) reconcileOperation(execution Execution) phaseexec.Operation {
 	return phaseexec.Operation{
-		Name: reconcileReviewLockOperation, ReloadBeforePrepare: true,
-		Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-			execution, missing, err := s.inspectableExecution(*current, attempt)
-			if err != nil {
-				return phaseexec.Prepared{}, err
-			}
-			if missing != nil {
-				s.observed = missing
-				return phaseexec.Prepared{}, nil
-			}
-			if err := current.CheckActiveAttempt(execution.Execution.Address); err != nil {
-				return phaseexec.Prepared{}, err
-			}
+		Name: reconcileReviewLockOperation,
+		Prepare: func(*work.State) (phaseexec.Prepared, error) {
 			return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
 				inspection := phaseexec.InspectAttachedExecution(execution.Execution, s.Probe)
 				s.observed = &inspection
@@ -92,41 +79,16 @@ func (s *ExecutionRecovery) reconcileOperation(attempt int) phaseexec.Operation 
 	}
 }
 
-func (s *ExecutionRecovery) inspectableExecution(current work.State, attempt int) (Execution, *phaseexec.AttachedExecutionInspection, error) {
-	projected, err := taskstate.Project(current)
-	if err != nil {
-		return Execution{}, nil, err
-	}
-	execution, ok := ActiveExecution(projected)
-	if !ok || attempt > 0 && execution.Attempt != attempt {
-		missing := inspectionAfterMissingReview(projected, attempt)
-		return Execution{}, &missing, nil
-	}
-	return execution, nil, nil
-}
-
 // InterruptionChange retains a safely reconciled reviewer process observation.
 // The containing review's failed outcome is derived from that same saved fact.
 func InterruptionChange(owner work.AttemptRef, reason, trigger string) phaseexec.Change {
 	at := time.Now().UTC()
 	return func(current *work.State) (bool, error) {
-		if strings.TrimSpace(reason) == "" || strings.TrimSpace(trigger) == "" {
-			return false, errors.New("interruption requires observed reason and trigger")
-		}
-		if err := current.CheckActiveAttempt(owner); err != nil {
-			return false, err
-		}
 		_, phase, err := currentReview(current, owner)
 		if err != nil {
 			return false, err
 		}
-		if owner.Step == nil {
-			return false, errors.New("interruption requires the active last reviewer")
-		}
-		step, ok := phase.Steps[*owner.Step].(*work.AgentReviewStep)
-		if !ok {
-			return false, errors.New("interruption requires the active last reviewer")
-		}
+		step := phase.Steps[*owner.Step].(*work.AgentReviewStep)
 		step.Execution.Process = &work.InterruptedProcess{At: at, Reason: reason, Trigger: trigger}
 		return true, nil
 	}
@@ -134,8 +96,8 @@ func InterruptionChange(owner work.AttemptRef, reason, trigger string) phaseexec
 
 // ReconcileExecution revalidates the latest review under task ownership.
 // Its runner returns committed recovery observations directly to Next.
-func ReconcileExecution(ctx context.Context, runner phaseexec.Runner, expectedAttempt int, trigger string, probe phaseexec.ProcessProbe) (phaseexec.AttachedExecutionInspection, error) {
-	phase := ExecutionRecovery{ExpectedAttempt: expectedAttempt, Trigger: trigger, Probe: probe}
+func ReconcileExecution(ctx context.Context, runner phaseexec.Runner, trigger string, probe phaseexec.ProcessProbe) (phaseexec.AttachedExecutionInspection, error) {
+	phase := ExecutionRecovery{Trigger: trigger, Probe: probe}
 	current, err := runner.Load(ctx)
 	if err != nil {
 		return phaseexec.AttachedExecutionInspection{}, err
@@ -159,18 +121,4 @@ func ReconcileExecution(ctx context.Context, runner phaseexec.Runner, expectedAt
 		inspection, _ := selected.Outcome()
 		return inspection, nil
 	}
-}
-
-func inspectionAfterMissingReview(taskState taskstate.TaskState, expectedAttempt int) phaseexec.AttachedExecutionInspection {
-	if expectedAttempt > 0 {
-		for _, review := range taskState.Reviews {
-			if taskState.Work != nil && review.Address.Workflow != taskState.CurrentWorkflow {
-				continue
-			}
-			if review.Attempt == expectedAttempt && taskstate.ReviewExecutionInterrupted(review) {
-				return phaseexec.AttachedExecutionInspection{Condition: phaseexec.AttachedExecutionAlreadyRecovered, Reason: "review_interrupted_by_concurrent_recovery"}
-			}
-		}
-	}
-	return phaseexec.AttachedExecutionInspection{Condition: phaseexec.AttachedExecutionNotRunning}
 }

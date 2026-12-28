@@ -35,7 +35,7 @@ func (s Assessments) manualResponse(pending DecisionRequest, answer ManualSubmis
 	if action == DecisionPause || !slices.Contains(pending.Actions, action) {
 		return phaseexec.Operation{}, fmt.Errorf("manual decision %q is not available for this assessment; choose from %v", action, pending.Actions)
 	}
-	return s.decisionOperation(pending.ID, "submit manual assessment", false, func(current *work.State, request DecisionRequest, at time.Time) (bool, error) {
+	return s.decisionOperation(pending, "submit manual assessment", false, func(current *work.State, request DecisionRequest, at time.Time) (bool, error) {
 		return applyManualSubmission(current, request.ID.Owner, answer, at)
 	}), nil
 }

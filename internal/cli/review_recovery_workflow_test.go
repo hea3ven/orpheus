@@ -5,8 +5,8 @@ package cli_test
 import (
 	"context"
 	"errors"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +14,11 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -40,8 +42,8 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdic
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 			// Orpheus stopped after the reviewer reported a finding, before it
 			// recorded a process result. Model that persisted checkpoint.
-			state, _ := fixture.loadFinalTask(taskID)
-			output, ok := state.Work.ActiveWorkflow().LatestOutput()
+			initialState, _ := fixture.loadFinalTask(taskID)
+			output, ok := initialState.Work.ActiveWorkflow().LatestOutput()
 			require.True(t, ok)
 			attempt, err := fixture.taskStore.SeedReview("alpha", taskID, review.Reservation{
 				Pipeline: "standard",
@@ -59,8 +61,10 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdic
 			require.NoError(t, err)
 			_, err = runner.Commit(context.Background(), review.VerdictChange(actor, work.VerdictApprove))
 			require.NoError(t, err)
+			var inspected []int
 			fixture.options.Dependencies.ProcessProbe = func(pid int) (agentexec.ProcessLiveness, error) {
 				assert.Contains(t, []int{100, 101}, pid)
+				inspected = append(inspected, pid)
 				return test.liveness, nil
 			}
 			// Recovery must run even when replacement configuration is invalid.
@@ -83,7 +87,38 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdic
 			preserved, preservedTask := fixture.loadFinalTask(taskID)
 			assert.Equal(t, before, preserved)
 			assert.Equal(t, beforeTask, preservedTask)
-			stdout, stderr := fixture.run("", "task", "run", taskID)
+			var stdout, stderr string
+			if test.liveness == agentexec.ProcessAbsent {
+				inspected = nil
+				saveAttempts := 0
+				receiptErr := errors.New("recovery receipt unavailable")
+				fixture.rejectWorkWrite(taskID, receiptErr, func(w *work.Workflow) bool {
+					phase, ok := w.LastPhase().(*work.ReviewPhase)
+					if !ok || len(phase.Steps) == 0 {
+						return false
+					}
+					step, ok := phase.Steps[0].(*work.AgentReviewStep)
+					_, interrupted := step.Execution.Process.(*work.InterruptedProcess)
+					if ok && interrupted {
+						saveAttempts++
+						return true
+					}
+					return false
+				})
+				_, _, err := fixture.runError("", "task", "run", taskID)
+				require.ErrorIs(t, err, receiptErr)
+				assert.Equal(t, 1, saveAttempts, "failed receipt save must not automatically retry persistence")
+				probesDuringFailure := len(inspected)
+				assert.GreaterOrEqual(t, probesDuringFailure, 2)
+				unchanged, _ := fixture.loadFinalTask(taskID)
+				assert.Equal(t, before, unchanged, "failed receipt save must leave running reviewer untouched")
+				require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, nil))
+
+				stdout, stderr = fixture.run("", "task", "run", taskID)
+				assert.Equal(t, []int{100, 101}, inspected[probesDuringFailure:], "fresh invocation re-probes process facts after receipt failure")
+			} else {
+				stdout, stderr = fixture.run("", "task", "run", taskID)
+			}
 
 			assert.Empty(t, stdout)
 			assert.Contains(t, stderr, test.guidance)
@@ -111,6 +146,27 @@ func TestIntegrationWorkflowReviewProcessRecoveryKeepsThreadsAndUnverifiedVerdic
 			assert.Len(t, fixture.agent.launches, 1, "only implementation launched")
 			assertTaskNotPublished(t, loaded, task)
 			if test.liveness == agentexec.ProcessAbsent {
+				// Interrupted reviewer loses thread write authority once recovery commits.
+				lateOpts := fixture.agent.childOptions(checkout.dir, map[string]string{
+					"ORPHEUS_REPO_ID":        "alpha",
+					"ORPHEUS_TASK_ID":        taskID,
+					"ORPHEUS_WORKTREE":       checkout.dir,
+					"ORPHEUS_BRANCH":         checkout.branch,
+					"ORPHEUS_WORKFLOW":       strconv.Itoa(actor.Workflow),
+					"ORPHEUS_PHASE":          strconv.Itoa(actor.Phase),
+					"ORPHEUS_STEP_INDEX":     strconv.Itoa(*actor.Step),
+					"ORPHEUS_AGENT_PURPOSE":  "review",
+					"ORPHEUS_REVIEW_ATTEMPT": "1",
+					"ORPHEUS_REVIEW_STEP":    "ai-review",
+				})
+				lateOpts.Dependencies.ReadAgentInputFile = func(string) ([]byte, error) {
+					return []byte("After recovery"), nil
+				}
+				_, err := agentSubcommand(lateOpts, "agent", "thread", "reply", threadID, "--body-file", "/fixture/report/late.md")
+				require.ErrorContains(t, err, "does not own the active last work")
+				afterLate, _ := fixture.loadFinalTask(taskID)
+				assert.Equal(t, loaded, afterLate)
+
 				failed := inspectTaskRunWorkflow(t, fixture, taskID)
 				assert.Equal(t, "start_review", failed.Next.Action)
 				assert.Nil(t, failed.Next.Recovery, "unsuccessful but no longer running")

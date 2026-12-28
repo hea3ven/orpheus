@@ -28,9 +28,6 @@ type PipelineRunOptions struct {
 	Effects Effects
 	Context context.Context
 	Runner  phaseexec.Runner
-	// Initial optionally supplies state to RunPipeline instead of loading it.
-	// RunPipeline takes ownership; callers must not reuse it or its aliases.
-	Initial *work.State
 	current *work.State
 	Logger  *slog.Logger
 
@@ -133,31 +130,6 @@ var ErrInteractionRequired = errors.New("operator interaction required")
 // decision remains pending without launching a targeted fix.
 var ErrAutomatedBlockerInputUnavailable = errors.New("automated blocker decision input unavailable")
 
-// RunPipeline executes a configured review pipeline.
-func RunPipeline(opts PipelineRunOptions) (outcome PipelineOutcome, err error) {
-	if opts.Runner.Store == nil {
-		return PipelineOutcome{}, fmt.Errorf("%w: review runner is required", ErrInvalidExecution)
-	}
-
-	var current work.State
-	if opts.Initial != nil {
-		current = *opts.Initial
-	} else {
-		current, err = opts.Runner.Load(opts.Context)
-		if err != nil {
-			return PipelineOutcome{}, fmt.Errorf("%w: load current review: %w", ErrInvalidExecution, err)
-		}
-	}
-
-	if err := validatePipelineExecution(opts, current); err != nil {
-		return PipelineOutcome{}, err
-	}
-	opts.current = &current
-	finish := StartPipelineDiagnostics(opts)
-	defer func() { finish(outcome, err) }()
-	return executePipeline(opts)
-}
-
 // StartPipelineDiagnostics reports one admitted pipeline execution, regardless
 // of which caller drives its operations.
 func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, error) {
@@ -190,35 +162,6 @@ func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, err
 			// Report the impact once; the caller returns the actionable cause.
 			opts.Logger.LogAttrs(opts.Context, slog.LevelError, "review stopped with unsaved workflow state", identity...)
 		}
-	}
-}
-
-func executePipeline(opts PipelineRunOptions) (PipelineOutcome, error) {
-	phase := NewPipelineExecution(opts)
-	opts = phase.opts
-	current := *opts.current
-	for {
-		selected, err := phase.Next(current)
-		if err != nil {
-			return phase.FinishError(current, err)
-		}
-		op, executing := selected.Operation()
-		if request, ok := selected.Input(); ok {
-			op, err = phase.Attach(current, request)
-			if err != nil {
-				return phase.FinishError(current, err)
-			}
-			executing = true
-		}
-		if executing {
-			current, err = opts.Runner.Execute(opts.Context, current, op)
-			if err != nil {
-				return phase.FinishError(current, err)
-			}
-			continue
-		}
-		outcome, _ := selected.Outcome()
-		return outcome, nil
 	}
 }
 
@@ -303,40 +246,13 @@ func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (Chec
 		return CheckoutRecoveryOptions{}, false
 	}
 	return CheckoutRecoveryOptions{
-		Context:  s.opts.Context,
 		Owner:    s.opts.Attempt.Address,
 		TaskID:   s.opts.TaskID,
-		Runner:   s.opts.Runner,
 		Prompt:   s.opts.PromptCheckoutRecovery,
 		Restore:  s.opts.Effects.RestoreCandidate,
 		Output:   s.opts.Stderr,
 		Reporter: s.opts.Reporter,
 	}, true
-}
-
-// FinishError drives error recovery for standalone pipeline callers.
-func (s *PipelineExecution) FinishError(current work.State, cause error) (PipelineOutcome, error) {
-	if phaseexec.IsSaveError(cause) {
-		return PipelineOutcome{}, s.finishSaveError(cause)
-	}
-	if current.RepositoryID == "" {
-		s.finishEmptyStateError(cause)
-		return PipelineOutcome{}, cause
-	}
-	var verificationErr error
-	if op, ok := s.VerifyAfterError(current, cause); ok {
-		current, verificationErr = s.opts.Runner.Execute(context.WithoutCancel(s.opts.Context), current, op)
-		if phaseexec.IsSaveError(verificationErr) || current.RepositoryID == "" {
-			return PipelineOutcome{}, errors.Join(cause, verificationErr)
-		}
-	}
-	if recovery, ok := s.CheckoutRecoveryAfterError(current); ok {
-		return PipelineOutcome{}, errors.Join(cause, verificationErr, ResolveCheckoutRecovery(recovery))
-	}
-	if verificationErr != nil {
-		return PipelineOutcome{}, errors.Join(cause, verificationErr)
-	}
-	return s.ErrorOutcome(current, cause)
 }
 
 // ErrorOutcome maps a manual interruption to an unanswered assessment, without
@@ -463,10 +379,6 @@ type reviewerExecutionRecord struct {
 	err         error
 }
 
-func finishAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, mutationErr error) error {
-	return recordAgentReviewExecution(opts, step, address, result, mutationErr).err
-}
-
 func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, mutationErr error) reviewerExecutionRecord {
 	var process work.ProcessResult
 	childPID := 0
@@ -501,7 +413,7 @@ func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 		observation.ExecutionFailure = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: result.Err.Error()}
 	}
 	committed, terminalErr, usageErr := opts.AgentResults.ProcessThenUsage(opts.Context,
-		ProcessChange(opts.Attempt.Attempt, step.Name, observation), UsageChange(address, result.Usage))
+		ProcessChange(observation), UsageChange(address, result.Usage))
 	rec := reviewerExecutionRecord{committed: committed}
 	if terminalErr != nil {
 		rec.terminalErr = fmt.Errorf("task run %s: record reviewer %q outcome: %w", opts.TaskID, step.Name, terminalErr)

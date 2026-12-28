@@ -74,9 +74,6 @@ type TaskBranchConflictCheckpoint struct {
 // InspectTaskBranchConflictCheckpoint fetches and observes the heads required
 // for a durable conflict-recovery checkpoint without starting a merge.
 func InspectTaskBranchConflictCheckpoint(ctx context.Context, git Git, opts TaskBranchSyncOptions) (TaskBranchConflictCheckpoint, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return TaskBranchConflictCheckpoint{}, err
@@ -106,9 +103,6 @@ func InspectTaskBranchConflictCheckpoint(ctx context.Context, git Git, opts Task
 // InspectRemoteTaskBranchHead fetches and returns the current remote task
 // branch head without changing the local checkout.
 func InspectRemoteTaskBranchHead(ctx context.Context, git RemoteGit, opts TaskBranchSyncOptions) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return "", err
@@ -119,9 +113,6 @@ func InspectRemoteTaskBranchHead(ctx context.Context, git RemoteGit, opts TaskBr
 // InspectTaskBranchConflictRollbackEligibility proves the current checkout is
 // the recorded merge operation before any destructive rollback.
 func InspectTaskBranchConflictRollbackEligibility(ctx context.Context, git RecoveryGit, opts TaskBranchSyncOptions, checkpoint TaskBranchConflictCheckpoint, localCompletedHead string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return err
@@ -155,18 +146,12 @@ func InspectTaskBranchConflictRollbackEligibility(ctx context.Context, git Recov
 // RollbackTaskBranchConflictResolution restores a clean pre-resolution
 // checkout. Callers must prove ownership and unchanged remote state first.
 func RollbackTaskBranchConflictResolution(ctx context.Context, git RecoveryGit, opts TaskBranchSyncOptions, checkpoint TaskBranchConflictCheckpoint) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return err
 	}
 	if err := validateTaskBranchSyncCheckout(ctx, git, plan); err != nil {
 		return err
-	}
-	if strings.TrimSpace(checkpoint.LocalHead) == "" {
-		return errors.New("rollback checkpoint local head is required")
 	}
 	if err := git.AbortMerge(ctx, plan.Worktree); err != nil {
 		// A resolver can have completed the merge locally. Resetting is still
@@ -185,9 +170,6 @@ func RollbackTaskBranchConflictResolution(ctx context.Context, git RecoveryGit, 
 
 // VerifyTaskBranchConflictRollback checks the exact safe rollback postcondition.
 func VerifyTaskBranchConflictRollback(ctx context.Context, git RecoveryGit, opts TaskBranchSyncOptions, checkpoint TaskBranchConflictCheckpoint) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return err
@@ -235,10 +217,6 @@ type taskBranchSyncPlan struct {
 func BeginTaskBranchConflictResolution(ctx context.Context, git Git,
 	opts TaskBranchSyncOptions,
 ) (TaskBranchSyncResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return TaskBranchSyncResult{}, err
@@ -257,9 +235,6 @@ func BeginTaskBranchConflictResolution(ctx context.Context, git Git,
 // CommitTaskBranchConflictResolution verifies and commits a resolved merge
 // without a remote side effect. It is the durable boundary before push intent.
 func CommitTaskBranchConflictResolution(ctx context.Context, git ResolutionGit, opts TaskBranchSyncOptions, conflictFiles []string) (TaskBranchSyncResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return TaskBranchSyncResult{}, err
@@ -284,9 +259,6 @@ func CommitTaskBranchConflictResolution(ctx context.Context, git ResolutionGit, 
 // PushCommittedTaskBranchConflictResolution pushes a previously committed
 // resolved merge and records the post-push local head for workflow verification.
 func PushCommittedTaskBranchConflictResolution(ctx context.Context, git Git, opts TaskBranchSyncOptions) (TaskBranchSyncResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return TaskBranchSyncResult{}, err
@@ -397,9 +369,6 @@ func newTaskBranchSyncPlan(git interface{ CanonicalPath(string) (string, error) 
 	policy := opts.UpdatePolicy
 	if policy == "" {
 		policy = TaskBranchUpdateAlways
-	}
-	if policy != TaskBranchUpdateAlways && policy != TaskBranchUpdateConflictsOnly {
-		return taskBranchSyncPlan{}, fmt.Errorf("unsupported task branch update policy %q", policy)
 	}
 
 	repoPath, err := tasktarget.CanonicalRepoPath(opts.RepoPath, git.CanonicalPath)

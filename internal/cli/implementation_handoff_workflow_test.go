@@ -10,8 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -242,4 +244,96 @@ type failingAgentGit struct {
 
 func (g failingAgentGit) CurrentBranch(context.Context, string) (string, error) {
 	return "", g.err
+}
+
+func TestIntegrationWorkflowAgentDoneFollowUpReplacesOnlySuppliedPublicationFields(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		flags           []string
+		wantSubject     string
+		wantBody        string
+		wantDescription string
+	}{
+		{
+			name:            "no publication update keeps original fields",
+			wantSubject:     "feat: task filters",
+			wantBody:        "Original public rationale.",
+			wantDescription: "Original cumulative PR description.",
+		},
+		{
+			name:            "subject only",
+			flags:           []string{"--publication-commit-subject", "feat: validated task filters"},
+			wantSubject:     "feat: validated task filters",
+			wantBody:        "Original public rationale.",
+			wantDescription: "Original cumulative PR description.",
+		},
+		{
+			name:            "body only",
+			flags:           []string{"--publication-commit-body", "Updated cumulative rationale."},
+			wantSubject:     "feat: task filters",
+			wantBody:        "Updated cumulative rationale.",
+			wantDescription: "Original cumulative PR description.",
+		},
+		{
+			name:            "PR description only",
+			flags:           []string{"--pr-description", "Updated user-facing description."},
+			wantSubject:     "feat: task filters",
+			wantBody:        "Original public rationale.",
+			wantDescription: "Updated user-facing description.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+			f.configureImplementer("implementer", agent.Profile{Command: "unused-agent"})
+			f.agent.outcomes = []semanticAgentOutcome{
+				{
+					runCommands: func(options cli.CommandOptions) error {
+						checkout, err := repo.checkout(options.AgentWorkingDirectory)
+						require.NoError(t, err)
+						checkout.write("filters.conf", "v1\n")
+						_, _, err = executeRootCommand(cli.NewRootCommandWithOptions(options),
+							"agent", "done",
+							"--commit-subject", "feat: task filters",
+							"--commit-body", "Original public rationale.",
+							"--pr-description", "Original cumulative PR description.",
+							"--technical-explanation", "Initial technical detail.",
+						)
+						return err
+					},
+				},
+				{
+					runCommands: func(options cli.CommandOptions) error {
+						checkout, err := repo.checkout(options.AgentWorkingDirectory)
+						require.NoError(t, err)
+						checkout.write("filters.conf", "v2\n")
+						args := append([]string{
+							"agent", "done",
+							"--commit-subject", "fix: repair",
+							"--commit-body", "Local repair rationale.",
+							"--technical-explanation", "Repair detail.",
+						}, tc.flags...)
+						_, _, err = executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
+						return err
+					},
+				},
+			}
+			// Run 1 captures initial output and requests changes in manual review; Run 2 performs repair.
+			f.run("b\nq\n", "task", "run", taskID)
+
+			after, _ := f.loadFinalTask(taskID)
+			require.Len(t, after.Runs, 2)
+			assert.Equal(t, "fix: repair", after.Runs[1].Completion.CommitSubject)
+			assert.Equal(t, "Local repair rationale.", after.Runs[1].Completion.CommitBody)
+			require.NotNil(t, after.Work)
+			pub := after.Work.ActiveWorkflow().Publication
+			require.NotNil(t, pub)
+			assert.Equal(t, work.PublicationContent{
+				CommitSubject: tc.wantSubject,
+				CommitBody:    tc.wantBody,
+				PRDescription: tc.wantDescription,
+			}, *pub)
+		})
+	}
 }

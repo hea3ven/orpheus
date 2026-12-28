@@ -5,6 +5,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/cli"
+	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -60,8 +62,18 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	must.NoError(err)
 	_, err = fixture.taskStore.ObserveProcess(continuation.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}, 0)
 	must.NoError(err)
-	capture := implementation.Service{Paths: fixture.paths, Store: workstate.NewStore(fixture.paths), Git: repo}
-	_, err = capture.Capture(context.Background(), continuation.Address)
+	operatorCommit := fixture.commitOperatorChanges(checkout, "Fix lint")
+	retainedRef := "refs/orpheus/revisions/alpha/" + taskID + "/0/3/output"
+	must.NoError(repo.CreateRef(context.Background(), checkout.dir, retainedRef, operatorCommit))
+	tree, err := repo.CommitTree(context.Background(), checkout.dir, operatorCommit)
+	must.NoError(err)
+	afterCont, err := store.Load("alpha", taskID)
+	must.NoError(err)
+	afterCont.ActiveWorkflow().LastPhase().(*work.ImplementationPhase).Output = &work.CodeOutput{
+		CodeIdentity: work.CodeIdentity{Commit: operatorCommit, Tree: tree},
+		RetainedRef:  retainedRef,
+	}
+	_, err = store.Save(afterCont, afterCont.Version)
 	must.NoError(err)
 	script := fixture.withReviewCommands()
 	check := script.check("fresh-check", checkResult{stdout: "fresh pipeline\n"})
@@ -108,27 +120,55 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	is.Equal(before, afterCanceled)
 	is.Empty(script.checkCalls)
 
-	stdout, stderr := fixture.run("a\nVerified direct repair.\nw\nAccepted compatibility risk.\n", "task", "run", taskID)
+	// If saving the 2nd prior finding's disposition fails, the 1st disposition
+	// remains durably saved and retry prompts only for the remaining 2nd blocker.
+	secondReceiptErr := errors.New("second disposition receipt failed")
+	fixture.rejectWorkWrite(taskID, secondReceiptErr, func(w *work.Workflow) bool {
+		for _, phase := range w.Phases {
+			rev, ok := phase.(*work.ReviewPhase)
+			if !ok || len(rev.Steps) == 0 {
+				continue
+			}
+			step, ok := rev.Steps[0].(*work.AgentReviewStep)
+			if !ok || step.Report == nil || len(step.Report.Findings) < 2 {
+				continue
+			}
+			if _, waived := step.Report.Findings[1].Disposition().(*work.WaivedFinding); waived {
+				return true
+			}
+		}
+		return false
+	})
+	_, _, err = fixture.runError("a\nVerified direct repair.\nw\nAccepted compatibility risk.\n", "task", "run", taskID)
+	must.ErrorIs(err, secondReceiptErr)
+	is.Empty(script.checkCalls, "failed 2nd disposition receipt must not start fresh review")
+	partialState, _ := fixture.loadFinalTask(taskID)
+	must.Len(partialState.Reviews, 1)
+	is.Equal("Verified direct repair.", partialState.Reviews[0].Findings[0].AddressedManually)
+	is.Empty(partialState.Reviews[0].Findings[1].Waiver, "failed receipt must not leak 2nd waiver")
+	require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, nil))
+
+	// Fresh invocation prompts only for the remaining 2nd blocker and starts the fresh review.
+	stdout, stderr := fixture.run("w\nAccepted compatibility risk.\n", "task", "run", taskID)
 
 	is.Equal("fresh pipeline\n", stdout)
 	is.Contains(stderr, "◆ PUBLICATION\n")
 	is.Contains(stderr, "Open blocking findings from the latest review")
-	is.Contains(stderr, "Manual address reason")
+	is.NotContains(stderr, "Manual address reason", "retry must not re-prompt for the already saved 1st finding")
 	is.Contains(stderr, "Waiver reason")
-	is.Contains(stderr, "  ! Earlier finding 1 marked addressed manually: Verified direct repair.\n")
 	is.Contains(stderr, "  ! Earlier finding 2 waived: Accepted compatibility risk.\n")
-	state, _ := fixture.loadFinalTask(taskID)
-	must.Len(state.Reviews, 2)
-	prior := state.Reviews[0]
+	loadedState, _ := fixture.loadFinalTask(taskID)
+	must.Len(loadedState.Reviews, 2)
+	prior := loadedState.Reviews[0]
 	must.Len(prior.Findings, 2)
 	is.Equal("Verified direct repair.", prior.Findings[0].AddressedManually)
 	is.Equal("Accepted compatibility risk.", prior.Findings[1].Waiver)
-	latest, ok := taskstate.LatestReview(state)
+	latest, ok := taskstate.LatestReview(loadedState)
 	must.True(ok)
 	is.Equal(2, latest.Attempt)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
 	is.Empty(latest.Findings)
-	assertPRDelivered(t, state)
+	assertPRDelivered(t, loadedState)
 	show, _ := fixture.mustExecute("task", "show", "review", taskID, "1")
 	is.Contains(show, "Outcome: passed_with_waivers")
 }

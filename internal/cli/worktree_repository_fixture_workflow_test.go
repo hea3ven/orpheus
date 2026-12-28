@@ -23,6 +23,7 @@ type memoryWorktreeRepo struct {
 	refs            map[string]string
 	commits         map[string]memoryCommit
 	worktrees       map[string]*memoryWorktree
+	pathModes       map[string]fs.FileMode
 	afterNextCommit func(*memoryWorktree) error
 }
 
@@ -114,6 +115,9 @@ func (r *memoryWorktreeRepo) LocalBranchExists(_ context.Context, dir, branch st
 }
 
 func (r *memoryWorktreeRepo) PathMode(path string) (fs.FileMode, error) {
+	if mode, ok := r.pathModes[path]; ok {
+		return mode, nil
+	}
 	if r.worktrees[path] != nil || r.root == path {
 		return fs.ModeDir, nil
 	}

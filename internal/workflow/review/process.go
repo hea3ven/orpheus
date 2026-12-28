@@ -38,9 +38,6 @@ func currentReview(current *work.State, owner work.AttemptRef) (*work.Workflow, 
 // ChildPIDChange checkpoints only the direct child at its reserved live owner.
 func ChildPIDChange(owner work.AttemptRef, pid int) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
-		if err := current.CheckActiveAttempt(owner); err != nil {
-			return false, err
-		}
 		w, _, err := currentReview(current, owner)
 		if err != nil {
 			return false, err
@@ -48,9 +45,6 @@ func ChildPIDChange(owner work.AttemptRef, pid int) phaseexec.Change {
 		execution, err := w.Execution(work.ExecutionRef{Phase: owner.Phase, Step: owner.Step})
 		if err != nil {
 			return false, err
-		}
-		if pid <= 0 || execution.ChildPID != 0 && execution.ChildPID != pid {
-			return false, errors.New("reviewer direct-child identity conflicts with its owner")
 		}
 		if execution.ChildPID == pid {
 			return false, nil
@@ -62,34 +56,14 @@ func ChildPIDChange(owner work.AttemptRef, pid int) phaseexec.Change {
 
 // ProcessChange settles the exact reserved slot using its observed native exit
 // or startup failure. Read-only recovery is retained in this same process save.
-func ProcessChange(attempt int, stepName string, observed ProcessObservation) phaseexec.Change {
+func ProcessChange(observed ProcessObservation) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
 		owner := observed.Address
-		if err := current.CheckActiveAttempt(owner); err != nil {
-			return false, err
-		}
-		w, phase, err := currentReview(current, owner)
+		_, phase, err := currentReview(current, owner)
 		if err != nil {
 			return false, err
 		}
-		projected, err := taskstate.Project(*current)
-		if err != nil {
-			return false, err
-		}
-		latest, ok := taskstate.LatestReview(projected)
-		if !ok || latest.Attempt != attempt || owner.Step == nil {
-			return false, errors.New("review execution result has a different owner")
-		}
-		step, ok := phase.Steps[*owner.Step].(*work.AgentReviewStep)
-		if !ok || w.ReviewContracts[phase.Contract].Slots[step.Slot].ConfigKey != stepName {
-			return false, errors.New("execution result does not identify its captured review slot")
-		}
-		if observed.Process == nil {
-			return false, errors.New("reviewer completion requires the actual observed process outcome")
-		}
-		if observed.ChildPID < 0 || step.Execution.ChildPID != 0 && step.Execution.ChildPID != observed.ChildPID {
-			return false, errors.New("review process identity differs from its recorded child")
-		}
+		step := phase.Steps[*owner.Step].(*work.AgentReviewStep)
 		if observed.ChildPID > 0 {
 			step.Execution.ChildPID = observed.ChildPID
 		}

@@ -225,7 +225,7 @@ func pipelineOperation(op phaseexec.Operation) phaseexec.Selection[PipelineReque
 func (s *PipelineExecution) Next(current work.State) (phaseexec.Selection[PipelineRequest, PipelineOutcome], error) {
 	s.opts.current = &current
 	if !s.initialized {
-		if err := s.initialize(current); err != nil {
+		if err := s.initialize(); err != nil {
 			return phaseexec.Selection[PipelineRequest, PipelineOutcome]{}, err
 		}
 	}
@@ -280,10 +280,7 @@ func pipelineInputID(request PipelineRequest) phaseexec.InputID {
 	}
 }
 
-func (s *PipelineExecution) initialize(current work.State) error {
-	if err := validatePipelineExecution(s.opts, current); err != nil {
-		return err
-	}
+func (s *PipelineExecution) initialize() error {
 	if s.opts.Execution.Resumed() {
 		index, err := pipelineStartIndex(s.opts.Pipeline, s.opts.Execution.step)
 		if err != nil {

@@ -2,56 +2,22 @@ package review
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-// CheckoutRecoveryOptions supplies the existing attached conversation and its
-// runner. A missing prompt, cancellation, EOF, or false answer preserves changes.
+// CheckoutRecoveryOptions supplies the existing attached conversation for
+// checkout rollback. A missing prompt, cancellation, EOF, or false answer preserves changes.
 type CheckoutRecoveryOptions struct {
-	Context  context.Context
 	Owner    work.AttemptRef
 	TaskID   string
-	Runner   phaseexec.Runner
 	Prompt   func(CheckoutViolation) (bool, error)
 	Restore  func(context.Context, string, CommittedCandidate) error
 	Output   io.Writer
 	Reporter progress.Reporter
-}
-
-// ResolveCheckoutRecovery drives the phase-owned recovery boundary. It always
-// stops the invocation when recovery is required, even after successful rollback.
-func ResolveCheckoutRecovery(opts CheckoutRecoveryOptions) error {
-	current, err := opts.Runner.Load(context.WithoutCancel(opts.Context))
-	if err != nil {
-		return err
-	}
-	phase := CheckoutRecovery{Restore: opts.Restore}
-	selected, err := phase.Next(current, opts.Owner)
-	if err != nil {
-		return err
-	}
-	request, required := selected.Input()
-	if !required {
-		return nil
-	}
-	report := checkoutRecoveryReporter{taskID: opts.TaskID, reporter: opts.Reporter, output: opts.Output}
-	answer, err := report.prompt(opts.Context, request, opts.Prompt)
-	if err != nil || !answer.Restore {
-		return errors.Join(request.Advice(), err, report.report(opts.Context, request.Violation, phase, false, err))
-	}
-	op, err := phase.Respond(current, request.ID, answer)
-	if err != nil {
-		return errors.Join(request.Advice(), err, report.report(opts.Context, request.Violation, phase, false, err))
-	}
-	saved, err := opts.Runner.Execute(opts.Context, current, op)
-	receiptSaved := err == nil && saved.RepositoryID != ""
-	return errors.Join(request.Advice(), err, report.report(opts.Context, request.Violation, phase, receiptSaved, err))
 }
 
 // Advice explains why even a successful rollback leaves the review failed.

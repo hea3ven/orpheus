@@ -412,7 +412,7 @@ func diagnoseImplementationRunRecovery(
 	}
 	outcome := string(inspection.Condition)
 	if fix && inspection.Condition == phaseexec.AttachedExecutionRecoverable {
-		reconciled, err := implementation.ReconcileRun(ctx, runner, run.Attempt, "doctor_fix", probe)
+		reconciled, err := implementation.ReconcileRun(ctx, runner, "doctor_fix", probe)
 		switch {
 		case err != nil:
 			outcome = "interruption_failed"
@@ -445,7 +445,7 @@ func diagnoseReviewRecovery(
 	inspection := phaseexec.InspectAttachedExecution(execution.Execution, probe)
 	outcome := string(inspection.Condition)
 	if fix && inspection.Condition == phaseexec.AttachedExecutionRecoverable {
-		reconciled, err := review.ReconcileExecution(ctx, runner, execution.Attempt, "doctor_fix", probe)
+		reconciled, err := review.ReconcileExecution(ctx, runner, "doctor_fix", probe)
 		switch {
 		case err != nil:
 			outcome = "interruption_failed"

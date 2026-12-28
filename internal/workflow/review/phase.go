@@ -244,11 +244,9 @@ func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
 		s.initial = false
 		return run(op), nil
 	}
-	if repair, ok := selected.Outcome(); ok {
-		repair.PipelineRanThisInvocation = s.completed
-		return finish(repair), nil
-	}
-	return PhaseSelection{}, errors.New("repair admission must continue the pending review before selecting a repair")
+	repair, _ := selected.Outcome()
+	repair.PipelineRanThisInvocation = s.completed
+	return finish(repair), nil
 }
 
 func (s *Phase) beginAdmission(owner work.AttemptRef, mode AdmissionMode) {

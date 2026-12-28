@@ -23,11 +23,6 @@ func ReserveChange(opts Reservation, at time.Time) phaseexec.Change {
 		if opts.Context != nil && *opts.Context != *c || opts.WorkDirectory != "" && opts.WorkDirectory != c.Directory || opts.Worktree != "" && opts.Worktree != c.Directory || opts.Branch != "" && opts.Branch != c.TaskBranch || opts.BaselineCommit != "" && opts.BaselineCommit != c.Baseline.Commit {
 			return false, errors.New("implementation request differs from the prepared workflow context")
 		}
-		if previous, ok := w.LastPhase().(*work.ImplementationPhase); ok {
-			if _, running := previous.Execution.Process.(*work.RunningProcess); running {
-				return false, taskstate.ErrActiveRun
-			}
-		}
 		targets, advisories, err := findingInputs(*current, opts.ReviewFollowUp)
 		if err != nil {
 			return false, err
@@ -103,13 +98,7 @@ func executionLaunch(current *work.State, launch *taskstate.AgentLaunch) (work.E
 	if launch.Mode == taskstate.AgentLaunchFresh {
 		return &work.FreshExecution{FallbackReason: launch.FallbackReason}, nil
 	}
-	if launch.Mode != taskstate.AgentLaunchResumed {
-		return nil, errors.New("unknown execution launch mode")
-	}
 	source := launch.SourceExecution
-	if source == nil || source.RepositoryID != current.RepositoryID || source.TaskID != current.TaskID || source.Workflow < 0 || source.Workflow != len(current.Workflows)-1 || source.Step != nil || source.BranchSync != nil {
-		return nil, errors.New("resumed source execution does not belong to the owning workflow")
-	}
 	ref := work.ExecutionRef{Phase: source.Phase}
 	if _, err := current.Workflows[source.Workflow].Execution(ref); err != nil {
 		return nil, fmt.Errorf("resumed source execution: %w", err)
@@ -137,9 +126,6 @@ func ChildPIDChange(owner work.AttemptRef, pid int) phaseexec.Change {
 		if err != nil {
 			return false, err
 		}
-		if pid <= 0 || p.Execution.ChildPID != 0 && p.Execution.ChildPID != pid {
-			return false, errors.New("direct child identity conflicts with implementation ownership")
-		}
 		if p.Execution.ChildPID == pid {
 			return false, nil
 		}
@@ -154,12 +140,6 @@ func ProcessChange(owner work.AttemptRef, result work.ProcessResult, pid int) ph
 		if err != nil {
 			return false, err
 		}
-		if result == nil {
-			return false, errors.New("implementation requires an actual process observation")
-		}
-		if pid < 0 || p.Execution.ChildPID != 0 && pid != p.Execution.ChildPID {
-			return false, errors.New("observed process identity differs from its recorded child")
-		}
 		if pid > 0 {
 			p.Execution.ChildPID = pid
 		}
@@ -170,9 +150,6 @@ func ProcessChange(owner work.AttemptRef, result work.ProcessResult, pid int) ph
 
 func UsageChange(owner work.AttemptRef, opts taskstate.RecordRunUsageOptions) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
-		if owner.Workflow < 0 || owner.Workflow >= len(current.Workflows) || owner.Step != nil || owner.BranchSync != nil {
-			return false, errors.New("usage does not identify an implementation owner")
-		}
 		execution, err := current.Workflows[owner.Workflow].Execution(work.ExecutionRef{Phase: owner.Phase})
 		if err != nil {
 			return false, err
@@ -194,10 +171,6 @@ func CompletionChange(owner work.AttemptRef, opts taskstate.CompleteRunOptions, 
 			return false, nil
 		}
 		w := &current.Workflows[owner.Workflow]
-		supplied := opts.PublicationCommitSubject != "" || opts.PublicationCommitBody != "" || opts.PRDescription != ""
-		if w.PublicationLocked() && supplied {
-			return false, errors.New("publication content is read-only after publication starts")
-		}
 		if w.Publication == nil {
 			w.Publication = &work.PublicationContent{CommitSubject: opts.CommitSubject, CommitBody: opts.CommitBody}
 		}

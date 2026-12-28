@@ -11,6 +11,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -617,5 +618,87 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		assert.Equal(t, taskWorkflowRepoRoot, f.agent.launches[2].dir)
 		require.Len(t, final.Runs, 2)
 		assert.Equal(t, "custom-impl", final.Runs[1].Execution.Profile)
+	})
+
+	t.Run("same mode refuses wrong branch and partial worktree retry verifies registration", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"app.txt": "base\n"})
+		f.configureImplementer("implementer", agent.Profile{Command: "unused-agent"})
+		git := &resetFixtureGit{memoryWorktreeRepo: repo}
+		f.options.Dependencies.DispatchGit = git
+		f.options.Dependencies.OutputGit = git
+		f.options.Dependencies.AgentGit = git
+		f.options.Dependencies.ReviewCandidateGit = git
+		f.wireWorktreeReview(repo)
+
+		branch, _ := f.expectedTarget(taskID)
+		f.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}
+		f.mustExecute("task", "run", taskID)
+		wt := f.requireTaskWorktree(repo, taskID)
+		wt.write("untracked.txt", "operator scratch\n")
+		wtHead := wt.head
+
+		_, _, err := f.executeWithInput("y\n", "task", "reset", taskID)
+		require.NoError(t, err)
+		wt.branch = "operator"
+		_, _, err = f.execute("task", "run", taskID)
+		require.ErrorContains(t, err, "operator")
+		assert.Empty(t, git.applies, "wrong branch must not be reset")
+		assert.Equal(t, "operator scratch\n", wt.files["untracked.txt"], "wrong branch must not discard untracked files")
+		assert.Equal(t, wtHead, wt.head)
+
+		// Now switch to repo-root migration and test partial directory + stale registration recovery.
+		wt.branch = branch
+		for _, partial := range []bool{false, true} {
+			t.Run(fmt.Sprintf("partial_dir_%t", partial), func(t *testing.T) {
+				f2 := newCommandWorkflow(t).withTaskRunner()
+				id2 := f2.withOpenTask()
+				repo2 := f2.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"app.txt": "base\n"})
+				f2.configureImplementer("implementer", agent.Profile{Command: "unused-agent"})
+				git2 := &resetFixtureGit{memoryWorktreeRepo: repo2}
+				f2.options.Dependencies.DispatchGit = git2
+				f2.options.Dependencies.OutputGit = git2
+				f2.options.Dependencies.AgentGit = git2
+				f2.options.Dependencies.ReviewCandidateGit = git2
+				f2.wireWorktreeReview(repo2)
+
+				branch2, wtDir2 := f2.expectedTarget(id2)
+				f2.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}
+				f2.mustExecute("task", "run", id2)
+				previousHead := f2.requireTaskWorktree(repo2, id2).head
+
+				_, _, err := f2.executeWithInput("y\n", "task", "reset", id2, "--repo-root")
+				require.NoError(t, err)
+				targetCommit := repo2.advanceOriginMain("reset target")
+				git2.partialMigrationError = errors.New("interrupted after remove")
+				_, _, err = f2.execute("task", "run", id2)
+				require.ErrorIs(t, err, git2.partialMigrationError)
+				git2.partialMigrationError = nil
+
+				// Simulate lingering partial dir and/or stale registration left by interrupted removal.
+				if partial {
+					git2.partialDir = wtDir2
+				}
+				git2.staleRegistration = &gitmeta.Worktree{Path: wtDir2, Branch: branch2, Head: previousHead}
+				_, _, err = f2.execute("task", "run", id2)
+				require.ErrorContains(t, err, "expected recorded reset target")
+				assert.NotNil(t, git2.staleRegistration)
+
+				git2.staleRegistration.Head = targetCommit
+				git2.obstruction = errors.New("ignored operator file")
+				_, _, err = f2.execute("task", "run", id2)
+				require.ErrorIs(t, err, git2.obstruction)
+				assert.NotNil(t, git2.staleRegistration)
+
+				git2.obstruction = nil
+				f2.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}
+				f2.mustExecute("task", "run", id2)
+				assert.Empty(t, git2.partialDir)
+				assert.Nil(t, git2.staleRegistration)
+				assert.Equal(t, branch2, repo2.worktrees[taskWorkflowRepoRoot].branch)
+				assert.Equal(t, targetCommit, repo2.worktrees[taskWorkflowRepoRoot].head)
+			})
+		}
 	})
 }

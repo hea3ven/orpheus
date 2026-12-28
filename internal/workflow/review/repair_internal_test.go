@@ -1,36 +1,30 @@
-package review_test
+package review
 
 import (
 	"testing"
 	"time"
 
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestRepairAdmissionUsesCompletedLoopsSinceLastManualAssessment(t *testing.T) {
+func TestAutonomousRepairStreakCountsCompletedLoopsSinceLastManualAssessment(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		assessment work.ManualAssessment
 		newWork    bool
-		wantRepair bool
+		wantStreak int
 	}{
-		{name: "duplicate review of one repair is not another loop", wantRepair: true},
-		{name: "abort does not reset a spent streak", assessment: &work.AbortedReview{At: repairHistoryTime(85), Reason: "Operator stopped"}},
-		{name: "approval resets a spent streak", assessment: &work.ApprovedReview{At: repairHistoryTime(85)}, wantRepair: true},
-		{name: "requested changes reset a spent streak", assessment: &work.RequestedChanges{At: repairHistoryTime(85), Targets: []work.FindingRef{{Phase: 10, Step: 0, Finding: 0}}}, wantRepair: true},
-		{name: "previous workflows do not spend this workflow's budget", newWork: true, wantRepair: true},
+		{name: "duplicate review of one repair is not another loop", wantStreak: 3},
+		{name: "abort does not reset a spent streak", assessment: &work.AbortedReview{At: repairHistoryTime(85), Reason: "Operator stopped"}, wantStreak: 4},
+		{name: "approval resets a spent streak", assessment: &work.ApprovedReview{At: repairHistoryTime(85)}, wantStreak: 0},
+		{name: "requested changes reset a spent streak", assessment: &work.RequestedChanges{At: repairHistoryTime(85), Targets: []work.FindingRef{{Phase: 10, Step: 0, Finding: 0}}}, wantStreak: 0},
+		{name: "previous workflows do not spend this workflow's budget", newWork: true, wantStreak: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			paths := newTestPaths(t)
-			require.NoError(t, testutil.WriteConfigYAML(paths, review.ConfigFile, map[string]any{
-				"reviews": map[string]any{"pipelines": map[string]review.Pipeline{
-					"automated": {Steps: []review.Step{{Kind: review.KindAgentReview, Name: "reviewer"}}},
-				}},
-			}))
 			snapshot := testutil.ReviewableWork("repo", "task", "/fixture/repo", "orpheus/task")
 			w := snapshot.ActiveWorkflow()
 			w.ReviewContracts = []work.ReviewContract{
@@ -38,7 +32,7 @@ func TestRepairAdmissionUsesCompletedLoopsSinceLastManualAssessment(t *testing.T
 				{PipelineKey: "automated", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "reviewer"}, {Kind: work.ReviewManual, ConfigKey: "assessment", RepairAssessment: true}}},
 			}
 			blockedReview(w, 1, 10)
-			loops := 3 // The default limit is four. The retried review below adds no loop.
+			loops := 3
 			if tc.assessment != nil || tc.newWork {
 				loops = 4
 			}
@@ -64,18 +58,9 @@ func TestRepairAdmissionUsesCompletedLoopsSinceLastManualAssessment(t *testing.T
 				blockedReview(w, output, 100)
 			}
 
-			admission := review.RepairAdmission{Paths: paths}
-			selected, err := admission.Next(snapshot)
-
+			view, err := taskstate.Project(snapshot)
 			require.NoError(t, err)
-			if tc.wantRepair {
-				outcome, ok := selected.Outcome()
-				require.True(t, ok, "Review should admit a new repair")
-				assert.Equal(t, []int{0}, outcome.FollowUp.FindingIndexes)
-			} else {
-				_, ok := selected.Operation()
-				assert.True(t, ok, "Review must first persist a new manual assessment")
-			}
+			assert.Equal(t, tc.wantStreak, autonomousRepairStreak(view))
 		})
 	}
 }

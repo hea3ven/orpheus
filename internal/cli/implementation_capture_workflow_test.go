@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/cli"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -453,4 +456,100 @@ func TestIntegrationWorkflowTaskRunUnchangedFollowUpReusesSelectedRevisionAcross
 	assert.NotContains(t, stderr3, "No changes; reused", "existing saved output must be context, not a new accomplishment")
 	assert.NotContains(t, stderr3, "R4", "review passes on reused R2 must not increment revision numbers")
 	assert.Len(t, f.agent.launches, 3)
+}
+
+func TestIntegrationWorkflowTaskRunCaptureRefusesUnknownWorkWrongBranchUnfinishedOpAndRetriesHookFailure(t *testing.T) {
+	setupReadyForCapture := func(t *testing.T, hookErr error) (*taskWorkflowFixture, string, *memoryWorktreeRepo, *memoryWorktree) {
+		t.Helper()
+		f := newCommandWorkflow(t).withTaskRunner()
+		id := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+		f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) {
+			w.write("filters.conf", "updated\n")
+			w.commitHookErr = hookErr
+		})
+		_, _, err := f.execute("task", "run", id)
+		require.ErrorIs(t, err, hookErr)
+		wt := f.requireTaskWorktree(repo, id)
+		wt.commitHookErr = nil
+		return f, id, repo, wt
+	}
+
+	t.Run("commit hook failure leaves output nil and retries cleanly", func(t *testing.T) {
+		hookErr := errors.New("pre-commit hook rejected formatting")
+		f, id, _, wt := setupReadyForCapture(t, hookErr)
+		before, _ := f.loadFinalTask(id)
+		require.Len(t, before.Runs, 1)
+		assert.Nil(t, before.Work.ActiveWorkflow().Phases[1].(*work.ImplementationPhase).Output)
+
+		// Retry captures cleanly and enters review without relaunching the implementer.
+		_, _, err := f.runError("q\n", "task", "run", id)
+		require.NoError(t, err)
+		after, _ := f.loadFinalTask(id)
+		require.NotNil(t, after.Work.ActiveWorkflow().Phases[1].(*work.ImplementationPhase).Output)
+		assert.Len(t, f.agent.launches, 1)
+		assert.Equal(t, "updated\n", wt.filesAt(wt.head)["filters.conf"])
+	})
+
+	t.Run("refuses unfinished native operation and wrong branch without recording output", func(t *testing.T) {
+		hookErr := errors.New("stop before commit")
+		f, id, repo, wt := setupReadyForCapture(t, hookErr)
+		headBefore := wt.head
+		refsBefore := maps.Clone(repo.refs)
+		opErr := errors.New("native merge active")
+		wt.operationErr = opErr
+		_, _, err := f.execute("task", "run", id)
+		require.ErrorIs(t, err, opErr)
+		assert.Equal(t, "updated\n", wt.files["filters.conf"])
+		assert.Equal(t, headBefore, wt.head)
+		assert.Equal(t, refsBefore, repo.refs)
+		for ref := range repo.refs {
+			assert.False(t, strings.HasSuffix(ref, "/output"), "refused capture must not create retention ref %q", ref)
+		}
+		wt.operationErr = nil
+
+		savedBranch := wt.branch
+		wt.branch = "other"
+		_, _, err = f.execute("task", "run", id)
+		require.ErrorContains(t, err, "requires HEAD attached")
+		assert.Equal(t, "updated\n", wt.files["filters.conf"])
+		assert.Equal(t, headBefore, wt.head)
+		assert.Equal(t, refsBefore, repo.refs)
+		for ref := range repo.refs {
+			assert.False(t, strings.HasSuffix(ref, "/output"), "refused capture must not create retention ref %q", ref)
+		}
+		wt.branch = savedBranch
+
+		after, _ := f.loadFinalTask(id)
+		assert.Nil(t, after.Work.ActiveWorkflow().Phases[1].(*work.ImplementationPhase).Output)
+	})
+
+	t.Run("interrupted capture retry refuses ordinary operator commit or different effort reflog prefix", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			action string
+		}{
+			{name: "ordinary operator commit", action: "commit"},
+			{name: "different effort sharing action prefix", action: "orpheus revision refs/orpheus/revisions/other/other"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hookErr := errors.New("stop after input checkpoint")
+				f, id, repo, wt := setupReadyForCapture(t, hookErr)
+				operatorCommit := f.commitOperatorChanges(wt, "Manual commit")
+				wt.reflog = gitmeta.ReflogEntry{Commit: operatorCommit, Action: tc.action}
+				refsBefore := maps.Clone(repo.refs)
+
+				_, _, err := f.execute("task", "run", id)
+				require.ErrorContains(t, err, "reflog does not identify this effort")
+				assert.Equal(t, "updated\n", wt.files["filters.conf"])
+				assert.Equal(t, operatorCommit, wt.head)
+				assert.Equal(t, refsBefore, repo.refs)
+				for ref := range repo.refs {
+					assert.False(t, strings.HasSuffix(ref, "/output"), "refused capture must not create retention ref %q", ref)
+				}
+				after, _ := f.loadFinalTask(id)
+				assert.Nil(t, after.Work.ActiveWorkflow().Phases[1].(*work.ImplementationPhase).Output)
+			})
+		}
+	})
 }

@@ -99,7 +99,7 @@ func (c ReviewContext) TaskID() string { return c.Task.ID }
 
 func reviewLifecycleOutcome(ctx ReviewAttemptContext, inspection phaseexec.AttachedExecutionInspection) ReviewLifecycleOutcome {
 	switch inspection.Condition {
-	case phaseexec.AttachedExecutionRecoverable, phaseexec.AttachedExecutionAlreadyRecovered:
+	case phaseexec.AttachedExecutionRecoverable:
 		return ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeExecutionRecovered, Context: ctx, RecoveryInspection: inspection}
 	case phaseexec.AttachedExecutionLive:
 		return ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeExecutionLive, Context: ctx, RecoveryInspection: inspection}
@@ -147,8 +147,7 @@ func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttempt
 	return review.PipelineRunOptions{
 		Effects: s.ReviewEffects,
 		ValidateAnswer: func(responseCtx context.Context, id phaseexec.InputID) error {
-			_, _, err := s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
-			return err
+			return s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
 		},
 		Source:       ctx.Source,
 		Task:         ctx.Task,

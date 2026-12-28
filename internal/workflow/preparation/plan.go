@@ -180,24 +180,16 @@ func (s *Service) validateInitialParent(ctx context.Context, item task.Task) err
 // Continuing an unfinished implementation reuses the files, not the agent session.
 // Backend metadata alone cannot authorize dirty reuse without local run history.
 func (s *Service) continuingRepoRootRun(history taskstate.TaskState, taskItem task.Task, expected tasktarget.Target, targetKind tasktarget.TargetKind) bool {
-	if targetKind != tasktarget.TargetMainSolo && targetKind != tasktarget.TargetRepoRootTeam {
+	if targetKind != tasktarget.TargetRepoRootTeam {
 		return false
 	}
-	latest, ok := taskstate.LatestRun(history)
-	if !ok || latest.Status == taskstate.RunStatusSucceeded && latest.Completion != nil {
-		return false
-	}
-	switch latest.Status {
-	case taskstate.RunStatusSucceeded, taskstate.RunStatusFailed, taskstate.RunStatusInterrupted:
-	default:
+	if _, ok := taskstate.LatestRun(history); !ok {
 		return false
 	}
 	facts, hasFacts := taskstate.GitFactsFor(s.Paths, history)
-	directory, hasDirectory := taskstate.WorkDirectoryFor(s.Paths, history)
 	clean := s.Paths.CanonicalPath
-	return hasFacts && hasDirectory && strings.TrimSpace(facts.Branch) == expected.Branch &&
+	return hasFacts && strings.TrimSpace(facts.Branch) == expected.Branch &&
 		pathutil.CleanPath(facts.Worktree, clean) == pathutil.CleanPath(expected.Worktree, clean) &&
-		pathutil.CleanPath(directory.Path, clean) == pathutil.CleanPath(expected.Worktree, clean) &&
 		metadataMatches(s.Paths, taskItem.OrpheusMetadata(), expected)
 }
 

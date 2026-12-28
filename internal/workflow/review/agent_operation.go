@@ -74,7 +74,7 @@ func (c *reviewerCommand) run(
 	checkCandidate CandidateCheck,
 ) phaseexec.Result {
 	if err := announceStep(opts, heading); err != nil {
-		_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(opts.Attempt.Attempt, step.Name, ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
+		_, recordErr := opts.AgentResults.Commit(context.WithoutCancel(ctx), ProcessChange(ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
 		return phaseexec.Result{Err: fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, errors.Join(err, recordErr))}
 	}
 	c.output = openStepOutput(opts)

@@ -118,16 +118,10 @@ func (s *PriorFindings) Next(current work.State, owner work.AttemptRef) (phaseex
 	return phaseexec.Return[PriorFindingsRequest](PriorFindingsOutcome{Blocked: taskstate.ReviewHasOpenBlockers(latest)}), nil
 }
 
-func (s *PriorFindings) Respond(current work.State, id phaseexec.InputID, answer PriorFindingsAnswer) (phaseexec.Operation, error) {
-	if id.Kind != priorFindingsKind || s.answered {
-		return phaseexec.Operation{}, phaseexec.ErrStaleInput
-	}
-	latest, ok, err := latestPriorReview(current)
+func (s *PriorFindings) Respond(current work.State, _ phaseexec.InputID, answer PriorFindingsAnswer) (phaseexec.Operation, error) {
+	latest, _, err := latestPriorReview(current)
 	if err != nil {
 		return phaseexec.Operation{}, err
-	}
-	if !ok {
-		return phaseexec.Operation{}, errors.New("prior finding response has no review")
 	}
 	var choices []priorFindingChoice
 	if !answer.Interrupted {
@@ -136,9 +130,6 @@ func (s *PriorFindings) Respond(current work.State, id phaseexec.InputID, answer
 		}
 		for _, disposition := range answer.Dispositions {
 			finding := latest.Findings[disposition.FindingIndex]
-			if finding.Address == nil {
-				return phaseexec.Operation{}, errors.New("finding has no workflow-owned address")
-			}
 			var decision work.FindingDisposition
 			switch disposition.Action {
 			case FreshReviewBlockerActionKeep:

@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -63,14 +62,12 @@ func (s *CheckoutRecovery) Next(current work.State, owner work.AttemptRef) (phas
 }
 
 func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, answer CheckoutRecoveryAnswer) (phaseexec.Operation, error) {
-	request, err := s.pending(current, id)
+	selected, err := s.Next(current, id.Owner)
 	if err != nil {
 		return phaseexec.Operation{}, err
 	}
-	return phaseexec.Operation{Name: "resolve review checkout recovery", ReloadBeforePrepare: true, Prepare: func(current *work.State) (phaseexec.Prepared, error) {
-		if _, err := s.pending(*current, id); err != nil {
-			return phaseexec.Prepared{}, err
-		}
+	request, _ := selected.Input()
+	return phaseexec.Operation{Name: "resolve review checkout recovery", Prepare: func(*work.State) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			if err := ctx.Err(); err != nil {
 				return phaseexec.Result{Err: err}
@@ -97,18 +94,6 @@ func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 	}}, nil
 }
 
-func (s *CheckoutRecovery) pending(current work.State, id phaseexec.InputID) (CheckoutRecoveryRequest, error) {
-	selected, err := s.Next(current, id.Owner)
-	if err != nil {
-		return CheckoutRecoveryRequest{}, err
-	}
-	request, ok := selected.Input()
-	if !ok || request.ID.Version != id.Version || request.ID.Kind != id.Kind || !request.ID.Owner.Equal(id.Owner) {
-		return CheckoutRecoveryRequest{}, phaseexec.ErrStaleInput
-	}
-	return request, nil
-}
-
 func checkoutRestorationChange(owner work.AttemptRef, cause error, at time.Time) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
 		_, phase, err := currentReview(current, owner)
@@ -116,9 +101,6 @@ func checkoutRestorationChange(owner work.AttemptRef, cause error, at time.Time)
 			return false, err
 		}
 		recovery := phase.CheckoutRecovery
-		if recovery == nil || recovery.RestoredAt != nil {
-			return false, errors.New("no unresolved checkout restoration")
-		}
 		if cause != nil {
 			recovery.Failures = append(recovery.Failures, work.ReadOnlyFailure{At: at, Reason: cause.Error()})
 		} else {

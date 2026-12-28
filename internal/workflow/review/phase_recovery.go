@@ -21,7 +21,7 @@ func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelecti
 	s.recovery = nil
 	inspection, _ := selected.Outcome()
 	switch inspection.Condition {
-	case phaseexec.AttachedExecutionRecoverable, phaseexec.AttachedExecutionAlreadyRecovered,
+	case phaseexec.AttachedExecutionRecoverable,
 		phaseexec.AttachedExecutionLive, phaseexec.AttachedExecutionUnverifiable:
 		view, err := taskstate.Project(current)
 		if err != nil {

@@ -5,6 +5,8 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +15,9 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
+	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -284,5 +289,357 @@ func pauseCommandAtParentRead(t *testing.T, fixture *taskWorkflowFixture, beta *
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+type failingBlockBackend struct {
+	*memoryTaskBackend
+	err error
+}
+
+func (b failingBlockBackend) Block(context.Context, string) error   { return b.err }
+func (b failingBlockBackend) Unblock(context.Context, string) error { return b.err }
+
+func TestIntegrationWorkflowTaskBlockingEnforcesExecutionReviewAndPublicationBoundaries(t *testing.T) {
+	at := workflowTime("2026-07-07T10:00:00Z")
+	basePrep := func() *work.PreparationPhase {
+		return &work.PreparationPhase{
+			Context: &work.WorkContext{
+				Directory:     taskWorkflowRepoRoot,
+				TaskBranch:    "orpheus/op-item",
+				CheckpointRef: "refs/orpheus/baselines/op-item/0",
+				Baseline:      work.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"},
+			},
+			EstablishedAt: &at,
+		}
+	}
+	completedImpl := func() *work.ImplementationPhase {
+		return &work.ImplementationPhase{
+			Execution:  work.AgentExecution{Profile: "implementer", Command: "agent", StartedAt: at, Process: &work.ExitedProcess{At: at, Code: new(0)}},
+			Completion: &work.Completion{CommitSubject: "feat: completed", CommitBody: "Done.", TechnicalExplanation: "Notes.", CompletedAt: at},
+			Output:     &work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"},
+		}
+	}
+	reviewScope := work.ReviewScope{
+		Requirements: "Requirements",
+		Output:       work.OutputRef{Phase: 1},
+		Destination:  &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"},
+	}
+	writeErr := errors.New("source unavailable")
+	storageErr := errors.New("unreadable history")
+	absentProbe := func(int) (agentexec.ProcessLiveness, error) { return agentexec.ProcessAbsent, nil }
+	pubContent := &work.PublicationContent{CommitSubject: "feat: completed", CommitBody: "Done.", PRDescription: "PR body."}
+
+	for _, tc := range []struct {
+		name        string
+		status      taskmodel.Status
+		metadata    taskmodel.Metadata
+		build       func(*testing.T) *work.State
+		probe       phaseexec.ProcessProbe
+		readErr     error
+		mutationErr error
+		wantErr     string
+		wantCause   error
+	}{
+		{
+			name: "failed targeted repair retains prior blocked review",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
+					Phases: []work.Phase{
+						basePrep(),
+						completedImpl(),
+						&work.ReviewPhase{
+							StartedAt: at, Scope: reviewScope,
+							Steps: []work.ReviewStep{&work.ManualReviewStep{
+								Slot: 0,
+								Findings: []work.Finding{{
+									Classification: work.FindingBlocking, Title: "Fix", Description: "Fix it",
+									Dispositions: []work.FindingDisposition{&work.RepairRequired{At: at}},
+								}},
+								Decision: &work.RequestedChanges{At: at},
+							}},
+						},
+						&work.ImplementationPhase{
+							Input:          &work.OutputRef{Phase: 1},
+							TargetFindings: []work.FindingRef{{Phase: 2, Step: 0, Finding: 0}},
+							Execution:      work.AgentExecution{Profile: "implementer", Command: "agent", StartedAt: at, Process: &work.ExitedProcess{At: at, Code: new(1)}},
+						},
+					},
+				}}}
+			},
+		},
+		{
+			name: "live child refuses blocking",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					Phases: []work.Phase{basePrep(), &work.ImplementationPhase{
+						Execution: work.AgentExecution{Profile: "implementer", Command: "agent", StartedAt: at, SupervisorPID: 10, ChildPID: 11, Process: &work.RunningProcess{}},
+					}},
+				}}}
+			},
+			probe: func(pid int) (agentexec.ProcessLiveness, error) {
+				if pid == 11 {
+					return agentexec.ProcessLive, nil
+				}
+				return agentexec.ProcessAbsent, nil
+			},
+			wantErr: "child_pid_live",
+		},
+		{
+			name: "probe failure refuses blocking",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					Phases: []work.Phase{basePrep(), &work.ImplementationPhase{
+						Execution: work.AgentExecution{Profile: "implementer", Command: "agent", StartedAt: at, SupervisorPID: 10, ChildPID: 11, Process: &work.RunningProcess{}},
+					}},
+				}}}
+			},
+			probe: func(int) (agentexec.ProcessLiveness, error) {
+				return agentexec.ProcessUnknown, errors.New("permission denied")
+			},
+			wantErr: "probe_failed",
+		},
+		{
+			name: "live reviewer refuses blocking",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "ai", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "reviewer"}}}},
+					Phases: []work.Phase{basePrep(), completedImpl(), &work.ReviewPhase{
+						StartedAt: at, Scope: reviewScope,
+						Steps: []work.ReviewStep{&work.AgentReviewStep{
+							Slot:      0,
+							Execution: work.AgentExecution{Profile: "reviewer", Command: "agent", StartedAt: at, SupervisorPID: 10, ChildPID: 11, Process: &work.RunningProcess{}},
+						}},
+					}},
+				}}}
+			},
+			probe:   func(int) (agentexec.ProcessLiveness, error) { return agentexec.ProcessLive, nil },
+			wantErr: "active or unverifiable execution",
+		},
+		{
+			name: "handoff awaiting capture refuses blocking",
+			build: func(*testing.T) *work.State {
+				impl := completedImpl()
+				impl.Output = nil
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					Phases: []work.Phase{basePrep(), impl},
+				}}}
+			},
+			wantErr: "review boundary",
+		},
+		{
+			name: "waiting manual review refuses blocking",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
+					Phases: []work.Phase{basePrep(), completedImpl(), &work.ReviewPhase{
+						StartedAt: at, Scope: reviewScope,
+						Steps: []work.ReviewStep{&work.ManualReviewStep{Slot: 0}},
+					}},
+				}}}
+			},
+			wantErr: "review boundary",
+		},
+		{
+			name: "waiting automated decision refuses blocking",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "checks", Slots: []work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "test"}}}},
+					Phases: []work.Phase{basePrep(), completedImpl(), &work.ReviewPhase{
+						StartedAt: at, Scope: reviewScope,
+						Steps: []work.ReviewStep{&work.CheckStep{
+							Slot:   0,
+							Result: &work.CheckResult{ExitCode: new(1), FinishedAt: at},
+							Findings: []work.Finding{{
+								Classification: work.FindingBlocking, Title: "Check failed", Description: "Failure",
+								Dispositions: []work.FindingDisposition{&work.RepairRequired{}},
+							}},
+						}},
+					}},
+				}}}
+			},
+			wantErr: "review boundary",
+		},
+		{
+			name: "passed review refuses blocking",
+			build: func(*testing.T) *work.State {
+				return &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
+					Phases: []work.Phase{basePrep(), completedImpl(), &work.ReviewPhase{
+						StartedAt: at, Scope: reviewScope,
+						Steps: []work.ReviewStep{&work.ManualReviewStep{Slot: 0, Decision: &work.ApprovedReview{At: at}}},
+					}},
+				}}}
+			},
+			wantErr: "review boundary",
+		},
+		{
+			name:     "published PR refuses blocking",
+			metadata: taskmodel.Metadata{taskmodel.MetadataPRURL: "https://example.invalid/pr/1"},
+			wantErr:  "publication boundary",
+		},
+		{
+			name: "publication in progress refuses blocking",
+			build: func(t *testing.T) *work.State {
+				pub := &work.PublicationPhase{
+					Review:      work.ReviewRef{Phase: 2},
+					Input:       work.PublicationInput{Code: work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"}, Provenance: work.InputReviewed},
+					Comparison:  work.PublicationComparison{Relationship: "reviewed"},
+					Destination: work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"},
+					Target:      &work.PullRequestTarget{},
+				}
+				s := &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					Publication:     pubContent,
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
+					Phases: []work.Phase{
+						basePrep(), completedImpl(),
+						&work.ReviewPhase{StartedAt: at, Scope: reviewScope, Steps: []work.ReviewStep{&work.ManualReviewStep{Slot: 0, Decision: &work.ApprovedReview{At: at}}}},
+						pub,
+					},
+				}}}
+				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
+				pub.Operation = &work.PublicationOperation{StartedAt: at, Ref: "refs/orpheus/revisions/alpha/op-item/0/3", Public: &work.CodeIdentity{Commit: "public-commit", Tree: "public-tree"}}
+				return s
+			},
+			wantErr: "publication boundary",
+		},
+		{
+			name: "active sync conflict refuses blocking",
+			build: func(t *testing.T) *work.State {
+				pub := &work.PublicationPhase{
+					Review:      work.ReviewRef{Phase: 2},
+					Input:       work.PublicationInput{Code: work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"}, Provenance: work.InputReviewed},
+					Comparison:  work.PublicationComparison{Relationship: "reviewed"},
+					Destination: work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"},
+					Target:      &work.PullRequestTarget{},
+				}
+				s := &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
+					Publication:     pubContent,
+					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
+					Phases: []work.Phase{
+						basePrep(), completedImpl(),
+						&work.ReviewPhase{StartedAt: at, Scope: reviewScope, Steps: []work.ReviewStep{&work.ManualReviewStep{Slot: 0, Decision: &work.ApprovedReview{At: at}}}},
+						pub,
+					},
+				}}}
+				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
+				pub.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: "https://example.invalid/pr/1"}, ObservedAt: at}
+				s.Workflows[0].Phases = append(s.Workflows[0].Phases, &work.ExternalReviewPhase{
+					Publication: work.PublicationRef{Phase: 3},
+					BranchSyncs: []work.BranchSync{{
+						StartedAt:  at,
+						Checkpoint: work.BranchSyncCheckpoint{LocalHead: "output-commit", RemoteHead: "output-commit", MergeSource: "dest"},
+					}},
+				})
+				return s
+			},
+			wantErr: "publication boundary",
+		},
+		{
+			name:     "lost execution history refuses blocking",
+			metadata: taskmodel.Metadata{taskmodel.MetadataBranch: "orpheus/op-item", taskmodel.MetadataWorktree: "/fixture/worktree"},
+			wantErr:  "no run history",
+		},
+		{
+			name:    "closed work refuses blocking",
+			status:  taskmodel.StatusClosed,
+			wantErr: "only open or inactive in-progress",
+		},
+		{
+			name:    "cancelled work refuses blocking",
+			status:  taskmodel.StatusCancelled,
+			wantErr: "only open or inactive in-progress",
+		},
+		{
+			name:      "unreadable history refuses blocking",
+			readErr:   storageErr,
+			wantErr:   "cannot verify execution history",
+			wantCause: storageErr,
+		},
+		{
+			name:        "failed source write advises inspection",
+			mutationErr: writeErr,
+			wantErr:     "inspect `orpheus task show op-item`",
+			wantCause:   writeErr,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, blocked := range []bool{true, false} {
+				if !blocked && tc.status.Terminal() {
+					continue
+				}
+				f := newCommandWorkflow(t).withTaskRunner()
+				status := tc.status
+				if status == "" {
+					status = taskmodel.StatusInProgress
+				}
+				if !blocked {
+					status = taskmodel.StatusBlocked
+				}
+				item := taskmodel.Task{
+					ID:        "op-item",
+					Title:     "Item",
+					IssueType: taskmodel.IssueTypeTask,
+					Status:    status,
+					Metadata:  tc.metadata,
+				}
+				f.backend = newMemoryTaskBackend([]taskmodel.Task{item})
+				f.withRegisteredRepos(taskWorkflowRepository())
+				f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					if tc.mutationErr != nil {
+						return failingBlockBackend{memoryTaskBackend: f.backend, err: tc.mutationErr}, nil
+					}
+					return f.backend, nil
+				}
+				probe := tc.probe
+				if probe == nil {
+					probe = absentProbe
+				}
+				f.options.Dependencies.ProcessProbe = probe
+
+				var beforeWork work.State
+				if tc.build != nil {
+					ws := tc.build(t)
+					v, err := workstate.NewStore(f.paths).Save(*ws, 0)
+					require.NoError(t, err)
+					ws.Version = v
+					beforeWork = *ws
+				}
+				if tc.readErr != nil {
+					require.NoError(t, state.SetMemoryDataReadError(f.paths, func(path string) error {
+						if strings.Contains(path, "op-item") {
+							return tc.readErr
+						}
+						return nil
+					}))
+				}
+
+				cmd := "block"
+				if !blocked {
+					cmd = "unblock"
+				}
+				_, _, err := f.execute("task", cmd, "op-item")
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					if tc.wantCause != nil {
+						assert.ErrorIs(t, err, tc.wantCause)
+					}
+					assert.Equal(t, status, f.backend.tasks["op-item"].Status)
+				} else {
+					require.NoError(t, err)
+					if blocked {
+						assert.Equal(t, taskmodel.StatusBlocked, f.backend.tasks["op-item"].Status)
+					} else {
+						assert.Equal(t, taskmodel.StatusOpen, f.backend.tasks["op-item"].Status)
+					}
+				}
+				if tc.build != nil {
+					afterWork, loadErr := workstate.NewStore(f.paths).Load("alpha", "op-item")
+					require.NoError(t, loadErr)
+					assert.Equal(t, beforeWork, afterWork, "blocking never rewrites execution or review history")
+				}
+			}
+		})
 	}
 }

@@ -59,16 +59,10 @@ type PreparedCheckoutProbe struct {
 // HasPreparedTaskCheckout checks for an existing prepared checkout
 // or retained baseline using the supplied Git and path effects.
 func HasPreparedTaskCheckout(ctx context.Context, commands ProbeGit, probe PreparedCheckoutProbe) (bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	repoPath := strings.TrimSpace(probe.RepoPath)
-	if repoPath == "" {
-		return false, nil
-	}
 	if ref := strings.TrimSpace(probe.BaselineRef); ref != "" {
 		if err := commands.VerifyRef(ctx, repoPath, ref); err == nil {
 			return true, nil
@@ -125,10 +119,6 @@ func hasPreparedTaskWorktree(ctx context.Context, commands ProbeGit, repoPath, w
 // does not already exist, reuses an existing matching worktree, and refuses existing
 // paths or Git state that do not match the deterministic task plan.
 func SetupTaskWorktree(ctx context.Context, opts SetupOptions, commands WorktreeCommands) (Setup, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	plan, err := tasktarget.ExpectedTaskWorktree(opts.TaskWorktreeOptions)
 	if err != nil {
 		return Setup{}, err
@@ -192,10 +182,6 @@ func SetupTaskWorktree(ctx context.Context, opts SetupOptions, commands Worktree
 // Initial setup requires a clean checkout. Owned dirty retries validate the
 // existing task branch without fetching, switching branches, or changing files.
 func SetupRepoRootTaskBranch(ctx context.Context, opts SetupOptions, commands RepoRootCommands) (Setup, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	plan, err := tasktarget.ExpectedTaskWorktree(opts.TaskWorktreeOptions)
 	if err != nil {
 		return Setup{}, err

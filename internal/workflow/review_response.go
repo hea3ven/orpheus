@@ -2,61 +2,23 @@ package workflow
 
 import (
 	"context"
-	"errors"
-
-	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-// Respond submits an answer to a pending review assessment without advancing.
-func (s Controller) Respond(ctx context.Context, id InteractionID, response any) (View, error) {
-	base, current, err := s.inspectReviewResponse(ctx, id)
-	if err != nil {
-		return View{}, err
-	}
-	runner := s.runner(base.RepoID(), base.TaskID())
-
-	answer, ok := response.(review.Answer)
-	if _, pause := response.(PauseResponse); pause {
-		answer, ok = review.PauseAnswer{}, true
-	}
-	if !ok {
-		return View{}, errors.New("response does not match pending review interaction")
-	}
-	responses := review.Assessments{Paths: s.Paths, Repository: base.Source.Repository, Git: s.CandidateGit}
-	op, err := responses.Respond(current, phaseexec.InputID{Owner: id.Owner, Version: id.Version, Kind: string(id.Kind)}, answer)
-	if err != nil {
-		return View{}, err
-	}
-	saved, err := runner.Execute(ctx, current, op)
-	if err != nil {
-		return View{}, err
-	}
-	return interactionView(base.Task, saved)
-}
-
-// inspectReviewResponse is the existing source/owner/version gate shared by
-// attached conversations and the public response facade. It performs no save.
-func (s Controller) inspectReviewResponse(ctx context.Context, id InteractionID) (ReviewContext, work.State, error) {
+// inspectReviewResponse verifies that a pending review interaction is still
+// active before committing an answer from an attached conversation.
+func (s Controller) inspectReviewResponse(ctx context.Context, id InteractionID) error {
 	base, err := s.resolveTask(ctx, id.Owner.TaskID, "task run", true)
 	if err != nil {
-		return ReviewContext{}, work.State{}, err
-	}
-	if base.RepoID() != id.Owner.RepositoryID {
-		return ReviewContext{}, work.State{}, phaseexec.ErrStaleInput
+		return err
 	}
 	runner := s.runner(base.RepoID(), base.TaskID())
 	current, err := runner.Load(ctx)
 	if err != nil {
-		return ReviewContext{}, work.State{}, err
+		return err
 	}
 	view, err := interactionView(base.Task, current)
 	if err != nil {
-		return ReviewContext{}, work.State{}, err
+		return err
 	}
-	if err := validateInteractionID(view.Pending, id); err != nil {
-		return ReviewContext{}, work.State{}, err
-	}
-	return base, current, nil
+	return validateInteractionID(view.Pending, id)
 }

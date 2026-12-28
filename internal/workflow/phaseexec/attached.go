@@ -2,7 +2,6 @@ package phaseexec
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 
@@ -41,18 +40,12 @@ type AgentRun struct {
 // when RecordPID runs; a checkpoint error uses the launcher's kill/reap path.
 // Completion handoff, observed exit and usage remain distinct recording facts.
 func (a AttachedAgents) Run(ctx context.Context, owner work.AttemptRef, run AgentRun) agent.ExecutionResult {
-	if !run.Execution.Address.Equal(owner) {
-		return agent.ExecutionResult{Err: errors.New("attached execution differs from reserved owner")}
-	}
 	return run.Prepared.Run(ctx, a.Launcher, agent.PreparedRunOptions{
 		Execution: run.Execution, Workdir: run.Workdir, Branch: run.Branch,
 		Environment: run.Environment, Stdin: run.Stdin, Stdout: run.Stdout, Stderr: run.Stderr,
 		UsageEnvironment: run.UsageEnvironment, CaptureUsage: run.CaptureUsage,
 		Logger: run.Logger, Attempt: run.Attempt,
 		RecordChildPID: func(pid int) error {
-			if a.RecordPID == nil {
-				return errors.New("attached agent child PID recorder is required")
-			}
 			return a.RecordPID(owner, pid)
 		},
 	})

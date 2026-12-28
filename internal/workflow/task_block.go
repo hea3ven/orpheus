@@ -2,13 +2,12 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
 // BlockBackend supplies native task-source blocking and restoration.
@@ -33,9 +32,6 @@ type BlockService struct {
 // SetBlocked blocks or explicitly unblocks an item without advancing workflow.
 // An already satisfied request is a no-op, including after native reopening.
 func (s BlockService) SetBlocked(ctx context.Context, backend BlockBackend, repoID, id string, blocked bool) (bool, error) {
-	if backend == nil || s.Store == nil {
-		return false, errors.New("blocking requires a task source and execution history reader")
-	}
 	item, err := backend.Get(ctx, id)
 	if err != nil {
 		return false, fmt.Errorf("cannot inspect item %s; use `orpheus task show %s` before retrying: %w", id, id, err)

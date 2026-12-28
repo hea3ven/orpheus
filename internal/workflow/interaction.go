@@ -14,8 +14,6 @@ import (
 type InteractionKind string
 
 const (
-	InteractionManualReview        InteractionKind = "manual_review"
-	InteractionFindings            InteractionKind = "finding_dispositions"
 	InteractionPublicationRecovery InteractionKind = "publication_recovery"
 )
 
@@ -46,9 +44,6 @@ const (
 	DecisionPause     DecisionAction = "pause"
 	DecisionAuthorize DecisionAction = "authorize"
 )
-
-// PauseResponse leaves a review assessment pending.
-type PauseResponse struct{}
 
 func pendingInteraction(v View, snapshot taskstate.TaskState) (*Interaction, error) {
 	if v.Owner == nil || v.Next.Action == TaskRunActionNeedsAttention || v.Next.Action == TaskRunActionCompleted || snapshot.Work == nil || snapshot.Work.ActiveWorkflow() == nil {

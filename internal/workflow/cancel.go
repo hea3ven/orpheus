@@ -54,7 +54,7 @@ func (s CancelService) Cancel(ctx context.Context, repo task.Repository, backend
 	if err != nil {
 		return result, err
 	}
-	if item.ID != id || item.IssueType != task.IssueTypeTask {
+	if item.IssueType != task.IssueTypeTask {
 		return result, fmt.Errorf("%s is not an ordinary task", id)
 	}
 	if item.Status == task.StatusCancelled {
@@ -76,9 +76,6 @@ func (s CancelService) Cancel(ctx context.Context, repo task.Repository, backend
 		return result, err
 	}
 	if directory != "" {
-		if confirm == nil {
-			return result, errors.New("dedicated worktree requires confirmation")
-		}
 		ok, err := confirm(directory)
 		if err != nil || !ok {
 			return result, err
@@ -103,7 +100,7 @@ func (s CancelService) Cancel(ctx context.Context, repo task.Repository, backend
 
 func (s CancelService) cleanupCancelledTask(ctx context.Context, repo task.Repository, backend CancelBackend, id, directory string, snapshot taskstate.TaskState) finalization.WorktreeCleanupResult {
 	confirmed, err := backend.Get(ctx, id)
-	if err != nil || confirmed.ID != id || confirmed.Status != task.StatusCancelled {
+	if err != nil || confirmed.Status != task.StatusCancelled {
 		reason := "task source did not verify cancellation after the write"
 		if err != nil {
 			reason += ": " + err.Error()
