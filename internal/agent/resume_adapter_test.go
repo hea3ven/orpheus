@@ -1,3 +1,5 @@
+//go:build adapter
+
 package agent_test
 
 import (
@@ -18,7 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPrepareFollowUpResumeBuildsStructuredCommandsInBothLaunchModes(t *testing.T) {
+func TestIntegrationAdapterContractPrepareFollowUpResumeBuildsStructuredCommandsInBothLaunchModes(t *testing.T) {
 	tests := []struct {
 		name           string
 		harness        string
@@ -71,7 +73,7 @@ func TestPrepareFollowUpResumeBuildsStructuredCommandsInBothLaunchModes(t *testi
 	}
 }
 
-func TestPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
+func TestIntegrationAdapterContractPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	older := writeResumeTestSession(t, "pi", workdir, "older")
@@ -137,7 +139,7 @@ func TestPrepareFollowUpResumeSelectsLatestUsableCompatibleRun(t *testing.T) {
 	}
 }
 
-func TestPrepareFollowUpResumeSelectsSuccessfulResumedRunAfterCaptureReadFailure(t *testing.T) {
+func TestIntegrationAdapterContractPrepareFollowUpResumeSelectsSuccessfulResumedRunAfterCaptureReadFailure(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	session := writeResumeTestSession(t, "pi", workdir, "session-1")
@@ -198,7 +200,7 @@ func TestPrepareFollowUpResumeSelectsSuccessfulResumedRunAfterCaptureReadFailure
 	assert.Equal(t, session.ID, thirdLaunch.SourceSession.ID)
 }
 
-func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testing.T) {
+func TestIntegrationAdapterContractPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	deleted := taskstate.AgentSession{ID: "gone", LogPath: filepath.Join(testutil.CanonicalTempDir(t), "gone.jsonl")}
@@ -315,7 +317,7 @@ func TestPrepareFollowUpResumeFallsBackForRawIncompatibleAndUnsafeState(t *testi
 	}
 }
 
-func TestPrepareFollowUpResumeFallsBackWhenCodexHomeChanged(t *testing.T) {
+func TestIntegrationAdapterContractPrepareFollowUpResumeFallsBackWhenCodexHomeChanged(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	session := writeResumeTestSession(t, "codex", workdir, "codex-session")
@@ -361,7 +363,7 @@ func TestPrepareFollowUpResumeFallsBackWhenCodexHomeChanged(t *testing.T) {
 	})
 }
 
-func TestPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
+func TestIntegrationAdapterContractPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	otherWorkdir := filepath.Join(testutil.CanonicalTempDir(t), "other-worktree")
@@ -505,7 +507,7 @@ func TestPrepareFollowUpResumeAntigravityValidationAndFallbacks(t *testing.T) {
 	})
 }
 
-func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T) {
+func TestIntegrationAdapterContractExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	startedAt := time.Now().UTC()
@@ -539,7 +541,7 @@ func TestExecuteFailedResumedPiAccountsOnlyIncrementalUsageAndCost(t *testing.T)
 	assert.Equal(t, taskstate.UsageCaptureCaptured, got.UsageCapture.Status)
 }
 
-func TestExecuteCanceledResumedCodexAccountsOnlyIncrementalUsage(t *testing.T) {
+func TestIntegrationAdapterContractExecuteCanceledResumedCodexAccountsOnlyIncrementalUsage(t *testing.T) {
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	require.NoError(t, os.MkdirAll(workdir, 0o755))
 	session := writeResumeTestSession(t, "codex", workdir, "codex-session")
@@ -676,7 +678,7 @@ func resumeTestEnvironment(harness string, session taskstate.AgentSession) map[s
 	}
 }
 
-func TestSameCanonicalSessionComparesResolvedPathsAndIDs(t *testing.T) {
+func TestIntegrationAdapterContractSameCanonicalSessionComparesResolvedPathsAndIDs(t *testing.T) {
 	dir := testutil.CanonicalTempDir(t)
 	logPath := filepath.Join(dir, "session.jsonl")
 	require.NoError(t, os.WriteFile(logPath, []byte("{}\n"), 0o600))

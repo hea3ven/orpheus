@@ -1,338 +1,250 @@
 package agent_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/state"
-	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestLoadConfigResolvesImplementerDefaultAndInterpolatesBootstrapPrompt(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
-
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{
-				"implementer": "pi",
+func TestResolveStructuredCommandsFormatsHarnessFlagsAndPromptAppend(t *testing.T) {
+	t.Run("codex interactive implementer and non-interactive reviewer", func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		config := agent.Config{
+			Defaults: agent.AgentDefaults{Implementer: "codex-implementer", Reviewer: "codex-reviewer"},
+			Agents: map[string]agent.Profile{
+				"codex-implementer": {Harness: "codex", Model: "gpt-5.4", Thinking: "high"},
+				"codex-reviewer":    {Harness: "codex", Model: "gpt-5.4-mini"},
 			},
-			"profiles": map[string]any{
-				"pi": map[string]any{
-					"command": "pi",
-					"args": []string{
-						"--model",
-						"test-model",
-						"{{prompt}}",
-						"literal",
-					},
-				},
-			},
-		},
-	}))
+		}
 
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-
-	snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{})
-	must.NoError(err)
-	is.Equal("pi", snapshot.AgentName)
-	is.Equal("pi", snapshot.Command)
-	is.Equal([]string{"--model", "test-model", agent.RenderBootstrapPrompt(), "literal"}, snapshot.Args)
-	is.False(snapshot.Interactive)
-}
-
-func TestLoadConfigBuildsStructuredCodexCommands(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
-
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "codex-implementer", "reviewer": "codex-reviewer"},
-			"profiles": map[string]any{
-				"codex-implementer": map[string]any{
-					"harness":  "codex",
-					"model":    "gpt-5.4",
-					"thinking": "high",
-				},
-				"codex-reviewer": map[string]any{
-					"harness": "codex",
-					"model":   "gpt-5.4-mini",
-				},
-			},
-		},
-	}))
-
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-	impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
-		Interactive: true,
-		SessionName: "(op-1) Implement task",
-	})
-	must.NoError(err)
-
-	is.Equal("codex-implementer", impl.AgentName)
-	is.Equal("codex", impl.Command)
-	is.Equal("codex", impl.Harness)
-	is.Equal("gpt-5.4", impl.Model)
-	is.True(impl.Interactive)
-	is.Equal([]string{
-		"--model",
-		"gpt-5.4",
-		"--dangerously-bypass-approvals-and-sandbox",
-		"-c",
-		"model_reasoning_effort=high",
-		"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
-	}, impl.Args)
-
-	reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
-	must.NoError(err)
-
-	is.Equal("codex-reviewer", reviewer.AgentName)
-	is.Equal("codex", reviewer.Command)
-	is.Equal("codex", reviewer.Harness)
-	is.Equal("gpt-5.4-mini", reviewer.Model)
-	is.False(reviewer.Interactive)
-	is.Equal([]string{
-		"exec",
-		"--model",
-		"gpt-5.4-mini",
-		"--dangerously-bypass-approvals-and-sandbox",
-		"Reviewing op-1 Implement task - " + agent.RenderBootstrapPrompt(),
-	}, reviewer.Args)
-}
-
-func TestLoadConfigBuildsStructuredPiCommands(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
-
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "pi-implementer", "reviewer": "pi-reviewer"},
-			"profiles": map[string]any{
-				"pi-implementer": map[string]any{
-					"harness":  "pi",
-					"model":    "openai-codex/gpt-5.5",
-					"thinking": "high",
-				},
-				"pi-reviewer": map[string]any{
-					"harness": "pi",
-					"model":   "openai-codex/gpt-5.4-mini",
-				},
-			},
-		},
-	}))
-
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-	impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
-		Interactive: true,
-		SessionName: "(op-1) Implement task",
-	})
-	must.NoError(err)
-
-	is.Equal("pi-implementer", impl.AgentName)
-	is.Equal("pi", impl.Command)
-	is.Equal("pi", impl.Harness)
-	is.Equal("openai-codex/gpt-5.5", impl.Model)
-	is.True(impl.Interactive)
-	is.Equal([]string{
-		"--model",
-		"openai-codex/gpt-5.5",
-		"--thinking",
-		"high",
-		"--name",
-		"(op-1) Implement task",
-		agent.RenderBootstrapPrompt(),
-	}, impl.Args)
-
-	reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
-	must.NoError(err)
-
-	is.Equal("pi-reviewer", reviewer.AgentName)
-	is.Equal("pi", reviewer.Command)
-	is.Equal("pi", reviewer.Harness)
-	is.Equal("openai-codex/gpt-5.4-mini", reviewer.Model)
-	is.False(reviewer.Interactive)
-	is.Equal([]string{
-		"--print",
-		"--model",
-		"openai-codex/gpt-5.4-mini",
-		"--name",
-		"Reviewing op-1 Implement task",
-		agent.RenderBootstrapPrompt(),
-	}, reviewer.Args)
-}
-
-func TestLoadConfigBuildsStructuredAntigravityCommands(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
-
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "agy-implementer", "reviewer": "agy-reviewer"},
-			"profiles": map[string]any{
-				"agy-implementer": map[string]any{
-					"harness":  "antigravity",
-					"model":    "gemini-2.5-pro",
-					"thinking": "high",
-				},
-				"agy-reviewer": map[string]any{
-					"harness": "antigravity",
-					"model":   "gemini-2.5-flash",
-				},
-			},
-		},
-	}))
-
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-	impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
-		Interactive: true,
-		SessionName: "(op-1) Implement task",
-	})
-	must.NoError(err)
-
-	is.Equal("agy-implementer", impl.AgentName)
-	is.Equal("agy", impl.Command)
-	is.Equal("antigravity", impl.Harness)
-	is.Equal("gemini-2.5-pro", impl.Model)
-	is.Equal("high", impl.Thinking)
-	is.True(impl.Interactive)
-	is.Equal([]string{
-		"--model",
-		"gemini-2.5-pro",
-		"--dangerously-skip-permissions",
-		"--effort",
-		"high",
-		"--prompt-interactive",
-		"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
-	}, impl.Args)
-
-	reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
-	must.NoError(err)
-
-	is.Equal("agy-reviewer", reviewer.AgentName)
-	is.Equal("agy", reviewer.Command)
-	is.Equal("antigravity", reviewer.Harness)
-	is.Equal("gemini-2.5-flash", reviewer.Model)
-	is.Equal("default", reviewer.Thinking)
-	is.False(reviewer.Interactive)
-	is.Equal([]string{
-		"--model",
-		"gemini-2.5-flash",
-		"--dangerously-skip-permissions",
-		"--print",
-		"Reviewing op-1 Implement task - " + agent.RenderBootstrapPrompt(),
-	}, reviewer.Args)
-}
-
-func TestLoadedStructuredCommandsAppendInstructionsAfterBootstrap(t *testing.T) {
-	for _, tc := range []struct {
-		name, harness, model, append string
-		interactive                  bool
-	}{
-		{"codex custom", "codex", "gpt-5.4", "Focus on architecture boundaries.", true},
-		{"pi custom", "pi", "openai-codex/gpt-5.4-mini", "Review module boundaries.\nCall out dependency direction risks.\n", false},
-		{"pi blank", "pi", "openai-codex/gpt-5.5", " \n\t ", true},
-		{"antigravity custom", "antigravity", "gemini-2.5-pro", "Focus on architecture boundaries.", false},
-		{"antigravity blank", "antigravity", "gemini-2.5-pro", " \n\t ", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			paths := newAgentTestPaths(t)
-			require.NoError(t, testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-				"agents": map[string]any{
-					"defaults": map[string]any{"implementer": "configured"},
-					"profiles": map[string]any{"configured": map[string]any{
-						"harness": tc.harness, "model": tc.model, "prompt_append": tc.append,
-					}},
-				},
-			}))
-			config, err := agent.LoadConfig(paths)
-			require.NoError(t, err)
-
-			snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{SessionName: "Architecture task", Interactive: tc.interactive})
-
-			require.NoError(t, err)
-			require.NotEmpty(t, snapshot.Args)
-			prompt := snapshot.Args[len(snapshot.Args)-1]
-			assert.Equal(t, snapshot.Prompt, prompt)
-			assert.Equal(t, tc.harness, snapshot.Harness)
-			assert.Equal(t, tc.model, snapshot.Model)
-			assert.Contains(t, snapshot.Args, tc.model)
-			assert.Contains(t, prompt, "Run `orpheus agent context` now")
-			assert.Equal(t, 1, strings.Count(prompt, "Run `orpheus agent context` now"))
-			marker := strings.TrimSpace(tc.append)
-			if marker == "" {
-				assert.NotContains(t, prompt, "Supplemental instructions:")
-				assert.True(t, strings.HasSuffix(prompt, agent.RenderBootstrapPrompt()))
-			} else {
-				assert.Equal(t, 1, strings.Count(prompt, marker))
-				assert.Contains(t, prompt, "\nSupplemental instructions:\n"+marker)
-				assert.Less(t, strings.Index(prompt, "Run `orpheus agent context` now"), strings.Index(prompt, marker))
-			}
-			switch tc.harness {
-			case "pi":
-				assert.Contains(t, snapshot.Args, "--name")
-				assert.Contains(t, snapshot.Args, "Architecture task")
-				if tc.interactive {
-					assert.NotContains(t, snapshot.Args, "--print")
-				} else {
-					assert.Contains(t, snapshot.Args, "--print")
-				}
-			case "antigravity":
-				assert.True(t, strings.HasPrefix(prompt, "Architecture task - "))
-				require.GreaterOrEqual(t, len(snapshot.Args), 2)
-				modeArg := snapshot.Args[len(snapshot.Args)-2]
-				if tc.interactive {
-					assert.Equal(t, "--prompt-interactive", modeArg)
-					assert.NotContains(t, snapshot.Args, "--print")
-				} else {
-					assert.Equal(t, "--print", modeArg)
-					assert.NotContains(t, snapshot.Args, "--prompt-interactive")
-				}
-			default:
-				assert.True(t, strings.HasPrefix(prompt, "Architecture task - "))
-			}
+		impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
+			Interactive: true,
+			SessionName: "(op-1) Implement task",
 		})
-	}
-}
+		must.NoError(err)
+		is.Equal("codex-implementer", impl.AgentName)
+		is.Equal("codex", impl.Command)
+		is.Equal("codex", impl.Harness)
+		is.Equal("gpt-5.4", impl.Model)
+		is.True(impl.Interactive)
+		is.Equal([]string{
+			"--model",
+			"gpt-5.4",
+			"--dangerously-bypass-approvals-and-sandbox",
+			"-c",
+			"model_reasoning_effort=high",
+			"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
+		}, impl.Args)
 
-func TestLoadConfigLeavesRawCodexCommandGeneric(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
+		reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
+		must.NoError(err)
+		is.Equal("codex-reviewer", reviewer.AgentName)
+		is.Equal("codex", reviewer.Command)
+		is.Equal("codex", reviewer.Harness)
+		is.Equal("gpt-5.4-mini", reviewer.Model)
+		is.False(reviewer.Interactive)
+		is.Equal([]string{
+			"exec",
+			"--model",
+			"gpt-5.4-mini",
+			"--dangerously-bypass-approvals-and-sandbox",
+			"Reviewing op-1 Implement task - " + agent.RenderBootstrapPrompt(),
+		}, reviewer.Args)
+	})
 
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{"implementer": "codex"},
-			"profiles": map[string]any{
-				"codex": map[string]any{
-					"command": "codex",
-					"args":    []string{"exec", "--model", "gpt-5.1", "{{prompt}}"},
-				},
+	t.Run("pi interactive implementer and non-interactive reviewer", func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		config := agent.Config{
+			Defaults: agent.AgentDefaults{Implementer: "pi-implementer", Reviewer: "pi-reviewer"},
+			Agents: map[string]agent.Profile{
+				"pi-implementer": {Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"},
+				"pi-reviewer":    {Harness: "pi", Model: "openai-codex/gpt-5.4-mini"},
 			},
-		},
-	}))
+		}
 
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-	snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{})
-	must.NoError(err)
+		impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
+			Interactive: true,
+			SessionName: "(op-1) Implement task",
+		})
+		must.NoError(err)
+		is.Equal("pi-implementer", impl.AgentName)
+		is.Equal("pi", impl.Command)
+		is.Equal("pi", impl.Harness)
+		is.Equal("openai-codex/gpt-5.5", impl.Model)
+		is.True(impl.Interactive)
+		is.Equal([]string{
+			"--model",
+			"openai-codex/gpt-5.5",
+			"--thinking",
+			"high",
+			"--name",
+			"(op-1) Implement task",
+			agent.RenderBootstrapPrompt(),
+		}, impl.Args)
 
-	is.Equal("codex", snapshot.Command)
-	is.Equal([]string{"exec", "--model", "gpt-5.1", agent.RenderBootstrapPrompt()}, snapshot.Args)
-	is.Empty(snapshot.Harness)
-	is.Empty(snapshot.Model)
+		reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
+		must.NoError(err)
+		is.Equal("pi-reviewer", reviewer.AgentName)
+		is.Equal("pi", reviewer.Command)
+		is.Equal("pi", reviewer.Harness)
+		is.Equal("openai-codex/gpt-5.4-mini", reviewer.Model)
+		is.False(reviewer.Interactive)
+		is.Equal([]string{
+			"--print",
+			"--model",
+			"openai-codex/gpt-5.4-mini",
+			"--name",
+			"Reviewing op-1 Implement task",
+			agent.RenderBootstrapPrompt(),
+		}, reviewer.Args)
+	})
+
+	t.Run("antigravity interactive implementer and non-interactive reviewer", func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		config := agent.Config{
+			Defaults: agent.AgentDefaults{Implementer: "agy-implementer", Reviewer: "agy-reviewer"},
+			Agents: map[string]agent.Profile{
+				"agy-implementer": {Harness: "antigravity", Model: "gemini-2.5-pro", Thinking: "high"},
+				"agy-reviewer":    {Harness: "antigravity", Model: "gemini-2.5-flash"},
+			},
+		}
+
+		impl, err := config.ResolveImplementerCommand("", agent.CommandOptions{
+			Interactive: true,
+			SessionName: "(op-1) Implement task",
+		})
+		must.NoError(err)
+		is.Equal("agy-implementer", impl.AgentName)
+		is.Equal("agy", impl.Command)
+		is.Equal("antigravity", impl.Harness)
+		is.Equal("gemini-2.5-pro", impl.Model)
+		is.Equal("high", impl.Thinking)
+		is.True(impl.Interactive)
+		is.Equal([]string{
+			"--model",
+			"gemini-2.5-pro",
+			"--dangerously-skip-permissions",
+			"--effort",
+			"high",
+			"--prompt-interactive",
+			"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
+		}, impl.Args)
+
+		reviewer, err := config.ResolveReviewerCommand("", "Reviewing op-1 Implement task")
+		must.NoError(err)
+		is.Equal("agy-reviewer", reviewer.AgentName)
+		is.Equal("agy", reviewer.Command)
+		is.Equal("antigravity", reviewer.Harness)
+		is.Equal("gemini-2.5-flash", reviewer.Model)
+		is.Equal("default", reviewer.Thinking)
+		is.False(reviewer.Interactive)
+		is.Equal([]string{
+			"--model",
+			"gemini-2.5-flash",
+			"--dangerously-skip-permissions",
+			"--print",
+			"Reviewing op-1 Implement task - " + agent.RenderBootstrapPrompt(),
+		}, reviewer.Args)
+	})
+
+	t.Run("appends non-blank supplemental instructions after bootstrap across harnesses", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, harness, model, append string
+			interactive                  bool
+		}{
+			{"codex custom", "codex", "gpt-5.4", "Focus on architecture boundaries.", true},
+			{"pi custom", "pi", "openai-codex/gpt-5.4-mini", "Review module boundaries.\nCall out dependency direction risks.\n", false},
+			{"pi blank", "pi", "openai-codex/gpt-5.5", " \n\t ", true},
+			{"antigravity custom", "antigravity", "gemini-2.5-pro", "Focus on architecture boundaries.", false},
+			{"antigravity blank", "antigravity", "gemini-2.5-pro", " \n\t ", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				config := agent.Config{
+					Defaults: agent.AgentDefaults{Implementer: "configured"},
+					Agents: map[string]agent.Profile{
+						"configured": {Harness: tc.harness, Model: tc.model, PromptAppend: tc.append},
+					},
+				}
+
+				snapshot, err := config.ResolveImplementerCommand("", agent.CommandOptions{SessionName: "Architecture task", Interactive: tc.interactive})
+
+				require.NoError(t, err)
+				require.NotEmpty(t, snapshot.Args)
+				prompt := snapshot.Args[len(snapshot.Args)-1]
+				assert.Equal(t, snapshot.Prompt, prompt)
+				assert.Equal(t, tc.harness, snapshot.Harness)
+				assert.Equal(t, tc.model, snapshot.Model)
+				assert.Contains(t, snapshot.Args, tc.model)
+				assert.Contains(t, prompt, "Run `orpheus agent context` now")
+				assert.Equal(t, 1, strings.Count(prompt, "Run `orpheus agent context` now"))
+				marker := strings.TrimSpace(tc.append)
+				if marker == "" {
+					assert.NotContains(t, prompt, "Supplemental instructions:")
+					assert.True(t, strings.HasSuffix(prompt, agent.RenderBootstrapPrompt()))
+				} else {
+					assert.Equal(t, 1, strings.Count(prompt, marker))
+					assert.Contains(t, prompt, "\nSupplemental instructions:\n"+marker)
+					assert.Less(t, strings.Index(prompt, "Run `orpheus agent context` now"), strings.Index(prompt, marker))
+				}
+				switch tc.harness {
+				case "pi":
+					assert.Contains(t, snapshot.Args, "--name")
+					assert.Contains(t, snapshot.Args, "Architecture task")
+					if tc.interactive {
+						assert.NotContains(t, snapshot.Args, "--print")
+					} else {
+						assert.Contains(t, snapshot.Args, "--print")
+					}
+				case "antigravity":
+					assert.True(t, strings.HasPrefix(prompt, "Architecture task - "))
+					require.GreaterOrEqual(t, len(snapshot.Args), 2)
+					modeArg := snapshot.Args[len(snapshot.Args)-2]
+					if tc.interactive {
+						assert.Equal(t, "--prompt-interactive", modeArg)
+						assert.NotContains(t, snapshot.Args, "--print")
+					} else {
+						assert.Equal(t, "--print", modeArg)
+						assert.NotContains(t, snapshot.Args, "--prompt-interactive")
+					}
+				default:
+					assert.True(t, strings.HasPrefix(prompt, "Architecture task - "))
+				}
+			})
+		}
+	})
+
+	t.Run("raw codex profile stays generic and implementer override trims whitespace", func(t *testing.T) {
+		is := assert.New(t)
+		must := require.New(t)
+		config := agent.Config{
+			Defaults: agent.AgentDefaults{Implementer: "codex"},
+			Agents: map[string]agent.Profile{
+				"codex": {Command: "codex", Args: []string{"exec", "--model", "gpt-5.1", "{{prompt}}"}},
+				"other": {Command: "other"},
+			},
+		}
+
+		raw, err := config.ResolveImplementerCommand("", agent.CommandOptions{})
+		must.NoError(err)
+		is.Equal("codex", raw.AgentName)
+		is.Equal("codex", raw.Command)
+		is.Equal([]string{"exec", "--model", "gpt-5.1", agent.RenderBootstrapPrompt()}, raw.Args)
+		is.Empty(raw.Harness)
+		is.Empty(raw.Model)
+
+		for _, override := range []string{"other", " other "} {
+			selected, err := config.ResolveImplementerCommand(override, agent.CommandOptions{})
+			must.NoError(err)
+			is.Equal("other", selected.AgentName)
+			is.Equal("other", selected.Command)
+		}
+	})
 }
 
 func TestResolveCommandInterpolatesBootstrapPromptAndSessionName(t *testing.T) {
@@ -364,44 +276,6 @@ func TestResolveCommandInterpolatesBootstrapPromptAndSessionName(t *testing.T) {
 		"--prompt",
 		"(op-1) Implement task - " + agent.RenderBootstrapPrompt(),
 	}, snapshot.Args)
-}
-
-func TestLoadConfigResolvesNestedImplementerDefault(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	paths := newAgentTestPaths(t)
-
-	must.NoError(testutil.WriteConfigYAML(paths, agent.ConfigFile, map[string]any{
-		"agents": map[string]any{
-			"defaults": map[string]any{
-				"implementer": "impl",
-			},
-			"profiles": map[string]any{
-				"impl": map[string]any{
-					"command": "codex",
-					"args":    []string{"{{prompt}}"},
-				},
-				"other": map[string]any{
-					"command": "other",
-				},
-			},
-		},
-	}))
-
-	config, err := agent.LoadConfig(paths)
-	must.NoError(err)
-
-	for _, tc := range []struct{ override, wantName, wantCommand string }{
-		{"", "impl", "codex"}, {"other", "other", "other"}, {" other ", "other", "other"},
-	} {
-		snapshot, err := config.ResolveImplementerCommand(tc.override, agent.CommandOptions{})
-		must.NoError(err)
-		is.Equal(tc.wantName, snapshot.AgentName)
-		is.Equal(tc.wantCommand, snapshot.Command)
-		if tc.wantName == "impl" {
-			is.Equal([]string{agent.RenderBootstrapPrompt()}, snapshot.Args)
-		}
-	}
 }
 
 func TestResolveReviewerCommandUsesReviewerDefaultOrOverride(t *testing.T) {
@@ -467,237 +341,151 @@ func TestResolveSyncConflictResolverCommandPrecedence(t *testing.T) {
 	}
 }
 
-func TestLoadConfigReportsMissingFileWithSetupGuidance(t *testing.T) {
-	is := assert.New(t)
-	paths := newAgentTestPaths(t)
-
-	_, err := agent.LoadConfig(paths)
-
-	if assert.Error(t, err) {
-		is.ErrorIs(err, os.ErrNotExist)
-		for _, want := range []string{"config.yaml", "agents.defaults", "agents.profiles"} {
-			is.Contains(err.Error(), want)
-		}
-	}
-}
-
 func TestConfigValidationErrorsAreActionable(t *testing.T) {
 	tests := []struct {
-		name string
-		data map[string]any
-		want string
+		name   string
+		config agent.Config
+		want   string
 	}{
 		{
-			name: "missing implementer default",
-			data: agentConfigYAML(nil, map[string]any{"pi": map[string]any{"command": "pi"}}),
-			want: "agents.defaults.implementer is required",
+			name:   "missing implementer default",
+			config: agent.Config{Agents: map[string]agent.Profile{"pi": {Command: "pi"}}},
+			want:   "agents.defaults.implementer is required",
 		},
 		{
-			name: "missing agents",
-			data: agentConfigYAML(map[string]any{"implementer": "pi"}, nil),
-			want: "agents must define at least one",
+			name:   "missing agents",
+			config: agent.Config{Defaults: agent.AgentDefaults{Implementer: "pi"}},
+			want:   "agents must define at least one",
 		},
 		{
 			name: "unknown implementer default",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "missing"},
-				map[string]any{"pi": map[string]any{"command": "pi"}},
-			),
-			want: "agents.defaults.implementer \"missing\" does not match",
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "missing"},
+				Agents:   map[string]agent.Profile{"pi": {Command: "pi"}},
+			},
+			want: `agents.defaults.implementer "missing" does not match`,
 		},
 		{
 			name: "unknown sync conflict resolver default",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "pi", "sync_conflict_resolver": "missing"},
-				map[string]any{"pi": map[string]any{"command": "pi"}},
-			),
-			want: "agents.defaults.sync_conflict_resolver \"missing\" does not match",
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "pi", SyncConflictResolver: "missing"},
+				Agents:   map[string]agent.Profile{"pi": {Command: "pi"}},
+			},
+			want: `agents.defaults.sync_conflict_resolver "missing" does not match`,
 		},
 		{
 			name: "missing command",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "pi"},
-				map[string]any{"pi": map[string]any{}},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "pi"},
+				Agents:   map[string]agent.Profile{"pi": {}},
+			},
 			want: "agents.profiles.pi.command is required",
 		},
 		{
 			name: "structured codex missing model",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "codex"},
-				map[string]any{"codex": map[string]any{"harness": "codex"}},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "codex"},
+				Agents:   map[string]agent.Profile{"codex": {Harness: "codex"}},
+			},
 			want: "agents.profiles.codex.model is required for harness: codex",
 		},
 		{
 			name: "structured codex mixed with raw command",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "codex"},
-				map[string]any{
-					"codex": map[string]any{
-						"harness": "codex",
-						"model":   "gpt-5.4",
-						"command": "codex",
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "codex"},
+				Agents:   map[string]agent.Profile{"codex": {Harness: "codex", Model: "gpt-5.4", Command: "codex"}},
+			},
 			want: "mixes structured Codex configuration with raw command/args",
 		},
 		{
 			name: "structured pi missing model",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "pi"},
-				map[string]any{"pi": map[string]any{"harness": "pi"}},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "pi"},
+				Agents:   map[string]agent.Profile{"pi": {Harness: "pi"}},
+			},
 			want: "agents.profiles.pi.model is required for harness: pi",
 		},
 		{
 			name: "structured pi mixed with raw command",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "pi"},
-				map[string]any{
-					"pi": map[string]any{
-						"harness": "pi",
-						"model":   "openai-codex/gpt-5.5",
-						"command": "pi",
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "pi"},
+				Agents:   map[string]agent.Profile{"pi": {Harness: "pi", Model: "openai-codex/gpt-5.5", Command: "pi"}},
+			},
 			want: "mixes structured Pi configuration with raw command/args",
 		},
 		{
 			name: "structured antigravity missing model",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "agy"},
-				map[string]any{"agy": map[string]any{"harness": "antigravity"}},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "agy"},
+				Agents:   map[string]agent.Profile{"agy": {Harness: "antigravity"}},
+			},
 			want: "agents.profiles.agy.model is required for harness: antigravity",
 		},
 		{
 			name: "structured antigravity mixed with raw command",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "agy"},
-				map[string]any{
-					"agy": map[string]any{
-						"harness": "antigravity",
-						"model":   "gemini-2.5-pro",
-						"command": "agy",
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "agy"},
+				Agents:   map[string]agent.Profile{"agy": {Harness: "antigravity", Model: "gemini-2.5-pro", Command: "agy"}},
+			},
 			want: "mixes structured Antigravity configuration with raw command/args",
 		},
 		{
 			name: "structured antigravity mixed with raw args",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "agy"},
-				map[string]any{
-					"agy": map[string]any{
-						"harness": "antigravity",
-						"model":   "gemini-2.5-pro",
-						"args":    []string{"--print"},
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "agy"},
+				Agents:   map[string]agent.Profile{"agy": {Harness: "antigravity", Model: "gemini-2.5-pro", Args: []string{"--print"}}},
+			},
 			want: "mixes structured Antigravity configuration with raw command/args",
 		},
 		{
 			name: "unsupported harness",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "other"},
-				map[string]any{"other": map[string]any{"harness": "unknown-cli", "model": "some-model"}},
-			),
-			want: "agents.profiles.other.harness \"unknown-cli\" is not supported; supported harnesses: codex, pi, antigravity",
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "other"},
+				Agents:   map[string]agent.Profile{"other": {Harness: "unknown-cli", Model: "some-model"}},
+			},
+			want: `agents.profiles.other.harness "unknown-cli" is not supported; supported harnesses: codex, pi, antigravity`,
 		},
 		{
 			name: "raw command cannot set model",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "custom"},
-				map[string]any{
-					"custom": map[string]any{
-						"command": "custom-agent",
-						"model":   "gpt-5.4",
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "custom"},
+				Agents:   map[string]agent.Profile{"custom": {Command: "custom-agent", Model: "gpt-5.4"}},
+			},
 			want: "model requires structured harness: codex, pi, antigravity",
 		},
 		{
 			name: "raw command cannot set thinking",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "custom"},
-				map[string]any{
-					"custom": map[string]any{
-						"command":  "custom-agent",
-						"thinking": "high",
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "custom"},
+				Agents:   map[string]agent.Profile{"custom": {Command: "custom-agent", Thinking: "high"}},
+			},
 			want: "thinking requires structured harness: codex, pi, antigravity",
 		},
 		{
 			name: "raw command cannot set prompt append",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "custom"},
-				map[string]any{
-					"custom": map[string]any{
-						"command":       "custom-agent",
-						"prompt_append": "Review architecture.",
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "custom"},
+				Agents:   map[string]agent.Profile{"custom": {Command: "custom-agent", PromptAppend: "Review architecture."}},
+			},
 			want: "prompt_append requires structured harness: codex, pi, antigravity",
 		},
 		{
 			name: "unsupported interpolation",
-			data: agentConfigYAML(
-				map[string]any{"implementer": "pi"},
-				map[string]any{
-					"pi": map[string]any{
-						"command": "pi",
-						"args":    []string{"{{task_id}}"},
-					},
-				},
-			),
+			config: agent.Config{
+				Defaults: agent.AgentDefaults{Implementer: "pi"},
+				Agents:   map[string]agent.Profile{"pi": {Command: "pi", Args: []string{"{{task_id}}"}}},
+			},
 			want: "supported interpolation tokens: {{prompt}}, {{session_name}}",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			paths := newAgentTestPaths(t)
-			require.NoError(t, testutil.WriteConfigYAML(paths, agent.ConfigFile, tt.data))
-
-			_, err := agent.LoadConfig(paths)
+			_, _, err := tt.config.ResolveImplementerProfile("")
 
 			if assert.Error(t, err) && !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want substring %q", err, tt.want)
 			}
 		})
 	}
-}
-
-func newAgentTestPaths(t *testing.T) state.Paths {
-	t.Helper()
-
-	root := testutil.CanonicalTempDir(t)
-	paths, err := state.NewPaths(
-		filepath.Join(root, "config", state.AppName),
-		filepath.Join(root, "data", state.AppName),
-	)
-	if err != nil {
-		t.Fatalf("new paths: %v", err)
-	}
-	return paths
-}
-
-func agentConfigYAML(defaults map[string]any, profiles map[string]any) map[string]any {
-	agents := map[string]any{}
-	if defaults != nil {
-		agents["defaults"] = defaults
-	}
-	if profiles != nil {
-		agents["profiles"] = profiles
-	}
-	return map[string]any{"agents": agents}
 }

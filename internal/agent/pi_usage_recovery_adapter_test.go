@@ -1,3 +1,5 @@
+//go:build adapter
+
 package agent
 
 import (
@@ -15,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
+func TestIntegrationAdapterContractPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
 	root := testutil.CanonicalTempDir(t)
 	const cwd = "/fixture/worktree"
 	start := time.Date(2026, 7, 7, 10, 0, 0, 0, time.UTC)
@@ -72,7 +74,7 @@ func TestPiUsageRecoverySharesDiscoveryWithoutSharingAttribution(t *testing.T) {
 	assert.Equal(t, 1, opens[otherLaunch.LogPath], "logs with a conflicting header name should only be opened for discovery")
 }
 
-func TestIncompletePiTimingPreservesSessionTokensAndCost(t *testing.T) {
+func TestIntegrationAdapterContractIncompletePiTimingPreservesSessionTokensAndCost(t *testing.T) {
 	start := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	const first = `{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{"role":"assistant","timestamp":1796292002000,"durationMs":3000,"stopReason":"toolUse","content":[{"type":"toolCall","name":"read"},{"type":"toolCall","name":%q}],"usage":{"totalTokens":30,"cost":{"total":0.001}}}}` + "\n"
 	const final = `{"type":"message","timestamp":"2026-12-03T10:00:15Z","message":{"role":"assistant","timestamp":1796292010000,"durationMs":5000,"stopReason":"stop"}}`

@@ -4,12 +4,15 @@ package cli_test
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	reviewphase "github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,6 +236,64 @@ func reviewScopeJSON(t *testing.T, output string) map[string]any {
 	return detail.Scope
 }
 
+func TestIntegrationWorkflowAgentContextResolvesRepoRootSubdirectoryTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		branch             string
+		cwdRel             string
+		wantDefaultWarning bool
+	}{
+		{name: "main", branch: "main", cwdRel: filepath.Join("cmd", "orpheus"), wantDefaultWarning: true},
+		{name: "task branch", branch: "orpheus/op-1", cwdRel: filepath.Join("internal", "cli"), wantDefaultWarning: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t)
+			repo := ownershipAuthoringRepo()
+			backend := newOwnershipAuthoringBackend(taskmodel.Task{
+				ID:        "op-1",
+				Title:     "Repo root target",
+				Status:    taskmodel.StatusInProgress,
+				Priority:  2,
+				IssueType: taskmodel.IssueTypeTask,
+				Metadata: taskmodel.Metadata{
+					taskmodel.MetadataBranch:   tc.branch,
+					taskmodel.MetadataWorktree: repo.Path,
+				},
+			})
+			setupOwnershipAuthoringWorkflow(t, f, repo, backend)
+			_, err := workfixture.NewStore(f.paths).SeedImplementation("alpha", "op-1", implementation.Reservation{
+				Context: &workmodel.WorkContext{
+					Directory:     repo.Path,
+					TaskBranch:    tc.branch,
+					CheckpointRef: "refs/orpheus/fixture-baseline",
+					Baseline:      workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"},
+				},
+				Agent:    "recorder",
+				Branch:   tc.branch,
+				Worktree: repo.Path,
+			})
+			require.NoError(t, err)
+			f.options.AgentWorkingDirectory = filepath.Join(repo.Path, tc.cwdRel)
+			setWorkflowEnvironment(t, f, "ORPHEUS_WORKFLOW", "0")
+			setWorkflowEnvironment(t, f, "ORPHEUS_PHASE", "1")
+			setWorkflowEnvironment(t, f, "ORPHEUS_REPO_ID", "alpha")
+			setWorkflowEnvironment(t, f, "ORPHEUS_TASK_ID", "op-1")
+			setWorkflowEnvironment(t, f, "ORPHEUS_WORKTREE", repo.Path)
+			setWorkflowEnvironment(t, f, "ORPHEUS_BRANCH", tc.branch)
+
+			stdout, stderr := f.mustExecute("agent", "context")
+
+			assert.Empty(t, stderr)
+			assert.Contains(t, stdout, "- **Task:** `op-1` | Repo root target")
+			if tc.wantDefaultWarning {
+				assert.Contains(t, stdout, "recorded default-branch context needs operator repair before publication")
+			} else {
+				assert.NotContains(t, stdout, "recorded default-branch context needs operator repair before publication")
+			}
+		})
+	}
+}
+
 // Context must not disclose instructions to a stale or misdirected child.
 func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *testing.T) {
 	for _, tc := range []struct{ field, value, want string }{
@@ -240,14 +301,54 @@ func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *tes
 		{"ORPHEUS_WORKFLOW", "1", "active last work"}, {"ORPHEUS_PHASE", "", "ORPHEUS_PHASE"}, {"ORPHEUS_PHASE", "0", "active last work"},
 		{"ORPHEUS_STEP_INDEX", "0", "workflow-owned address"}, {"ORPHEUS_BRANCH_SYNC_INDEX", "0", "workflow-owned address"}, {"ORPHEUS_WORKTREE", "/another", "ORPHEUS_WORKTREE"},
 		{"cwd", "/outside", "outside the worktree"}, {"closed", "", "task op-1 is closed"}, {"metadata", "other", "inconsistent Orpheus metadata"},
-		{"metadata", "main", "does not match taskstate target"}, {"exited", "", "active last work"}, {"absent", "", "load task op-1 in repo alpha"},
+		{"metadata", "main", "does not match taskstate target"}, {"taskstate_target", "/fixture/manual-worktree", "does not match an expected workflow target"},
+		{"exited", "", "active last work"}, {"absent", "", "load task op-1 in repo alpha"},
 	} {
 		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
 			f := newCommandWorkflow(t)
-			backend, _ := setupOwnershipAgentImplementation(t, f, true, nil)
+			var backend *ownershipAuthoringBackend
+			if tc.field == "taskstate_target" {
+				repo := ownershipAuthoringRepo()
+				expectedWorktree, err := f.paths.DataPath("repos/alpha/worktrees/op-1")
+				require.NoError(t, err)
+				backend = newOwnershipAuthoringBackend(taskmodel.Task{
+					ID:        "op-1",
+					Title:     "Render context",
+					Status:    taskmodel.StatusInProgress,
+					Priority:  2,
+					IssueType: taskmodel.IssueTypeTask,
+					Metadata: taskmodel.Metadata{
+						taskmodel.MetadataBranch:   "orpheus/op-1",
+						taskmodel.MetadataWorktree: expectedWorktree,
+					},
+				})
+				setupOwnershipAuthoringWorkflow(t, f, repo, backend)
+				_, err = workfixture.NewStore(f.paths).SeedImplementation("alpha", "op-1", implementation.Reservation{
+					Context: &workmodel.WorkContext{
+						Directory:     tc.value,
+						TaskBranch:    "orpheus/op-1",
+						CheckpointRef: "refs/orpheus/fixture-baseline",
+						Baseline:      workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"},
+					},
+					Agent:    "recorder",
+					Branch:   "orpheus/op-1",
+					Worktree: tc.value,
+				})
+				require.NoError(t, err)
+				f.options.AgentWorkingDirectory = tc.value
+				setWorkflowEnvironment(t, f, "ORPHEUS_WORKFLOW", "0")
+				setWorkflowEnvironment(t, f, "ORPHEUS_PHASE", "1")
+				setWorkflowEnvironment(t, f, "ORPHEUS_REPO_ID", "alpha")
+				setWorkflowEnvironment(t, f, "ORPHEUS_TASK_ID", "op-1")
+				setWorkflowEnvironment(t, f, "ORPHEUS_WORKTREE", tc.value)
+				setWorkflowEnvironment(t, f, "ORPHEUS_BRANCH", "orpheus/op-1")
+			} else {
+				backend, _ = setupOwnershipAgentImplementation(t, f, true, nil)
+			}
 			store := workfixture.NewStore(f.paths)
 			item := backend.task("op-1")
 			switch tc.field {
+			case "taskstate_target":
 			case "cwd":
 				f.options.AgentWorkingDirectory = tc.value
 			case "closed":
@@ -271,6 +372,9 @@ func TestIntegrationWorkflowAgentContextRequiresTheActiveOwnerAndCheckout(t *tes
 			require.NoError(t, err)
 			stdout, stderr, err := f.execute("agent", "context")
 			require.ErrorContains(t, err, tc.want)
+			if tc.field == "taskstate_target" {
+				assert.ErrorContains(t, err, "inconsistent taskstate target")
+			}
 			if tc.field == "absent" {
 				assert.ErrorIs(t, err, taskmodel.ErrNotFound)
 			}
