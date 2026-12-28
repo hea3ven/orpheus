@@ -194,18 +194,60 @@ func TestIntegrationWorkflowFilteredTaskListKeepsRelationshipContext(t *testing.
 	assert.Equal(t, "blocked_dependency", byID["a-waiting"].Detail.Kind)
 	assert.Equal(t, "a-dep", byID["a-waiting"].Detail.ID)
 
-	// A failed lookup isn't evidence that the prerequisite doesn't exist.
-	source.tasks = source.tasks[:len(source.tasks)-1]
-	source.getErrors = map[string]error{"a-dep": errors.New("prerequisite read failed")}
+	// A failed lookup isn't evidence that the prerequisite doesn't exist, and a
+	// dependency lookup failure must not skip the subsequent parent lookup.
+	bothFailing := taskWFTask("a-both", "Selected dual failure", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFParent("a-parent"), taskWFBlocks("a-dep"))
+	source.tasks = []taskmodel.Task{bothFailing}
+	source.getErrors = map[string]error{
+		"a-dep":    errors.New("prerequisite read failed"),
+		"a-parent": errors.New("parent read failed"),
+	}
 	withWorkflowSources(t, f, map[string]taskSourceResult{repo: source})
-	out, diagnostics, err := f.execute("task", "list", "--query", "a-waiting", "--json")
+	out, diagnostics, err := f.execute("task", "list", "--query", "a-both", "--json")
 	require.Error(t, err)
 	assert.Contains(t, diagnostics, "prerequisite read failed")
+	assert.Contains(t, diagnostics, "parent read failed")
 	require.NoError(t, json.Unmarshal([]byte(out), &rows))
 	require.Len(t, rows, 1)
-	assert.Equal(t, "a-waiting", rows[0].ID)
+	assert.Equal(t, "a-both", rows[0].ID)
 	assert.Equal(t, "relationship_context_unavailable", rows[0].Detail.Kind)
-	assert.Equal(t, "a-dep", rows[0].Detail.ID)
+	assert.Equal(t, "a-parent", rows[0].Detail.ID)
+
+	// Complete relationships and RelatedItems supplied on list, context, and detail
+	// reads must be reused without redundant backend Get or child-filter queries.
+	child := taskWFTask("a-child", "Done child", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("a-epic"))
+	parent := taskWFTask("a-parent", "Active parent", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic)
+	blocker := taskWFTask("a-blocker", "Closed blocker", taskmodel.StatusClosed, taskmodel.IssueTypeTask)
+	secondDep := taskWFTask("a-second", "Second dep", taskmodel.StatusClosed, taskmodel.IssueTypeTask)
+	firstDep := taskWFTask("a-first", "First dep", taskmodel.StatusClosed, taskmodel.IssueTypeTask, func(item *taskmodel.Task) {
+		item.RelatedItems = []taskmodel.Task{secondDep}
+	})
+	epic := taskWFTask("a-epic", "Supplied epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic, func(item *taskmodel.Task) {
+		item.Relations = taskmodel.RelationSummary{Complete: true, ParentID: parent.ID, ChildIDs: []string{child.ID}, ChildCount: 1, DependencyIDs: []string{blocker.ID}}
+		item.RelatedItems = []taskmodel.Task{child, parent}
+	})
+	chained := taskWFTask("a-chained", "Supplied chain", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFBlocks(firstDep.ID, secondDep.ID))
+	reads := withWorkflowSources(t, f, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{epic, blocker, chained, firstDep}}})
+
+	out, _ = f.mustExecute("task", "list", "--query", "Supplied epic", "--json")
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 1)
+	assert.Equal(t, &taskViewJSONEpicProgress{Completed: 1, Total: 1}, rows[0].EpicProgress)
+	assert.Equal(t, 1, reads.count("list_filtered"), "complete epic children must not issue a child filter query")
+	assert.Equal(t, 1, reads.count("get"), "supplied parent and child must leave only the missing blocker lookup")
+
+	reads = withWorkflowSources(t, f, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{chained, firstDep}}})
+	out, _ = f.mustExecute("task", "list", "--query", "Supplied chain", "--json")
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 1)
+	assert.Equal(t, "ready", rows[0].Status)
+	assert.Equal(t, 1, reads.count("get"), "RelatedItems from the first context read must satisfy the second dependency")
+
+	reads = withWorkflowSources(t, f, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{epic, blocker}}})
+	shown, _ := f.mustExecute("task", "show", "a-epic")
+	assert.Contains(t, shown, "Epic progress: 1/1 done")
+	assert.Equal(t, 0, reads.count("list_filtered"), "task show must not issue child filter queries for complete details")
+	assert.Equal(t, 2, reads.count("get"), "task show must fetch only the target epic and its missing blocker")
 }
 
 func TestIntegrationWorkflowTaskListReportsSelectedRepositoryFailure(t *testing.T) {

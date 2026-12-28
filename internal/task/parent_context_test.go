@@ -1,7 +1,6 @@
 package task_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -28,8 +27,8 @@ func TestRelationshipReaderIncludesAllDirectChildrenAndRejectsIncompleteInformat
 	remote := task.Task{ID: "be-nested", IssueType: task.IssueTypeEpic, Status: task.StatusOpen, Relations: task.RelationSummary{ParentID: parent.ID}}
 	for _, scenario := range []string{"complete", "inventory unavailable", "backend unavailable", "missing declared child", "wrong child parent", "declared count unavailable", "ambiguous owner"} {
 		t.Run(scenario, func(t *testing.T) {
-			owner := &recordingFilteredReadBackend{tasks: []task.Task{parent, local}}
-			childOwner := &recordingFilteredReadBackend{tasks: []task.Task{remote}}
+			owner := &memoryReadBackend{tasks: []task.Task{parent, local}}
+			childOwner := &memoryReadBackend{tasks: []task.Task{remote}}
 			sources := []task.RepositorySource{alpha, beta}
 			item := parent.Clone()
 			switch scenario {
@@ -71,18 +70,4 @@ func TestRelationshipReaderIncludesAllDirectChildrenAndRejectsIncompleteInformat
 			}
 		})
 	}
-}
-
-func TestAggregatorEpicMissingChildReportsIncompleteProgressContext(t *testing.T) {
-	source := createTestSource("alpha", "op", "/fixture/alpha")
-	epic := task.Task{ID: "op-epic", IssueType: task.IssueTypeEpic, Relations: task.RelationSummary{Complete: true, ChildIDs: []string{"op-missing"}, ChildCount: 1}}
-	backend := &recordingFilteredReadBackend{tasks: []task.Task{epic}}
-	aggregator, err := task.NewAggregator([]task.RepositorySource{source}, func(task.RepositorySource) (task.ReadBackend, error) { return backend, nil })
-	require.NoError(t, err)
-
-	snapshot := aggregator.SnapshotForTask(context.Background(), task.RepoTask{Repository: source.Repository, Task: epic})
-
-	assert.Empty(t, snapshot.Failures, "confirmed missing children are policy diagnostics")
-	assert.Equal(t, []string{epic.ID}, snapshot.Repositories[0].IncompleteEpicIDs)
-	assert.Equal(t, []string{"op-missing"}, snapshot.Repositories[0].Tasks[0].Relations.ChildIDs)
 }

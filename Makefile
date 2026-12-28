@@ -6,7 +6,7 @@
 	quality coverage fmt lint check sandbox sandbox-reset sandbox-clean
 
 GO_TEST_COVERAGE_VERSION := v2.23.1
-COVERAGE_MIN := 75
+COVERAGE_MIN := 80
 WORKFLOW_BUILD_TAG := workflow
 WORKFLOW_TEST_PATTERN := ^TestIntegrationWorkflow
 WORKFLOW_TEST_ARGS := -tags=$(WORKFLOW_BUILD_TAG) -run '$(WORKFLOW_TEST_PATTERN)'

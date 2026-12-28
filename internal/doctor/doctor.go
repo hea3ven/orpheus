@@ -485,7 +485,7 @@ func diagnoseSyncConflictRecovery(
 	if operation == nil {
 		return nil
 	}
-	diagnosis := classifySyncConflictRecovery(repo, taskState, *operation, probe, git)
+	diagnosis := classifySyncConflictRecovery(repo, *operation, probe, git)
 	if fix {
 		switch diagnosis.outcome {
 		case "pushed":
@@ -514,15 +514,10 @@ func diagnoseSyncConflictRecovery(
 
 func classifySyncConflictRecovery(
 	repo registry.Repo,
-	taskState taskstate.TaskState,
 	operation taskstate.SyncConflictOperation,
 	probe phaseexec.ProcessProbe,
 	git branchsync.RecoveryGit,
 ) syncConflictRecoveryDiagnosis {
-	if !syncConflictOwnershipMatches(taskState, operation) {
-		return syncConflictRecoveryDiagnosis{outcome: "ownership_mismatch", reason: "current persisted task ownership does not match the recovery operation"}
-	}
-
 	inspection := syncConflictExecutionInspection(operation.Execution, probe)
 	if inspection.Condition == phaseexec.AttachedExecutionLive {
 		return syncConflictRecoveryDiagnosis{outcome: "live", reason: inspection.Reason}
@@ -531,14 +526,6 @@ func classifySyncConflictRecovery(
 		return syncConflictRecoveryDiagnosis{outcome: "unverifiable", reason: inspection.Reason}
 	}
 	return classifyRecoverableSyncConflict(repo, operation, inspection, git)
-}
-
-func syncConflictOwnershipMatches(taskState taskstate.TaskState, operation taskstate.SyncConflictOperation) bool {
-	return strings.TrimSpace(taskState.GitFacts.Branch) != "" &&
-		strings.TrimSpace(taskState.GitFacts.Worktree) != "" &&
-		taskState.GitFacts.Branch == operation.Branch &&
-		taskState.GitFacts.Worktree == operation.Worktree &&
-		taskState.WorkDirectory.Path == operation.Worktree
 }
 
 func classifyRecoverableSyncConflict(
@@ -782,7 +769,7 @@ func appendDiagnosticRow(
 	return nil
 }
 
-func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
+func diagnoseExecution(usage usageReader, ref executionRef) *usageDiagnosis {
 	execution := ref.execution
 	if usage.recalculate {
 		if _, failed := execution.Process.(*work.StartFailedProcess); failed || !agent.SupportedUsageHarness(execution.Harness) {
@@ -800,7 +787,7 @@ func diagnoseExecution(usage usageReader, ref executionRef) *UsageDiagnosis {
 	observation := captureUsageWithDirectoryPriority(usage, ref)
 	agrees := usage.agreesWithStoredSession(execution.Session, observation.Session)
 	if !usage.recalculate {
-		return AssessObservedUsage(execution, observation, agrees)
+		return assessObservedUsage(execution, observation, agrees)
 	}
 	if agrees && execution.Launch != nil && execution.Launch.Mode == taskstate.AgentLaunchResumed {
 		agrees = usage.agreesWithStoredSession(execution.Launch.SourceSession, observation.Session)

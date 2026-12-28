@@ -729,6 +729,107 @@ func TestIntegrationWorkflowDoctorRecoversPiReviewerCostOnly(t *testing.T) {
 			assert.Equal(t, original, *loaded.Reviews[0].Steps[0].Execution, "only the verified cost may change")
 		})
 	}
+
+	t.Run("timing alone still requires session agreement", func(t *testing.T) {
+		for _, agrees := range []bool{false, true} {
+			name := "conflicting"
+			if agrees {
+				name = "matching"
+			}
+			t.Run(name, func(t *testing.T) {
+				fixture := newCommandWorkflow(t)
+				repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+				const taskID = "op-pi-timing-only"
+				withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask(taskID, "Timing only", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
+				start := workflowTime("2026-07-07T10:00:00Z")
+				snapshot := readerDeliveredHistory(t, "alpha", taskID, repo, "orpheus/"+taskID, start)
+				w := &snapshot.Workflows[0]
+				w.Phases[1].(*workmodel.ImplementationPhase).Execution.Harness = ""
+				w.Phases = w.Phases[:3]
+				step := w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep)
+				step.Execution.Harness, step.Execution.Command, step.Execution.Model = "pi", "pi", "openai-codex/gpt-5.5"
+				step.Execution.Args = nil
+				step.Execution.Process = &workmodel.ExitedProcess{At: start.Add(12 * time.Minute), Code: fixtureExitCode(0)}
+				step.Execution.Session = &workmodel.Session{ID: "recorded", LogPath: "/fixture/sessions/recorded.jsonl"}
+				step.Execution.Usage = &workmodel.Usage{TotalTokens: 180}
+				step.Execution.Cost = &workmodel.UsageCost{Kind: agent.PiReportedUsageCost(1240).Kind, Currency: "USD", AmountMicroUSD: 1240}
+				step.Execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_pi_session", CandidateCount: 1}
+				step.Execution.Timing = nil
+				saveReaderHistory(t, fixture, snapshot)
+
+				probeSession := &taskstate.AgentSession{ID: "recorded", LogPath: "/fixture/sessions/recorded.jsonl"}
+				if !agrees {
+					probeSession = &taskstate.AgentSession{ID: "different", LogPath: "/fixture/sessions/different.jsonl"}
+				}
+				probe := taskstate.RecordRunUsageOptions{
+					Session:      probeSession,
+					Timing:       &workmodel.ExecutionTiming{WorkingMillis: 1000, ToolMillis: 100},
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "pi_session_token_usage_incomplete"},
+				}
+				supplyDoctorUsage(t, fixture, "pi", repo, probe)
+				store := workfixture.NewStore(fixture.paths)
+				before, err := store.Load("alpha", taskID)
+				require.NoError(t, err)
+				original := *before.Reviews[0].Steps[0].Execution
+
+				fixed, _ := fixture.mustExecute("doctor", "--fix")
+				loaded, err := store.Load("alpha", taskID)
+				require.NoError(t, err)
+				got := loaded.Reviews[0].Steps[0].Execution
+				if !agrees {
+					assert.Contains(t, fixed, "session_recovery_conflicts_with_recorded_session")
+					assert.Equal(t, original, *got, "conflicting timing probe must leave stored execution unchanged")
+					return
+				}
+				assert.Contains(t, fixed, "recovered")
+				original.Timing = probe.Timing
+				assert.Equal(t, original, *got, "only missing timing may be supplemented")
+			})
+		}
+	})
+
+	t.Run("fills only missing session ID without overwriting existing telemetry", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
+		const taskID = "op-pi-fill-missing"
+		withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask(taskID, "Fill missing", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}}})
+		start := workflowTime("2026-07-07T10:00:00Z")
+		snapshot := readerDeliveredHistory(t, "alpha", taskID, repo, "orpheus/"+taskID, start)
+		w := &snapshot.Workflows[0]
+		w.Phases[1].(*workmodel.ImplementationPhase).Execution.Harness = ""
+		w.Phases = w.Phases[:3]
+		step := w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep)
+		step.Execution.Harness, step.Execution.Command, step.Execution.Model = "pi", "pi", "openai-codex/gpt-5.5"
+		step.Execution.ObservedModel = "stored-model"
+		step.Execution.Args = nil
+		step.Execution.Process = &workmodel.ExitedProcess{At: start.Add(12 * time.Minute), Code: fixtureExitCode(0)}
+		step.Execution.Session = &workmodel.Session{LogPath: "/fixture/sessions/recorded-alias.jsonl"}
+		step.Execution.Usage = &workmodel.Usage{InputTokens: 1, TotalTokens: 1}
+		step.Execution.Cost = &workmodel.UsageCost{Kind: agent.PiReportedUsageCost(1).Kind, Currency: "USD", AmountMicroUSD: 1}
+		step.Execution.UsageCapture = workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "original-capture", CandidateCount: 1}
+		step.Execution.Timing = nil
+		saveReaderHistory(t, fixture, snapshot)
+
+		observed := doctorCapturedUsage("pi", "observed", 180)
+		observed.Model = "observed-model"
+		observed.UsageCost = piReportedCost(1240)
+		observed.Timing = &workmodel.ExecutionTiming{WorkingMillis: 500}
+		fixture.options.Dependencies.DoctorEffects.SameSession = func(a, b *taskstate.AgentSession) (bool, error) {
+			return a != nil && b != nil && a.LogPath == "/fixture/sessions/recorded-alias.jsonl" && b.LogPath == observed.Session.LogPath, nil
+		}
+		supplyDoctorUsage(t, fixture, "pi", repo, observed)
+
+		fixed, _ := fixture.mustExecute("doctor", "--fix")
+		assert.Contains(t, fixed, "recovered")
+		loaded, err := workfixture.NewStore(fixture.paths).Load("alpha", taskID)
+		require.NoError(t, err)
+		got := loaded.Reviews[0].Steps[0].Execution
+		assert.Equal(t, &taskstate.AgentSession{ID: "observed", LogPath: "/fixture/sessions/recorded-alias.jsonl"}, got.Session)
+		assert.Equal(t, "stored-model", got.ObservedModel)
+		assert.Equal(t, 1, got.Usage.TotalTokens)
+		assert.Equal(t, int64(1), got.UsageCost.AmountMicroUSD)
+		assert.Equal(t, observed.Timing, got.Timing)
+	})
 }
 
 func TestIntegrationWorkflowDoctorShowsStoredZeroWhenOtherPiTelemetryIsMissing(t *testing.T) {
@@ -1584,6 +1685,19 @@ func TestIntegrationWorkflowDoctorRecoversAntigravitySessionsAndProtectsConflict
 		is.Equal(mixedUsage, afterRepeat.Runs[0].Execution.Usage)
 		is.Nil(afterRepeat.Runs[0].Execution.UsageCost, "repeated doctor --fix must not replace unpriced turn with aggregate cost")
 	}
+
+	mixedObservation.UsageCostUnknownReason = ""
+	fixture.supplyAntigravityDoctorCaptures(repoDir, map[string]taskstate.RecordRunUsageOptions{
+		"Reviewing op-1 Feature":           antigravityMatchedSessionUsage("other-review-conv", false),
+		"sync-conflict-op-1":               antigravityAmbiguousSessionUsage("sync-conflict-op-1", repoDir, "sync-conv-1", "sync-conv-2"),
+		"Implementing op-3 Mixed Unpriced": mixedObservation,
+	})
+	noCostOut, noCostErr := fixture.mustExecute("doctor", "--fix")
+	is.Empty(noCostErr)
+	is.Regexp(`op-3\s+implementation\s+1\s+-\s+cost_only\s+unknown\s+matching_session_has_no_cost`, noCostOut)
+	afterNoCost, err := store.Load("alpha", "op-3")
+	must.NoError(err)
+	is.Nil(afterNoCost.Runs[0].Execution.UsageCost)
 
 	mixedStats, mixedStatsErr := fixture.mustExecute("task", "stats", "op-3")
 	is.Empty(mixedStatsErr)

@@ -8,7 +8,7 @@ Orpheus prioritizes observable behavior over implementation details: CLI workflo
 - `make test` is a compatibility alias for `make test-unit`.
 - `make test-workflow` runs the strictly in-memory CLI workflow lane (Go only; no `git`, `bd`, or `dolt` required).
 - `make test-adapter` runs the adapter-contract and binary E2E lane (requires `git` and `bd` on `PATH`; some schema tests skip without `dolt`).
-- `make quality` compiles and runs each of the three lanes once and enforces the repository-level coverage minimum (75%) on combined `workflow` + `adapter` coverage with `go-test-coverage` (no unit-lane coverage floor).
+- `make quality` compiles and runs each of the three lanes once and enforces the repository-level coverage minimum (80%) on combined `workflow` + `adapter` coverage with `go-test-coverage` (no unit-lane coverage floor).
 - `make coverage` is a compatibility alias for `make quality`.
 - `make lint` runs `golangci-lint` directly with `.golangci.yml`.
 - `make check` formats code, runs `make quality`, lints, and builds the CLI. Each test lane runs only once.
@@ -247,7 +247,7 @@ Every top-level test body belongs to exactly one of the three lanes:
 
 - **Build step** (`make build-unit-tests`, `make build-workflow-tests`, `make build-adapter-tests`): compiles test binaries with `-count=1`. The `workflow` and `adapter` lanes compile with `-covermode=set` and `-coverpkg=./...`, recording zero-coverage statement blocks for packages without tests so uncovered packages remain accounted for; the `unit` lane compiles without coverage instrumentation.
 - **Run step** (`make run-unit-tests`, `make run-workflow-tests`, `make run-adapter-tests`): executes compiled binaries across packages concurrently (respecting `GOMAXPROCS` or available CPUs) with `-test.parallel=1` within each package and `ORPHEUS_COVERAGE_RUN=1` to avoid incidental `watch` ancestry detection. The `workflow` and `adapter` lanes collect `-test.gocoverdir` data merged through `go tool covdata textfmt` into `workflow.cover` and `adapter.cover`.
-- **Coverage step** (`make check-coverage`): merges `workflow.cover` and `adapter.cover` into `combined.cover` and runs a pinned `go-test-coverage` version (configured in `Makefile`, falling back to `go run` if the pinned binary is not on `PATH`) against [`.testcoverage.yml`](../../.testcoverage.yml) with a single repository-level minimum of **75%**. There is no unit-lane coverage floor.
+- **Coverage step** (`make check-coverage`): merges `workflow.cover` and `adapter.cover` into `combined.cover` and runs a pinned `go-test-coverage` version (configured in `Makefile`, falling back to `go run` if the pinned binary is not on `PATH`) against [`.testcoverage.yml`](../../.testcoverage.yml) with a single repository-level minimum of **80%**. There is no unit-lane coverage floor.
 
 [`.testcoverage.yml`](../../.testcoverage.yml) excludes `internal/testutil`, `internal/testlane`, and `internal/testguard` from coverage thresholds. Excluded packages still compile and run their selected tests. Coverage improvements and package structure changes require no policy refresh.
 
@@ -267,7 +267,7 @@ When editing only the rules file, run `golangci-lint cache clean` before verifyi
 2. **Build unit tests** -> **Run unit tests** (pass/fail, no coverage floor).
 3. **Build workflow tests** -> **Run workflow tests**.
 4. **Build adapter tests** -> **Run adapter tests**.
-5. **Combined coverage**: `make check-coverage` (75% minimum on combined `workflow` + `adapter` coverage).
+5. **Combined coverage**: `make check-coverage` (80% minimum on combined `workflow` + `adapter` coverage).
 6. **Lint**: `make lint`.
 7. **Build**: `make build`.
 

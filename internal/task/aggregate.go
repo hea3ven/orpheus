@@ -48,22 +48,8 @@ type FilteredSnapshotResult struct {
 	Candidates []RepoTask
 }
 
-// Clone returns a deep copy of a filtered snapshot result.
-func (r FilteredSnapshotResult) Clone() FilteredSnapshotResult {
-	return FilteredSnapshotResult{
-		Snapshot:   r.Snapshot.Clone(),
-		Candidates: cloneRows(r.Candidates),
-	}
-}
-
-// NewAggregator constructs a cross-repository task reader.
-func NewAggregator(sources []RepositorySource, factory BackendFactory) (Aggregator, error) {
-	return NewAggregatorWithLogger(sources, factory, nil, state.Paths{})
-}
-
 // NewAggregatorWithLogger constructs a cross-repository task reader with diagnostics.
 func NewAggregatorWithLogger(sources []RepositorySource, factory BackendFactory, logger *slog.Logger, paths state.Paths) (Aggregator, error) {
-
 	copied := make([]RepositorySource, len(sources))
 	copy(copied, sources)
 	return Aggregator{sources: copied, referenceSources: copied, factory: factory, logger: logger, paths: paths}, nil
@@ -74,13 +60,6 @@ func NewAggregatorWithLogger(sources []RepositorySource, factory BackendFactory,
 func (a Aggregator) WithReferenceSources(sources []RepositorySource) Aggregator {
 	a.referenceSources = append([]RepositorySource(nil), sources...)
 	return a
-}
-
-// List lists active task-source items across all configured repositories.
-func (a Aggregator) List(ctx context.Context) QueryResult {
-	return a.query(ctx, "list", func(backend ReadBackend) ([]Task, error) {
-		return backend.List(ctx)
-	})
 }
 
 // FilteredSnapshot finds source-filtered output candidates, then completes
@@ -560,45 +539,6 @@ func (a Aggregator) appendRelationshipFailure(
 	a.appendRelationshipContextUnavailable(snapshot, repository, taskID, referenceID, referenceRepository)
 	snapshot.Failures = append(snapshot.Failures, repoFailure(repository, "task_backend", "relationship_context", err))
 	logRepoFailure(context.Background(), a.logger, repository, "relationship_context", err)
-}
-
-func (a Aggregator) query(ctx context.Context, operation string, query func(ReadBackend) ([]Task, error)) QueryResult {
-	span := logging.Start(ctx, a.logger, "multi-repository task query",
-		slog.String("component", "task"),
-		slog.String("operation", operation),
-		slog.Int("repo_count", len(a.sources)),
-	)
-	var result QueryResult
-	for _, source := range a.sources {
-		backend, err := a.factory(source)
-		if err != nil {
-			result.Failures = append(result.Failures, repoFailure(source.Repository, "task_backend", "create_backend", err))
-			logRepoFailure(ctx, a.logger, source.Repository, "create_backend", err)
-			continue
-		}
-
-		tasks, err := query(backend)
-		if err != nil {
-			result.Failures = append(result.Failures, repoFailure(source.Repository, "task_backend", operation, err))
-			logRepoFailure(ctx, a.logger, source.Repository, operation, err)
-			continue
-		}
-
-		for _, taskItem := range tasks {
-			if !IsM2TaskViewItem(taskItem) {
-				continue
-			}
-			result.Rows = append(result.Rows, RepoTask{
-				Repository: source.Repository,
-				Task:       taskItem.Clone(),
-			})
-		}
-	}
-	span.Finish(ctx, aggregationStatus(result.Failures),
-		slog.Int("row_count", len(result.Rows)),
-		slog.Int("failure_count", len(result.Failures)),
-	)
-	return result
 }
 
 func aggregationStatus(failures []RepoFailure) string {

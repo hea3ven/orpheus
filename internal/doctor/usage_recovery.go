@@ -7,9 +7,9 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 )
 
-// UsageDiagnosis separates what the operator sees from the facts safe to
+// usageDiagnosis separates what the operator sees from the facts safe to
 // persist on --fix. Recalculation replaces both measurements as a pair.
-type UsageDiagnosis struct {
+type usageDiagnosis struct {
 	Row        Row
 	Supplement *taskstate.RecordRunUsageOptions
 }
@@ -20,7 +20,7 @@ func assessRecalculation(
 	execution taskstate.AgentExecution,
 	observation taskstate.RecordRunUsageOptions,
 	sessionAgrees bool,
-) *UsageDiagnosis {
+) *usageDiagnosis {
 	if observation.UsageCapture.Status != taskstate.UsageCaptureCaptured || observation.Usage == nil {
 		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
 	}
@@ -40,13 +40,13 @@ func assessRecalculation(
 	return diagnosis
 }
 
-// AssessObservedUsage interprets a shared UsageCollector observation against a
+// assessObservedUsage interprets a shared UsageCollector observation against a
 // persisted execution without overwriting already-recorded facts.
-func AssessObservedUsage(
+func assessObservedUsage(
 	execution taskstate.AgentExecution,
 	observation taskstate.RecordRunUsageOptions,
 	sessionAgrees bool,
-) *UsageDiagnosis {
+) *usageDiagnosis {
 	if observation.UsageCapture.Status == taskstate.UsageCaptureAmbiguous {
 		return unresolvedUsage(execution, observation.UsageCapture, observation.Candidates)
 	}
@@ -74,7 +74,7 @@ func AssessObservedUsage(
 func diagnoseUnmergedObservation(
 	execution taskstate.AgentExecution,
 	observation taskstate.RecordRunUsageOptions,
-) *UsageDiagnosis {
+) *usageDiagnosis {
 	if agent.NeedsTimingRecovery(execution) && !agent.NeedsCostRecovery(execution) && observation.UsageCapture.Status == taskstate.UsageCaptureCaptured {
 		return unknownUsage(execution, "session_timing_unavailable")
 	}
@@ -182,7 +182,7 @@ func mergeMissingSession(
 	return observation.Session, nil, false
 }
 
-func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentUsageCost) *UsageDiagnosis {
+func costOnlyRecovery(execution taskstate.AgentExecution, cost *taskstate.AgentUsageCost) *usageDiagnosis {
 	model := execution.Model
 	if execution.ObservedModel != "" {
 		model = execution.ObservedModel
@@ -221,7 +221,7 @@ func unresolvedUsage(
 	execution taskstate.AgentExecution,
 	capture taskstate.AgentUsageCapture,
 	candidates []taskstate.UsageCaptureCandidate,
-) *UsageDiagnosis {
+) *usageDiagnosis {
 	outcome := OutcomeUnknown
 	if capture.Status == taskstate.UsageCaptureAmbiguous {
 		outcome = OutcomeAmbiguous
@@ -239,17 +239,17 @@ func unresolvedUsage(
 	}
 	row.Timing = execution.Timing
 	row.setMeasurements(execution.Usage, execution.UsageCost)
-	return &UsageDiagnosis{Row: row}
+	return &usageDiagnosis{Row: row}
 }
 
-func unknownUsage(execution taskstate.AgentExecution, reason string) *UsageDiagnosis {
+func unknownUsage(execution taskstate.AgentExecution, reason string) *usageDiagnosis {
 	return unresolvedUsage(execution, taskstate.AgentUsageCapture{
 		Status: taskstate.UsageCaptureUnknown,
 		Reason: reason,
 	}, nil)
 }
 
-func recoverableUsage(execution taskstate.AgentExecution, usageOpts, supplement taskstate.RecordRunUsageOptions) *UsageDiagnosis {
+func recoverableUsage(execution taskstate.AgentExecution, usageOpts, supplement taskstate.RecordRunUsageOptions) *usageDiagnosis {
 	row := Row{
 		Gap:            usageDiagnosticGap(execution),
 		Outcome:        OutcomeWouldRecover,
@@ -266,7 +266,7 @@ func recoverableUsage(execution taskstate.AgentExecution, usageOpts, supplement 
 	}
 	row.Timing = usageOpts.Timing
 	row.setMeasurements(usageOpts.Usage, usageOpts.UsageCost)
-	return &UsageDiagnosis{Row: row, Supplement: &supplement}
+	return &usageDiagnosis{Row: row, Supplement: &supplement}
 }
 
 func (row *Row) setMeasurements(usage *taskstate.AgentUsage, cost *taskstate.AgentUsageCost) {

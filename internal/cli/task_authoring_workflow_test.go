@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,13 +133,24 @@ func TestIntegrationWorkflowTaskCreateUsesExplicitRepositoryAndItsExternalRefere
 	assertTaskSourceContainsExactly(t, "beta", backends["beta"], "beta-1")
 	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"])
 
+	fixture.options.Environment["ORPHEUS_REPO_ID"] = "alpha"
+	fixture.options.TaskWorkingDirectory = "/fixture/repos/beta/nested"
+	stdout, _ = fixture.mustExecute("task", "create", "--title", "From active repo",
+		"--description", "Active repo beats cwd.", "--acceptance", "Alpha owns the task.")
+	assert.Contains(t, stdout, "Created task alpha-1.")
+	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"], "alpha-1")
+
 	delete(fixture.options.Environment, "ORPHEUS_REPO_ID")
 	fixture.options.TaskWorkingDirectory = "/fixture/repos/alpha/nested"
 	stdout, _ = fixture.mustExecute("task", "create", "--title", "Follow-up",
 		"--description", "Create from the selected checkout.", "--acceptance", "Alpha owns the task.")
-	assert.Contains(t, stdout, "Created task alpha-1.")
-	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"], "alpha-1")
+	assert.Contains(t, stdout, "Created task alpha-2.")
+	assertTaskSourceContainsExactly(t, "alpha", backends["alpha"], "alpha-1", "alpha-2")
 	assertTaskSourceContainsExactly(t, "beta", backends["beta"], "beta-1")
+
+	fixture.options.TaskWorkingDirectory = "/fixture/repos"
+	_, _, err = fixture.execute("task", "create", "--title", "Outside", "--description", "Outside repo.", "--acceptance", "Rejected.")
+	require.ErrorContains(t, err, "pass --repo")
 
 	fixture.mustExecute(append(args, "--type", "epic")...)
 	shown, _ = fixture.mustExecute("task", "show", "beta-2")
@@ -211,4 +224,279 @@ func TestIntegrationWorkflowTaskEditRequiresExternalReferenceForGatedRepository(
 	fixture.mustExecute("task", "edit", "op-epic", "--title", "Plan filters")
 	is.Equal("Plan filters", backend.task("op-epic").Title)
 	is.Empty(backend.task("op-epic").ExternalRef)
+}
+
+func TestIntegrationWorkflowTaskCreateRejectsInvalidRequestsAndReportsFailures(t *testing.T) {
+	t.Run("missing planning fields and unsupported type", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args []string
+			want string
+		}{
+			{name: "missing title", args: []string{"task", "create", "--repo", "alpha", "--description", "desc", "--acceptance", "acc"}, want: "title"},
+			{name: "missing description", args: []string{"task", "create", "--repo", "alpha", "--title", "title", "--acceptance", "acc"}, want: "description"},
+			{name: "missing acceptance", args: []string{"task", "create", "--repo", "alpha", "--title", "title", "--description", "desc"}, want: "acceptance"},
+			{name: "unsupported type", args: []string{"task", "create", "--repo", "alpha", "--type", "bug", "--title", "title", "--description", "desc", "--acceptance", "acc"}, want: "unsupported item type"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := newCommandWorkflow(t)
+				backend := newOwnershipAuthoringBackend()
+				setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringRepo(), backend)
+				stdout, _, err := fixture.execute(tc.args...)
+				require.ErrorContains(t, err, tc.want)
+				assert.Empty(t, stdout)
+				assert.Zero(t, backend.mutationCount())
+			})
+		}
+	})
+
+	t.Run("invalid relations before mutation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			tasks []taskmodel.Task
+			args  []string
+			want  string
+		}{
+			{
+				name:  "child waits on own parent",
+				tasks: []taskmodel.Task{ownershipAuthoringEpic("op-parent", taskmodel.StatusOpen)},
+				args:  []string{"--parent", "op-parent", "--blocked-by", "op-parent"},
+				want:  "circular",
+			},
+			{
+				name:  "closed parent",
+				tasks: []taskmodel.Task{ownershipAuthoringEpic("op-parent", taskmodel.StatusClosed)},
+				args:  []string{"--parent", "op-parent"},
+				want:  "is closed",
+			},
+			{
+				name:  "non epic parent",
+				tasks: []taskmodel.Task{ownershipAuthoringTask("op-parent", "Task", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
+				args:  []string{"--parent", "op-parent"},
+				want:  "must be an epic",
+			},
+			{
+				name: "missing parent",
+				args: []string{"--parent", "op-parent"},
+				want: "was not found",
+			},
+			{
+				name:  "unsupported dependency",
+				tasks: []taskmodel.Task{{ID: "op-bug", Title: "Bug", IssueType: taskmodel.IssueTypeBug, Status: taskmodel.StatusOpen}},
+				args:  []string{"--blocked-by", "op-bug"},
+				want:  "must be a task or epic",
+			},
+			{
+				name: "missing cross repository dependency",
+				args: []string{"--blocked-by", "be-1"},
+				want: "was not found in repository beta",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := newCommandWorkflow(t)
+				alpha := newOwnershipAuthoringBackend(tc.tasks...)
+				beta := newOwnershipAuthoringBackend()
+				fixture.withRegisteredRepos(ownershipAuthoringRepo(), crossRepositoryOwner())
+				fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					if source.Repository.ID == "alpha" {
+						return alpha, nil
+					}
+					return beta, nil
+				}
+				args := append([]string{"task", "create", "--repo", "alpha", "--title", "title", "--description", "desc", "--acceptance", "acc"}, tc.args...)
+				stdout, _, err := fixture.execute(args...)
+				require.ErrorContains(t, err, tc.want)
+				assert.Empty(t, stdout)
+				assert.Zero(t, alpha.mutationCount())
+			})
+		}
+	})
+
+	t.Run("ambiguous relation prefix regardless of repository order", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			flag string
+			task taskmodel.Task
+		}{
+			{name: "parent", flag: "--parent", task: ownershipAuthoringEpic("op-long-parent", taskmodel.StatusOpen)},
+			{name: "blocking dependency", flag: "--blocked-by", task: ownershipAuthoringTask("op-long-dep", "Dep", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
+		} {
+			for _, reversed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/reversed=%t", tc.name, reversed), func(t *testing.T) {
+					fixture := newCommandWorkflow(t)
+					short := ownershipAuthoringRepo()
+					short.ID, short.Name, short.BeadsPrefix = "short", "Short", "op"
+					long := aRegisteredRepo("long")
+					long.BeadsPrefix = "op-long"
+					repos := []registry.Repo{short, long}
+					if reversed {
+						repos = []registry.Repo{long, short}
+					}
+					backend := newOwnershipAuthoringBackend(tc.task)
+					fixture.withRegisteredRepos(repos...)
+					fixture.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+						return backend, nil
+					}
+
+					_, _, err := fixture.execute("task", "create", "--repo", "long", "--title", "title", "--description", "desc", "--acceptance", "acc", tc.flag, tc.task.ID)
+					require.ErrorIs(t, err, taskmodel.ErrAmbiguousTaskPrefix)
+					assert.Zero(t, backend.mutationCount())
+				})
+			}
+		}
+	})
+
+	t.Run("source-neutral backend error and partial creation recovery guidance", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		backendErr := errors.New("Beads backend unavailable")
+		fixture.withRegisteredRepos(ownershipAuthoringRepo())
+		fixture.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+			return nil, backendErr
+		}
+		_, _, err := fixture.execute("task", "create", "--repo", "alpha", "--title", "title", "--description", "desc", "--acceptance", "acc")
+		require.ErrorIs(t, err, backendErr)
+		assert.NotContains(t, strings.ToLower(err.Error()), "beads", "command error must remain source-neutral")
+
+		setupErr := errors.New("dependency write failed")
+		backend := newOwnershipAuthoringBackend()
+		backend.createErr = setupErr
+		backend.createPartial = taskmodel.Task{ID: "op-created"}
+		setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringRepo(), backend)
+		stdout, _, err := fixture.execute("task", "create", "--repo", "alpha", "--title", "title", "--description", "desc", "--acceptance", "acc")
+		require.ErrorIs(t, err, setupErr)
+		assert.Empty(t, stdout)
+		for _, want := range []string{"op-created", "was created", "task edit", "do not repeat task create"} {
+			assert.ErrorContains(t, err, want)
+		}
+	})
+}
+
+func TestIntegrationWorkflowTaskEditValidatesContentCyclesAndRepairsUnsupportedDependencies(t *testing.T) {
+	t.Run("invalid edits and parent cycles reject before mutation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			tasks []taskmodel.Task
+			args  []string
+			want  string
+		}{
+			{
+				name:  "missing foreign parent",
+				tasks: []taskmodel.Task{ownershipAuthoringTask("op-1", "Original", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
+				args:  []string{"task", "edit", "op-1", "--parent", "be-parent"},
+				want:  "was not found in repository beta",
+			},
+			{
+				name:  "unsupported target",
+				tasks: []taskmodel.Task{{ID: "op-1", Title: "Bug", IssueType: taskmodel.IssueTypeBug, Status: taskmodel.StatusOpen}},
+				args:  []string{"task", "edit", "op-1", "--title", "Changed"},
+				want:  "unsupported item type",
+			},
+			{
+				name:  "blank title",
+				tasks: []taskmodel.Task{ownershipAuthoringTask("op-1", "Original", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
+				args:  []string{"task", "edit", "op-1", "--title", ""},
+				want:  "title is required",
+			},
+			{
+				name:  "blank description",
+				tasks: []taskmodel.Task{ownershipAuthoringTask("op-1", "Original", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
+				args:  []string{"task", "edit", "op-1", "--description", " \n "},
+				want:  "description is required",
+			},
+			{
+				name:  "blank acceptance",
+				tasks: []taskmodel.Task{ownershipAuthoringTask("op-1", "Original", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
+				args:  []string{"task", "edit", "op-1", "--acceptance", ""},
+				want:  "acceptance criteria is required",
+			},
+			{
+				name: "direct parent-child cycle",
+				tasks: []taskmodel.Task{
+					ownershipAuthoringEpic("op-1", taskmodel.StatusOpen),
+					func() taskmodel.Task {
+						c := ownershipAuthoringEpic("op-child", taskmodel.StatusOpen)
+						c.Relations.ParentID = "op-1"
+						return c
+					}(),
+				},
+				args: []string{"task", "edit", "op-1", "--parent", "op-child"},
+				want: "parent-child cycle",
+			},
+			{
+				name: "transitive parent-child cycle",
+				tasks: []taskmodel.Task{
+					ownershipAuthoringEpic("op-1", taskmodel.StatusOpen),
+					func() taskmodel.Task {
+						m := ownershipAuthoringEpic("op-middle", taskmodel.StatusOpen)
+						m.Relations.ParentID = "op-1"
+						return m
+					}(),
+					func() taskmodel.Task {
+						c := ownershipAuthoringEpic("op-child", taskmodel.StatusOpen)
+						c.Relations.ParentID = "op-middle"
+						return c
+					}(),
+				},
+				args: []string{"task", "edit", "op-1", "--parent", "op-child"},
+				want: "parent-child cycle",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := newCommandWorkflow(t)
+				alpha := newOwnershipAuthoringBackend(tc.tasks...)
+				beta := newOwnershipAuthoringBackend()
+				fixture.withRegisteredRepos(ownershipAuthoringRepo(), crossRepositoryOwner())
+				fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					if source.Repository.ID == "alpha" {
+						return alpha, nil
+					}
+					return beta, nil
+				}
+				stdout, _, err := fixture.execute(tc.args...)
+				require.ErrorContains(t, err, tc.want)
+				assert.Empty(t, stdout)
+				assert.Zero(t, alpha.mutationCount())
+				assert.Zero(t, beta.mutationCount())
+			})
+		}
+	})
+
+	t.Run("fails closed when transitive dependency graph is unreadable and hides backend storage details", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		dep := ownershipAuthoringTask("op-dep", "Dependency", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+		dep.Relations.DependencyIDs = []string{"op-unreadable"}
+		backend := newOwnershipAuthoringBackend(ownershipAuthoringTask("op-1", "Original", taskmodel.StatusOpen, taskmodel.IssueTypeTask), dep)
+		backend.getErrors = map[string]error{"op-unreadable": errors.New("backend unavailable")}
+		setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringRepo(), backend)
+
+		_, _, err := fixture.execute("task", "edit", "op-1", "--add-block", "op-dep")
+		require.ErrorContains(t, err, "cannot inspect relationship")
+		assert.Zero(t, backend.mutationCount())
+
+		storageErr := errors.New("private storage details")
+		backend.updateErr = storageErr
+		_, _, err = fixture.execute("task", "edit", "op-1", "--title", "Changed")
+		require.ErrorIs(t, err, storageErr)
+		assert.EqualError(t, err, `task edit op-1: cannot update task "op-1" in repository alpha`)
+	})
+
+	t.Run("preserves long-form markdown content and allows removing unsupported blockers", func(t *testing.T) {
+		fixture := newCommandWorkflow(t)
+		current := ownershipAuthoringTask("op-1", "Original", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+		current.Relations.DependencyIDs = []string{"op-bug"}
+		bug := taskmodel.Task{ID: "op-bug", Title: "Legacy bug", IssueType: taskmodel.IssueTypeBug, Status: taskmodel.StatusOpen}
+		backend := newOwnershipAuthoringBackend(current, bug)
+		setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringRepo(), backend)
+
+		description := "  indented description\n"
+		design := "\tcode block\n\n"
+		acceptance := "  - indented acceptance\n"
+		fixture.mustExecute("task", "edit", "op-1", "--description", description, "--design", design, "--acceptance", acceptance, "--remove-block", "op-bug")
+
+		require.Len(t, backend.updates, 1)
+		assert.Equal(t, &description, backend.updates[0].Description)
+		assert.Equal(t, &design, backend.updates[0].Design)
+		assert.Equal(t, &acceptance, backend.updates[0].AcceptanceCriteria)
+		assert.Equal(t, []string{"op-bug"}, backend.updates[0].RemoveBlockingIDs)
+	})
 }
