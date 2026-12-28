@@ -106,23 +106,26 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 	var statsOpts taskStatsOptions
 	cmd := &cobra.Command{
 		Use:   "stats [<task-id>]",
-		Short: "Show execution stats for one task or aggregate completed-task reports",
-		Long: "Show execution stats for one task or aggregate completed-task reports.\n\n" +
-			"Aggregate views select closed non-epic tasks by UTC completion date. " +
+		Short: "Show weekly task recap, aggregate reports, or single-task execution stats",
+		Long: "Show weekly task recap, aggregate completed-task reports, or single-task execution stats.\n\n" +
+			"Without arguments or --view, show a compact weekly recap of completed tasks, " +
+			"median workflow time, repair frequency, and mean token and estimated cost usage. " +
+			"Pass <task-id> to inspect one task or epic directly, or --view for a detailed report.\n\n" +
+			"Aggregate reports select closed non-epic tasks by UTC completion date. " +
 			"Use --view throughput|consumption|implementation|review|implementation-model|reviewer-model|model-pair, " +
-			"--group day|week|month|all (defaults to week for time views and all for model views), " +
-			"and --detail for distributions, role breakdowns, coverage, and exact model selections.\n\n" +
+			"--group day|week|month|all (defaults to week for the recap and time views, and all for model views), " +
+			"and --detail for distributions, totals, role breakdowns, coverage, and exact model selections.\n\n" +
 			"Date filters use inclusive YYYY-MM-DD UTC boundaries. When both --from and --to are omitted, " +
 			"aggregate reports default to the current UTC week through today plus the three previous UTC weeks. " +
 			"Repository filters match registered repository id or name.",
 		Args: func(command *cobra.Command, args []string) error {
-			if !statsOpts.aggregateSelected() {
-				return cobra.ExactArgs(1)(command, args)
+			if statsOpts.aggregateSelected() {
+				if len(args) != 0 {
+					return fmt.Errorf("aggregate stats flags cannot be combined with a task id")
+				}
+				return nil
 			}
-			if len(args) != 0 {
-				return fmt.Errorf("aggregate stats flags cannot be combined with a task id")
-			}
-			return nil
+			return cobra.MaximumNArgs(1)(command, args)
 		},
 		RunE: func(command *cobra.Command, args []string) error {
 			taskID := ""
@@ -137,7 +140,7 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&statsOpts.from, "from", "", "include tasks completed on or after YYYY-MM-DD (UTC)")
 	cmd.Flags().StringVar(&statsOpts.to, "to", "", "include tasks completed on or before YYYY-MM-DD (UTC)")
 	cmd.Flags().StringArrayVar(&statsOpts.repos, "repo", nil, "limit aggregate stats to a repository id or name; repeatable")
-	cmd.Flags().BoolVar(&statsOpts.detail, "detail", false, "append detailed distributions, role breakdowns, coverage, and exact model selections")
+	cmd.Flags().BoolVar(&statsOpts.detail, "detail", false, "append detailed distributions, totals, role breakdowns, coverage, and exact model selections")
 	return cmd
 }
 
@@ -541,7 +544,7 @@ func runTaskStats(command *cobra.Command, opts *rootOptions, taskID string, stat
 	)
 	logger.DebugContext(command.Context(), "loading registered repos for task stats")
 
-	if statsOpts.aggregateSelected() {
+	if taskID == "" || statsOpts.aggregateSelected() {
 		return runAggregateTaskStats(command, opts, statsOpts)
 	}
 

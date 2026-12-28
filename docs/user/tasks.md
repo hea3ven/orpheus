@@ -534,12 +534,19 @@ changes, in both work-directory modes.
 ## Stats and usage
 
 ```sh
+orpheus task stats
+orpheus task stats --detail
 orpheus task stats op-123
 orpheus task stats --view throughput
 orpheus task stats --view consumption --group month \
   --from 2026-07-01 --to 2026-07-31 --repo my-repo --detail
 orpheus task stats --view model-pair --detail
 ```
+
+Running `orpheus task stats` without a task ID or `--view` displays a compact
+weekly recap combining completed-task volume, median workflow time (`Flow`),
+repaired-task fraction, mean tokens, and mean estimated USD. Pass filters,
+`--group`, or `--detail` without `--view` to slice or expand the recap.
 
 Per-task reports (`orpheus task stats <task-id>`) inspect any task or epic and
 include implementation, review-agent, and terminal sync-conflict executions.
@@ -549,23 +556,24 @@ estimated cost. Purpose and combined totals sum measured times only.
 to elapsed time and to the working/agent/tool breakdown, respectively. A dash
 means unknown, not zero. Totals also count unknown usage and cost.
 
-All seven aggregate views operate on the same population of closed non-epic
-tasks, attributed to their UTC completion date (finalization closure, latest
-task-closed event, source `ClosedAt`, then source `CompletedAt`). Cancelled,
-open, in-progress, blocked, and unknown-status tasks are excluded, and closed
-tasks with no completion date are counted separately outside period totals.
-Every selected task includes all of its recorded implementation, AI review, and
-terminal sync-conflict executions—even work done before the date window or
-before a workflow reset.
+The weekly recap and all seven explicit aggregate views operate on the same
+population of closed non-epic tasks, attributed to their UTC completion date
+(finalization closure, latest task-closed event, source `ClosedAt`, then source
+`CompletedAt`). Cancelled, open, in-progress, blocked, and unknown-status tasks
+are excluded, and closed tasks with no completion date are counted separately
+outside period totals. Every selected task includes all of its recorded
+implementation, AI review, and terminal sync-conflict executions—even work done
+before the date window or before a workflow reset.
 
 `--from` and `--to` are inclusive UTC `YYYY-MM-DD` boundaries; omitting both
 defaults to the current UTC ISO week through today plus the three previous UTC
 weeks. `--repo` matches registered repository IDs or names and is repeatable;
 unselected repositories are skipped before reading. `--group` accepts `day`,
-`week`, `month`, or `all` (pooled) and defaults to `week` for time views and
-`all` for model views. Compact default reports target 80-column terminals; pass
-`--detail` to append distributions, role breakdowns, exact model selections,
-pricing bases, and coverage without changing selection or grouping.
+`week`, `month`, or `all` (pooled) and defaults to `week` for the recap and
+time views, and `all` for model views. Compact default reports target 80-column
+terminals; pass `--detail` to append distributions, totals, role breakdowns,
+exact model selections, pricing bases, and coverage without changing selection
+or grouping.
 
 | View | Default group | Focus |
 | --- | --- | --- |

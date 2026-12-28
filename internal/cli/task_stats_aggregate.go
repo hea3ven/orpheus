@@ -35,6 +35,8 @@ func renderTaskStatsAggregate(
 	}
 
 	switch report.View {
+	case taskstats.ViewThroughput:
+		return renderStatsThroughputView(output, width, report, detail)
 	case taskstats.ViewConsumption:
 		return renderStatsConsumptionView(output, width, report, detail)
 	case taskstats.ViewImplementation:
@@ -44,7 +46,7 @@ func renderTaskStatsAggregate(
 	case taskstats.ViewImplementationModel, taskstats.ViewReviewerModel, taskstats.ViewModelPair:
 		return renderStatsModelView(output, width, report, detail)
 	default:
-		return renderStatsThroughputView(output, width, report, detail)
+		return renderStatsRecapView(output, width, report, detail)
 	}
 }
 
@@ -83,6 +85,8 @@ func renderStatsHeader(output io.Writer, width int, report taskstats.Report) err
 
 func statsViewTitle(view taskstats.View) string {
 	switch view {
+	case taskstats.ViewThroughput:
+		return "Throughput"
 	case taskstats.ViewConsumption:
 		return "Consumption"
 	case taskstats.ViewImplementation:
@@ -96,7 +100,7 @@ func statsViewTitle(view taskstats.View) string {
 	case taskstats.ViewModelPair:
 		return "Model pair"
 	default:
-		return "Throughput"
+		return "Recap"
 	}
 }
 
@@ -143,6 +147,61 @@ func formatStatsWindow(window taskstats.DateWindow) string {
 	default:
 		return "all dates"
 	}
+}
+
+func renderStatsRecapView(output io.Writer, width int, report taskstats.Report, detail bool) error {
+	cols := []statsColumn{
+		{Header: statsPeriodColumnHeader(report.Group)},
+		{Header: "Done", RightAlign: true},
+		{Header: "Flow", RightAlign: true},
+		{Header: "Repaired", RightAlign: true},
+		{Header: "Mean tok", RightAlign: true},
+		{Header: "Mean $", RightAlign: true},
+	}
+	rows := make([][]string, 0, len(report.Periods))
+	var partials, flowCov, tokCov, costCov []string
+	var allBases taskstats.CostBases
+	for _, p := range report.Periods {
+		s := p.Summary
+		rows = append(rows, []string{
+			p.Period.Key,
+			strconv.Itoa(s.Selected),
+			formatStatsCompactDuration(s.Flow.Median, s.Flow.Known > 0),
+			formatStatsFraction(s.Review.RepairedTasks, s.Selected),
+			formatStatsCompactFloatTokens(s.Tokens.Mean, s.Tokens.Complete > 0),
+			formatStatsCompactCost(s.Cost.MeanMicroUSD, s.Cost.Complete > 0),
+		})
+		if p.Period.Partial {
+			partials = append(partials, p.Period.Key)
+		}
+		allBases.Merge(s.Cost.Bases)
+		if s.Selected > 0 {
+			flowCov = appendCoverageNote(flowCov, p.Period.Key, s.Flow.Known, s.Flow.Applicable, s.Flow.Selected, "built")
+			tokCov = appendCoverageNote(tokCov, p.Period.Key, s.Tokens.Complete, s.Tokens.Applicable, s.Tokens.Selected, "with execs")
+			costCov = appendCoverageNote(costCov, p.Period.Key, s.Cost.Complete, s.Cost.Applicable, s.Cost.Selected, "with execs")
+		}
+	}
+	if err := renderStatsTable(output, width, cols, rows); err != nil {
+		return err
+	}
+	caption := []string{"Flow is median launch to closure. Estimated USD, not invoices."}
+	if allBases.IsMixed() {
+		caption = append(caption, "Cost bases: "+allBases.Label()+".")
+	}
+	if len(partials) > 0 {
+		caption = append(caption, strings.Join(partials, ", ")+" partial.")
+	}
+	var coverage []string
+	coverage = appendGroupedCoverageNotes(coverage, "Flow", flowCov)
+	coverage = appendGroupedCoverageNotes(coverage, "Tokens", tokCov)
+	coverage = appendGroupedCoverageNotes(coverage, "Cost", costCov)
+	if err := writeStatsNotes(output, width, caption, coverage); err != nil {
+		return err
+	}
+	if detail {
+		return renderStatsRecapDetail(output, width, report)
+	}
+	return nil
 }
 
 func renderStatsThroughputView(output io.Writer, width int, report taskstats.Report, detail bool) error {

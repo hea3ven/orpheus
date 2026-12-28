@@ -22,6 +22,7 @@ const (
 type View string
 
 const (
+	ViewRecap               View = "recap"
 	ViewThroughput          View = "throughput"
 	ViewConsumption         View = "consumption"
 	ViewImplementation      View = "implementation"
@@ -55,7 +56,9 @@ func ParseGroup(raw string) (Group, error) {
 // ParseView normalizes a user-facing --view value.
 func ParseView(raw string) (View, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "throughput":
+	case "":
+		return ViewRecap, nil
+	case "throughput":
 		return ViewThroughput, nil
 	case "consumption":
 		return ViewConsumption, nil

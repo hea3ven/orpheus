@@ -9,6 +9,43 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstats"
 )
 
+func renderStatsRecapDetail(output io.Writer, width int, report taskstats.Report) error {
+	for _, p := range report.Periods {
+		if p.Summary.Selected == 0 {
+			continue
+		}
+		s := p.Summary
+		rev := s.Review
+		if _, err := fmt.Fprintf(output, "\n--detail  %s\n", p.Period.Key); err != nil {
+			return err
+		}
+		lines := []string{
+			formatDurationDistributionLine("Flow", s.Flow, "built"),
+			formatDurationDistributionLine("Full", s.Full, ""),
+			formatDurationDistributionLine("Agent", s.Agent, "with executions"),
+			formatTokenDistributionLine("Tokens", s.Tokens, "with executions"),
+			formatCostDistributionLine("Cost", s.Cost, "with executions"),
+			fmt.Sprintf(
+				"Reviewed %d/%d · first pass %s · repaired %s · repair cycles %d total (mean %s · median %s · p75 %s)",
+				rev.ReviewedTasks,
+				s.Selected,
+				formatStatsFraction(rev.FirstPassTasks, rev.ReviewedTasks),
+				formatStatsFraction(rev.RepairedTasks, s.Selected),
+				rev.RepairCycles.Total,
+				formatStatsFloat(rev.RepairCycles.Mean),
+				formatStatsFloat(rev.RepairCycles.Median),
+				formatStatsFloat(rev.RepairCycles.P75),
+			),
+		}
+		for _, line := range lines {
+			if err := writeWrappedIndentedLine(output, width, "  ", line); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func renderStatsThroughputDetail(output io.Writer, width int, report taskstats.Report) error {
 	for _, p := range report.Periods {
 		if p.Summary.Selected == 0 {
