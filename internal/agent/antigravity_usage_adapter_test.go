@@ -1,3 +1,5 @@
+//go:build adapter
+
 package agent_test
 
 import (
@@ -115,7 +117,7 @@ func writeAntigravityTranscript(t *testing.T, root, convID string, createdAt tim
 	return logPath
 }
 
-func TestUsageCollectorAntigravitySessionMatching(t *testing.T) {
+func TestIntegrationAdapterContractAntigravitySessionMatching(t *testing.T) {
 	t.Run("uniquely matches top-level conversation and ignores subagents", func(t *testing.T) {
 		root := testutil.CanonicalTempDir(t)
 		workdir := filepath.Join(testutil.CanonicalTempDir(t), "my worktree")
@@ -372,7 +374,7 @@ func installAntigravityFixture(t *testing.T, root, workdir, convID, fixtureName 
 	return dest
 }
 
-func TestUsageCollectorAntigravitySessionFixtures(t *testing.T) {
+func TestIntegrationAdapterContractAntigravitySessionFixtures(t *testing.T) {
 	t.Run("multiturn additive usage and effort-suffix Gemini 4 Neon pricing", func(t *testing.T) {
 		root := testutil.CanonicalTempDir(t)
 		workdir := testutil.CanonicalTempDir(t)

@@ -1,3 +1,5 @@
+//go:build adapter
+
 package agent_test
 
 import (
@@ -74,7 +76,7 @@ func withoutCodexLastTurn(t *testing.T, log string) string {
 	return cumulative
 }
 
-func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
+func TestIntegrationAdapterContractCodexSessionFixtures(t *testing.T) {
 	t.Run("multiturn aggregate above 272k prices each turn as short context with 30m cache writes", func(t *testing.T) {
 		root := testutil.CanonicalTempDir(t)
 		workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
@@ -1076,7 +1078,7 @@ func TestUsageCollectorCodexSessionFixtures(t *testing.T) {
 	})
 }
 
-func TestCaptureCodexUsageDisambiguatesClosestAndRejectsUnsafeAmbiguity(t *testing.T) {
+func TestIntegrationAdapterContractCodexUsageDisambiguatesClosestAndRejectsUnsafeAmbiguity(t *testing.T) {
 	root := testutil.CanonicalTempDir(t)
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	sessionDir := filepath.Join(root, "sessions", "2026", "07", "07")
@@ -1120,7 +1122,7 @@ func TestCaptureCodexUsageDisambiguatesClosestAndRejectsUnsafeAmbiguity(t *testi
 	}
 }
 
-func TestCaptureCodexUsageMatchesCWDAndHonorsReportedCacheWrites(t *testing.T) {
+func TestIntegrationAdapterContractCodexUsageMatchesCWDAndHonorsReportedCacheWrites(t *testing.T) {
 	root := testutil.CanonicalTempDir(t)
 	workdir := filepath.Join(testutil.CanonicalTempDir(t), "worktree")
 	otherDir := filepath.Join(testutil.CanonicalTempDir(t), "other")
@@ -1149,7 +1151,7 @@ func TestCaptureCodexUsageMatchesCWDAndHonorsReportedCacheWrites(t *testing.T) {
 	assert.NotContains(t, got.UsageCost.Notes, "unmeasured cache writes")
 }
 
-func TestCaptureCodexUsageDoesNotDoubleCountPartialTotalRepeats(t *testing.T) {
+func TestIntegrationAdapterContractCodexUsageDoesNotDoubleCountPartialTotalRepeats(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		lines string

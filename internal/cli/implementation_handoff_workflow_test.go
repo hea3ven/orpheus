@@ -3,6 +3,8 @@
 package cli_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"strings"
@@ -55,6 +57,18 @@ func TestIntegrationWorkflowAgentDoneRecordsCompletionForLocalReviewWithoutCommi
 				assert.Equal(t, before, unchanged)
 				assert.Equal(t, item, unchangedItem)
 				checkout.branch = branch
+
+				cause := errors.New("Git inspection unavailable")
+				failingGit := options
+				failingGit.Dependencies.AgentGit = failingAgentGit{err: cause}
+				_, _, err = executeRootCommand(cli.NewRootCommandWithOptions(failingGit), args...)
+				require.ErrorIs(t, err, cause)
+				require.ErrorContains(t, err, "inspect current Git branch")
+				unchanged, unchangedItem = f.loadFinalTask(taskID)
+				assert.Equal(t, before, unchanged)
+				assert.Equal(t, item, unchangedItem)
+				assert.Nil(t, unchanged.Runs[0].Completion)
+				assert.Equal(t, taskstate.RunStatusRunning, unchanged.Runs[0].Status)
 
 				stdout, stderr, err := executeRootCommand(cli.NewRootCommandWithOptions(options), args...)
 
@@ -220,4 +234,12 @@ func assertHandoffHasNotCaptured(t *testing.T, f *taskWorkflowFixture, taskID st
 	assert.Len(t, checkout.commits, 1)
 	assertTaskNotPublished(t, state, item)
 	return state
+}
+
+type failingAgentGit struct {
+	err error
+}
+
+func (g failingAgentGit) CurrentBranch(context.Context, string) (string, error) {
+	return "", g.err
 }

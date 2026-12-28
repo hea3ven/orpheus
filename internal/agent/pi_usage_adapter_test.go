@@ -1,3 +1,5 @@
+//go:build adapter
+
 package agent_test
 
 import (
@@ -14,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUsageCollectorPiSessionFixtures(t *testing.T) {
+func TestIntegrationAdapterContractPiSessionFixtures(t *testing.T) {
 	t.Run("counts interactive turns and overlapping tools despite undated usage", func(t *testing.T) {
 		// First turn 02–37: bash (05–11) and codemode (09–14, arguments
 		// omitted) jointly cover both question parents (07–13 with a read
@@ -326,7 +328,7 @@ func TestUsageCollectorPiSessionFixtures(t *testing.T) {
 	})
 }
 
-func TestCapturePiUsageReportsAmbiguousMatchesWithoutTimingTieBreak(t *testing.T) {
+func TestIntegrationAdapterContractPiUsageReportsAmbiguousMatchesWithoutTimingTieBreak(t *testing.T) {
 	root := testutil.CanonicalTempDir(t)
 	workdir := testutil.CanonicalTempDir(t)
 	startedAt := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
