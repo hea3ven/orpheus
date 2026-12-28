@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -349,6 +350,18 @@ func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessm
 				f.run("q\n", "task", "run", id)
 			}
 			before, item := f.loadFinalTask(id)
+			verifyCalls := 0
+			baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
+			f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
+				}
+				return func() error {
+					verifyCalls++
+					return check()
+				}, nil
+			}
 			f.options.Dependencies.ReviewEffects.RunCommand = func(review.CommandOptions) (*int, error) {
 				t.Fatal("check ran despite the failed review header")
 				return nil, nil
@@ -364,6 +377,7 @@ func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessm
 			err := f.runWithWriters("a\n", io.Discard, writer, "task", "run", id)
 			require.ErrorIs(t, err, failure)
 			require.ErrorIs(t, err, review.ErrPresentationUnavailable)
+			assert.Equal(t, 0, verifyCalls, "step-heading write failure must not repeat checkout verification")
 			after, got := f.loadFinalTask(id)
 			assert.Equal(t, item, got)
 			assert.Len(t, f.agent.launches, 1, "only the completed implementer was launched")
@@ -371,11 +385,13 @@ func TestIntegrationWorkflowReviewHeaderFailureDoesNotLaunchOrLosePendingAssessm
 				assert.Equal(t, before, after, "the unanswered assessment remains available to the next invocation")
 
 				// The header worked on this invocation, but the assessment frontend failed.
+				verifyCalls = 0
 				f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
 					return review.ManualResult{}, failure
 				}
 				_, stderr, err := f.runError("", "task", "run", id)
 				require.ErrorIs(t, err, failure)
+				assert.Equal(t, 1, verifyCalls, "assessment presentation failure after await still verifies checkout once")
 				assert.NotContains(t, stderr, "✓ Approved")
 				assert.NotContains(t, stderr, "↩ Sent back")
 				assert.NotContains(t, stderr, "⏸ Review paused")

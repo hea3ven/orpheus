@@ -4,9 +4,11 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"unicode"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,6 +77,20 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 			var stdout bytes.Buffer
 			stderr := newCLIVisualTerminal(80)
+			verifyCalls := 0
+			var visibleDuringVerify string
+			baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
+			fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
+				}
+				return func() error {
+					verifyCalls++
+					visibleDuringVerify = stderr.Visible()
+					return check()
+				}, nil
+			}
 
 			err := fixture.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 
@@ -81,9 +99,15 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 			} else {
 				require.NoError(t, err)
 			}
+			assert.Equal(t, 1, verifyCalls, "agent review must verify the checkout once after execution")
+			assert.Contains(t, visibleDuringVerify, "agent stdout 35", "rolling output must stay open until post-execution verification completes")
+			assert.NotContains(t, visibleDuringVerify, "agent stdout 06", "rolling output must not expand before post-execution verification completes")
 			assert.NotContains(t, stdout.String(), "agent stdout")
 			visible := stderr.Visible()
-			latest := loadLatestReview(t, fixture, taskID)
+			saved, _ := fixture.loadFinalTask(taskID)
+			latest, ok := taskstate.LatestReview(saved)
+			require.True(t, ok)
+			reviewStep := saved.Work.ActiveWorkflow().Phases[latest.Address.Phase].(*work.ReviewPhase).Steps[0].(*work.AgentReviewStep)
 			switch {
 			case tc.failure:
 				assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
@@ -97,6 +121,7 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.NotContains(t, visible, "✓ Approved")
 			case tc.findingType == taskstate.FindingTypeBlocking:
 				assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
+				assert.NotNil(t, reviewStep.CheckoutVerifiedAt)
 				assert.Contains(t, visible, "agent stdout 06")
 				assert.Contains(t, visible, "agent stdout 35")
 				assert.NotContains(t, visible, "agent stdout 05")
@@ -109,6 +134,7 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.NotContains(t, visible, "    ✗ ", "a send-back must not be reported as a process failure")
 			default:
 				assert.Equal(t, taskstate.ReviewStatusPassed, latest.Status)
+				assert.NotNil(t, reviewStep.CheckoutVerifiedAt)
 				assert.NotContains(t, visible, "agent stdout")
 				assert.Contains(t, visible, "    ✓ Approved (")
 				assert.NotContains(t, visible, "    Threads:")
@@ -135,10 +161,25 @@ func TestIntegrationWorkflowReviewPipelinePassingCheckClearsOnlyAnInteractiveTai
 			fixture.options.Dependencies.Terminal.OutputIsTerminal = func(w io.Writer) bool { return w == stderr || (!redirected && w == &stdout) }
 			check := fixture.withReviewCommands().check("check", checkResult{stdout: "passing stdout\n", stderr: "passing stderr\n"})
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}}})
+			verifyCalls := 0
+			var visibleDuringVerify string
+			baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
+			fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+				verify, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+				if err != nil {
+					return nil, err
+				}
+				return func() error {
+					verifyCalls++
+					visibleDuringVerify = stderr.Visible()
+					return verify()
+				}, nil
+			}
 
 			err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
 
 			require.NoError(t, err)
+			assert.Equal(t, 1, verifyCalls, "passing check must verify the checkout once after execution")
 			if redirected {
 				assert.Equal(t, "passing stdout\n", stdout.String())
 				assert.Contains(t, stderr.Visible(), "passing stderr")
@@ -146,6 +187,7 @@ func TestIntegrationWorkflowReviewPipelinePassingCheckClearsOnlyAnInteractiveTai
 				assert.NotContains(t, stdout.String(), "\x1b[")
 				return
 			}
+			assert.Contains(t, visibleDuringVerify, "passing stdout", "rolling output must stay open until post-execution verification completes")
 			assert.Empty(t, stdout.String())
 			visible := stderr.Visible()
 			assert.NotContains(t, visible, "passing stdout")
