@@ -11,6 +11,7 @@ import (
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -348,4 +349,87 @@ func TestIntegrationWorkflowTaskRunDispatchesChildOfInProgressEpic(t *testing.T)
 	parent.RelatedItems, finalParent.RelatedItems = nil, nil
 	is.Equal(parent, finalParent, "dispatching a child must not mutate its parent")
 	is.Empty(parentState.Runs, "only the child should be dispatched")
+}
+
+func TestIntegrationWorkflowTaskRunRejectsEpicsWithoutMutatingState(t *testing.T) {
+	type worktreeSnapshot struct {
+		head   string
+		branch string
+		files  map[string]string
+		index  map[string]string
+	}
+	snapshotWorktrees := func(repo *memoryWorktreeRepo) map[string]worktreeSnapshot {
+		snap := make(map[string]worktreeSnapshot, len(repo.worktrees))
+		for dir, wt := range repo.worktrees {
+			snap[dir] = worktreeSnapshot{
+				head:   wt.head,
+				branch: wt.branch,
+				files:  maps.Clone(wt.files),
+				index:  maps.Clone(wt.index),
+			}
+		}
+		return snap
+	}
+
+	for _, tc := range []struct {
+		name             string
+		activateEpic     bool
+		existingWorkflow bool
+	}{
+		{name: "open epic"},
+		{name: "in-progress epic", activateEpic: true},
+		{name: "open epic with existing workflow state", existingWorkflow: true},
+		{name: "in-progress epic with existing workflow state", activateEpic: true, existingWorkflow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			fixture.backend = fixture.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"README.md": "baseline\n"})
+			epicID := fixture.createOpenTask("Release epic", "--type", "epic")
+			if tc.activateEpic {
+				fixture.mustExecute("task", "start", epicID)
+			}
+			if tc.existingWorkflow {
+				branch, worktreeDir := fixture.expectedTarget(epicID)
+				head := repo.originHeads["main"]
+				repo.addCheckout(worktreeDir, branch, head)
+				checkout := repo.worktrees[worktreeDir]
+				checkout.write("notes.txt", "staged note\n")
+				checkout.stageWorkingFiles()
+				checkout.write("notes.txt", "unstaged note\n")
+				fixture.withBackendTarget(epicID, branch, worktreeDir)
+				saveReaderHistory(t, fixture.workflowFixture, testutil.ReviewableWork("alpha", epicID, worktreeDir, branch))
+			}
+
+			beforeState, beforeTask := fixture.loadFinalTask(epicID)
+			beforeRefs := maps.Clone(repo.refs)
+			beforeOriginHeads := maps.Clone(repo.originHeads)
+			beforeWorktrees := snapshotWorktrees(repo)
+
+			stdout, stderr, err := fixture.execute("task", "run", epicID)
+
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "epics cannot be run")
+			assert.ErrorContains(t, err, "orpheus task start "+epicID)
+			assert.ErrorContains(t, err, "orpheus task run <child-task-id>")
+			assert.Empty(t, stdout)
+			assert.Empty(t, stderr)
+
+			afterState, afterTask := fixture.loadFinalTask(epicID)
+			assert.Equal(t, beforeTask, afterTask, "task-source status and metadata must remain unchanged")
+			assert.Equal(t, beforeState, afterState, "local workflow state must remain unchanged")
+			if tc.existingWorkflow {
+				assert.NotZero(t, afterState.Version, "existing workflow state must not be removed")
+				require.NotNil(t, afterState.Work, "existing workflow data must be preserved")
+				assert.NotEmpty(t, afterState.Work.Workflows, "existing workflow history must be preserved")
+			} else {
+				assert.Zero(t, afterState.Version, "rejected epic must not create local workflow state")
+				assert.Empty(t, afterState.Work.Workflows, "rejected epic must not record workflows")
+			}
+			assert.Equal(t, beforeRefs, repo.refs, "Git refs must remain unchanged")
+			assert.Equal(t, beforeOriginHeads, repo.originHeads, "Git remote heads must remain unchanged")
+			assert.Equal(t, beforeWorktrees, snapshotWorktrees(repo), "Git worktrees, files, and index must remain unchanged")
+			assert.Empty(t, fixture.agent.launches, "no agent may launch for a rejected epic")
+		})
+	}
 }

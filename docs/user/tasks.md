@@ -267,7 +267,9 @@ not enforce cross-repository readiness or show incoming cross-repository links.
 
 `orpheus task start <epic-id>` activates an eligible epic;
 `orpheus task close <epic-id>` requires every direct child across registered
-repositories to be verified as done or cancelled. Task-only workflow flags
+repositories to be verified as done or cancelled. `orpheus task run` rejects
+epics; activate an epic with `task start <epic-id>` and run its children with
+`task run <child-task-id>`. Task-only workflow flags
 (`--repo-root`, `--agent`, `--interactive`, `--pipeline`, `--integration-flow`, `--pr-draft`) are rejected on epics.
 Task completion instead goes through review and publication. When working on the
 Orpheus repository itself, agents must also follow the task-management restrictions

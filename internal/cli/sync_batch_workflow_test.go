@@ -27,6 +27,7 @@ func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMet
 	unexpectedPROpen := f.createOpenTask("Unexpected PR metadata without workflow")
 	unexpectedPRInProgress := f.createOpenTask("Unexpected in-progress PR metadata")
 	epic := f.createOpenTask("Tracking epic", "--type", "epic")
+	f.mustExecute("task", "start", epic)
 	closed := f.createOpenTask("Already closed")
 	for id, url := range map[string]string{
 		unexpectedPROpen:       "https://github.test/org/alpha/pull/77",
@@ -44,8 +45,10 @@ func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMet
 		}
 		f.backend.tasks[id] = item
 	}
+	seedPublishedPollingTask(t, f.workflowFixture, "alpha", epic, taskWorkflowRepoRoot, "https://github.test/org/alpha/pull/88")
 	seedPreThreadHistory(t, f.workflowFixture, readerDeliveredHistory(t, "alpha", closed, taskWorkflowRepoRoot, "orpheus/"+closed, workflowTime("2026-07-07T10:00:00Z")))
 	before, item := f.loadFinalTask(unpublished)
+	epicBefore, epicItem := f.loadFinalTask(epic)
 	reads := f.pr.statusReads
 
 	// Unstarted tasks with unexpected orpheus.pr_url surface as Needs attention and are refused by task run.
@@ -76,6 +79,10 @@ func TestIntegrationWorkflowTaskSyncPollsPRBoundaryTasksAndGuardsUnexpectedPRMet
 	assert.Equal(t, before, after)
 	assert.Equal(t, item, got)
 	assert.Empty(t, got.OrpheusMetadata().PRURL)
+	epicAfter, epicGot := f.loadFinalTask(epic)
+	assert.Equal(t, epicBefore, epicAfter)
+	assert.Equal(t, epicItem, epicGot)
+	assert.NotZero(t, epicAfter.Version)
 }
 
 func TestIntegrationWorkflowTaskSyncSkipsCandidateResetDuringEarlierResolver(t *testing.T) {

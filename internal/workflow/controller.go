@@ -157,6 +157,9 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 	if opts.BatchSync && !isSyncRunnableTask(base.Task) {
 		return AdvanceResult{SyncSkipped: true}, nil
 	}
+	if base.Task.IssueType == task.IssueTypeEpic {
+		return AdvanceResult{}, fmt.Errorf("task run %s: epics cannot be run; use `orpheus task start %s` to activate an epic and `orpheus task run <child-task-id>` to run a child task", base.TaskID(), base.TaskID())
+	}
 	if base.Task.Status == task.StatusCancelled {
 		return AdvanceResult{}, fmt.Errorf("task run %s: task is %s", base.TaskID(), base.Task.Status)
 	}
