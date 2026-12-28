@@ -32,7 +32,9 @@ type ResolvedTaskSource struct {
 // ResolveTaskSource resolves a prefixed task id to one registered repository source.
 //
 // Resolution uses only the supplied registry-derived sources. It does not construct a
-// backend and does not call a task source or Git.
+// backend and does not call a task source or Git. When multiple distinct prefixes
+// match, the longest matching prefix followed by '-' wins regardless of source order.
+// Identical matching prefixes remain ambiguous.
 func ResolveTaskSource(sources []RepositorySource, taskID string) (ResolvedTaskSource, error) {
 	id, parsedPrefix, err := parsePrefixedTaskID(taskID)
 	if err != nil {
@@ -40,6 +42,7 @@ func ResolveTaskSource(sources []RepositorySource, taskID string) (ResolvedTaskS
 	}
 
 	matches := make([]ResolvedTaskSource, 0, 1)
+	longestPrefixLen := 0
 	knownPrefixCount := 0
 	missingPrefixRepos := []string{}
 
@@ -63,6 +66,14 @@ func ResolveTaskSource(sources []RepositorySource, taskID string) (ResolvedTaskS
 				prefix,
 				prefix,
 			)
+		}
+
+		if len(prefix) < longestPrefixLen {
+			continue
+		}
+		if len(prefix) > longestPrefixLen {
+			longestPrefixLen = len(prefix)
+			matches = matches[:0]
 		}
 
 		source.Repository.TaskIDPrefix = prefix

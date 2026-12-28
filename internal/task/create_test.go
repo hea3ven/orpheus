@@ -3,7 +3,6 @@ package task_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -117,55 +116,6 @@ func TestCreateServiceRejectsInvalidRelationsBeforeCreate(t *testing.T) {
 				t.Fatalf("Create was called with %#v", backend.created)
 			}
 		})
-	}
-}
-
-func TestCreateServiceRejectsAmbiguousDependenciesRegardlessOfSourceOrder(t *testing.T) {
-	for _, relation := range []struct {
-		name    string
-		request task.CreateRequest
-		tasks   map[string]task.Task
-	}{
-		{
-			name:    "parent",
-			request: task.CreateRequest{ParentID: "op-long-parent"},
-			tasks: map[string]task.Task{
-				"op-long-parent": {ID: "op-long-parent", IssueType: task.IssueTypeEpic, Status: task.StatusOpen},
-			},
-		},
-		{
-			name:    "blocking dependency",
-			request: task.CreateRequest{BlockingIDs: []string{"op-long-dependency"}},
-			tasks: map[string]task.Task{
-				"op-long-dependency": {ID: "op-long-dependency", IssueType: task.IssueTypeTask, Status: task.StatusOpen},
-			},
-		},
-	} {
-		for _, sourcesReversed := range []bool{false, true} {
-			t.Run(relation.name+"/sources reversed="+fmt.Sprint(sourcesReversed), func(t *testing.T) {
-				short := createTestSource("short", "op", testutil.CanonicalTempDir(t))
-				long := createTestSource("long", "op-long", testutil.CanonicalTempDir(t))
-				sources := []task.RepositorySource{short, long}
-				if sourcesReversed {
-					sources = []task.RepositorySource{long, short}
-				}
-				backend := &fakeCreateBackend{tasks: relation.tasks}
-				service := task.CreateService{
-					Sources:        sources,
-					BackendFactory: func(task.RepositorySource) (task.CreateBackend, error) { return backend, nil },
-				}
-				request := relation.request
-				request.Title, request.Description, request.AcceptanceCriteria = "title", "description", "acceptance"
-
-				_, err := service.Create(context.Background(), long, request)
-				if !errors.Is(err, task.ErrAmbiguousTaskPrefix) {
-					t.Fatalf("Create() error = %v, want ambiguous prefix", err)
-				}
-				if backend.created.Title != "" {
-					t.Fatal("mutated before rejecting ambiguous dependency")
-				}
-			})
-		}
 	}
 }
 
