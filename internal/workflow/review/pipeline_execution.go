@@ -128,7 +128,7 @@ func (s *PipelineExecution) reportReviewerActivityAndUsage(current work.State, c
 			s.reporter().Outcome(outcome)
 		}
 	}
-	if outcome, ok := reviewerUsageOutcome(c.record); ok {
+	if outcome, ok := c.record.usage.Outcome(); ok {
 		s.reporter().Outcome(outcome)
 	}
 }

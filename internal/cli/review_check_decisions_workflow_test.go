@@ -67,37 +67,80 @@ func TestIntegrationWorkflowTaskReviewCheckBlockerReasonEOFRecordsInterrupted(t 
 }
 
 func TestIntegrationWorkflowTaskReviewCheckStartFailureMarksOperationalFailure(t *testing.T) {
-	is := assert.New(t)
-	must := require.New(t)
-	fixture := newCommandWorkflow(t).withTaskRunner()
-	taskID, _ := fixture.withCapturedImplementation()
-	fixture.withReviewCommands().check("definitely-missing-orpheus-check", checkResult{err: errors.New("executable not found")})
-	fixture.pipelines("standard", map[string][]map[string]any{
-		"standard": []map[string]any{
-			{"kind": "check", "name": "missing", "command": "definitely-missing-orpheus-check"},
+	for _, tc := range []struct {
+		name        string
+		stepName    string
+		command     string
+		holdLock    bool
+		runErr      error
+		wantErr     error
+		wantErrSub  string
+		wantOutcome string
+		wantLabel   string
+	}{
+		{
+			name:        "start failure",
+			stepName:    "missing",
+			command:     "definitely-missing-orpheus-check",
+			holdLock:    true,
+			runErr:      errors.New("executable not found"),
+			wantErrSub:  "start check step \"missing\"",
+			wantOutcome: "    ✗ Failed to start",
+			wantLabel:   "Failed to start",
 		},
-	})
+		{
+			name:        "cancellation without observed exit",
+			stepName:    "unit",
+			command:     "pre-start-canceled",
+			runErr:      context.Canceled,
+			wantErr:     context.Canceled,
+			wantOutcome: "    ! Check canceled",
+			wantLabel:   "Check canceled",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			is := assert.New(t)
+			must := require.New(t)
+			fixture := newCommandWorkflow(t).withTaskRunner()
+			taskID, _ := fixture.withCapturedImplementation()
+			fixture.withReviewCommands().check(tc.command, checkResult{err: tc.runErr})
+			fixture.pipelines("standard", map[string][]map[string]any{
+				"standard": {
+					{"kind": "check", "name": tc.stepName, "command": tc.command},
+				},
+			})
 
-	fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
-	holdMutationLock(t, fixture.paths)
-	stdout, stderr, err := fixture.runError("", "task", "run", taskID)
+			fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
+			if tc.holdLock {
+				holdMutationLock(t, fixture.paths)
+			}
+			stdout, stderr, err := fixture.runError("", "task", "run", taskID)
 
-	must.Error(err)
-	is.Empty(stdout)
-	is.Contains(stderr, "  ◇ 1/1 · missing · check\n")
-	is.Contains(stderr, "    ✗ Failed to start\n      Retry with: orpheus task run "+taskID+"\n")
-	is.NotContains(stderr, "Failed to start (")
-	is.NotContains(stderr, "Failed with exit code")
-	is.NotContains(stderr, "✓ Passed")
-	is.ErrorContains(err, "start check step \"missing\"")
+			must.Error(err)
+			if tc.wantErr != nil {
+				must.ErrorIs(err, tc.wantErr)
+			}
+			if tc.wantErrSub != "" {
+				is.ErrorContains(err, tc.wantErrSub)
+			}
+			is.Empty(stdout)
+			is.Contains(stderr, "  ◇ 1/1 · "+tc.stepName+" · check\n")
+			is.Contains(stderr, tc.wantOutcome+"\n      Retry with: orpheus task run "+taskID+"\n")
+			is.NotContains(stderr, tc.wantLabel+" (")
+			is.Equal(1, strings.Count(stderr, tc.wantLabel))
+			is.NotContains(stderr, "Failed with exit code")
+			is.NotContains(stderr, "✓ Passed")
 
-	state, _ := fixture.loadFinalTask(taskID)
-	latest, ok := taskstate.LatestReview(state)
-	must.True(ok)
-	is.Equal(taskstate.ReviewStatusFailed, latest.Status)
-	must.Len(latest.Steps, 1)
-	is.Nil(latest.Steps[0].ExitCode)
-	is.Empty(latest.Findings)
+			state, item := fixture.loadFinalTask(taskID)
+			latest, ok := taskstate.LatestReview(state)
+			must.True(ok)
+			is.Equal(taskstate.ReviewStatusFailed, latest.Status)
+			must.Len(latest.Steps, 1)
+			is.Nil(latest.Steps[0].ExitCode)
+			is.Empty(latest.Findings)
+			assertTaskNotPublished(t, state, item)
+		})
+	}
 }
 
 func TestIntegrationWorkflowTaskRunRecoversHardStoppedAutomatedBlockerDecision(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -201,9 +202,11 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 		assert.Contains(t, stderr, "  ! Agent process outcome unknown\n")
 		assert.Contains(t, stderr, "    Inspect: orpheus task show workflow "+taskID+"\n")
 		assert.NotContains(t, stderr, "Agent process outcome unknown (")
+		assert.Equal(t, 1, strings.Count(stderr, "Agent process outcome unknown"))
 		assert.NotContains(t, stderr, "Agent failed to start")
 		assert.NotContains(t, stderr, "Agent exited")
 		assert.Contains(t, stderr, "  ✓ Captured agent usage and costs\n")
+		assert.Equal(t, 1, strings.Count(stderr, "Captured agent usage"))
 
 		final, _ := f.loadFinalTask(taskID)
 		require.Len(t, final.Runs, 1)
@@ -217,17 +220,20 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 			name        string
 			agentErr    error
 			wantOutcome string
+			wantLabel   string
 			forbid      []string
 		}{
 			{
 				name:        "zero exit",
 				wantOutcome: "  ! Agent exited successfully; completion state unknown (",
+				wantLabel:   "Agent exited successfully; completion state unknown",
 				forbid:      []string{"without completion", "Agent exited with error", "Captured agent usage"},
 			},
 			{
 				name:        "nonzero exit",
 				agentErr:    errors.New("agent crashed"),
 				wantOutcome: "  ✗ Agent exited with error; completion state unknown (",
+				wantLabel:   "Agent exited with error; completion state unknown",
 				forbid:      []string{"without completion", "after submitting completion", "Agent exited successfully", "Captured agent usage"},
 			},
 		} {
@@ -255,6 +261,7 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 					require.ErrorIs(t, err, tc.agentErr)
 				}
 				assert.Contains(t, stderr, tc.wantOutcome)
+				assert.Equal(t, 1, strings.Count(stderr, tc.wantLabel))
 				assert.Contains(t, stderr, "    Inspect: orpheus task show workflow "+taskID+"\n")
 				for _, forbidden := range tc.forbid {
 					assert.NotContains(t, stderr, forbidden)
@@ -290,9 +297,11 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 		_, stderr, err := f.execute("task", "run", taskID)
 		require.ErrorIs(t, err, processSaveErr)
 		assert.Contains(t, stderr, "  ✓ Agent finished successfully (")
+		assert.Equal(t, 1, strings.Count(stderr, "Agent finished successfully"))
 		assert.NotContains(t, stderr, "completion state unknown", "committed usage state still proves completion was recorded")
 		assert.NotContains(t, stderr, "Agent exited with error", "process save error must not imply nonzero exit")
 		assert.Contains(t, stderr, "  ✓ Captured agent usage and costs\n")
+		assert.Equal(t, 1, strings.Count(stderr, "Captured agent usage"))
 
 		final, _ := f.loadFinalTask(taskID)
 		require.Len(t, final.Runs, 1)

@@ -392,6 +392,15 @@ running agents or past execution records. Agent reviews and sync conflict
 resolution always run non-interactively. Manual review and destructive recovery
 still require operator input.
 
+When both stdout and stderr are terminals, non-interactive agents (implementation,
+repair, agent review, and sync conflict resolution) and automated checks render
+live output in a rolling display on stderr; when either stream is redirected,
+child stdout and stderr pass through separately without rolling redraws.
+Interactive implementation and repair sessions (`--interactive`) are an exception:
+they attach operator stdin and connect directly to the terminal's stdout and
+stderr streams instead of using the rolling display, while deferring terminal
+diagnostics until the session exits.
+
 Running `task run <task-id>` directly on an unstarted eligible task auto-starts
 a workflow with default settings (dedicated worktree, non-interactive
 default implementer, repository/global review pipeline) and advances in one

@@ -149,7 +149,8 @@ func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResul
 
 	_, stderr1, err := f.runError("w\nAccepted lint exception.\n", "task", "run", id)
 	require.ErrorIs(t, err, writeErr)
-	assert.Contains(t, stderr1, "    ! Check result not saved; outcome unknown\n")
+	assert.Contains(t, stderr1, "    ! Check result not saved; outcome unknown (")
+	assert.Equal(t, 1, strings.Count(stderr1, "Check result not saved; outcome unknown"))
 	assert.Contains(t, stderr1, "confirm the command has stopped, then retry `orpheus task run "+id+"`")
 	assert.NotContains(t, stderr1, "✓ Passed", "unsaved check result must not claim pass")
 	assert.Equal(t, []string{"lint", "tests"}, script.checkCalls)
@@ -466,7 +467,8 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 			assert.NotContains(t, stderr, "↩ Sent back")
 			switch {
 			case tc.failProcess:
-				assert.Contains(t, stderr, "    ! Reviewer result not saved; outcome unknown\n")
+				assert.Contains(t, stderr, "    ! Reviewer result not saved; outcome unknown (")
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer result not saved; outcome unknown"))
 				assert.Contains(t, stderr, "      Next: confirm the reviewer has stopped, then inspect `orpheus task show review "+taskID+"` before retrying `orpheus task run "+taskID+"`")
 				assert.NotContains(t, stderr, "Reviewer exited with error")
 				if tc.failUsage {
@@ -477,15 +479,18 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 					require.NotEqual(t, -1, threadsIdx)
 					require.NotEqual(t, -1, usageIdx)
 					assert.Less(t, threadsIdx, usageIdx)
+					assert.Equal(t, 1, strings.Count(stderr, "Captured agent usage"))
 				}
 			case tc.cleanApprove:
 				assert.Contains(t, stderr, "    ! Reviewer usage not saved; review stopped (")
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer usage not saved; review stopped"))
 				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
 				assert.Contains(t, stderr, "    Threads: 1 opened\n")
 				assert.NotContains(t, stderr, "Captured agent usage")
 				assert.NotContains(t, stderr, "Reviewer exited with error")
 			default:
 				assert.Contains(t, stderr, "    ✗ Reviewer exited with error (")
+				assert.Equal(t, 1, strings.Count(stderr, "Reviewer exited with error"))
 				assert.Contains(t, stderr, "      Retry with: orpheus task run "+taskID)
 				assert.Contains(t, stderr, "    Threads: 1 opened\n")
 				assert.NotContains(t, stderr, "Reviewer usage not saved")

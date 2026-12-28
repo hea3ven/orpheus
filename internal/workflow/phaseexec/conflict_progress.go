@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
@@ -21,8 +20,7 @@ type PendingConflictResolution struct {
 	FinishOutput      func(OutputDisposition)
 	ProcessSaveFailed bool
 	UsageSaveFailed   bool
-	UsageSaved        bool
-	CostSaved         bool
+	Usage             UsageReceipt
 }
 
 // NewPendingConflictResolution constructs a pending resolver handle from a
@@ -54,15 +52,10 @@ func (p *PendingConflictResolution) Finish(disposition OutputDisposition) {
 // RecordUsageSaved marks usage and optional cost confirmation when usage was
 // newly persisted for this started execution.
 func (p *PendingConflictResolution) RecordUsageSaved(opts taskstate.RecordRunUsageOptions) {
-	if p == nil || !p.Result.Started || opts.Usage == nil {
+	if p == nil {
 		return
 	}
-	switch opts.UsageCapture.Status {
-	case taskstate.UsageCaptureUnknown, taskstate.UsageCaptureAmbiguous:
-		return
-	}
-	p.UsageSaved = true
-	p.CostSaved = opts.UsageCost != nil
+	p.Usage = ConfirmedUsage(p.Result.Started, opts)
 }
 
 // ReportVerified reports a verified resolver exit and any newly recorded usage.
@@ -71,11 +64,11 @@ func (p *PendingConflictResolution) ReportVerified(reporter progress.Reporter) {
 		return
 	}
 	reporter = progress.OrNop(reporter)
-	outcome := progress.Success("Conflict resolver exited successfully")
-	if d, ok := observedResolverDuration(p.StartedAt, p.Result.Exit); ok {
-		outcome = outcome.WithDuration(d)
-	}
-	reporter.Outcome(outcome)
+	reporter.Outcome(WithObservedProcessDuration(
+		progress.Success("Conflict resolver exited successfully"),
+		p.StartedAt,
+		p.Result.Exit,
+	))
 	p.reportUsage(reporter)
 }
 
@@ -102,10 +95,7 @@ func (p *PendingConflictResolution) ReportVerificationFailure(
 	default:
 		outcome = progress.Warning("Conflict resolver exited successfully; merge verification failed")
 	}
-	if d, ok := observedResolverDuration(p.StartedAt, p.Result.Exit); ok {
-		outcome = outcome.WithDuration(d)
-	}
-	reporter.Outcome(outcome.WithDetails(advice))
+	reporter.Outcome(WithObservedProcessDuration(outcome, p.StartedAt, p.Result.Exit).WithDetails(advice))
 	p.reportUsage(reporter)
 }
 
@@ -121,55 +111,41 @@ func (p *PendingConflictResolution) ReportExecutionFailure(
 	}
 	reporter = progress.OrNop(reporter)
 	inspect := progress.Fieldf("Inspect", "orpheus task show workflow %s", taskID)
-	withDuration := func(outcome progress.Outcome) progress.Outcome {
-		if d, ok := observedResolverDuration(p.StartedAt, p.Result.Exit); ok {
-			return outcome.WithDuration(d)
-		}
-		return outcome
-	}
-	switch {
-	case !p.Result.Started:
+	if !p.Result.Started {
 		if p.Result.Err != nil {
 			reporter.Outcome(progress.Failure("Conflict resolver failed to start").WithDetails(advice))
 		} else {
 			reporter.Outcome(progress.Warning("Conflict resolver process outcome unknown").WithDetails(inspect))
 		}
 		return
-	case p.Result.Exit == nil:
+	}
+	if p.Result.Exit == nil {
 		reporter.Outcome(progress.Warning("Conflict resolver process outcome unknown").WithDetails(inspect))
 		return
-	case p.Canceled:
-		reporter.Outcome(withDuration(progress.Warning("Conflict resolver canceled")).WithDetails(advice))
-	case p.Result.Exit.Code < 0:
-		reporter.Outcome(withDuration(progress.Failure("Conflict resolver terminated by signal")).WithDetails(advice))
-	case p.Result.Exit.Code > 0:
-		reporter.Outcome(withDuration(progress.Failure("Conflict resolver exited with code %d", p.Result.Exit.Code)).WithDetails(advice))
-	case p.Result.Err != nil:
-		reporter.Outcome(withDuration(progress.Failure("Conflict resolver execution failed")).WithDetails(advice))
-	case p.ProcessSaveFailed:
-		reporter.Outcome(withDuration(progress.Warning("Conflict resolver exited successfully; result not saved")).WithDetails(advice))
-	case p.UsageSaveFailed:
-		reporter.Outcome(withDuration(progress.Warning("Conflict resolver exited successfully; usage not saved")).WithDetails(advice))
-	default:
-		reporter.Outcome(withDuration(progress.Failure("Conflict resolver execution failed")).WithDetails(advice))
 	}
+	var outcome progress.Outcome
+	switch {
+	case p.Canceled:
+		outcome = progress.Warning("Conflict resolver canceled").WithDetails(advice)
+	case p.Result.Exit.Code < 0:
+		outcome = progress.Failure("Conflict resolver terminated by signal").WithDetails(advice)
+	case p.Result.Exit.Code > 0:
+		outcome = progress.Failure("Conflict resolver exited with code %d", p.Result.Exit.Code).WithDetails(advice)
+	case p.Result.Err != nil:
+		outcome = progress.Failure("Conflict resolver execution failed").WithDetails(advice)
+	case p.ProcessSaveFailed:
+		outcome = progress.Warning("Conflict resolver exited successfully; result not saved").WithDetails(advice)
+	case p.UsageSaveFailed:
+		outcome = progress.Warning("Conflict resolver exited successfully; usage not saved").WithDetails(advice)
+	default:
+		outcome = progress.Failure("Conflict resolver execution failed").WithDetails(advice)
+	}
+	reporter.Outcome(WithObservedProcessDuration(outcome, p.StartedAt, p.Result.Exit))
 	p.reportUsage(reporter)
 }
 
 func (p *PendingConflictResolution) reportUsage(reporter progress.Reporter) {
-	if !p.UsageSaved {
-		return
+	if outcome, ok := p.Usage.Outcome(); ok {
+		reporter.Outcome(outcome)
 	}
-	if p.CostSaved {
-		reporter.Outcome(progress.Success("Captured agent usage and costs"))
-		return
-	}
-	reporter.Outcome(progress.Success("Captured agent usage"))
-}
-
-func observedResolverDuration(startedAt time.Time, exit *agentexec.ProcessExit) (time.Duration, bool) {
-	if exit == nil || exit.At.IsZero() || startedAt.IsZero() || exit.At.Before(startedAt) {
-		return 0, false
-	}
-	return exit.At.Sub(startedAt), true
 }

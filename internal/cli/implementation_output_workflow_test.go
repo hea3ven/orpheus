@@ -166,16 +166,20 @@ func TestIntegrationWorkflowImplementationRollingOutputRetainsClosingTailAndPass
 			stdout:                "interactive prompt output\n",
 			stderr:                "interactive diagnostic\n",
 		})
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		stderr := newCLIVisualTerminal(80)
 
-		require.NoError(t, f.runWithWriters("operator guidance\n", &stdout, &stderr, "task", "run", taskID))
+		require.NoError(t, f.runWithWriters("operator guidance\n", &stdout, stderr, "task", "run", taskID))
 		launch := f.onlyAgentLaunch()
 		assert.True(t, launch.hasStdin, "interactive implementer must receive operator stdin")
 		assert.Equal(t, "operator guidance\n", launch.stdin)
 		assert.Contains(t, stdout.String(), "interactive prompt output\n")
-		assert.Contains(t, stderr.String(), "interactive diagnostic\n")
-		assert.NotContains(t, stderr.String(), "\x1b[1A")
-		assert.NotContains(t, stderr.String(), "\x1b[2K")
+		assert.Contains(t, stderr.Raw(), "interactive diagnostic\n")
+		assert.NotContains(t, stderr.Raw(), "\x1b[1A")
+		assert.NotContains(t, stderr.Raw(), "\x1b[2K")
+		visible := stderr.Visible()
+		assert.Contains(t, visible, "  ✗ Agent exited successfully without completion (")
+		assert.Equal(t, 1, strings.Count(visible, "Agent exited successfully without completion"))
 	})
 }
 
@@ -186,27 +190,32 @@ func TestIntegrationWorkflowImplementationRollingOutputExpandsOnBlockedFailureAn
 		agentErr    error
 		cancelCtx   bool
 		wantOutcome string
+		wantLabel   string
 	}{
 		{
 			name:        "zero exit without completion",
 			wantOutcome: "  ✗ Agent exited successfully without completion (",
+			wantLabel:   "Agent exited successfully without completion",
 		},
 		{
 			name:        "nonzero exit without completion",
 			agentErr:    errors.New("agent failed"),
 			wantOutcome: "  ✗ Agent exited with error without completion (",
+			wantLabel:   "Agent exited with error without completion",
 		},
 		{
 			name:        "nonzero exit after completion",
 			complete:    true,
 			agentErr:    errors.New("agent crashed after done"),
 			wantOutcome: "  ✗ Agent exited with error after submitting completion (",
+			wantLabel:   "Agent exited with error after submitting completion",
 		},
 		{
 			name:        "cancellation",
 			cancelCtx:   true,
 			agentErr:    context.Canceled,
 			wantOutcome: "  ✗ Agent exited with error without completion (",
+			wantLabel:   "Agent exited with error without completion",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,6 +291,8 @@ func TestIntegrationWorkflowImplementationRollingOutputExpandsOnBlockedFailureAn
 			require.NotEqual(t, -1, usageIdx)
 			assert.Less(t, tailEndIdx, outcomeIdx, "expanded tail must finish before execution receipt")
 			assert.Less(t, outcomeIdx, usageIdx)
+			assert.Equal(t, 1, strings.Count(visible, tc.wantLabel))
+			assert.Equal(t, 1, strings.Count(visible, "Captured agent usage"))
 
 			final, item := f.loadFinalTask(taskID)
 			require.Len(t, final.Runs, 1)

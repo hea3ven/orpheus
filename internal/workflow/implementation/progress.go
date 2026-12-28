@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -111,17 +110,10 @@ func reportExecutionResult(
 		))
 	default:
 		outcome := combinedExitOutcome(taskID, result.Exit.Code, recorded)
-		if duration, ok := observedDuration(startedAt, result.Exit); ok {
-			outcome = outcome.WithDuration(duration)
-		}
-		reporter.Outcome(outcome)
+		reporter.Outcome(phaseexec.WithObservedProcessDuration(outcome, startedAt, result.Exit))
 	}
-	if recorded.usageSaved {
-		if recorded.costSaved {
-			reporter.Outcome(progress.Success("Captured agent usage and costs"))
-		} else {
-			reporter.Outcome(progress.Success("Captured agent usage"))
-		}
+	if outcome, ok := recorded.usage.Outcome(); ok {
+		reporter.Outcome(outcome)
 	}
 }
 
@@ -154,24 +146,6 @@ func combinedExitOutcome(taskID string, exitCode int, recorded executionRecord) 
 			progress.Fieldf("Retry with", "orpheus task run %s", taskID),
 		)
 	}
-}
-
-func observedDuration(startedAt time.Time, exit *agentexec.ProcessExit) (time.Duration, bool) {
-	if exit == nil || exit.At.IsZero() || startedAt.IsZero() || exit.At.Before(startedAt) {
-		return 0, false
-	}
-	return exit.At.Sub(startedAt), true
-}
-
-func usageRecordSaved(opts taskstate.RecordRunUsageOptions) (usageSaved, costSaved bool) {
-	if opts.Usage == nil {
-		return false, false
-	}
-	switch opts.UsageCapture.Status {
-	case taskstate.UsageCaptureUnknown, taskstate.UsageCaptureAmbiguous:
-		return false, false
-	}
-	return true, opts.UsageCost != nil
 }
 
 func reportRecoveryInspection(

@@ -191,7 +191,7 @@ func (s *PipelineExecution) finishSaveError(cause error) error {
 	if a := s.active; a != nil && a.checkCommand != nil && a.checkCommand.ranCommand {
 		if a.verification == checkoutUnverified && !a.checkResultReported {
 			a.checkResultReported = true
-			s.reporter().Outcome(checkResultUnsavedOutcome(s.opts.TaskID))
+			s.reporter().Outcome(checkResultUnsavedOutcome(s.opts.TaskID, a.checkCommand))
 			if a.checkCommand.err != nil {
 				return errors.Join(cause, a.checkCommand.err)
 			}
@@ -382,8 +382,7 @@ type reviewerExecutionRecord struct {
 	committed   work.State
 	terminalErr error
 	usageErr    error
-	usageSaved  bool
-	costSaved   bool
+	usage       phaseexec.UsageReceipt
 	err         error
 }
 
@@ -432,8 +431,8 @@ func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 	}
 	if usageErr != nil {
 		rec.usageErr = fmt.Errorf("task run %s: record reviewer %q usage: %w", opts.TaskID, step.Name, usageErr)
-	} else if result.Started {
-		rec.usageSaved, rec.costSaved = usageRecordSaved(result.Usage)
+	} else {
+		rec.usage = phaseexec.ConfirmedUsage(result.Started, result.Usage)
 	}
 	rec.err = errors.Join(rec.terminalErr, rec.usageErr)
 	return rec
