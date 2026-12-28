@@ -1,3 +1,5 @@
+//go:build adapter
+
 package testutil_test
 
 import (
@@ -8,7 +10,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/testutil"
 )
 
-func TestCanonicalTempDirReturnsResolvedAbsolutePath(t *testing.T) {
+func TestIntegrationAdapterContractCanonicalTempDirReturnsResolvedAbsolutePath(t *testing.T) {
 	physical := testutil.CanonicalTempDir(t)
 	alias := filepath.Join(testutil.CanonicalTempDir(t), "alias")
 	if err := os.Symlink(physical, alias); err != nil {

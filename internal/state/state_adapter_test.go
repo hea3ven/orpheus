@@ -1,3 +1,5 @@
+//go:build adapter
+
 //nolint:testpackage // OS contracts exercise private state persistence boundaries.
 package state
 
@@ -23,7 +25,7 @@ type sampleState struct {
 	Labels map[string]string `yaml:"labels"`
 }
 
-func TestResolvePropagatesConfiguredAndFallbackRoots(t *testing.T) {
+func TestIntegrationAdapterContractResolvePropagatesConfiguredAndFallbackRoots(t *testing.T) {
 	for _, tt := range []struct {
 		name                    string
 		opts                    ResolveOptions
@@ -57,7 +59,7 @@ func TestResolvePropagatesConfiguredAndFallbackRoots(t *testing.T) {
 	}
 }
 
-func TestNewPathsRejectsRelativeRoots(t *testing.T) {
+func TestIntegrationAdapterContractNewPathsRejectsRelativeRoots(t *testing.T) {
 	_, configErr := NewPaths("relative-config", "/fixture/data")
 	_, dataErr := NewPaths("/fixture/config", "relative-data")
 
@@ -65,7 +67,7 @@ func TestNewPathsRejectsRelativeRoots(t *testing.T) {
 	assert.Error(t, dataErr)
 }
 
-func TestRelativePathHelpersRejectEscapes(t *testing.T) {
+func TestIntegrationAdapterContractRelativePathHelpersRejectEscapes(t *testing.T) {
 	paths := newTestPaths(t)
 
 	tests := []string{
@@ -95,7 +97,7 @@ func TestRelativePathHelpersRejectEscapes(t *testing.T) {
 	}
 }
 
-func TestYAMLHelpersRoundTripConfigAndData(t *testing.T) {
+func TestIntegrationAdapterContractYAMLHelpersRoundTripConfigAndData(t *testing.T) {
 	root := testutil.CanonicalTempDir(t)
 	paths, err := NewPaths(filepath.Join(root, "config"), filepath.Join(root, "data"))
 	require.NoError(t, err)
@@ -134,7 +136,7 @@ func TestYAMLHelpersRoundTripConfigAndData(t *testing.T) {
 	assert.Error(t, err, "regular file blocking directory creation must fail")
 }
 
-func TestReadYAMLMissingFileIsActionable(t *testing.T) {
+func TestIntegrationAdapterContractReadYAMLMissingFileIsActionable(t *testing.T) {
 	paths := newTestPaths(t)
 
 	var got sampleState
@@ -150,7 +152,7 @@ func TestReadYAMLMissingFileIsActionable(t *testing.T) {
 	}
 }
 
-func TestReadYAMLMalformedFileIsActionable(t *testing.T) {
+func TestIntegrationAdapterContractReadYAMLMalformedFileIsActionable(t *testing.T) {
 	fixture := newTestPathsFixture(t)
 	paths := fixture.paths
 	path := filepath.Join(fixture.configRoot, "bad.yaml")
@@ -173,7 +175,7 @@ func TestReadYAMLMalformedFileIsActionable(t *testing.T) {
 	}
 }
 
-func TestWriteYAMLFailureLeavesExistingTargetIntact(t *testing.T) {
+func TestIntegrationAdapterContractWriteYAMLFailureLeavesExistingTargetIntact(t *testing.T) {
 	fixture := newTestPathsFixture(t)
 	paths := fixture.paths
 	initial := sampleState{Name: "safe", Count: 1}
@@ -202,7 +204,7 @@ func TestWriteYAMLFailureLeavesExistingTargetIntact(t *testing.T) {
 	}
 }
 
-func TestWithGlobalMutationLockReleasesAfterCallback(t *testing.T) {
+func TestIntegrationAdapterContractWithGlobalMutationLockReleasesAfterCallback(t *testing.T) {
 	for _, callbackError := range []error{nil, errors.New("mutation failed")} {
 		t.Run(fmt.Sprint(callbackError), func(t *testing.T) {
 			paths := newTestPaths(t)
@@ -229,7 +231,7 @@ func TestWithGlobalMutationLockReleasesAfterCallback(t *testing.T) {
 	}
 }
 
-func TestGlobalMutationLockTimesOutWithoutDisturbingOwner(t *testing.T) {
+func TestIntegrationAdapterContractGlobalMutationLockTimesOutWithoutDisturbingOwner(t *testing.T) {
 	paths := newTestPaths(t)
 	lockPath, err := paths.DataPath("locks/mutation.lock")
 	require.NoError(t, err)
@@ -256,7 +258,7 @@ func TestGlobalMutationLockTimesOutWithoutDisturbingOwner(t *testing.T) {
 	})
 }
 
-func TestLockWaitRejectsAvailabilityAtExpiry(t *testing.T) {
+func TestIntegrationAdapterContractLockWaitRejectsAvailabilityAtExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		release, err := acquireWithRetry(t.Context(), "task edit", "task.lock", func() (func() error, error) {
@@ -282,7 +284,7 @@ func (b failingReleaseBackend) acquireLock(path string, dirMode, lockMode os.Fil
 	return func() error { return errors.Join(release(), errLockBusy) }, nil
 }
 
-func TestGlobalMutationLockRetriesOnlyAcquisition(t *testing.T) {
+func TestIntegrationAdapterContractGlobalMutationLockRetriesOnlyAcquisition(t *testing.T) {
 	paths := newTestPaths(t)
 	owner, err := paths.acquireGlobalMutationLock(t.Context(), "competing mutation")
 	require.NoError(t, err)
@@ -305,7 +307,7 @@ func TestGlobalMutationLockRetriesOnlyAcquisition(t *testing.T) {
 	})
 }
 
-func TestGlobalMutationLockDoesNotWaitOnDirectoryFailure(t *testing.T) {
+func TestIntegrationAdapterContractGlobalMutationLockDoesNotWaitOnDirectoryFailure(t *testing.T) {
 	paths := newTestPaths(t)
 	require.NoError(t, paths.WriteDataYAML("locks", "not a directory"))
 	synctest.Test(t, func(t *testing.T) {
@@ -319,7 +321,7 @@ func TestGlobalMutationLockDoesNotWaitOnDirectoryFailure(t *testing.T) {
 	})
 }
 
-func TestProcessLockIsExclusivePerPathAndContentionIsCancellable(t *testing.T) {
+func TestIntegrationAdapterContractProcessLockIsExclusivePerPathAndContentionIsCancellable(t *testing.T) {
 	paths := newTestPaths(t)
 	release, err := paths.AcquireProcessLock(t.Context(), "tasks/one.lock", "task run")
 	require.NoError(t, err)
@@ -347,7 +349,7 @@ func TestProcessLockIsExclusivePerPathAndContentionIsCancellable(t *testing.T) {
 	require.NoError(t, next())
 }
 
-func TestListDataFilesReturnsSortedDirectFiles(t *testing.T) {
+func TestIntegrationAdapterContractListDataFilesReturnsSortedDirectFiles(t *testing.T) {
 	paths := newTestPaths(t)
 	for _, rel := range []string{"inventory/z.yaml", "inventory/a.yaml", "inventory/nested.yaml/child.yaml"} {
 		require.NoError(t, paths.WriteDataYAML(rel, sampleState{Name: rel}))
@@ -359,7 +361,7 @@ func TestListDataFilesReturnsSortedDirectFiles(t *testing.T) {
 	assert.Equal(t, []string{"a.yaml", "z.yaml"}, names)
 }
 
-func TestListDataFilesRejectsMissingDirectoriesAndPathTraversal(t *testing.T) {
+func TestIntegrationAdapterContractListDataFilesRejectsMissingDirectoriesAndPathTraversal(t *testing.T) {
 	paths := newTestPaths(t)
 
 	_, missingErr := paths.ListDataFiles("missing")

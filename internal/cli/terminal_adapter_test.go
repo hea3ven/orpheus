@@ -1,3 +1,6 @@
+//go:build adapter
+
+//nolint:testpackage // Exercises private terminal detection against host character devices.
 package cli
 
 import (
@@ -7,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTerminalDetectionRejectsNonTTYCharacterDevice(t *testing.T) {
+func TestIntegrationAdapterContractTerminalDetectionRejectsNonTTYCharacterDevice(t *testing.T) {
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() {

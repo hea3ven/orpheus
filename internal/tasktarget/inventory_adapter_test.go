@@ -1,3 +1,5 @@
+//go:build adapter
+
 package tasktarget_test
 
 import (
@@ -64,7 +66,7 @@ func inventoryFixture(t *testing.T) (tasktarget.TaskWorktreeOptions, string, *in
 	return opts, dir, &inventoryFacts{repo: repo, common: "repo.git"}
 }
 
-func TestInventoryRetainsMissingRegistrationsAfterPartialRemoval(t *testing.T) {
+func TestIntegrationAdapterContractInventoryRetainsMissingRegistrationsAfterPartialRemoval(t *testing.T) {
 	ctx := t.Context()
 	opts, root, g := inventoryFixture(t)
 	found, err := tasktarget.DiscoverRepositoryWorktrees(ctx, g, opts)
@@ -101,7 +103,7 @@ func TestInventoryRetainsMissingRegistrationsAfterPartialRemoval(t *testing.T) {
 	assert.Equal(t, found[:1], remaining)
 }
 
-func TestInventoryRefusesAmbiguousPathsAndUnsafeRemoval(t *testing.T) {
+func TestIntegrationAdapterContractInventoryRefusesAmbiguousPathsAndUnsafeRemoval(t *testing.T) {
 	for _, kind := range []string{"symlinked root", "unexpected layout", "padded registration", "padded directory", "unregistered", "foreign", "wrong branch", "locked"} {
 		t.Run(kind, func(t *testing.T) {
 			opts, root, g := inventoryFixture(t)

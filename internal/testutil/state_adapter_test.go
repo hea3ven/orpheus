@@ -1,3 +1,5 @@
+//go:build adapter
+
 package testutil_test
 
 import (
@@ -19,7 +21,7 @@ func (e fixtureEnvironment) PropagateEnvironment(environment map[string]string) 
 	}
 }
 
-func TestWriteConfigYAMLUsesOnlyPropagatedFixtureRoot(t *testing.T) {
+func TestIntegrationAdapterContractWriteConfigYAMLUsesOnlyPropagatedFixtureRoot(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		missingRoot bool
