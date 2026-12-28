@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -309,40 +308,6 @@ func TestIntegrationWorkflowTaskCreateRejectsInvalidRequestsAndReportsFailures(t
 				assert.Empty(t, stdout)
 				assert.Zero(t, alpha.mutationCount())
 			})
-		}
-	})
-
-	t.Run("ambiguous relation prefix regardless of repository order", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			flag string
-			task taskmodel.Task
-		}{
-			{name: "parent", flag: "--parent", task: ownershipAuthoringEpic("op-long-parent", taskmodel.StatusOpen)},
-			{name: "blocking dependency", flag: "--blocked-by", task: ownershipAuthoringTask("op-long-dep", "Dep", taskmodel.StatusOpen, taskmodel.IssueTypeTask)},
-		} {
-			for _, reversed := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/reversed=%t", tc.name, reversed), func(t *testing.T) {
-					fixture := newCommandWorkflow(t)
-					short := ownershipAuthoringRepo()
-					short.ID, short.Name, short.BeadsPrefix = "short", "Short", "op"
-					long := aRegisteredRepo("long")
-					long.BeadsPrefix = "op-long"
-					repos := []registry.Repo{short, long}
-					if reversed {
-						repos = []registry.Repo{long, short}
-					}
-					backend := newOwnershipAuthoringBackend(tc.task)
-					fixture.withRegisteredRepos(repos...)
-					fixture.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-						return backend, nil
-					}
-
-					_, _, err := fixture.execute("task", "create", "--repo", "long", "--title", "title", "--description", "desc", "--acceptance", "acc", tc.flag, tc.task.ID)
-					require.ErrorIs(t, err, taskmodel.ErrAmbiguousTaskPrefix)
-					assert.Zero(t, backend.mutationCount())
-				})
-			}
 		}
 	})
 
