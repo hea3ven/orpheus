@@ -14,12 +14,9 @@ import (
 )
 
 func TestIntegrationWorkflowCrossRepositoryReadinessAgreesWithInitialDispatch(t *testing.T) {
-	for _, scenario := range []string{"open", "in_progress", "closed", "missing", "unreadable", "unreadable detail", "unknown", "ambiguous"} {
+	for _, scenario := range []string{"open", "in_progress", "closed", "missing", "unreadable", "unreadable detail", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			dependencyID := "be-1"
-			if scenario == "ambiguous" {
-				dependencyID = "be-long-1"
-			}
 			fixture := newCommandWorkflow(t).withTaskRunner()
 			taskID := fixture.withOpenTask()
 			_, item := fixture.loadFinalTask(taskID)
@@ -38,9 +35,6 @@ func TestIntegrationWorkflowCrossRepositoryReadinessAgreesWithInitialDispatch(t 
 			}
 			if scenario != "unknown" {
 				registerExternalEligibilitySource(fixture, "beta", "be")
-			}
-			if scenario == "ambiguous" {
-				registerExternalEligibilitySource(fixture, "gamma", "be-long")
 			}
 			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 				if source.Repository.ID == "alpha" {
@@ -227,4 +221,110 @@ func registerExternalEligibilitySource(f *taskWorkflowFixture, name, prefix stri
 	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
 	defer func() { f.options.Dependencies.Terminal = terminal }()
 	f.mustExecute("repo", "add", "--task-source", "beads", "--prefix", prefix, repo.path)
+}
+
+func TestIntegrationWorkflowOverlappingPrefixesResolveCrossRepositoryReadinessAndDispatch(t *testing.T) {
+	for _, shortFirst := range []bool{true, false} {
+		orderName := "long-first"
+		if shortFirst {
+			orderName = "short-first"
+		}
+		for _, tc := range []struct {
+			name       string
+			parentID   string
+			blockerID  string
+			wantStatus string
+			canRun     bool
+		}{
+			{
+				name:       "longer prefix closed blocker and active parent allow dispatch",
+				parentID:   "luma-core-epic",
+				blockerID:  "luma-core-dep",
+				wantStatus: "ready",
+				canRun:     true,
+			},
+			{
+				name:       "longer prefix open blocker blocks even when shorter repo has closed decoy",
+				parentID:   "luma-core-epic",
+				blockerID:  "luma-core-open",
+				wantStatus: "blocked",
+				canRun:     false,
+			},
+			{
+				name:       "shorter prefix closed blocker and active parent remain accessible",
+				parentID:   "luma-epic",
+				blockerID:  "luma-dep",
+				wantStatus: "ready",
+				canRun:     true,
+			},
+		} {
+			t.Run(orderName+"/"+tc.name, func(t *testing.T) {
+				fixture := newCommandWorkflow(t).withTaskRunner()
+				taskID := fixture.withOpenTask()
+				_, item := fixture.loadFinalTask(taskID)
+				item.Relations = taskmodel.RelationSummary{Complete: true, ParentID: tc.parentID, DependencyIDs: []string{tc.blockerID}}
+				fixture.backend.tasks[item.ID] = item
+				repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+
+				if shortFirst {
+					registerExternalEligibilitySource(fixture, "luma", "luma")
+					registerExternalEligibilitySource(fixture, "luma-core", "luma-core")
+				} else {
+					registerExternalEligibilitySource(fixture, "luma-core", "luma-core")
+					registerExternalEligibilitySource(fixture, "luma", "luma")
+				}
+
+				// Populate opposing decoy statuses in the non-owning repository so
+				// resolving the wrong prefix flips readiness and dispatch eligibility.
+				lumaBackend := newMemoryTaskBackend([]taskmodel.Task{
+					taskWFTask("luma-epic", "Luma epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
+					taskWFTask("luma-dep", "Luma dep", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+					taskWFTask("luma-core-epic", "Decoy epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+					taskWFTask("luma-core-dep", "Decoy dep", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+					taskWFTask("luma-core-open", "Decoy open", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+				})
+				lumaCoreBackend := newMemoryTaskBackend([]taskmodel.Task{
+					taskWFTask("luma-core-epic", "Core epic", taskmodel.StatusInProgress, taskmodel.IssueTypeEpic),
+					taskWFTask("luma-core-dep", "Core dep", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+					taskWFTask("luma-core-open", "Core open", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+					taskWFTask("luma-epic", "Decoy luma epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+					taskWFTask("luma-dep", "Decoy luma dep", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+				})
+				fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					switch source.Repository.ID {
+					case "alpha":
+						return crossRepositoryReadBackend{memoryTaskBackend: fixture.backend}, nil
+					case "luma":
+						return crossRepositoryReadBackend{memoryTaskBackend: lumaBackend}, nil
+					case "luma-core":
+						return crossRepositoryReadBackend{memoryTaskBackend: lumaCoreBackend}, nil
+					default:
+						return nil, errors.New("unexpected repository " + source.Repository.ID)
+					}
+				}
+
+				stdout, _, err := fixture.execute("task", "show", item.ID, "--json")
+				require.NoError(t, err)
+				var shown map[string]any
+				require.NoError(t, json.Unmarshal([]byte(stdout), &shown))
+				assert.Equal(t, tc.wantStatus, shown["status"])
+
+				if tc.canRun {
+					fixture.withAgentExitingWithoutCompletion(1)
+				}
+				_, _, err = fixture.execute("task", "run", item.ID)
+				state, final := fixture.loadFinalTask(item.ID)
+				if tc.canRun {
+					require.NoError(t, err)
+					assert.Len(t, state.Runs, 1)
+					assert.Equal(t, taskmodel.StatusInProgress, final.Status)
+				} else {
+					require.Error(t, err)
+					assert.Empty(t, state.Runs)
+					assertInitialCheckoutUntouched(t, fixture, repo)
+					assert.Equal(t, taskmodel.StatusOpen, final.Status)
+				}
+			})
+		}
+	}
 }

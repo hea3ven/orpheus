@@ -67,8 +67,13 @@ reports an error for gig repositories. No task data is rewritten or imported.
 There is no source-switching, migration, or import/export command.
 
 Gig and Beads repositories can share one workspace. Task IDs resolve through
-registered repository prefixes. `task show` includes direct relationships and
-recorded work; add `--history` for retained events.
+registered repository prefixes using the longest matching registered prefix
+followed by `-`, independently of registration order. When overlapping prefixes
+such as `luma` and `luma-core` are registered, `luma-core-a1b2c3` resolves to
+`luma-core` while `luma-d4e5f6` resolves to `luma`. This precedence applies
+consistently across task commands, parent and blocking dependency relationships,
+and shell completion. `task show` includes direct relationships and recorded
+work; add `--history` for retained events.
 
 ### Inspect effective repository configuration
 

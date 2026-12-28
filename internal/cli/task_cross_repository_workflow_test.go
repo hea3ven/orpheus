@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -88,13 +89,10 @@ func TestIntegrationWorkflowCrossRepositoryAuthoringAndEpicActivation(t *testing
 }
 
 func TestIntegrationWorkflowEpicStartRejectsUnavailableCrossRepositoryDependencies(t *testing.T) {
-	for _, scenario := range []string{"missing", "unreadable", "unknown", "ambiguous"} {
+	for _, scenario := range []string{"missing", "unreadable", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
 			dependencyID := "be-1"
-			if scenario == "ambiguous" {
-				dependencyID = "be-long-1"
-			}
 			epic := ownershipAuthoringEpic("op-epic", taskmodel.StatusOpen)
 			epic.Relations.DependencyIDs = []string{dependencyID}
 			consumer := newOwnershipAuthoringBackend(epic)
@@ -102,11 +100,6 @@ func TestIntegrationWorkflowEpicStartRejectsUnavailableCrossRepositoryDependenci
 			repos := []registry.Repo{ownershipAuthoringRepo(), crossRepositoryOwner()}
 			if scenario == "unknown" {
 				repos = repos[:1]
-			}
-			if scenario == "ambiguous" {
-				other := aRegisteredRepo("gamma")
-				other.BeadsPrefix = "be-long"
-				repos = append(repos, other)
 			}
 			fixture.withRegisteredRepos(repos...)
 			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
@@ -124,6 +117,124 @@ func TestIntegrationWorkflowEpicStartRejectsUnavailableCrossRepositoryDependenci
 			require.ErrorContains(t, err, "cannot inspect blocking dependency")
 			assert.Zero(t, consumer.mutationCount())
 			assert.Equal(t, taskmodel.StatusOpen, consumer.task(epic.ID).Status)
+		})
+	}
+}
+
+func TestIntegrationWorkflowOverlappingPrefixesResolveCommandsAndRelationshipsRegardlessOfRegistrationOrder(t *testing.T) {
+	makeRepo := func(id, name, prefix string) registry.Repo {
+		repo := aRegisteredRepo(id)
+		repo.Name = name
+		repo.BeadsPrefix = prefix
+		return repo
+	}
+	lumaRepo := makeRepo("luma", "Luma", "luma")
+	lumaCoreRepo := makeRepo("luma-core", "Luma Core", "luma-core")
+	lumaCoreAPIRepo := makeRepo("luma-core-api", "Luma Core API", "luma-core-api")
+
+	orders := []struct {
+		name  string
+		repos []registry.Repo
+	}{
+		{name: "short-first", repos: []registry.Repo{lumaRepo, lumaCoreRepo, lumaCoreAPIRepo}},
+		{name: "long-first", repos: []registry.Repo{lumaCoreAPIRepo, lumaCoreRepo, lumaRepo}},
+	}
+
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t)
+			lumaBackend := newOwnershipAuthoringBackend(
+				ownershipAuthoringTask("luma-d4e5f6", "Luma task", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+				ownershipAuthoringEpic("luma-epic", taskmodel.StatusOpen),
+			)
+			lumaCoreBackend := newOwnershipAuthoringBackend(
+				ownershipAuthoringTask("luma-core-a1b2c3", "Core task", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+				ownershipAuthoringEpic("luma-core-epic", taskmodel.StatusOpen),
+			)
+			lumaCoreAPIBackend := newOwnershipAuthoringBackend(
+				ownershipAuthoringTask("luma-core-api-b7c8d9", "API task", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+				ownershipAuthoringEpic("luma-core-api-epic", taskmodel.StatusOpen),
+			)
+			backends := map[string]*ownershipAuthoringBackend{
+				"luma":          lumaBackend,
+				"luma-core":     lumaCoreBackend,
+				"luma-core-api": lumaCoreAPIBackend,
+			}
+			fixture.withRegisteredRepos(order.repos...)
+			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+				backend, ok := backends[source.Repository.ID]
+				if !ok {
+					return nil, errors.New("unexpected repository " + source.Repository.ID)
+				}
+				return backend, nil
+			}
+
+			for _, check := range []struct {
+				id       string
+				wantRepo string
+			}{
+				{id: "luma-d4e5f6", wantRepo: "Luma"},
+				{id: "luma-core-a1b2c3", wantRepo: "Luma Core"},
+				{id: "luma-core-api-b7c8d9", wantRepo: "Luma Core API"},
+			} {
+				stdout, _ := fixture.mustExecute("task", "show", check.id, "--json")
+				var shown map[string]any
+				require.NoError(t, json.Unmarshal([]byte(stdout), &shown))
+				assert.Equal(t, check.id, shown["id"])
+				assert.Equal(t, check.wantRepo, shown["repository_name"])
+			}
+
+			// Edit tasks across overlapping prefixes with cross-repository parents and blockers.
+			fixture.mustExecute("task", "edit", "luma-core-a1b2c3", "--parent", "luma-core-api-epic", "--add-block", "luma-d4e5f6")
+			coreTask := lumaCoreBackend.task("luma-core-a1b2c3")
+			assert.Equal(t, "luma-core-api-epic", coreTask.Relations.ParentID)
+			assert.Equal(t, []string{"luma-d4e5f6"}, coreTask.Relations.DependencyIDs)
+
+			// Start an epic in luma-core blocked by a closed luma-core-api task and an open luma task.
+			fixture.mustExecute("task", "edit", "luma-core-epic", "--add-block", "luma-core-api-b7c8d9", "--add-block", "luma-d4e5f6")
+			_, _, err := fixture.execute("task", "start", "luma-core-epic")
+			require.ErrorContains(t, err, "blocking dependencies are not closed")
+			assert.Empty(t, lumaCoreBackend.started)
+			assert.Equal(t, taskmodel.StatusOpen, lumaCoreBackend.task("luma-core-epic").Status)
+
+			closedLumaTask := lumaBackend.task("luma-d4e5f6")
+			closedLumaTask.Status = taskmodel.StatusClosed
+			lumaBackend.tasks[closedLumaTask.ID] = closedLumaTask
+			fixture.mustExecute("task", "start", "luma-core-epic")
+			assert.Equal(t, taskmodel.StatusInProgress, lumaCoreBackend.task("luma-core-epic").Status)
+
+			// Creating a task in luma-core with local longer-prefix parent and blocker keeps both local.
+			lumaCoreBackend.createdID = "luma-core-local-child"
+			fixture.mustExecute("task", "create", "--repo", "luma-core", "--title", "Core local child", "--description", "Desc", "--acceptance", "Done", "--parent", "luma-core-epic", "--blocked-by", "luma-core-a1b2c3")
+			require.Len(t, lumaCoreBackend.creates, 1)
+			assert.Equal(t, "luma-core-epic", lumaCoreBackend.creates[0].ParentID)
+			assert.Equal(t, []string{"luma-core-a1b2c3"}, lumaCoreBackend.creates[0].BlockingIDs)
+			assert.False(t, lumaCoreBackend.creates[0].CrossRepositoryParent)
+			assert.Empty(t, lumaCoreBackend.creates[0].CrossRepositoryBlockingIDs)
+
+			// Creating a task in luma-core with shorter-prefix parent and blocker records them as cross-repository.
+			lumaCoreBackend.createdID = "luma-core-remote-child"
+			fixture.mustExecute("task", "create", "--repo", "luma-core", "--title", "Core remote child", "--description", "Desc", "--acceptance", "Done", "--parent", "luma-epic", "--blocked-by", "luma-d4e5f6")
+			require.Len(t, lumaCoreBackend.creates, 2)
+			assert.Equal(t, "luma-epic", lumaCoreBackend.creates[1].ParentID)
+			assert.Equal(t, []string{"luma-d4e5f6"}, lumaCoreBackend.creates[1].BlockingIDs)
+			assert.True(t, lumaCoreBackend.creates[1].CrossRepositoryParent)
+			assert.Equal(t, []string{"luma-d4e5f6"}, lumaCoreBackend.creates[1].CrossRepositoryBlockingIDs)
+
+			// Shorter prefix task creation and editing remain accessible with longer-prefix references.
+			lumaBackend.createdID = "luma-child"
+			fixture.mustExecute("task", "create", "--repo", "luma", "--title", "Luma child", "--description", "Desc", "--acceptance", "Done", "--parent", "luma-core-epic", "--blocked-by", "luma-core-api-b7c8d9")
+			require.Len(t, lumaBackend.creates, 1)
+			assert.Equal(t, "luma-core-epic", lumaBackend.creates[0].ParentID)
+			assert.Equal(t, []string{"luma-core-api-b7c8d9"}, lumaBackend.creates[0].BlockingIDs)
+			assert.True(t, lumaBackend.creates[0].CrossRepositoryParent)
+			assert.Equal(t, []string{"luma-core-api-b7c8d9"}, lumaBackend.creates[0].CrossRepositoryBlockingIDs)
+
+			// Malformed and unknown task IDs retain actionable errors.
+			_, _, err = fixture.execute("task", "show", "luma-core-")
+			require.ErrorContains(t, err, "missing the task suffix")
+			_, _, err = fixture.execute("task", "show", "other-123")
+			require.ErrorContains(t, err, "not registered")
 		})
 	}
 }
