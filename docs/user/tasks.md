@@ -535,40 +535,65 @@ changes, in both work-directory modes.
 
 ```sh
 orpheus task stats op-123
-orpheus task stats --group week --view throughput
-orpheus task stats --group month --view consumption \
-  --from 2026-07-01 --to 2026-07-31 --repo my-repo
+orpheus task stats --view throughput
+orpheus task stats --view consumption --group month \
+  --from 2026-07-01 --to 2026-07-31 --repo my-repo --detail
+orpheus task stats --view model-pair --detail
 ```
 
-Per-task reports include implementation, review-agent, and terminal sync-conflict
-executions. Rows show launch facts, process status, timing, session provenance,
-usage, and estimated cost. Purpose and combined totals sum measured times only.
+Per-task reports (`orpheus task stats <task-id>`) inspect any task or epic and
+include implementation, review-agent, and terminal sync-conflict executions.
+Rows show launch facts, process status, timing, session provenance, usage, and
+estimated cost. Purpose and combined totals sum measured times only.
 `ELAPSED_COVERAGE` and `TIMING_COVERAGE` show how many executions contributed
 to elapsed time and to the working/agent/tool breakdown, respectively. A dash
 means unknown, not zero. Totals also count unknown usage and cost.
 
-Aggregate views exclude epics. `--group` accepts `day`, `week`, or `month`;
-`--from` and `--to` are inclusive, and `--repo` is repeatable.
+All seven aggregate views operate on the same population of closed non-epic
+tasks, attributed to their UTC completion date (finalization closure, latest
+task-closed event, source `ClosedAt`, then source `CompletedAt`). Cancelled,
+open, in-progress, blocked, and unknown-status tasks are excluded, and closed
+tasks with no completion date are counted separately outside period totals.
+Every selected task includes all of its recorded implementation, AI review, and
+terminal sync-conflict executions—even work done before the date window or
+before a workflow reset.
 
-| View | Date anchor and meaning |
-| --- | --- |
-| `throughput` | Resolution date; workflow duration from first implementation launch to resolution. |
-| `implementation` | First implementation launch; completed launch-to-`agent done` work, usage, and failures. |
-| `review` | First review activity; duration, repair cycles, and distinct review outcomes. |
-| `consumption` | Execution launch; usage and cost attributed to when each execution ran. |
+`--from` and `--to` are inclusive UTC `YYYY-MM-DD` boundaries; omitting both
+defaults to the current UTC ISO week through today plus the three previous UTC
+weeks. `--repo` matches registered repository IDs or names and is repeatable;
+unselected repositories are skipped before reading. `--group` accepts `day`,
+`week`, `month`, or `all` (pooled) and defaults to `week` for time views and
+`all` for model views. Compact default reports target 80-column terminals; pass
+`--detail` to append distributions, role breakdowns, exact model selections,
+pricing bases, and coverage without changing selection or grouping.
 
-Durations report median, p75, sample size, and known-data coverage. Token and
-cost subtotals include measured executions, even when the subtotal is zero and
-other executions are missing data. Medians and coverage still use only fully
-measured tasks. Repair-cycle comparisons also include medians and coverage. Model comparisons use
-`--view implementation-model`, `reviewer-model`, or `model-pair`, grouped by
-model, harness, and thinking selection. Mixed, unknown, and manual-only cohorts
-remain explicit. These are correlations, not proof that a model caused an outcome.
+| View | Default group | Focus |
+| --- | --- | --- |
+| `throughput` | `week` | Completed volume, median Full, Flow, and Agent durations, and Flow p75. |
+| `consumption` | `week` | Whole-task known totals and per-task means for tokens and estimated USD; `--detail` adds role breakdowns. |
+| `implementation` | `week` | Built tasks, median handoff and build working time, implementation failures, and mean build cost. |
+| `review` | `week` | Reviewed tasks, median review interval duration, first-pass and repaired fractions, and operational failures. |
+| `implementation-model` | `all` | Whole-task medians and mean usage grouped by implementer selection (`--detail` adds build-only breakdown). |
+| `reviewer-model` | `all` | Whole-task medians and mean usage grouped by AI reviewer selection (`--detail` adds AI review breakdown and manual participation). |
+| `model-pair` | `all` | Whole-task medians and mean estimated USD by `(implementer, reviewer)` pairing in separate columns. |
+
+Default durations are medians (except explicit p75) and default token and cost
+averages are arithmetic means over complete tasks. Known subtotals sum all
+measured executions—including measured parts of incomplete tasks—and mark
+partial subtotals with `*` without distorting complete-sample means. Measured
+zeros remain distinct from unknown (`-`), and nonzero amounts smaller than the
+display unit render as `<$0.01` or `<1s` in compact tables (with micro-dollar
+precision in `--detail`). Model labels keep exact underlying selections
+(observed model when available, harness, and thinking level) while showing
+compact, unambiguous names across the selected range (`@harness` and `:effort`
+qualifiers appear only where they vary, alongside explicit `mixed`, `unknown`,
+`manual`, `checks-only`, and `unreviewed` groups). Model views describe the
+observed task mix, not controlled benchmarks.
 
 ### Time and token interpretation
 
-- Full task time starts at task creation. It is not a current stats table column.
-- Workflow time starts at first implementation launch and includes review and waits.
+- **Full task time** runs from task creation in the task source to closure.
+- **Flow (workflow time)** runs from first implementation launch to closure and includes reviews, waits, and retries.
 - **Elapsed time** runs from launch to observed child exit, including interactive
   waits. Running, interrupted, and start-failed executions have no measured
   elapsed time. Implementation aggregates still sum launch-to-handoff time

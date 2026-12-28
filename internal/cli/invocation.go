@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -66,6 +67,7 @@ type invocationDependencies struct {
 	readAgentInputFile   func(string) ([]byte, error)
 	captureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 	inspectResumeSession agent.ResumeSessionInspector
+	now                  func() time.Time
 }
 
 func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, options CommandOptions) (*invocationDependencies, error) {
@@ -119,6 +121,7 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		processProbe:         agentexec.ProbePID,
 		readAgentInputFile:   agentInputReader(overrides),
 		captureUsage:         agent.CaptureUsage,
+		now:                  func() time.Time { return time.Now().UTC() },
 	}
 	deps.initializeGig = gig.Initialize
 	deps.taskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {

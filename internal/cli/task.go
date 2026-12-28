@@ -106,11 +106,15 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 	var statsOpts taskStatsOptions
 	cmd := &cobra.Command{
 		Use:   "stats [<task-id>]",
-		Short: "Show implementation execution stats for one task or aggregate analytical views",
-		Long: "Show implementation execution stats for one task or aggregate analytical views.\n\n" +
-			"Aggregate views use --group day|week|month and --view throughput|implementation|review|consumption|implementation-model|reviewer-model|model-pair. " +
-			"Model comparison cohorts include known harness and thinking/default qualifiers. " +
-			"Date filters use YYYY-MM-DD boundaries. Repository filters match registered repository id or name.",
+		Short: "Show execution stats for one task or aggregate completed-task reports",
+		Long: "Show execution stats for one task or aggregate completed-task reports.\n\n" +
+			"Aggregate views select closed non-epic tasks by UTC completion date. " +
+			"Use --view throughput|consumption|implementation|review|implementation-model|reviewer-model|model-pair, " +
+			"--group day|week|month|all (defaults to week for time views and all for model views), " +
+			"and --detail for distributions, role breakdowns, coverage, and exact model selections.\n\n" +
+			"Date filters use inclusive YYYY-MM-DD UTC boundaries. When both --from and --to are omitted, " +
+			"aggregate reports default to the current UTC week through today plus the three previous UTC weeks. " +
+			"Repository filters match registered repository id or name.",
 		Args: func(command *cobra.Command, args []string) error {
 			if !statsOpts.aggregateSelected() {
 				return cobra.ExactArgs(1)(command, args)
@@ -128,11 +132,12 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 			return runTaskStats(command, opts, taskID, statsOpts)
 		},
 	}
-	cmd.Flags().StringVar(&statsOpts.group, "group", "", "aggregate non-epic task stats by day, week, or month")
-	cmd.Flags().StringVar(&statsOpts.view, "view", "", "aggregate view: throughput, implementation, review, consumption, implementation-model, reviewer-model, or model-pair")
-	cmd.Flags().StringVar(&statsOpts.from, "from", "", "include aggregate rows anchored on or after YYYY-MM-DD")
-	cmd.Flags().StringVar(&statsOpts.to, "to", "", "include aggregate rows anchored before the day after YYYY-MM-DD")
+	cmd.Flags().StringVar(&statsOpts.group, "group", "", "group aggregate stats by day, week, month, or all")
+	cmd.Flags().StringVar(&statsOpts.view, "view", "", "aggregate view: throughput, consumption, implementation, review, implementation-model, reviewer-model, or model-pair")
+	cmd.Flags().StringVar(&statsOpts.from, "from", "", "include tasks completed on or after YYYY-MM-DD (UTC)")
+	cmd.Flags().StringVar(&statsOpts.to, "to", "", "include tasks completed on or before YYYY-MM-DD (UTC)")
 	cmd.Flags().StringArrayVar(&statsOpts.repos, "repo", nil, "limit aggregate stats to a repository id or name; repeatable")
+	cmd.Flags().BoolVar(&statsOpts.detail, "detail", false, "append detailed distributions, role breakdowns, coverage, and exact model selections")
 	return cmd
 }
 
@@ -512,11 +517,12 @@ func taskListCandidateKey(repositoryID, taskID string) string {
 }
 
 type taskStatsOptions struct {
-	group string
-	view  string
-	from  string
-	to    string
-	repos []string
+	group  string
+	view   string
+	from   string
+	to     string
+	repos  []string
+	detail bool
 }
 
 func (o taskStatsOptions) aggregateSelected() bool {
@@ -524,7 +530,8 @@ func (o taskStatsOptions) aggregateSelected() bool {
 		strings.TrimSpace(o.view) != "" ||
 		strings.TrimSpace(o.from) != "" ||
 		strings.TrimSpace(o.to) != "" ||
-		len(o.repos) > 0
+		len(o.repos) > 0 ||
+		o.detail
 }
 
 func runTaskStats(command *cobra.Command, opts *rootOptions, taskID string, statsOpts taskStatsOptions) error {
@@ -594,8 +601,9 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 		slog.String("view", string(aggregateOpts.View)),
 		slog.Int("repo_count", len(sources)),
 	)
+	aggregateOpts.Now = deps.now().UTC()
 	snapshot := aggregator.Snapshot(command.Context())
-	report, stateFailures := taskstats.AggregateReportFromSnapshotWithOptions(
+	report, stateFailures := taskstats.BuildReport(
 		snapshot,
 		deps.taskStateStore,
 		aggregateOpts,
@@ -603,7 +611,7 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 	if len(stateFailures) > 0 {
 		snapshot.Failures = append(snapshot.Failures, stateFailures...)
 	}
-	if err := renderTaskStatsAggregate(command.OutOrStdout(), report); err != nil {
+	if err := renderTaskStatsAggregate(command.OutOrStdout(), deps.terminal, report, statsOpts.detail); err != nil {
 		return err
 	}
 	if snapshot.HasFailures() {
@@ -613,24 +621,23 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 	return nil
 }
 
-func parseTaskStatsAggregateOptions(statsOpts taskStatsOptions) (taskstats.AggregateReportOptions, error) {
-	group := strings.TrimSpace(statsOpts.group)
-	if group == "" {
-		group = string(taskstats.GroupDay)
-	}
-	normalizedGroup, err := taskstats.ParseGroup(group)
-	if err != nil {
-		return taskstats.AggregateReportOptions{}, err
-	}
+func parseTaskStatsAggregateOptions(statsOpts taskStatsOptions) (taskstats.ReportOptions, error) {
 	normalizedView, err := taskstats.ParseView(statsOpts.view)
 	if err != nil {
-		return taskstats.AggregateReportOptions{}, err
+		return taskstats.ReportOptions{}, err
+	}
+	normalizedGroup := taskstats.DefaultGroup(normalizedView)
+	if strings.TrimSpace(statsOpts.group) != "" {
+		normalizedGroup, err = taskstats.ParseGroup(statsOpts.group)
+		if err != nil {
+			return taskstats.ReportOptions{}, err
+		}
 	}
 	rangeStart, rangeEnd, err := parseTaskStatsDateRange(statsOpts.from, statsOpts.to)
 	if err != nil {
-		return taskstats.AggregateReportOptions{}, err
+		return taskstats.ReportOptions{}, err
 	}
-	return taskstats.AggregateReportOptions{
+	return taskstats.ReportOptions{
 		Group:        normalizedGroup,
 		View:         normalizedView,
 		From:         rangeStart,
@@ -1625,375 +1632,8 @@ func renderTaskStats(output interface{ Write([]byte) (int, error) }, state tasks
 	)
 }
 
-func renderTaskStatsAggregate(output interface{ Write([]byte) (int, error) }, report taskstats.AggregateReport) error {
-	if taskStatsAggregateIsModelView(report.View) {
-		if _, err := fmt.Fprintf(output, "Task stats %s comparison view\n", report.View); err != nil {
-			return err
-		}
-	} else if _, err := fmt.Fprintf(output, "Task stats %s view grouped by %s\n", report.View, report.Group); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(output, "Date anchor: %s\n", taskStatsAggregateDateAnchor(report.View)); err != nil {
-		return err
-	}
-	if filter := taskStatsAggregateFilterLine(report); filter != "" {
-		if _, err := fmt.Fprintln(output, filter); err != nil {
-			return err
-		}
-	}
-	if _, err := fmt.Fprintln(output, taskStatsCostEstimateDisclaimer); err != nil {
-		return err
-	}
-	if warning := taskStatsAggregateUnknownAnchorLine(report); warning != "" {
-		if _, err := fmt.Fprintln(output, warning); err != nil {
-			return err
-		}
-	}
-	if _, err := fmt.Fprintln(output); err != nil {
-		return err
-	}
-
-	headers, rows := taskStatsAggregateViewRows(report)
-	if err := renderTable(output, headers, rows); err != nil {
-		return err
-	}
-	if taskStatsAggregateIsModelView(report.View) {
-		return renderTaskStatsAggregateModelCoverageNotes(output, report.Cohorts)
-	}
-	return nil
-}
-
-func taskStatsAggregateDateAnchor(view taskstats.View) string {
-	switch view {
-	case taskstats.ViewImplementation:
-		return "first implementation launch; implementation duration sums launch-to-agent-done for completed runs"
-	case taskstats.ViewReview:
-		return "first review activity; repair cycles count blocked reviews followed by implementation runs"
-	case taskstats.ViewConsumption:
-		return "execution launch; token and cost totals include only known captured values"
-	case taskstats.ViewImplementationModel:
-		return "first implementation launch; task outcomes use implementation-model cohorts"
-	case taskstats.ViewReviewerModel:
-		return "first review activity; task outcomes use reviewer-model cohorts"
-	case taskstats.ViewModelPair:
-		return "first implementation launch; task outcomes use implementation/reviewer model-pair cohorts"
-	default:
-		return "task resolution; workflow duration is first implementation launch to resolution"
-	}
-}
-
-func taskStatsAggregateIsModelView(view taskstats.View) bool {
-	return view == taskstats.ViewImplementationModel ||
-		view == taskstats.ViewReviewerModel ||
-		view == taskstats.ViewModelPair
-}
-
-func taskStatsAggregateFilterLine(report taskstats.AggregateReport) string {
-	filters := make([]string, 0, 3)
-	if report.From != nil {
-		filters = append(filters, "from="+report.From.Format("2006-01-02"))
-	}
-	if report.To != nil {
-		filters = append(filters, "to="+report.To.AddDate(0, 0, -1).Format("2006-01-02"))
-	}
-	if len(report.Repos) > 0 {
-		filters = append(filters, "repo="+strings.Join(report.Repos, ","))
-	}
-	if len(filters) == 0 {
-		return ""
-	}
-	return "Filters: " + strings.Join(filters, " ")
-}
-
-func taskStatsAggregateUnknownAnchorLine(report taskstats.AggregateReport) string {
-	switch report.View {
-	case taskstats.ViewImplementation, taskstats.ViewImplementationModel, taskstats.ViewModelPair:
-		return fmt.Sprintf("Tasks without implementation launch timestamp: %d", report.TasksWithoutImplementation)
-	case taskstats.ViewReview, taskstats.ViewReviewerModel:
-		return fmt.Sprintf("Tasks without review activity timestamp: %d", report.TasksWithoutReviewActivity)
-	case taskstats.ViewConsumption:
-		return fmt.Sprintf("Executions without launch timestamp: %d", report.ExecutionsWithoutStartedAt)
-	default:
-		return fmt.Sprintf("Tasks without resolved timestamp: %d", report.TasksWithoutResolvedTimestamp)
-	}
-}
-
-func taskStatsAggregateViewRows(report taskstats.AggregateReport) ([]string, [][]string) {
-	switch report.View {
-	case taskstats.ViewImplementation:
-		return []string{
-			"PERIOD",
-			"TASKS",
-			"AGENT_MEDIAN",
-			"AGENT_P75",
-			"AGENT_COVERAGE",
-			"TOKEN_MEDIAN",
-			"TOKEN_COVERAGE",
-			"COST_MEDIAN",
-			"COST_COVERAGE",
-			"FAILURES",
-		}, taskStatsAggregateImplementationRows(report.Periods)
-	case taskstats.ViewReview:
-		return []string{
-			"PERIOD",
-			"TASKS",
-			"REVIEW_MEDIAN",
-			"REVIEW_P75",
-			"REVIEW_COVERAGE",
-			"REPAIR_MEDIAN",
-			"REPAIR_COVERAGE",
-			"FIRST_PASS",
-			"REPAIRED",
-			"OP_FAIL",
-			"ABORTED",
-			"PAUSED",
-		}, taskStatsAggregateReviewRows(report.Periods)
-	case taskstats.ViewConsumption:
-		return []string{
-			"PERIOD",
-			"TASKS",
-			"EXECUTIONS",
-			"TOTAL_TOKENS",
-			"TOKEN_MEDIAN",
-			"TOKEN_COVERAGE",
-			"TOTAL_COST",
-			"COST_MEDIAN",
-			"COST_COVERAGE",
-		}, taskStatsAggregateConsumptionRows(report.Periods)
-	case taskstats.ViewImplementationModel:
-		return taskStatsAggregateModelHeaders("IMPLEMENTATION_MODEL"),
-			taskStatsAggregateModelRows(report.Cohorts, taskStatsImplementationModelCohortLabel)
-	case taskstats.ViewReviewerModel:
-		return taskStatsAggregateModelHeaders("REVIEWER_MODEL"),
-			taskStatsAggregateModelRows(report.Cohorts, taskStatsReviewerModelCohortLabel)
-	case taskstats.ViewModelPair:
-		return taskStatsAggregatePairHeaders(), taskStatsAggregatePairRows(report.Cohorts)
-	default:
-		return []string{
-			"PERIOD",
-			"RESOLVED",
-			"WORKFLOW_MEDIAN",
-			"WORKFLOW_P75",
-			"WORKFLOW_COVERAGE",
-		}, taskStatsAggregateThroughputRows(report.Periods)
-	}
-}
-
-func taskStatsAggregateThroughputRows(periods []taskstats.AggregatePeriod) [][]string {
-	rows := make([][]string, 0, len(periods))
-	for _, period := range periods {
-		rows = append(rows, []string{
-			period.Key,
-			strconv.Itoa(period.Resolved),
-			formatTaskStatsKnownDuration(period.WorkflowTime.Median, period.WorkflowTime.Known > 0),
-			formatTaskStatsKnownDuration(period.WorkflowTime.P75, period.WorkflowTime.Known > 0),
-			formatTaskStatsCoverage(period.WorkflowTime.Known, period.WorkflowTime.Samples),
-		})
-	}
-	return rows
-}
-
-func taskStatsAggregateImplementationRows(periods []taskstats.AggregatePeriod) [][]string {
-	rows := make([][]string, 0, len(periods))
-	for _, period := range periods {
-		rows = append(rows, []string{
-			period.Key,
-			strconv.Itoa(period.Tasks),
-			formatTaskStatsKnownDuration(period.ImplementationAgentTime.Median, period.ImplementationAgentTime.Known > 0),
-			formatTaskStatsKnownDuration(period.ImplementationAgentTime.P75, period.ImplementationAgentTime.Known > 0),
-			formatTaskStatsCoverage(period.ImplementationAgentTime.Known, period.ImplementationAgentTime.Samples),
-			formatTaskStatsOptionalTokenCount(period.Tokens.Median, period.Tokens.Known > 0),
-			formatTaskStatsCoverage(period.Tokens.Known, period.Tokens.Samples),
-			formatTaskStatsOptionalCost(period.Cost.MedianMicroUSD, period.Cost.Known > 0),
-			formatTaskStatsCoverage(period.Cost.Known, period.Cost.Samples),
-			strconv.Itoa(period.ImplementationFails),
-		})
-	}
-	return rows
-}
-
-func taskStatsAggregateReviewRows(periods []taskstats.AggregatePeriod) [][]string {
-	rows := make([][]string, 0, len(periods))
-	for _, period := range periods {
-		rows = append(rows, []string{
-			period.Key,
-			strconv.Itoa(period.Tasks),
-			formatTaskStatsKnownDuration(period.ReviewTime.Median, period.ReviewTime.Known > 0),
-			formatTaskStatsKnownDuration(period.ReviewTime.P75, period.ReviewTime.Known > 0),
-			formatTaskStatsCoverage(period.ReviewTime.Known, period.ReviewTime.Samples),
-			formatTaskStatsOptionalTokenCount(period.RepairCycles.Median, period.RepairCycles.Known > 0),
-			formatTaskStatsCoverage(period.RepairCycles.Known, period.RepairCycles.Samples),
-			strconv.Itoa(period.FirstPassApprovals),
-			strconv.Itoa(period.RepairTasks),
-			strconv.Itoa(period.OperationalFailures),
-			strconv.Itoa(period.AbortedReviews),
-			strconv.Itoa(period.PausedReviews),
-		})
-	}
-	return rows
-}
-
-func taskStatsAggregateConsumptionRows(periods []taskstats.AggregatePeriod) [][]string {
-	rows := make([][]string, 0, len(periods))
-	for _, period := range periods {
-		rows = append(rows, []string{
-			period.Key,
-			strconv.Itoa(period.Tasks),
-			strconv.Itoa(period.Executions),
-			formatTaskStatsTotalTokens(period.Tokens),
-			formatTaskStatsOptionalTokenCount(period.Tokens.Median, period.Tokens.Known > 0),
-			formatTaskStatsCoverage(period.Tokens.Known, period.Tokens.Samples),
-			formatTaskStatsTotalCost(period.Cost),
-			formatTaskStatsOptionalCost(period.Cost.MedianMicroUSD, period.Cost.Known > 0),
-			formatTaskStatsCoverage(period.Cost.Known, period.Cost.Samples),
-		})
-	}
-	return rows
-}
-
-func taskStatsAggregateModelHeaders(cohortHeader string) []string {
-	return append([]string{cohortHeader}, taskStatsAggregateModelMetricHeaders()...)
-}
-
-func taskStatsAggregatePairHeaders() []string {
-	return append([]string{"PAIR"}, taskStatsAggregateModelMetricHeaders()...)
-}
-
-func taskStatsAggregateModelMetricHeaders() []string {
-	return []string{
-		"TASKS",
-		"COMPLETION",
-		"WORKFLOW",
-		"REPAIR_MEDIAN",
-		"FIRST_PASS",
-		"REPAIRED",
-		"BLOCKED_REVIEWS",
-		"OP_FAIL",
-		"TOTAL_TOKENS",
-		"TOKEN_MEDIAN",
-		"TOTAL_COST",
-		"COST_MEDIAN",
-	}
-}
-
-func taskStatsAggregateModelRows(
-	cohorts []taskstats.AggregateModelCohort,
-	label func(taskstats.AggregateModelCohort) string,
-) [][]string {
-	rows := make([][]string, 0, len(cohorts))
-	for _, cohort := range cohorts {
-		rows = append(rows, append([]string{label(cohort)}, taskStatsAggregateModelMetricRow(cohort)...))
-	}
-	return rows
-}
-
-func taskStatsAggregatePairRows(cohorts []taskstats.AggregateModelCohort) [][]string {
-	rows := make([][]string, 0, len(cohorts))
-	for _, cohort := range cohorts {
-		rows = append(rows, append([]string{cohort.Key}, taskStatsAggregateModelMetricRow(cohort)...))
-	}
-	return rows
-}
-
-func taskStatsAggregateModelMetricRow(cohort taskstats.AggregateModelCohort) []string {
-	return []string{
-		strconv.Itoa(cohort.Tasks),
-		formatTaskStatsKnownDuration(cohort.CompletionTime.Median, cohort.CompletionTime.Known > 0),
-		formatTaskStatsKnownDuration(cohort.WorkflowTime.Median, cohort.WorkflowTime.Known > 0),
-		formatTaskStatsOptionalTokenCount(cohort.RepairCycles.Median, cohort.RepairCycles.Known > 0),
-		strconv.Itoa(cohort.FirstPassApprovals),
-		strconv.Itoa(cohort.RepairTasks),
-		strconv.Itoa(cohort.BlockedReviews),
-		strconv.Itoa(cohort.OperationalFailures),
-		formatTaskStatsTotalTokens(cohort.Tokens),
-		formatTaskStatsOptionalTokenCount(cohort.Tokens.Median, cohort.Tokens.Known > 0),
-		formatTaskStatsTotalCost(cohort.Cost),
-		formatTaskStatsOptionalCost(cohort.Cost.MedianMicroUSD, cohort.Cost.Known > 0),
-	}
-}
-
-func renderTaskStatsAggregateModelCoverageNotes(
-	output interface{ Write([]byte) (int, error) },
-	cohorts []taskstats.AggregateModelCohort,
-) error {
-	notes := taskStatsAggregateModelCoverageNotes(cohorts)
-	if len(notes) == 0 {
-		return nil
-	}
-	if _, err := fmt.Fprintln(output); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(output, "Missing data coverage (known/samples; omitted cohorts are complete or have no samples):"); err != nil {
-		return err
-	}
-	for _, note := range notes {
-		if _, err := fmt.Fprintln(output, "- "+note); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func taskStatsAggregateModelCoverageNotes(cohorts []taskstats.AggregateModelCohort) []string {
-	notes := make([]string, 0, len(cohorts))
-	for _, cohort := range cohorts {
-		missing := taskStatsAggregateModelCoverageMissing(cohort)
-		if len(missing) == 0 {
-			continue
-		}
-		notes = append(notes, formatTaskStatsField(cohort.Key)+": "+strings.Join(missing, ", "))
-	}
-	return notes
-}
-
-func taskStatsAggregateModelCoverageMissing(cohort taskstats.AggregateModelCohort) []string {
-	missing := make([]string, 0, 5)
-	if cohort.CompletionTime.Unknown() > 0 {
-		missing = append(missing, taskStatsCoverageNote("completion", cohort.CompletionTime.Known, cohort.CompletionTime.Samples))
-	}
-	if cohort.WorkflowTime.Unknown() > 0 {
-		missing = append(missing, taskStatsCoverageNote("workflow", cohort.WorkflowTime.Known, cohort.WorkflowTime.Samples))
-	}
-	if cohort.RepairCycles.Unknown() > 0 {
-		missing = append(missing, taskStatsCoverageNote("repair", cohort.RepairCycles.Known, cohort.RepairCycles.Samples))
-	}
-	if cohort.Tokens.Unknown() > 0 {
-		missing = append(missing, taskStatsCoverageNote("tokens", cohort.Tokens.Known, cohort.Tokens.Samples))
-	}
-	if cohort.Cost.Unknown() > 0 {
-		missing = append(missing, taskStatsCoverageNote("cost", cohort.Cost.Known, cohort.Cost.Samples))
-	}
-	return missing
-}
-
-func taskStatsCoverageNote(label string, known int, samples int) string {
-	return fmt.Sprintf("%s %s", label, formatTaskStatsCoverage(known, samples))
-}
-
-func taskStatsImplementationModelCohortLabel(cohort taskstats.AggregateModelCohort) string {
-	return formatTaskStatsField(cohort.ImplementationModel)
-}
-
-func taskStatsReviewerModelCohortLabel(cohort taskstats.AggregateModelCohort) string {
-	return formatTaskStatsField(cohort.ReviewerModel)
-}
-
 func formatTaskStatsCoverage(known int, samples int) string {
 	return fmt.Sprintf("%d/%d", known, samples)
-}
-
-func formatTaskStatsTotalTokens(cohort taskstats.IntCohort) string {
-	if !cohort.HasTotal {
-		return "-"
-	}
-	return formatTaskStatsTokenCount(cohort.Total)
-}
-
-func formatTaskStatsTotalCost(cohort taskstats.CostCohort) string {
-	if !cohort.HasTotal {
-		return "-"
-	}
-	return agent.FormatUsageCostUSD(cohort.TotalMicroUSD)
 }
 
 func formatTaskStatsKnownDuration(duration time.Duration, ok bool) string {
@@ -2009,45 +1649,6 @@ func formatTaskStatsRoundedDuration(duration time.Duration) string {
 	}
 	duration = duration.Round(time.Second)
 	return duration.String()
-}
-
-func formatTaskStatsOptionalTokenCount(tokens int, ok bool) string {
-	if !ok {
-		return "-"
-	}
-	return formatTaskStatsTokenCount(tokens)
-}
-
-func formatTaskStatsTokenCount(tokens int) string {
-	if tokens < 0 {
-		tokens = 0
-	}
-	units := []struct {
-		value int
-		unit  string
-	}{
-		{value: 1_000_000_000, unit: "B"},
-		{value: 1_000_000, unit: "M"},
-		{value: 1_000, unit: "K"},
-	}
-	for _, unit := range units {
-		if tokens >= unit.value {
-			whole := tokens / unit.value
-			tenth := tokens % unit.value * 10 / unit.value
-			if tenth == 0 {
-				return fmt.Sprintf("%d%s", whole, unit.unit)
-			}
-			return fmt.Sprintf("%d.%d%s", whole, tenth, unit.unit)
-		}
-	}
-	return strconv.Itoa(tokens)
-}
-
-func formatTaskStatsOptionalCost(totalMicroUSD int64, ok bool) string {
-	if !ok {
-		return "-"
-	}
-	return agent.FormatUsageCostUSD(totalMicroUSD)
 }
 
 type taskStatsExecutionRecord struct {
@@ -2335,9 +1936,9 @@ func formatTaskStatsUsageCost(execution taskstate.AgentExecution) string {
 	}
 	kind := strings.TrimSpace(cost.Kind)
 	if kind == "" {
-		kind = agent.UsageCostKindEstimatedAPIEquivalent
+		kind = work.UsageCostKindEstimatedAPIEquivalent
 	}
-	if kind == agent.UsageCostKindPiReportedEstimated {
+	if kind == work.UsageCostKindPiReportedEstimated {
 		source := firstNonEmpty(cost.Pricing.Source, "usage.cost.total")
 		notes := strings.TrimSpace(cost.Pricing.Notes)
 		if notes == "" {

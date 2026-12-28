@@ -5,8 +5,10 @@ package cli_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -192,8 +194,15 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 		is.Contains(showReviewOut, "Usage: input=12000 cached_input=10000 output=800 reasoning_output=0 total=22800")
 		is.Contains(showReviewOut, "Usage cost: 49500 micro-USD (estimated_api_equivalent; USD; Google Gemini API pricing)")
 
-		cohortOut, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "reviewer-model")
-		is.Contains(cohortOut, "gemini-4-neon-high (harness=antigravity, thinking=high)")
+		closedAt := time.Now().UTC()
+		item := fixture.backend.tasks[taskID]
+		item.Status = taskmodel.StatusClosed
+		item.ClosedAt = &closedAt
+		fixture.backend.tasks[taskID] = item
+
+		cohortOut, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "reviewer-model", "--detail")
+		is.Contains(cohortOut, "gemini-4-neon-high")
+		is.Contains(cohortOut, "Model gemini-4-neon-high · antigravity · high")
 	})
 
 	t.Run("ambiguous match reports candidate details without selecting session", func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -134,7 +135,7 @@ func TestEstimateExecutionUsageCostSelectsEffectiveDatedRatesInUTC(t *testing.T)
 			require.Empty(t, reason)
 			require.NotNil(t, cost)
 			require.NotNil(t, cost.Pricing)
-			assert.Equal(t, agent.UsageCostKindEstimatedAPIEquivalent, cost.Kind)
+			assert.Equal(t, work.UsageCostKindEstimatedAPIEquivalent, cost.Kind)
 			assert.Equal(t, tc.provider, cost.Pricing.Provider)
 			assert.Equal(t, tc.amount, cost.AmountMicroUSD)
 			assert.Equal(t, wantModel, cost.Pricing.Model)
@@ -277,17 +278,17 @@ func TestUsageCostFromStoredValidatesRecordedSnapshots(t *testing.T) {
 	piZero := agent.PiReportedUsageCost(0)
 	got, ok := agent.UsageCostFromStored(piZero)
 	require.True(t, ok)
-	assert.Equal(t, agent.UsageCostKindPiReportedEstimated, got.Kind)
+	assert.Equal(t, work.UsageCostKindPiReportedEstimated, got.Kind)
 	assert.Equal(t, int64(0), got.AmountMicroUSD)
 
-	_, ok = agent.UsageCostFromStored(taskstate.AgentUsageCost{AmountMicroUSD: -1, Kind: agent.UsageCostKindEstimatedAPIEquivalent})
+	_, ok = agent.UsageCostFromStored(taskstate.AgentUsageCost{AmountMicroUSD: -1, Kind: work.UsageCostKindEstimatedAPIEquivalent})
 	assert.False(t, ok)
 
 	_, ok = agent.UsageCostFromStored(taskstate.AgentUsageCost{})
 	assert.False(t, ok)
 
 	storedAPI := taskstate.AgentUsageCost{
-		Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+		Kind:           work.UsageCostKindEstimatedAPIEquivalent,
 		Currency:       "USD",
 		AmountMicroUSD: 1234,
 		Source:         "Google Gemini API pricing; Anthropic API pricing",

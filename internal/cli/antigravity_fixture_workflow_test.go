@@ -52,7 +52,7 @@ func antigravityMatchedSessionUsage(convID string, resumed bool) taskstate.Recor
 			TotalTokens:       22_800,
 		},
 		UsageCost: &taskstate.AgentUsageCost{
-			Kind:           agent.UsageCostKindEstimatedAPIEquivalent,
+			Kind:           workmodel.UsageCostKindEstimatedAPIEquivalent,
 			Currency:       "USD",
 			AmountMicroUSD: 49_500,
 			Source:         "Google Gemini API pricing",

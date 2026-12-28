@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -80,6 +81,8 @@ type Dependencies struct {
 	InspectResumeSession agent.ResumeSessionInspector
 	// CaptureExperiments resolves registered selections from the invocation's environment.
 	CaptureExperiments func(lookup func(string) string) (map[string]string, error)
+	// Now overrides the current UTC clock for time-windowed read commands.
+	Now func() time.Time
 }
 
 func (o CommandOptions) resolvePaths() (state.Paths, error) {
@@ -152,6 +155,9 @@ func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	}
 	if d.ProcessProbe != nil {
 		invocation.processProbe = d.ProcessProbe
+	}
+	if d.Now != nil {
+		invocation.now = d.Now
 	}
 }
 

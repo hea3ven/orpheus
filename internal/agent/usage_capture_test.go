@@ -12,7 +12,7 @@ import (
 func TestNeedsUsageRecoveryChecksHarnessAndCompleteness(t *testing.T) {
 	completeSession := &taskstate.AgentSession{ID: "sess-1", LogPath: "/fixture/sess-1.jsonl"}
 	completeUsage := &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120}
-	completeCost := &taskstate.AgentUsageCost{Kind: agent.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 100}
+	completeCost := &taskstate.AgentUsageCost{Kind: work.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: 100}
 	completeCapture := taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session"}
 
 	assert.True(t, agent.SupportedUsageHarness("codex"))

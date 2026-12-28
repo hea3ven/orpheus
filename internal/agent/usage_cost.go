@@ -5,17 +5,10 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 )
 
 const (
-	// UsageCostKindEstimatedAPIEquivalent marks API-Equivalent Cost computed by
-	// Orpheus from captured token usage and public provider API rates.
-	UsageCostKindEstimatedAPIEquivalent = "estimated_api_equivalent"
-
-	// UsageCostKindPiReportedEstimated marks Harness-Reported Cost emitted
-	// directly by Pi's usage.cost.total field.
-	UsageCostKindPiReportedEstimated = "pi_reported_estimated"
-
 	// UsageCostUnknownNoUsage means the execution has no captured token usage.
 	UsageCostUnknownNoUsage = "usage_not_recorded"
 
@@ -204,7 +197,7 @@ func PiReportedUsageCost(amountMicroUSD int64) taskstate.AgentUsageCost {
 		amountMicroUSD = 0
 	}
 	return taskstate.AgentUsageCost{
-		Kind:           UsageCostKindPiReportedEstimated,
+		Kind:           work.UsageCostKindPiReportedEstimated,
 		Currency:       usageCostCurrencyUSD,
 		AmountMicroUSD: amountMicroUSD,
 		Source:         piReportedCostSource,
@@ -224,7 +217,7 @@ func UsageCostFromStored(stored taskstate.AgentUsageCost) (UsageCost, bool) {
 		return UsageCost{}, false
 	}
 	if kind == "" {
-		kind = UsageCostKindEstimatedAPIEquivalent
+		kind = work.UsageCostKindEstimatedAPIEquivalent
 	}
 	if currency == "" {
 		currency = usageCostCurrencyUSD
@@ -390,7 +383,7 @@ func buildUsageCost(
 	if !multipleModelRates {
 		pricing := usagePricingSnapshot(contributors[0], notes)
 		return &taskstate.AgentUsageCost{
-			Kind:           UsageCostKindEstimatedAPIEquivalent,
+			Kind:           work.UsageCostKindEstimatedAPIEquivalent,
 			Currency:       usageCostCurrencyUSD,
 			AmountMicroUSD: amount,
 			Pricing:        &pricing,
@@ -424,7 +417,7 @@ func buildAggregateUsageCost(contributors []usagePrice, amount int64, notes stri
 	}
 	aggregateSource := joinDistinctNonEmpty(sources, "; ")
 	return &taskstate.AgentUsageCost{
-		Kind:           UsageCostKindEstimatedAPIEquivalent,
+		Kind:           work.UsageCostKindEstimatedAPIEquivalent,
 		Currency:       usageCostCurrencyUSD,
 		AmountMicroUSD: amount,
 		Pricing: &taskstate.AgentUsagePricing{

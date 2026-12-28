@@ -417,13 +417,10 @@ func TestIntegrationWorkflowTaskStatsReportsExecutionsAndTheirModelPair(t *testi
 	}
 	is.Regexp(`(?m)^sync-conflict-resolution\s+1\s+12m0s\s+-\s+-\s+-\s+1/1\s+0/1\s+165\s+120\s+10\s+45\s+5\s+\$0\.000589\s+0\s+0$`, stdout)
 
-	pairs, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "model-pair")
-	is.Contains(pairs, "Task stats model-pair comparison view")
-	is.NotContains(pairs, "BLOCKING_FINDINGS")
-	reviews, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "review")
-	is.Contains(reviews, "REPAIR_MEDIAN")
-	is.NotContains(reviews, "BLOCKING_FINDINGS")
-	is.Regexp(`(?m)^gpt-5 \(harness=codex, thinking=default\)/review-model \(harness=codex, thinking=default\)\s+1\s.*\s240\s+240\s`, pairs)
+	pairs, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "model-pair", "--from", "2026-07-01", "--to", "2026-07-31")
+	is.Contains(pairs, "No completed tasks in the selected window.", "cancelled tasks must be excluded from aggregate views")
+	reviews, _ := fixture.mustExecute("task", "stats", "--group", "day", "--view", "review", "--from", "2026-07-01", "--to", "2026-07-31")
+	is.Contains(reviews, "No completed tasks in the selected window.", "cancelled tasks must be excluded from aggregate views")
 }
 
 func assertRetiredTaskHistory(t *testing.T, f *workflowFixture) {
@@ -500,17 +497,20 @@ func TestIntegrationWorkflowTaskStatsAggregateGroupsResolvedTasksByDay(t *testin
 	})
 	fixture.recordStatsRun(repo, "op-2", "codex", "vendor-model", workflowTime("2026-07-02T16:00:00Z"), workflowTime("2026-07-02T16:20:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 1000, OutputTokens: 150, TotalTokens: 1150}})
 	fixture.recordStatsRun(repo, "op-3", "codex", "gpt-5", workflowTime("2026-07-03T10:00:00Z"), workflowTime("2026-07-03T10:15:00Z"), taskstate.RecordRunUsageOptions{})
-	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day")
+	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "day", "--from", "2026-07-02", "--to", "2026-07-03")
 	is.Empty(stderr)
-	is.Contains(stdout, "Task stats throughput view grouped by day")
-	is.Contains(stdout, "Tasks without resolved timestamp: 1")
-	is.Regexp(`(?m)^2026-07-02\s+2\s+2h0m0s\s+2h0m0s\s+2/2$`, stdout)
-	is.Regexp(`(?m)^2026-07-03\s+1\s+1h0m0s\s+1h0m0s\s+1/1$`, stdout)
-	stdout, stderr = fixture.mustExecute("task", "stats", "--group", "day", "--view", "consumption", "--from", "2026-07-02", "--to", "2026-07-02", "--repo", "alpha")
+	is.Contains(stdout, "Throughput · completed tasks · UTC · by completion day")
+	is.Contains(stdout, "Window: 2026-07-02 to 2026-07-03")
+	is.NotContains(stdout, "Excluded:", "open tasks are excluded without warning")
+	is.Regexp(`(?m)^2026-07-02\s+2\s+23h\s+2h\s+-\s+2h$`, stdout)
+	is.Regexp(`(?m)^2026-07-03\s+1\s+-\s+1h\s+-\s+1h$`, stdout)
+	stdout, stderr = fixture.mustExecute("task", "stats", "--group", "day", "--view", "consumption", "--from", "2026-07-02", "--to", "2026-07-02", "--repo", "alpha", "--detail")
 	is.Empty(stderr)
-	is.Contains(stdout, "Task stats consumption view grouped by day")
-	is.Contains(stdout, "Filters: from=2026-07-02 to=2026-07-02 repo=alpha")
-	is.Regexp(`(?m)^2026-07-02\s+2\s+2\s+3K\s+1\.5K\s+2/2\s+\$0\.007731\s+\$0\.007731\s+1/2$`, stdout)
+	is.Contains(stdout, "Consumption · completed tasks · UTC · by completion day")
+	is.Contains(stdout, "Window: 2026-07-02 to 2026-07-02 · repo: alpha")
+	is.Regexp(`(?m)^2026-07-02\s+2\s+3\.1k\s+1\.5k\s+<\$0\.01\*\s+<\$0\.01$`, stdout)
+	is.Contains(stdout, "$0.007731 partial")
+	is.Contains(stdout, "Cost: 2026-07-02 1/2.")
 }
 
 func TestIntegrationWorkflowTaskStatsAggregateRepoFilterSkipsUnselectedRepoFailures(t *testing.T) {
@@ -520,12 +520,13 @@ func TestIntegrationWorkflowTaskStatsAggregateRepoFilterSkipsUnselectedRepoFailu
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha", "op"), taskWorkflowRepoSpec("beta", "Beta", "bt"))
 	reads := withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["alpha"]: {tasks: []taskmodel.Task{taskWFTask("op-1", "Selected", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed("2026-07-02T12:00:00Z"))}}, repos["beta"]: {err: errors.New("bd exploded")}})
-	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "month", "--repo", "alpha")
+	stdout, stderr := fixture.mustExecute("task", "stats", "--group", "month", "--repo", "alpha", "--from", "2026-07-01", "--to", "2026-07-31")
 	is.Empty(stderr)
-	is.Contains(stdout, "Task stats throughput view grouped by month")
-	is.Contains(stdout, "Tasks without resolved timestamp: 0")
-	is.Contains(stdout, "Filters: repo=alpha")
-	is.Regexp(`(?m)^2026-07\s+1\s+-\s+-\s+0/1$`, stdout)
+	is.Contains(stdout, "Throughput · completed tasks · UTC · by completion month")
+	is.Contains(stdout, "Window: 2026-07-01 to 2026-07-31 · repo: alpha")
+	is.NotContains(stdout, "Excluded:")
+	is.Regexp(`(?m)^2026-07\s+1\s+-\s+-\s+-\s+-$`, stdout)
+	is.Contains(stdout, "Flow: 2026-07 0/1 (0 built).")
 	is.NotContains(reads.directories(), repos["beta"])
 }
 
@@ -535,10 +536,15 @@ func TestIntegrationWorkflowTaskStatsIncludesEpicOnlyWhenSelectedDirectly(t *tes
 	is := assert.New(t)
 
 	repo := registerWorkflowRepo(t, fixture, "alpha", "Alpha", "op")
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{taskWFTask("op-epic", "Closed epic", taskmodel.StatusClosed, taskmodel.IssueTypeEpic, taskWFClosed("2026-07-02T12:00:00Z"))}}})
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{repo: {tasks: []taskmodel.Task{
+		taskWFTask("op-epic", "Closed epic", taskmodel.StatusClosed, taskmodel.IssueTypeEpic, taskWFClosed("2026-07-02T12:00:00Z")),
+		taskWFTask("op-epic-corrupt", "Closed epic with corrupt state", taskmodel.StatusClosed, taskmodel.IssueTypeEpic, taskWFClosed("2026-07-02T12:00:00Z")),
+	}}})
 	fixture.recordStatsRun(repo, "op-epic", "codex", "gpt-5", workflowTime("2026-07-02T10:00:00Z"), workflowTime("2026-07-02T10:05:00Z"), taskstate.RecordRunUsageOptions{Usage: &taskstate.AgentUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}})
-	grouped, _ := fixture.mustExecute("task", "stats", "--group", "day")
-	is.NotRegexp(`(?m)^2026-07-02\s`, grouped, "aggregate excludes epics, even with recorded execution history")
+	writeMismatchedTaskState(t, fixture, "alpha", "op-epic-corrupt")
+	grouped, groupedErr := fixture.mustExecute("task", "stats", "--group", "day", "--from", "2026-07-01", "--to", "2026-07-31")
+	is.Empty(groupedErr, "epics must be excluded before local task state is loaded")
+	is.Contains(grouped, "No completed tasks in the selected window.", "aggregate excludes epics, even with recorded execution history")
 	stdout, stderr := fixture.mustExecute("task", "stats", "op-epic")
 	is.Empty(stderr)
 	is.Contains(stdout, "Executions")

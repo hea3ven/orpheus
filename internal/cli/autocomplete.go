@@ -69,9 +69,9 @@ func configureTaskFlagCompletions(task *cobra.Command, complete completionProvid
 
 	taskStats := commandAt(task, "stats")
 	registerCompletion(taskStats, "repo", complete.repositories)
-	registerCompletion(taskStats, "group", fixedCompletion("day", "week", "month"))
+	registerCompletion(taskStats, "group", fixedCompletion("day", "week", "month", "all"))
 	registerCompletion(taskStats, "view", fixedCompletion(
-		"throughput", "implementation", "review", "consumption", "implementation-model", "reviewer-model", "model-pair",
+		"throughput", "consumption", "implementation", "review", "implementation-model", "reviewer-model", "model-pair",
 	))
 
 	for _, name := range []string{"start", "config", "reset"} {
@@ -207,7 +207,7 @@ func taskStatsAggregateFlagsSelected(command *cobra.Command) bool {
 	if command.Name() != "stats" {
 		return false
 	}
-	for _, flag := range []string{"group", "view", "from", "to", "repo"} {
+	for _, flag := range []string{"group", "view", "from", "to", "repo", "detail"} {
 		if current := command.Flags().Lookup(flag); current != nil && current.Changed {
 			return true
 		}

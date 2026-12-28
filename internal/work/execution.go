@@ -143,6 +143,16 @@ type UsageCapture struct {
 	CapturedAt     *time.Time
 }
 
+const (
+	// UsageCostKindEstimatedAPIEquivalent marks API-Equivalent Cost computed by
+	// Orpheus from captured token usage and public provider API rates.
+	UsageCostKindEstimatedAPIEquivalent = "estimated_api_equivalent"
+
+	// UsageCostKindPiReportedEstimated marks Harness-Reported Cost emitted
+	// directly by Pi's usage.cost.total field.
+	UsageCostKindPiReportedEstimated = "pi_reported_estimated"
+)
+
 // UsageCost retains exact micro-USD amounts and their reported/estimated origin.
 // For single-rate estimates, Pricing holds the rate snapshot and
 // PricingContributors is empty. When turns from distinct rate rows contribute
