@@ -22,8 +22,10 @@ validation rejects values its CLI would rewrite, avoiding registry/storage drift
 
 ## Cross-repository dependencies
 
-Shared services resolve prerequisite IDs against all registered prefixes, reject
-ambiguous ownership, and traverse the owning sources before adding graph edges.
+Shared services resolve prerequisite IDs against all registered prefixes using
+the longest matching `<prefix>-` independently of registration order, reject
+identical-prefix ambiguity, and traverse the owning sources before adding graph
+edges.
 Cross-repository references are stored on the consumer under
 `orpheus.cross_repository_blocks` in task-source metadata. Beads and gig expose
 these IDs alongside native blocking edges. No proxy items or execution-state

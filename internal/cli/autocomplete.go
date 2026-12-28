@@ -469,13 +469,20 @@ func (p completionProvider) repositoryForTaskArgument(command *cobra.Command, ar
 	if !ok {
 		return ""
 	}
+	sources := make([]taskmodel.RepositorySource, 0, len(registry.Repos))
 	for _, repo := range registry.Repos {
-		prefix := strings.TrimSpace(repo.Prefix())
-		if prefix != "" && strings.HasPrefix(strings.TrimSpace(args[0]), prefix+"-") {
-			return repo.ID
-		}
+		sources = append(sources, taskmodel.RepositorySource{
+			Repository: taskmodel.Repository{
+				ID:           repo.ID,
+				TaskIDPrefix: repo.Prefix(),
+			},
+		})
 	}
-	return ""
+	resolved, err := taskmodel.ResolveTaskSource(sources, args[0])
+	if err != nil {
+		return ""
+	}
+	return resolved.Source.Repository.ID
 }
 
 const completionDescriptionMaxRunes = 96

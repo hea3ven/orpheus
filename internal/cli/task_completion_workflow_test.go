@@ -159,6 +159,80 @@ func TestIntegrationWorkflowCompletionProtocolTruncatesUnicodeDescriptionsOnRune
 	assert.Equal(t, "ar-open\t"+strings.Repeat("猫", 93)+"...\n:4\n", stdout)
 }
 
+func TestIntegrationWorkflowCompletionProtocolResolvesOverlappingPrefixesRegardlessOfRegistrationOrder(t *testing.T) {
+	lumaSpec := taskWorkflowRepoSpec("luma", "Luma", "luma")
+	lumaSpec.aliases = map[string]string{"luma-pipe": "standard"}
+	coreSpec := taskWorkflowRepoSpec("luma-core", "Luma Core", "luma-core")
+	coreSpec.aliases = map[string]string{"core-pipe": "standard"}
+	apiSpec := taskWorkflowRepoSpec("luma-core-api", "Luma Core API", "luma-core-api")
+	apiSpec.aliases = map[string]string{"api-pipe": "standard"}
+
+	orders := []struct {
+		name  string
+		specs []taskWorkflowRepo
+	}{
+		{name: "short-first", specs: []taskWorkflowRepo{lumaSpec, coreSpec, apiSpec}},
+		{name: "long-first", specs: []taskWorkflowRepo{apiSpec, coreSpec, lumaSpec}},
+	}
+
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t)
+			t.Parallel()
+			registered := saveTaskWorkflowRepos(t, fixture, order.specs...)
+			require.NoError(t, state.SeedMemoryConfigYAML(fixture.paths, agent.ConfigFile, map[string]any{
+				"reviews": map[string]any{
+					"pipelines": map[string]any{"standard": map[string]any{"steps": []map[string]any{{"kind": "manual", "name": "check"}}}},
+				},
+			}))
+
+			coreTask := taskWFTask("luma-core-a1b2c3", "Core task", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+			coreTask.Relations.DependencyIDs = []string{"luma-d4e5f6"}
+			lumaTask := taskWFTask("luma-d4e5f6", "Luma task", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+			lumaTask.Relations.DependencyIDs = []string{"luma-core-a1b2c3"}
+
+			withWorkflowSources(t, fixture, map[string]taskSourceResult{
+				registered["luma"]: {tasks: []taskmodel.Task{
+					lumaTask,
+					taskWFTask("luma-epic", "Luma epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+				}},
+				registered["luma-core"]: {tasks: []taskmodel.Task{
+					coreTask,
+					taskWFTask("luma-core-epic", "Core epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+				}},
+				registered["luma-core-api"]: {tasks: []taskmodel.Task{
+					taskWFTask("luma-core-api-b7c8d9", "API task", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
+					taskWFTask("luma-core-api-epic", "API epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
+				}},
+			})
+
+			assertCompletionChoices(t, fixture, []string{"task", "edit", "luma-core-a1b2c3", "--parent", ""}, []string{
+				"luma-core-epic\tCore epic (luma-core)",
+			})
+			assertCompletionChoices(t, fixture, []string{"task", "edit", "luma-core-a1b2c3", "--add-block", ""}, []string{
+				"luma-core-epic\tCore epic (luma-core)",
+			})
+			assertCompletionChoices(t, fixture, []string{"task", "edit", "luma-core-a1b2c3", "--remove-block", ""}, []string{
+				"luma-d4e5f6",
+			})
+			assertCompletionChoices(t, fixture, []string{"task", "edit", "luma-d4e5f6", "--parent", ""}, []string{
+				"luma-epic\tLuma epic (luma)",
+			})
+			assertCompletionChoices(t, fixture, []string{"task", "edit", "luma-d4e5f6", "--remove-block", ""}, []string{
+				"luma-core-a1b2c3",
+			})
+			assertCompletionChoices(t, fixture, []string{"task", "edit", "luma-core-api-b7c8d9", "--parent", ""}, []string{
+				"luma-core-api-epic\tAPI epic (luma-core-api)",
+			})
+			for _, command := range []string{"start", "config", "reset"} {
+				assertCompletionChoices(t, fixture, []string{"task", command, "luma-core-a1b2c3", "--pipeline", ""}, []string{"core-pipe", "standard"})
+				assertCompletionChoices(t, fixture, []string{"task", command, "luma-d4e5f6", "--pipeline", ""}, []string{"luma-pipe", "standard"})
+				assertCompletionChoices(t, fixture, []string{"task", command, "luma-core-api-b7c8d9", "--pipeline", ""}, []string{"api-pipe", "standard"})
+			}
+		})
+	}
+}
+
 func setupCompletionWorkflowFixture(t *testing.T, fixture *workflowFixture, brokenBeta bool) (state.Paths, string, string, *taskSourceReads) {
 	t.Helper()
 
