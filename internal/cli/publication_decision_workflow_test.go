@@ -766,10 +766,12 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 					"  ✓ Squashed changes into public commit " + public[:7],
 					"  ✓ Pushed " + branch,
 					"  ✓ Created PR " + fixturePRURL,
-					"  ! PR published at " + fixturePRURL + "; task link not saved",
+					"  ! PR published at " + fixturePRURL + "; task link not confirmed",
 					"    Retry with: orpheus task run " + id,
 				}, "\n")+"\n")
+				assert.NotContains(t, firstStderr, "task link not saved")
 				assert.NotContains(t, firstStderr, "Linked PR to task")
+				assert.NotContains(t, firstStderr, "Closed task")
 			} else {
 				assert.Nil(t, p.PrivateRefsReleasedAt)
 				if failure == "cleanup record save" {
@@ -989,6 +991,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 					assert.Contains(t, retryStderr, "  Public commit: "+public[:7]+"\n")
 					assert.Contains(t, retryStderr, "  PR: "+fixturePRURL+"\n")
 					assert.Contains(t, retryStderr, "  ✓ Linked PR to task\n")
+					assert.NotContains(t, retryStderr, "Confirmed PR link")
 					assert.NotContains(t, retryStderr, "Squashed changes into public commit")
 					assert.NotContains(t, retryStderr, "Pushed "+branch)
 					assert.NotContains(t, retryStderr, "Confirmed remote branch")

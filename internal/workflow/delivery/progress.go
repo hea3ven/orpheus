@@ -298,11 +298,16 @@ func (s *Service) reportPRLinkSuccess(result prLinkResult) {
 }
 
 func (s *Service) reportPRLinkFailure(url string, result prLinkResult) {
-	advice := progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID)
-	if result == prLinkConflict {
-		advice = progress.Fieldf("Next", "reconcile task PR metadata, then run orpheus task run %s", s.Task.ID)
+	switch result {
+	case prLinkConflict:
+		s.reporter().Outcome(progress.Warning("PR published at %s; conflicting task PR metadata", url).WithDetails(
+			progress.Fieldf("Next", "reconcile task PR metadata, then run orpheus task run %s", s.Task.ID),
+		))
+	default:
+		s.reporter().Outcome(progress.Warning("PR published at %s; task link not confirmed", url).WithDetails(
+			progress.Fieldf("Retry with", "orpheus task run %s", s.Task.ID),
+		))
 	}
-	s.reporter().Outcome(progress.Warning("PR published at %s; task link not saved", url).WithDetails(advice))
 }
 
 func (s *Service) flushPendingDirectRefresh() {
