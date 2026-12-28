@@ -219,14 +219,14 @@ func readReviewFailure(p *work.ReviewPhase) *reviewReadObservation {
 	if f := p.Abort; f != nil {
 		return &reviewReadObservation{Kind: "aborted", At: f.At.UTC(), Reason: f.Reason}
 	}
+	if f := p.CheckoutRecovery; f != nil {
+		return &reviewReadObservation{Kind: readCheckoutFailureKind(f.Kind), At: f.At.UTC(), Reason: f.Reason}
+	}
 	if f := p.ExecutionFailure; f != nil {
 		return &reviewReadObservation{Kind: "execution_failed", At: f.At.UTC(), Reason: f.Reason}
 	}
 	if f := p.AdmissionFailure; f != nil {
 		return &reviewReadObservation{Kind: "admission_failed", At: f.At.UTC(), Reason: f.Reason}
-	}
-	if f := p.CheckoutRecovery; f != nil {
-		return &reviewReadObservation{Kind: "checkout_recovery", At: f.At.UTC(), Reason: f.Reason}
 	}
 	return nil
 }
@@ -234,9 +234,20 @@ func readReviewFailure(p *work.ReviewPhase) *reviewReadObservation {
 func readReviewViolations(failures []work.ReadOnlyFailure) []reviewReadObservation {
 	var observations []reviewReadObservation
 	for _, f := range failures {
-		observations = append(observations, reviewReadObservation{Kind: "read_only_failure", At: f.At.UTC(), Reason: f.Reason})
+		observations = append(observations, reviewReadObservation{
+			Kind:   readCheckoutFailureKind(f.Kind),
+			At:     f.At.UTC(),
+			Reason: f.Reason,
+		})
 	}
 	return observations
+}
+
+func readCheckoutFailureKind(kind work.CheckoutFailureKind) string {
+	if kind == work.CheckoutFailureInspection {
+		return "checkout_verification_failed"
+	}
+	return "checkout_violation"
 }
 
 func readReviewPauses(pauses []work.AutomatedDecisionPause) []reviewReadObservation {

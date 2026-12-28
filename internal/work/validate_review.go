@@ -18,9 +18,10 @@ func (v *validator) checkoutRecovery(recovery *CheckoutRecovery, enteredAt time.
 	if recovery == nil {
 		return
 	}
-	v.text(recovery.Reason, "checkout violation")
-	v.check(!recovery.At.IsZero() && !recovery.At.Before(enteredAt), "checkout violation requires observation after review entry")
-	v.check(recovery.RestoredAt == nil || !recovery.RestoredAt.Before(recovery.At), "checkout restoration predates violation")
+	v.check(recovery.Kind.Valid(), "checkout recovery requires a valid failure kind")
+	v.text(recovery.Reason, "checkout recovery reason")
+	v.check(!recovery.At.IsZero() && !recovery.At.Before(enteredAt), "checkout recovery requires observation after review entry")
+	v.check(recovery.RestoredAt == nil || !recovery.RestoredAt.Before(recovery.At), "checkout restoration predates recovery observation")
 	previous := recovery.At
 	for _, failure := range recovery.Failures {
 		v.text(failure.Reason, "checkout restoration failure")

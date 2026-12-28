@@ -14,7 +14,7 @@ import (
 type CheckoutRecoveryOptions struct {
 	Owner    work.AttemptRef
 	TaskID   string
-	Prompt   func(CheckoutViolation) (bool, error)
+	Prompt   func(CheckoutFailure) (bool, error)
 	Restore  func(context.Context, string, CommittedCandidate) error
 	Output   io.Writer
 	Reporter progress.Reporter
@@ -22,15 +22,18 @@ type CheckoutRecoveryOptions struct {
 
 // Advice explains why even a successful rollback leaves the review failed.
 func (r CheckoutRecoveryRequest) Advice() error {
-	v := r.Violation
-	return fmt.Errorf("review checkout violation: %s; restoration target %s at %s in %q; review remains failed", v.Reason, v.Candidate.Identity.Ref, v.Candidate.Identity.Commit, v.Workdir)
+	f := r.Failure
+	if f.IsInspectionFailure() {
+		return fmt.Errorf("review checkout verification failed: %s; restoration target %s at %s in %q; review remains failed", f.Reason, f.Candidate.Identity.Ref, f.Candidate.Identity.Commit, f.Workdir)
+	}
+	return fmt.Errorf("review checkout violation: %s; restoration target %s at %s in %q; review remains failed", f.Reason, f.Candidate.Identity.Ref, f.Candidate.Identity.Commit, f.Workdir)
 }
 
 // Prompt discloses the rollback and obtains an explicit answer without running
 // effects or recording consent. Callers must still execute the response operation.
-func (r CheckoutRecoveryRequest) Prompt(ctx context.Context, output io.Writer, prompt func(CheckoutViolation) (bool, error)) (CheckoutRecoveryAnswer, error) {
+func (r CheckoutRecoveryRequest) Prompt(ctx context.Context, output io.Writer, prompt func(CheckoutFailure) (bool, error)) (CheckoutRecoveryAnswer, error) {
 	if output != nil {
-		if _, err := fmt.Fprintf(output, "%v\nRoll back discards staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring preserves changes for inspection.\n", r.Advice()); err != nil {
+		if _, err := fmt.Fprintf(output, "%v\n%s\n", r.Advice(), checkoutRecoveryGuidance(r.Failure)); err != nil {
 			return CheckoutRecoveryAnswer{}, err
 		}
 	}
@@ -49,10 +52,10 @@ type checkoutRecoveryReporter struct {
 func (r *checkoutRecoveryReporter) prompt(
 	ctx context.Context,
 	request CheckoutRecoveryRequest,
-	prompt func(CheckoutViolation) (bool, error),
+	prompt func(CheckoutFailure) (bool, error),
 ) (CheckoutRecoveryAnswer, error) {
 	if r.reporter != nil {
-		if err := r.reporter.Context(checkoutViolationDisclosureFields(request.Violation)...); err != nil {
+		if err := r.reporter.Context(checkoutRecoveryDisclosureFields(request.Failure)...); err != nil {
 			return CheckoutRecoveryAnswer{}, fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
 		}
 		r.disclosed = true
@@ -72,7 +75,7 @@ func (r *checkoutRecoveryReporter) prompt(
 
 func (r *checkoutRecoveryReporter) report(
 	ctx context.Context,
-	v CheckoutViolation,
+	f CheckoutFailure,
 	recovery CheckoutRecovery,
 	receiptSaved bool,
 	cause error,
@@ -83,23 +86,23 @@ func (r *checkoutRecoveryReporter) report(
 	r.reported = true
 	if r.reporter != nil {
 		if !r.confirmed {
-			r.reporter.Outcome(checkoutPromptStopOutcome(ctx, r.taskID, v, cause))
+			r.reporter.Outcome(checkoutPromptStopOutcome(ctx, r.taskID, f, cause))
 		} else {
-			r.reporter.Outcome(checkoutRestorationOutcome(ctx, r.taskID, v, recovery, receiptSaved, cause))
+			r.reporter.Outcome(checkoutRestorationOutcome(ctx, r.taskID, f, recovery, receiptSaved, cause))
 		}
 		return nil
 	}
 	return recovery.reportRestoration(r.output, receiptSaved)
 }
 
-func (r CheckoutRecoveryRequest) promptChoice(ctx context.Context, prompt func(CheckoutViolation) (bool, error)) (CheckoutRecoveryAnswer, error) {
+func (r CheckoutRecoveryRequest) promptChoice(ctx context.Context, prompt func(CheckoutFailure) (bool, error)) (CheckoutRecoveryAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return CheckoutRecoveryAnswer{}, err
 	}
 	if prompt == nil {
 		return CheckoutRecoveryAnswer{}, ErrInteractionRequired
 	}
-	confirmed, err := prompt(r.Violation)
+	confirmed, err := prompt(r.Failure)
 	if err != nil {
 		return CheckoutRecoveryAnswer{}, err
 	}

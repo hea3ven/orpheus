@@ -635,8 +635,10 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 			assert.Contains(t, readThreadFixture(t, fixture, taskID).Comments[0].Body, aBlockingFinding().Description)
 			phase := loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 			require.NotNil(t, phase.CheckoutRecovery)
+			assert.Equal(t, work.CheckoutFailureViolation, phase.CheckoutRecovery.Kind)
 			assert.Nil(t, phase.Steps[0].(*work.AgentReviewStep).CheckoutVerifiedAt)
-			assert.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 1, "post-execution verification records the checkout violation once")
+			require.Len(t, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures, 1, "post-execution verification records the checkout violation once")
+			assert.Equal(t, work.CheckoutFailureViolation, phase.Steps[0].(*work.AgentReviewStep).ReadOnlyFailures[0].Kind)
 			if tc.restored {
 				require.NotNil(t, phase.CheckoutRecovery.RestoredAt)
 				assert.Contains(t, stderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
@@ -853,4 +855,362 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 	assert.Equal(t, reviewed, checkout.head)
 	assert.Equal(t, taskstate.ReviewStatusFailed, verified.Reviews[0].Status)
 	assertTaskNotPublished(t, verified, item)
+}
+
+func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(t *testing.T) {
+	t.Run("agent review inspection timeout preserves state without claiming modification", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, checkout := f.withCapturedImplementation()
+		reviewed := checkout.head
+		f.forceInteractiveReviewOutput(400)
+		f.pipelines("standard", map[string][]map[string]any{"standard": {
+			{"kind": "agent_review", "name": "ai-review"},
+			{"kind": "check", "name": "later-check", "command": "must-not-run"},
+		}})
+		var builder strings.Builder
+		for i := 1; i <= 35; i++ {
+			fmt.Fprintf(&builder, "agent stdout %02d\n", i)
+		}
+		f.reviewers(semanticAgentOutcome{
+			verdict: "approve",
+			stdout:  builder.String(),
+			editWorktree: func(dir string) error {
+				require.Equal(t, checkout.dir, dir)
+				checkout.nextStatusError = fmt.Errorf("git status timed out: %w", context.DeadlineExceeded)
+				return nil
+			},
+		})
+		var checkCalls []string
+		f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+			checkCalls = append(checkCalls, opts.Step.Name)
+			return fixtureExitCode(0), nil
+		}
+		verifyCalls := 0
+		baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
+		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+			check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+			if err != nil {
+				return nil, err
+			}
+			return func() error {
+				verifyCalls++
+				return check()
+			}, nil
+		}
+		restoreCalls := 0
+		baseRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
+		f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
+			restoreCalls++
+			return baseRestore(ctx, dir, candidate)
+		}
+
+		var stdout bytes.Buffer
+		stderr := newCLIVisualTerminal(400)
+		err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "review checkout verification failed")
+		require.ErrorContains(t, err, "could not inspect review checkout")
+		assert.NotContains(t, err.Error(), "review step changed the checkout")
+		assert.NotContains(t, err.Error(), "review checkout violation")
+		assert.Equal(t, 1, verifyCalls)
+		assert.Equal(t, 0, restoreCalls, "inspection failure must not automatically restore the checkout")
+		assert.Empty(t, checkCalls, "inspection failure must not run subsequent checks")
+		assert.Empty(t, stdout.String())
+
+		visible := stderr.Visible()
+		assert.Contains(t, visible, "agent stdout 06")
+		assert.Contains(t, visible, "agent stdout 35")
+		assert.NotContains(t, visible, "agent stdout 05")
+		tailEndIdx := strings.Index(visible, "agent stdout 35")
+		stepOutcomeIdx := strings.Index(visible, "    ! Checkout verification failed (")
+		disclosureIdx := strings.Index(visible, "  ! Review checkout verification failed:")
+		recoveryIdx := strings.Index(visible, "[r] Roll back (discard any changes), [q] Quit without restoring:")
+		require.NotEqual(t, -1, tailEndIdx)
+		require.NotEqual(t, -1, stepOutcomeIdx)
+		require.NotEqual(t, -1, disclosureIdx)
+		require.NotEqual(t, -1, recoveryIdx)
+		assert.Less(t, tailEndIdx, stepOutcomeIdx, "expanded reviewer output must precede verification failure outcome")
+		assert.Less(t, stepOutcomeIdx, disclosureIdx)
+		assert.Less(t, disclosureIdx, recoveryIdx)
+		assert.Contains(t, visible, "git status timed out: context deadline exceeded")
+		assert.Contains(t, visible, "    Checkout: "+checkout.dir+"\n")
+		assert.Contains(t, visible, "    Restoration target: refs/heads/"+checkout.branch+" at "+reviewed+"\n")
+		assert.Contains(t, visible, "Orpheus could not confirm whether the checkout changed.")
+		assert.Contains(t, visible, "Quit without restoring leaves the checkout untouched for inspection.")
+		assert.Contains(t, visible, "  ! Checkout left untouched; checkout state unverified in "+checkout.dir+"\n    Resume with: orpheus task run "+taskID)
+		assert.NotContains(t, visible, "Reviewer modified read-only checkout")
+		assert.NotContains(t, visible, "Review checkout violation:")
+		assert.NotContains(t, visible, "changes preserved")
+		assert.NotContains(t, visible, "✓ Approved")
+		assert.NotContains(t, visible, "↩ Sent back for changes")
+
+		saved, item := f.loadFinalTask(taskID)
+		require.Len(t, saved.Runs, 1, "inspection failure must not dispatch repair")
+		require.Len(t, saved.Reviews, 1)
+		assert.Equal(t, taskstate.ReviewStatusFailed, saved.Reviews[0].Status)
+		phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, phase.CheckoutRecovery)
+		assert.Equal(t, work.CheckoutFailureInspection, phase.CheckoutRecovery.Kind)
+		assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+		assert.Contains(t, phase.CheckoutRecovery.Reason, "git status timed out: context deadline exceeded")
+		assert.NotContains(t, phase.CheckoutRecovery.Reason, "review step changed the checkout")
+		step := phase.Steps[0].(*work.AgentReviewStep)
+		assert.Nil(t, step.CheckoutVerifiedAt)
+		require.NotNil(t, step.Verdict)
+		assert.Equal(t, work.VerdictApprove, step.Verdict.Decision)
+		require.Len(t, step.ReadOnlyFailures, 1)
+		assert.Equal(t, work.CheckoutFailureInspection, step.ReadOnlyFailures[0].Kind)
+		assert.Contains(t, step.ReadOnlyFailures[0].Reason, "git status timed out: context deadline exceeded")
+		assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
+		assert.Equal(t, reviewed, checkout.head)
+		assertTaskNotPublished(t, saved, item)
+
+		shown, _ := f.mustExecute("task", "show", taskID)
+		assert.Contains(t, shown, "Status: needs_attention")
+		assert.Contains(t, shown, "Review checkout could not be verified")
+		assert.NotContains(t, shown, "Review checkout changed")
+
+		attemptJSON, _ := f.mustExecute("task", "show", "review", taskID, "1", "--json")
+		var attemptDetail struct {
+			Failure *struct {
+				Kind   string `json:"kind"`
+				Reason string `json:"reason"`
+			} `json:"failure"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(attemptJSON), &attemptDetail))
+		require.NotNil(t, attemptDetail.Failure)
+		assert.Equal(t, "checkout_verification_failed", attemptDetail.Failure.Kind)
+		assert.Contains(t, attemptDetail.Failure.Reason, "git status timed out: context deadline exceeded")
+		assert.NotContains(t, attemptDetail.Failure.Reason, "review step changed the checkout")
+
+		stepJSON, _ := f.mustExecute("task", "show", "review", taskID, "1", "--step", "1", "--json")
+		var stepDetail struct {
+			ReadOnlyFailures []struct {
+				Kind   string `json:"kind"`
+				Reason string `json:"reason"`
+			} `json:"read_only_failures"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stepJSON), &stepDetail))
+		require.Len(t, stepDetail.ReadOnlyFailures, 1)
+		assert.Equal(t, "checkout_verification_failed", stepDetail.ReadOnlyFailures[0].Kind)
+		assert.Contains(t, stepDetail.ReadOnlyFailures[0].Reason, "git status timed out: context deadline exceeded")
+
+		// EOF / non-interactive resume leaves the checkout untouched without claiming changes exist.
+		eofTerm := newCLIVisualTerminal(400)
+		err = f.runWithWriters("", io.Discard, eofTerm, "task", "run", taskID)
+		eofStderr := eofTerm.Visible()
+		require.ErrorContains(t, err, "review checkout verification failed")
+		assert.Equal(t, 0, restoreCalls)
+		assert.Contains(t, eofStderr, "  ! Checkout recovery input unavailable; checkout left untouched in "+checkout.dir+"\n")
+		assert.NotContains(t, eofStderr, "changes preserved")
+
+		// Resuming without restoring preserves the distinction without invoking restoration.
+		retryTerm := newCLIVisualTerminal(400)
+		err = f.runWithWriters("q\n", io.Discard, retryTerm, "task", "run", taskID)
+		retryStderr := retryTerm.Visible()
+		require.ErrorContains(t, err, "review checkout verification failed")
+		assert.NotContains(t, err.Error(), "review checkout violation")
+		assert.Equal(t, 0, restoreCalls)
+		assert.Contains(t, retryStderr, "  ! Review checkout verification failed:")
+		assert.Contains(t, retryStderr, "[r] Roll back (discard any changes), [q] Quit without restoring:")
+		assert.Contains(t, retryStderr, "  ! Checkout left untouched; checkout state unverified in "+checkout.dir+"\n")
+		assert.NotContains(t, retryStderr, "Review checkout violation:")
+		assert.NotContains(t, retryStderr, "changes preserved")
+
+		// Explicit restoration consent still works and keeps the review failed.
+		restoreTerm := newCLIVisualTerminal(400)
+		err = f.runWithWriters("r\n", io.Discard, restoreTerm, "task", "run", taskID)
+		restoreStderr := restoreTerm.Visible()
+		require.ErrorContains(t, err, "review remains failed")
+		assert.Equal(t, 1, restoreCalls)
+		assert.Contains(t, restoreStderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n")
+		restoredState, item := f.loadFinalTask(taskID)
+		restoredPhase := restoredState.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, restoredPhase.CheckoutRecovery.RestoredAt)
+		assert.Equal(t, work.CheckoutFailureInspection, restoredPhase.CheckoutRecovery.Kind)
+		assert.Equal(t, taskstate.ReviewStatusFailed, restoredState.Reviews[0].Status)
+		assertTaskNotPublished(t, restoredState, item)
+	})
+
+	t.Run("zero-exit check inspection failure expands output and does not claim pass or violation", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, checkout := f.withCapturedImplementation()
+		f.forceInteractiveReviewOutput(400)
+		f.configureReviewPipeline("standard", []review.Step{
+			{Kind: review.KindCheck, Name: "unit", Command: "check-with-git-error"},
+			{Kind: review.KindCheck, Name: "later-check", Command: "must-not-run"},
+		})
+		statusErr := errors.New("git status failed: unable to create index.lock")
+		var checkCalls []string
+		f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
+			checkCalls = append(checkCalls, opts.Step.Name)
+			for i := 1; i <= 35; i++ {
+				fmt.Fprintf(opts.Stdout, "check stdout %02d\n", i)
+			}
+			checkout.nextStatusError = statusErr
+			return fixtureExitCode(0), nil
+		}
+		restoreCalls := 0
+		baseRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
+		f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
+			restoreCalls++
+			return baseRestore(ctx, dir, candidate)
+		}
+
+		var stdout bytes.Buffer
+		stderr := newCLIVisualTerminal(400)
+		err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
+		require.ErrorIs(t, err, statusErr)
+		require.ErrorContains(t, err, "review checkout verification failed")
+		assert.NotContains(t, err.Error(), "review step changed the checkout")
+		assert.Equal(t, []string{"unit"}, checkCalls)
+		assert.Equal(t, 0, restoreCalls)
+		assert.Empty(t, stdout.String())
+
+		visible := stderr.Visible()
+		assert.Contains(t, visible, "check stdout 06")
+		assert.Contains(t, visible, "check stdout 35")
+		assert.NotContains(t, visible, "check stdout 05")
+		tailEndIdx := strings.Index(visible, "check stdout 35")
+		disclosureIdx := strings.Index(visible, "  ! Review checkout verification failed:")
+		recoveryIdx := strings.Index(visible, "[r] Roll back (discard any changes), [q] Quit without restoring:")
+		require.NotEqual(t, -1, tailEndIdx)
+		require.NotEqual(t, -1, disclosureIdx)
+		require.NotEqual(t, -1, recoveryIdx)
+		assert.Less(t, tailEndIdx, disclosureIdx, "expanded check output must precede verification failure disclosure")
+		assert.Less(t, disclosureIdx, recoveryIdx)
+		assert.Contains(t, visible, "git status failed: unable to create index.lock")
+		assert.Contains(t, visible, "  ! Checkout left untouched; checkout state unverified in "+checkout.dir+"\n")
+		assert.NotContains(t, visible, "✓ Passed")
+		assert.NotContains(t, visible, "Review checkout violation:")
+		assert.NotContains(t, visible, "changes preserved")
+
+		saved, item := f.loadFinalTask(taskID)
+		latest, ok := taskstate.LatestReview(saved)
+		require.True(t, ok)
+		assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+		require.Len(t, latest.Steps, 1)
+		require.NotNil(t, latest.Steps[0].ExitCode)
+		assert.Equal(t, 0, *latest.Steps[0].ExitCode)
+		phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, phase.CheckoutRecovery)
+		assert.Equal(t, work.CheckoutFailureInspection, phase.CheckoutRecovery.Kind)
+		assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+		checkStep := phase.Steps[0].(*work.CheckStep)
+		require.Len(t, checkStep.ReadOnlyFailures, 1)
+		assert.Equal(t, work.CheckoutFailureInspection, checkStep.ReadOnlyFailures[0].Kind)
+		assertTaskNotPublished(t, saved, item)
+	})
+
+	t.Run("manual review inspection failure refuses approval without claiming modification", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, checkout := f.withCapturedImplementation()
+		identityErr := errors.New("read HEAD commit: fatal: bad object HEAD")
+		f.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+			checkout.nextIdentityError = identityErr
+			return threadAssessment(review.ManualApprove, review.ThreadEdits{Openings: [][]string{{"Unsubmitted comment"}}}), nil
+		}
+		restoreCalls := 0
+		baseRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
+		f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
+			restoreCalls++
+			return baseRestore(ctx, dir, candidate)
+		}
+
+		stdout, stderr, err := f.runError("q\n", "task", "run", taskID)
+		require.ErrorIs(t, err, identityErr)
+		require.ErrorContains(t, err, "review checkout verification failed")
+		assert.NotContains(t, err.Error(), "review step changed the checkout")
+		assert.Empty(t, stdout)
+		assert.Equal(t, 0, restoreCalls)
+		assert.Contains(t, stderr, "  ! Review checkout verification failed:")
+		assert.Contains(t, stderr, "read HEAD commit: fatal: bad object HEAD")
+		assert.Contains(t, stderr, "[r] Roll back (discard any changes), [q] Quit without restoring:")
+		assert.Contains(t, stderr, "  ! Checkout left untouched; checkout state unverified in "+checkout.dir+"\n")
+		assert.NotContains(t, stderr, "Review checkout violation:")
+		assert.NotContains(t, stderr, "changes preserved")
+		assert.NotContains(t, stderr, "✓ Approved")
+		assert.NotContains(t, stderr, "Threads:")
+		assert.NotContains(t, stderr, "⏸ Review paused")
+
+		saved, item := f.loadFinalTask(taskID)
+		latest, ok := taskstate.LatestReview(saved)
+		require.True(t, ok)
+		assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+		assert.Empty(t, saved.Work.ActiveWorkflow().Threads, "inspection failure must not submit draft comments")
+		phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, phase.CheckoutRecovery)
+		assert.Equal(t, work.CheckoutFailureInspection, phase.CheckoutRecovery.Kind)
+		assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+		manualStep := phase.Steps[0].(*work.ManualReviewStep)
+		assert.Nil(t, manualStep.Decision)
+		require.Len(t, manualStep.ReadOnlyFailures, 1)
+		assert.Equal(t, work.CheckoutFailureInspection, manualStep.ReadOnlyFailures[0].Kind)
+		assertTaskNotPublished(t, saved, item)
+	})
+
+	t.Run("confirmed branch change is reported as checkout violation", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID, checkout := f.withCapturedImplementation()
+		reviewedBranch := checkout.branch
+		f.pipelines("standard", map[string][]map[string]any{"standard": {
+			{"kind": "agent_review", "name": "ai-review"},
+		}})
+		f.reviewers(semanticAgentOutcome{
+			verdict: "approve",
+			editWorktree: func(dir string) error {
+				require.Equal(t, checkout.dir, dir)
+				checkout.branch = "unexpected-branch"
+				return nil
+			},
+		})
+
+		_, stderr, err := f.runError("q\n", "task", "run", taskID)
+		require.ErrorIs(t, err, revisions.ErrCheckoutIdentityMismatch)
+		require.ErrorContains(t, err, "review step changed the checkout")
+		require.ErrorContains(t, err, "review checkout violation")
+		assert.Contains(t, stderr, "    ✗ Reviewer modified read-only checkout (")
+		assert.Contains(t, stderr, "  ! Review checkout violation:")
+		assert.Contains(t, stderr, "    Restoration target: refs/heads/"+reviewedBranch+" at "+checkout.head+"\n")
+		assert.Contains(t, stderr, "[r] Roll back (discard changes), [q] Quit without restoring:")
+		assert.Contains(t, stderr, "  ! Checkout left untouched; changes preserved in "+checkout.dir+"\n")
+		assert.NotContains(t, stderr, "Checkout verification failed")
+		assert.NotContains(t, stderr, "Review checkout verification failed:")
+		assert.NotContains(t, stderr, "✓ Approved")
+
+		saved, item := f.loadFinalTask(taskID)
+		phase := saved.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+		require.NotNil(t, phase.CheckoutRecovery)
+		assert.Equal(t, work.CheckoutFailureViolation, phase.CheckoutRecovery.Kind)
+		assert.Nil(t, phase.CheckoutRecovery.RestoredAt)
+		step := phase.Steps[0].(*work.AgentReviewStep)
+		assert.Nil(t, step.CheckoutVerifiedAt)
+		require.Len(t, step.ReadOnlyFailures, 1)
+		assert.Equal(t, work.CheckoutFailureViolation, step.ReadOnlyFailures[0].Kind)
+		assert.Equal(t, "unexpected-branch", checkout.branch)
+		assertTaskNotPublished(t, saved, item)
+
+		shown, _ := f.mustExecute("task", "show", taskID)
+		assert.Contains(t, shown, "Review checkout changed")
+		attemptJSON, _ := f.mustExecute("task", "show", "review", taskID, "1", "--json")
+		var attemptDetail struct {
+			Failure *struct {
+				Kind   string `json:"kind"`
+				Reason string `json:"reason"`
+			} `json:"failure"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(attemptJSON), &attemptDetail))
+		require.NotNil(t, attemptDetail.Failure)
+		assert.Equal(t, "checkout_violation", attemptDetail.Failure.Kind)
+		assert.Contains(t, attemptDetail.Failure.Reason, "review step changed the checkout")
+		stepJSON, _ := f.mustExecute("task", "show", "review", taskID, "1", "--step", "1", "--json")
+		var stepDetail struct {
+			ReadOnlyFailures []struct {
+				Kind string `json:"kind"`
+			} `json:"read_only_failures"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stepJSON), &stepDetail))
+		require.Len(t, stepDetail.ReadOnlyFailures, 1)
+		assert.Equal(t, "checkout_violation", stepDetail.ReadOnlyFailures[0].Kind)
+	})
 }

@@ -247,8 +247,9 @@ func (g *changeGuard) review(before, after *ReviewPhase) {
 		if after.CheckoutRecovery == nil {
 			g.same(before.CheckoutRecovery, after.CheckoutRecovery, "checkout recovery")
 		} else {
-			g.same(before.CheckoutRecovery.At, after.CheckoutRecovery.At, "checkout violation time")
-			g.same(before.CheckoutRecovery.Reason, after.CheckoutRecovery.Reason, "checkout violation")
+			g.same(before.CheckoutRecovery.At, after.CheckoutRecovery.At, "checkout recovery time")
+			g.same(before.CheckoutRecovery.Kind, after.CheckoutRecovery.Kind, "checkout recovery kind")
+			g.same(before.CheckoutRecovery.Reason, after.CheckoutRecovery.Reason, "checkout recovery reason")
 			g.assigned(before.CheckoutRecovery.RestoredAt, after.CheckoutRecovery.RestoredAt, "checkout restoration")
 			g.prefix(before.CheckoutRecovery.Failures, after.CheckoutRecovery.Failures, "checkout restoration failures")
 		}

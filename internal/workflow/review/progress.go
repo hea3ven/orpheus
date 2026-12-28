@@ -463,7 +463,10 @@ func reviewerFailureOutcome(taskID string, c *reviewerCommand, contextCanceled b
 		return progress.Warning("Reviewer result not saved; outcome unknown").WithDetails(inspectAndRetry), true
 	case phaseexec.IsSaveError(c.processErr):
 		return progress.Warning("Reviewer process checkpoint not saved; outcome unknown").WithDetails(inspectAndRetry), true
-	case c.mutationErr != nil:
+	case c.checkoutErr != nil:
+		if classifyCheckoutFailure(c.checkoutErr) == work.CheckoutFailureInspection {
+			return withDuration(progress.Warning("Checkout verification failed")), true
+		}
 		return withDuration(progress.Failure("Reviewer modified read-only checkout")), true
 	case c.canceled:
 		return progress.Warning("Reviewer canceled").WithDetails(retry), true
@@ -691,12 +694,23 @@ func reviewBlockedStopOutcome(taskID string) progress.Outcome {
 	).AtPhaseLevel()
 }
 
-func checkoutViolationDisclosureFields(v CheckoutViolation) []progress.Field {
+func checkoutRecoveryGuidance(f CheckoutFailure) string {
+	if f.IsInspectionFailure() {
+		return "Orpheus could not confirm whether the checkout changed. Roll back discards any staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring leaves the checkout untouched for inspection."
+	}
+	return "Roll back discards staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring preserves changes for inspection."
+}
+
+func checkoutRecoveryDisclosureFields(f CheckoutFailure) []progress.Field {
+	headline := progress.Disclosure("Review checkout violation: %s", f.Reason)
+	if f.IsInspectionFailure() {
+		headline = progress.Disclosure("Review checkout verification failed: %s", f.Reason)
+	}
 	return []progress.Field{
-		progress.Disclosure("Review checkout violation: %s", v.Reason).AtPhaseLevel().WithDetails(
-			progress.Fieldf("Checkout", "%s", v.Workdir),
-			progress.Fieldf("Restoration target", "%s at %s", v.Candidate.Identity.Ref, v.Candidate.Identity.Commit),
-			progress.Fieldf("", "Roll back discards staged, unstaged, and non-ignored untracked changes in this task checkout. Ignored files and unrelated branches are preserved. Quit without restoring preserves changes for inspection."),
+		headline.AtPhaseLevel().WithDetails(
+			progress.Fieldf("Checkout", "%s", f.Workdir),
+			progress.Fieldf("Restoration target", "%s at %s", f.Candidate.Identity.Ref, f.Candidate.Identity.Commit),
+			progress.Fieldf("", "%s", checkoutRecoveryGuidance(f)),
 			progress.Fieldf("", "Review remains failed; restoration does not pass the step or authorize delivery."),
 		),
 	}
@@ -705,7 +719,7 @@ func checkoutViolationDisclosureFields(v CheckoutViolation) []progress.Field {
 func checkoutPromptStopOutcome(
 	ctx context.Context,
 	taskID string,
-	v CheckoutViolation,
+	f CheckoutFailure,
 	cause error,
 ) progress.Outcome {
 	var resumeDetails []progress.Field
@@ -714,18 +728,27 @@ func checkoutPromptStopOutcome(
 	}
 	switch {
 	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil):
-		return progress.Warning("Checkout recovery canceled; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		if f.IsInspectionFailure() {
+			return progress.Warning("Checkout recovery canceled; checkout left untouched in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		}
+		return progress.Warning("Checkout recovery canceled; changes preserved in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
 	case cause != nil:
-		return progress.Warning("Checkout recovery input unavailable; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		if f.IsInspectionFailure() {
+			return progress.Warning("Checkout recovery input unavailable; checkout left untouched in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		}
+		return progress.Warning("Checkout recovery input unavailable; changes preserved in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
 	default:
-		return progress.Warning("Checkout left untouched; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		if f.IsInspectionFailure() {
+			return progress.Warning("Checkout left untouched; checkout state unverified in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		}
+		return progress.Warning("Checkout left untouched; changes preserved in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
 	}
 }
 
 func checkoutRestorationOutcome(
 	ctx context.Context,
 	taskID string,
-	v CheckoutViolation,
+	f CheckoutFailure,
 	recovery CheckoutRecovery,
 	receiptSaved bool,
 	cause error,
@@ -746,16 +769,22 @@ func checkoutRestorationOutcome(
 		return progress.Warning("Checkout restored, but the local recovery receipt could not be saved").WithDetails(details...).AtPhaseLevel()
 	case recovery.restoreAttempted:
 		if errors.Is(recovery.restoreErr, context.Canceled) || errors.Is(recovery.restoreErr, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
-			return progress.Warning("Checkout restoration canceled; changes may remain in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+			return progress.Warning("Checkout restoration canceled; changes may remain in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
 		}
 		details := append([]progress.Field{
-			progress.Fieldf("Restoration target", "%s at %s", v.Candidate.Identity.Ref, v.Candidate.Identity.Commit),
+			progress.Fieldf("Restoration target", "%s at %s", f.Candidate.Identity.Ref, f.Candidate.Identity.Commit),
 		}, retryDetails...)
-		return progress.Failure("Checkout restoration failed; changes may remain in %s", v.Workdir).WithDetails(details...).AtPhaseLevel()
+		return progress.Failure("Checkout restoration failed; changes may remain in %s", f.Workdir).WithDetails(details...).AtPhaseLevel()
 	case errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil):
-		return progress.Warning("Checkout restoration canceled; changes preserved in %s", v.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		if f.IsInspectionFailure() {
+			return progress.Warning("Checkout restoration canceled; checkout left untouched in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
+		}
+		return progress.Warning("Checkout restoration canceled; changes preserved in %s", f.Workdir).WithDetails(resumeDetails...).AtPhaseLevel()
 	default:
-		return progress.Warning("Checkout restoration did not run; changes preserved in %s", v.Workdir).WithDetails(retryDetails...).AtPhaseLevel()
+		if f.IsInspectionFailure() {
+			return progress.Warning("Checkout restoration did not run; checkout left untouched in %s", f.Workdir).WithDetails(retryDetails...).AtPhaseLevel()
+		}
+		return progress.Warning("Checkout restoration did not run; changes preserved in %s", f.Workdir).WithDetails(retryDetails...).AtPhaseLevel()
 	}
 }
 

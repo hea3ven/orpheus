@@ -108,9 +108,14 @@ both occurrences.
 Review steps are read-only. Before and after each step, Orpheus requires the
 recorded commit and task branch, with no staged, unstaged, or non-ignored
 untracked changes. It uses ordinary Git status, not raw file or index snapshots.
-A violation fails review and stops later steps, repair dispatch, and publication.
+A confirmed branch, commit, or working-tree difference is reported as a checkout
+violation. If Git inspection fails or times out, Orpheus reports a checkout
+verification failure without claiming that the step modified the checkout. In
+both cases, review fails and stops later steps, repair dispatch, and
+publication.
 
-Orpheus displays the violation and recorded restoration branch/commit, then offers:
+Orpheus displays the recorded failure reason and restoration branch/commit, then
+offers:
 
 - **Roll back** (`r`): explicitly discard staged, unstaged, and non-ignored
   untracked changes in the task checkout. Ignored files and unrelated branch refs

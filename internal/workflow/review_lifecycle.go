@@ -30,7 +30,7 @@ type ReviewPipelinePresentation struct {
 
 	PromptManualStep        func(review.ManualStepPrompt) (review.ManualResult, error)
 	PromptAutomatedBlockers func(review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error)
-	PromptCheckoutRecovery  func(review.CheckoutViolation) (bool, error)
+	PromptCheckoutRecovery  func(review.CheckoutFailure) (bool, error)
 }
 
 // ReviewLifecycleFrontend contains all operator-facing review interactions.

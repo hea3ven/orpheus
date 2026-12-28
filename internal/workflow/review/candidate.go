@@ -6,6 +6,7 @@ import (
 	"time"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/work"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
@@ -26,10 +27,20 @@ func CaptureCommittedCandidate(ctx context.Context, git revisions.Reader, workdi
 		inspection, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if err := revisions.CheckCheckout(inspection, git, workdir, expected); err != nil {
-			return fmt.Errorf("review step changed the checkout; changes preserved in %q: %w", workdir, err)
+			if revisions.IsCheckoutDifference(err) {
+				return fmt.Errorf("review step changed the checkout; changes preserved in %q: %w", workdir, err)
+			}
+			return fmt.Errorf("could not inspect review checkout in %q: %w", workdir, err)
 		}
 		return nil
 	}, nil
+}
+
+func classifyCheckoutFailure(err error) work.CheckoutFailureKind {
+	if revisions.IsCheckoutDifference(err) {
+		return work.CheckoutFailureViolation
+	}
+	return work.CheckoutFailureInspection
 }
 
 // RestoreCommittedCandidate discards disclosed Git-visible changes only after the

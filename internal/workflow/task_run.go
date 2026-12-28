@@ -195,7 +195,7 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 		return TaskRunRoute{Action: TaskRunActionStartImplementation}, nil
 	case *work.ReviewPhase:
 		latest, _ := taskstate.LatestReview(view)
-		return reviewRunAdvice(view, latest), nil
+		return reviewRunAdvice(view, p, latest), nil
 	case *work.PublicationPhase:
 		if p.NeedsPublicationRecovery() {
 			return TaskRunRoute{Action: TaskRunActionAwaitDecision}, nil
@@ -212,12 +212,12 @@ func phaseRoute(item task.Task, view taskstate.TaskState, w *work.Workflow) (Tas
 	return TaskRunRoute{}, nil
 }
 
-func reviewRunAdvice(state taskstate.TaskState, latest taskstate.ReviewAttempt) TaskRunRoute {
+func reviewRunAdvice(state taskstate.TaskState, phase *work.ReviewPhase, latest taskstate.ReviewAttempt) TaskRunRoute {
 	route := TaskRunRoute{Attempt: latest.Attempt}
 	switch review.ProgressFor(state, latest, false) {
 	case review.ReviewRecoverCheckout:
 		route.Action = TaskRunActionRecoverReviewCheckout
-		route.Advice = "Review checkout changed; run task run to choose rollback or quit without restoring. No further review or publication is authorized."
+		route.Advice = review.CheckoutRecoveryAdvice(phase)
 	case review.ReviewActive:
 		route.Action = TaskRunActionReviewActive
 	case review.ReviewHandoff:

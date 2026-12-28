@@ -177,7 +177,7 @@ func (s *Phase) nextCheckoutRecovery(ctx context.Context, current work.State) (P
 func (s *Phase) checkoutError(ctx context.Context, current work.State, err error) error {
 	recovery := s.checkout
 	if recovery.request != nil {
-		reportErr := recovery.report.report(ctx, recovery.request.Violation, recovery.phase, recovery.receiptSaved, err)
+		reportErr := recovery.report.report(ctx, recovery.request.Failure, recovery.phase, recovery.receiptSaved, err)
 		err = errors.Join(recovery.request.Advice(), err, reportErr)
 	}
 	if s.failure != nil {

@@ -9,19 +9,26 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// CheckoutViolation explains the retained restoration target and violation.
-type CheckoutViolation struct {
+// CheckoutFailure explains the retained restoration target and checkout failure.
+type CheckoutFailure struct {
 	Workdir   string
 	Candidate CommittedCandidate
+	Kind      work.CheckoutFailureKind
 	Reason    string
+}
+
+// IsInspectionFailure reports whether checkout verification could not complete
+// rather than observing a confirmed checkout difference.
+func (f CheckoutFailure) IsInspectionFailure() bool {
+	return f.Kind == work.CheckoutFailureInspection
 }
 
 const checkoutRecoveryInputKind = "review_checkout_recovery"
 
 // CheckoutRecoveryRequest discloses the exact retained rollback target.
 type CheckoutRecoveryRequest struct {
-	ID        phaseexec.InputID
-	Violation CheckoutViolation
+	ID      phaseexec.InputID
+	Failure CheckoutFailure
 }
 
 // CheckoutRecoveryAnswer grants restoration explicitly; declining preserves the
@@ -55,8 +62,8 @@ func (s *CheckoutRecovery) Next(current work.State, owner work.AttemptRef) (phas
 		return phaseexec.Selection[CheckoutRecoveryRequest, CheckoutRecoveryOutcome]{}, err
 	}
 	request := CheckoutRecoveryRequest{
-		ID:        phaseexec.InputID{Owner: owner, Version: current.Version, Kind: checkoutRecoveryInputKind},
-		Violation: CheckoutViolation{Workdir: w.Context().Directory, Candidate: candidate, Reason: recovery.Reason},
+		ID:      phaseexec.InputID{Owner: owner, Version: current.Version, Kind: checkoutRecoveryInputKind},
+		Failure: CheckoutFailure{Workdir: w.Context().Directory, Candidate: candidate, Kind: recovery.Kind, Reason: recovery.Reason},
 	}
 	return phaseexec.Await[CheckoutRecoveryRequest, CheckoutRecoveryOutcome](request), nil
 }
@@ -80,14 +87,14 @@ func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 			if restore == nil {
 				restore = restoreLocalCandidate
 			}
-			v := request.Violation
+			f := request.Failure
 			s.restoreAttempted = true
-			restoreErr := restore(ctx, v.Workdir, v.Candidate)
+			restoreErr := restore(ctx, f.Workdir, f.Candidate)
 			s.restored = restoreErr == nil
 			s.restoreErr = restoreErr
 			var effectErr error
 			if restoreErr != nil {
-				effectErr = fmt.Errorf("rollback failed or incomplete; manual recovery required in %q to branch %s at commit %s: %w", v.Workdir, v.Candidate.Identity.Ref, v.Candidate.Identity.Commit, restoreErr)
+				effectErr = fmt.Errorf("rollback failed or incomplete; manual recovery required in %q to branch %s at commit %s: %w", f.Workdir, f.Candidate.Identity.Ref, f.Candidate.Identity.Commit, restoreErr)
 			}
 			return phaseexec.Result{Update: checkoutRestorationChange(id.Owner, restoreErr, time.Now().UTC()), Err: effectErr}
 		}}, nil
@@ -102,7 +109,7 @@ func checkoutRestorationChange(owner work.AttemptRef, cause error, at time.Time)
 		}
 		recovery := phase.CheckoutRecovery
 		if cause != nil {
-			recovery.Failures = append(recovery.Failures, work.ReadOnlyFailure{At: at, Reason: cause.Error()})
+			recovery.Failures = append(recovery.Failures, work.CheckoutRestorationFailure{At: at, Reason: cause.Error()})
 		} else {
 			recovery.RestoredAt = &at
 		}

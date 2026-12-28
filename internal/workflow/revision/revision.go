@@ -45,6 +45,15 @@ type Record struct {
 // ErrCheckoutIdentityMismatch means Git reported a HEAD commit or attachment other than the expected one.
 var ErrCheckoutIdentityMismatch = errors.New("checkout identity mismatch")
 
+// ErrCheckoutDirty means Git reported staged, unstaged, or non-ignored untracked working-tree changes.
+var ErrCheckoutDirty = errors.New("uncommitted changes")
+
+// IsCheckoutDifference reports whether err represents a confirmed branch,
+// commit, or working-tree difference rather than an unsuccessful Git inspection.
+func IsCheckoutDifference(err error) bool {
+	return errors.Is(err, ErrCheckoutIdentityMismatch) || errors.Is(err, ErrCheckoutDirty)
+}
+
 // CheckCheckout checks supplied commit/branch expectations and ordinary Git
 // status. Empty identity fields impose no expectation. Ignored files and Git's
 // configured index, mode and content-conversion behavior remain Git's concern.
@@ -68,7 +77,7 @@ func checkWorkingTreeClean(ctx context.Context, git Changes, dir string) error {
 		return err
 	}
 	if dirty {
-		return fmt.Errorf("checkout %q has uncommitted changes; staged, unstaged and non-ignored untracked output must be settled before continuing", dir)
+		return fmt.Errorf("checkout %q has %w; staged, unstaged and non-ignored untracked output must be settled before continuing", dir, ErrCheckoutDirty)
 	}
 	return nil
 }

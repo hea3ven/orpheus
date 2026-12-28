@@ -70,3 +70,12 @@ func ProgressFor(view taskstate.TaskState, latest taskstate.ReviewAttempt, compl
 	}
 	return ReviewFresh
 }
+
+// CheckoutRecoveryAdvice explains why review is stopped waiting for an explicit
+// rollback or preservation choice.
+func CheckoutRecoveryAdvice(phase *work.ReviewPhase) string {
+	if phase != nil && phase.CheckoutRecovery != nil && phase.CheckoutRecovery.Kind == work.CheckoutFailureInspection {
+		return "Review checkout could not be verified; run task run to choose rollback or quit without restoring. No further review or publication is authorized."
+	}
+	return "Review checkout changed; run task run to choose rollback or quit without restoring. No further review or publication is authorized."
+}

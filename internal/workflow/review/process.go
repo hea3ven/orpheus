@@ -73,7 +73,11 @@ func ProcessChange(observed ProcessObservation) phaseexec.Change {
 		if observed.ReadOnlyFailure != nil {
 			step.ReadOnlyFailures = append(step.ReadOnlyFailures, *observed.ReadOnlyFailure)
 			if phase.CheckoutRecovery == nil {
-				phase.CheckoutRecovery = &work.CheckoutRecovery{At: observed.ReadOnlyFailure.At, Reason: observed.ReadOnlyFailure.Reason}
+				phase.CheckoutRecovery = &work.CheckoutRecovery{
+					At:     observed.ReadOnlyFailure.At,
+					Kind:   observed.ReadOnlyFailure.Kind,
+					Reason: observed.ReadOnlyFailure.Reason,
+				}
 			}
 		}
 		return true, nil
