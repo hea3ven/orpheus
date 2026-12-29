@@ -47,13 +47,17 @@ func TestIntegrationWorkflowReviewPipelineReviewerPassesRedirectedOutputThroughC
 
 func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputThroughCLI(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		findingType taskstate.FindingType
-		failure     bool
+		name           string
+		findingType    taskstate.FindingType
+		failure        bool
+		noVerdict      bool
+		failUsageWrite bool
 	}{
 		{name: "clean pass"},
 		{name: "blocker expanded tail", findingType: taskstate.FindingTypeBlocking},
 		{name: "failure expanded tail", failure: true},
+		{name: "missing verdict expanded tail", noVerdict: true},
+		{name: "usage write failure expanded tail", failUsageWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
@@ -63,12 +67,27 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 			for i := 1; i <= 35; i++ {
 				fmt.Fprintf(&builder, "agent stdout %02d\n", i)
 			}
-			outcome := semanticAgentOutcome{stdout: builder.String()}
+			outcome := semanticAgentOutcome{stdout: builder.String(), noVerdict: tc.noVerdict}
 			if tc.findingType != "" {
 				outcome.findings = []taskstate.ReviewFinding{{Type: tc.findingType, Title: "Review finding", Description: "Keep this visible.", SuggestedAction: "Address the finding."}}
 			}
 			if tc.failure {
 				outcome.err = errors.New("reviewer failed")
+			}
+			usageWriteErr := errors.New("reviewer usage write failed")
+			if tc.failUsageWrite {
+				outcome.verdict = "approve"
+				fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+					return aCapturedPiUsage()
+				}
+				fixture.rejectWorkWrite(taskID, usageWriteErr, func(w *work.Workflow) bool {
+					p, ok := w.LastPhase().(*work.ReviewPhase)
+					if !ok || len(p.Steps) == 0 {
+						return false
+					}
+					step, ok := p.Steps[0].(*work.AgentReviewStep)
+					return ok && step.Execution.Usage != nil
+				})
 			}
 			fixture.reviewers(outcome)
 			if tc.findingType == taskstate.FindingTypeBlocking {
@@ -94,9 +113,14 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 
 			err := fixture.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 
-			if tc.failure {
+			switch {
+			case tc.failure:
 				require.ErrorIs(t, err, outcome.err)
-			} else {
+			case tc.noVerdict:
+				require.ErrorContains(t, err, "did not complete with a usable verdict")
+			case tc.failUsageWrite:
+				require.ErrorIs(t, err, usageWriteErr)
+			default:
 				require.NoError(t, err)
 			}
 			assert.Equal(t, 1, verifyCalls, "agent review must verify the checkout once after execution")
@@ -119,6 +143,32 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.Less(t, strings.Index(visible, "agent stdout 35"), failIdx, "reviewer failure outcome must follow expanded tail teardown")
 				assert.Contains(t, visible, "      Retry with: orpheus task run "+taskID)
 				assert.NotContains(t, visible, "✓ Approved")
+			case tc.noVerdict:
+				assert.Equal(t, taskstate.ReviewStatusFailed, latest.Status)
+				assert.NotNil(t, reviewStep.CheckoutVerifiedAt)
+				assert.Contains(t, visible, "agent stdout 06")
+				assert.Contains(t, visible, "agent stdout 35")
+				assert.NotContains(t, visible, "agent stdout 05")
+				missingIdx := strings.Index(visible, "    ✗ Reviewer submitted no usable verdict (")
+				require.NotEqual(t, -1, missingIdx)
+				assert.Less(t, strings.Index(visible, "agent stdout 35"), missingIdx, "missing verdict outcome must follow expanded tail teardown")
+				assert.Equal(t, 1, strings.Count(visible, "Reviewer submitted no usable verdict"))
+				assert.Contains(t, visible, "      Retry with: orpheus task run "+taskID)
+				assert.NotContains(t, visible, "✓ Approved")
+				assert.NotContains(t, visible, "Reviewer verification failed", "missing verdict must not emit a fallback failure warning")
+				assert.NotContains(t, visible, "    ! ", "missing verdict must not emit a secondary warning receipt")
+			case tc.failUsageWrite:
+				assert.NotNil(t, reviewStep.CheckoutVerifiedAt)
+				assert.Contains(t, visible, "agent stdout 06")
+				assert.Contains(t, visible, "agent stdout 35")
+				assert.NotContains(t, visible, "agent stdout 05")
+				usageErrIdx := strings.Index(visible, "    ! Reviewer usage not saved; review stopped (")
+				require.NotEqual(t, -1, usageErrIdx)
+				assert.Less(t, strings.Index(visible, "agent stdout 35"), usageErrIdx, "unsaved usage outcome must follow expanded tail teardown")
+				assert.Equal(t, 1, strings.Count(visible, "Reviewer usage not saved; review stopped"))
+				assert.Contains(t, visible, "      Retry with: orpheus task run "+taskID)
+				assert.NotContains(t, visible, "✓ Approved")
+				assert.NotContains(t, visible, "Captured agent usage")
 			case tc.findingType == taskstate.FindingTypeBlocking:
 				assert.Equal(t, taskstate.ReviewStatusBlocked, latest.Status)
 				assert.NotNil(t, reviewStep.CheckoutVerifiedAt)
@@ -140,7 +190,7 @@ func TestIntegrationWorkflowReviewPipelineNoninteractiveReviewerFinalizesOutputT
 				assert.NotContains(t, visible, "    Threads:")
 			}
 			assert.Empty(t, stdout.String())
-			if tc.failure || tc.findingType == taskstate.FindingTypeBlocking {
+			if tc.failure || tc.noVerdict || tc.failUsageWrite || tc.findingType == taskstate.FindingTypeBlocking {
 				state, item := fixture.loadFinalTask(taskID)
 				assertTaskNotPublished(t, state, item)
 			} else {
@@ -200,6 +250,60 @@ func TestIntegrationWorkflowReviewPipelinePassingCheckClearsOnlyAnInteractiveTai
 			assert.Less(t, stepIdx, passIdx)
 		})
 	}
+}
+
+func TestIntegrationWorkflowReviewPipelineUnsavedPassingCheckExpandsRollingTailThroughCLI(t *testing.T) {
+	fixture := newCommandWorkflow(t).withTaskRunner()
+	taskID, _ := fixture.withCapturedImplementation()
+	fixture.forceInteractiveReviewOutput(80)
+	var builder strings.Builder
+	for i := 1; i <= 35; i++ {
+		fmt.Fprintf(&builder, "check stdout %02d\n", i)
+	}
+	check := fixture.withReviewCommands().check("check", checkResult{stdout: builder.String()})
+	fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}}})
+	writeErr := errors.New("check result save failed")
+	fixture.rejectWorkWrite(taskID, writeErr, func(w *work.Workflow) bool {
+		p, ok := w.LastPhase().(*work.ReviewPhase)
+		if !ok || len(p.Steps) == 0 {
+			return false
+		}
+		step, ok := p.Steps[0].(*work.CheckStep)
+		return ok && step.Result != nil
+	})
+	verifyCalls := 0
+	baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
+	fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
+		verify, err := baseCapture(ctx, dir, candidate, logger, attrs...)
+		if err != nil {
+			return nil, err
+		}
+		return func() error {
+			verifyCalls++
+			return verify()
+		}, nil
+	}
+	var stdout bytes.Buffer
+	stderr := newCLIVisualTerminal(80)
+
+	err := fixture.runWithWriters("", &stdout, stderr, "task", "run", taskID)
+
+	require.ErrorIs(t, err, writeErr)
+	assert.Zero(t, verifyCalls, "unsaved check result must not run post-execution checkout verification")
+	assert.Empty(t, stdout.String())
+	visible := stderr.Visible()
+	assert.Contains(t, visible, "check stdout 06")
+	assert.Contains(t, visible, "check stdout 35")
+	assert.NotContains(t, visible, "check stdout 05")
+	tailEndIdx := strings.Index(visible, "check stdout 35")
+	unsavedIdx := strings.Index(visible, "    ! Check result not saved; outcome unknown (")
+	require.NotEqual(t, -1, tailEndIdx)
+	require.NotEqual(t, -1, unsavedIdx)
+	assert.Less(t, tailEndIdx, unsavedIdx, "unsaved check outcome must follow expanded tail teardown")
+	assert.Equal(t, 1, strings.Count(visible, "Check result not saved; outcome unknown"))
+	assert.NotContains(t, visible, "✓ Passed")
+	saved, item := fixture.loadFinalTask(taskID)
+	assertTaskNotPublished(t, saved, item)
 }
 
 func TestIntegrationWorkflowReviewPipelineBlockedCheckExpandsRollingTailThroughCLI(t *testing.T) {
