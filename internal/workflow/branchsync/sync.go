@@ -63,6 +63,12 @@ type TaskBranchSyncResult struct {
 	ConflictFiles []string
 }
 
+// HasUnresolvedConflicts reports whether merge verification left unresolved
+// conflict files in the checkout.
+func (r TaskBranchSyncResult) HasUnresolvedConflicts() bool {
+	return r.Status == TaskBranchSyncConflicted && len(r.ConflictFiles) > 0
+}
+
 // TaskBranchConflictCheckpoint identifies the exact local and remote state
 // before a merge that may leave a conflicted worktree.
 type TaskBranchConflictCheckpoint struct {

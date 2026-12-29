@@ -12,6 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
@@ -32,7 +33,7 @@ type Service struct {
 	Git                      Git
 	DirectGit                DirectGit
 	PRProvider               pullrequest.Provider
-	ConflictResolver         phaseexec.ConflictResolver
+	ConflictResolver         branchsync.ConflictResolver
 	ProcessProbe             phaseexec.ProcessProbe
 	Commit                   func(context.Context, phaseexec.Change) (work.State, error)
 	Reporter                 progress.Reporter
@@ -51,9 +52,9 @@ type Service struct {
 	preflight        *publicPreflight
 	prObservation    *prObservation
 	metadataObserved bool
-	resolverLaunch   *phaseexec.PreparedConflictResolution
+	resolverLaunch   *branchsync.PreparedConflictResolution
 	resolverObserved bool
-	pendingResolver  *phaseexec.PendingConflictResolution
+	pendingResolver  *branchsync.PendingConflictResolution
 }
 
 // Request is a decision about recovery of an interrupted local operation.

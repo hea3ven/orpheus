@@ -15,6 +15,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/spf13/cobra"
 )
@@ -94,11 +95,11 @@ type syncConflictAgentResolver struct {
 
 func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 	_ context.Context,
-	opts phaseexec.ConflictResolutionOptions,
-) (phaseexec.PreparedConflictResolution, error) {
+	opts branchsync.ConflictResolutionOptions,
+) (branchsync.PreparedConflictResolution, error) {
 	agentConfig, err := agent.LoadConfig(r.paths)
 	if err != nil {
-		return phaseexec.PreparedConflictResolution{}, err
+		return branchsync.PreparedConflictResolution{}, err
 	}
 	prepared, err := agent.PrepareConflictResolution(agentConfig, agent.ConflictResolutionPreparation{
 		Paths:  r.paths,
@@ -107,12 +108,12 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 		Files:  opts.ConflictFiles,
 	})
 	if err != nil {
-		return phaseexec.PreparedConflictResolution{}, err
+		return branchsync.PreparedConflictResolution{}, err
 	}
 
-	return phaseexec.PreparedConflictResolution{
+	return branchsync.PreparedConflictResolution{
 		Execution: prepared.Execution(),
-		Execute: func(ctx context.Context, execution taskstate.AgentExecution) phaseexec.ConflictResolutionExecution {
+		Execute: func(ctx context.Context, execution taskstate.AgentExecution) branchsync.ConflictResolutionExecution {
 			outputMode := workflowOutputMode(r.command, r.logger, r.terminal)
 			output := openProcessOutput(outputMode, r.diagnostics, true)
 			attached := phaseexec.AttachedAgents{Launcher: r.launcher, RecordPID: func(_ work.AttemptRef, pid int) error {
@@ -134,7 +135,7 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 					reportAmbiguousUsageCapture(r.command.ErrOrStderr(), execution.Harness, result.Usage)
 				})
 			}
-			return phaseexec.ConflictResolutionExecution{Result: result, FinishOutput: finish}
+			return branchsync.ConflictResolutionExecution{Result: result, FinishOutput: finish}
 		},
 	}, nil
 }
