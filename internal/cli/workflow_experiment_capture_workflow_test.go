@@ -18,29 +18,52 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	f.options.Dependencies.DispatchGit = git
 	const env = "ORPHEUS_EXPERIMENT_REVIEW_SCOPE"
 	const invalidSelection = `invalid ORPHEUS_EXPERIMENT_REVIEW_SCOPE="invalid"`
+	failIfRandomized := func(int) int {
+		t.Fatal("unexpected random selection")
+		return 0
+	}
+
+	// Invalid explicit selection refuses both task start and auto-starting task run without state changes.
 	f.options.Environment[env] = "invalid"
+	f.options.Dependencies.RandIntN = failIfRandomized
 	before, item := f.loadFinalTask(taskID)
 	refs := maps.Clone(repo.refs)
-	f.withAgentExitingWithoutCompletion(2)
+	f.withAgentExitingWithoutCompletion(3)
 
-	_, _, err := f.execute("task", "run", taskID)
+	_, _, err := f.execute("task", "start", taskID)
+	require.ErrorContains(t, err, invalidSelection)
+	assertPreparationRefused(t, f, repo, taskID, before, item)
 
+	_, _, err = f.execute("task", "run", taskID)
 	require.ErrorContains(t, err, invalidSelection)
 	assertPreparationRefused(t, f, repo, taskID, before, item)
 	assert.Equal(t, refs, repo.refs)
 
-	f.options.Environment[env] = "incremental"
+	// Unset env var selects uniformly at random via RandIntN on workflow creation.
+	delete(f.options.Environment, env)
+	var drawSizes []int
+	f.options.Dependencies.RandIntN = func(n int) int {
+		drawSizes = append(drawSizes, n)
+		return 1
+	}
 	f.mustExecute("task", "run", taskID)
+	assert.Equal(t, []int{2}, drawSizes)
 	assert.Equal(t, map[string]any{"review_scope": "incremental"}, readWorkflowInspection(t, f.workflowFixture, taskID)["experiments"])
 	checkout := f.requireTaskWorktree(repo, taskID)
 
-	f.options.Environment[env] = "invalid"
-	f.mustExecute("task", "run", taskID)
-	assert.Len(t, f.agent.launches, 2, "retry still launches with the captured selection")
+	// Retrying an existing workflow preserves its recorded selection regardless of env and never re-randomizes.
+	f.options.Dependencies.RandIntN = failIfRandomized
+	for _, envVal := range []string{"invalid", "full"} {
+		f.options.Environment[env] = envVal
+		f.mustExecute("task", "run", taskID)
+	}
+	assert.Len(t, f.agent.launches, 3, "retries still launch with the captured selection")
 	original, originalTask := f.loadFinalTask(taskID)
 	require.Len(t, original.Work.Workflows, 1)
 	assert.Equal(t, map[string]string{"review_scope": "incremental"}, original.Work.Workflows[0].Experiments)
 
+	// Invalid explicit selection on task reset fails without modifying state or checkout.
+	f.options.Environment[env] = "invalid"
 	checkout.write("draft.txt", "operator edits")
 	head, files := checkout.head, maps.Clone(checkout.files)
 	refs = maps.Clone(repo.refs)
@@ -56,9 +79,15 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	assert.Equal(t, []string{"main"}, git.resolutions, "only the initial setup should fetch")
 	assert.Empty(t, git.applies)
 
-	delete(f.options.Environment, env)
+	// Empty env var on task reset draws a fresh independent selection for the new workflow.
+	f.options.Environment[env] = ""
+	f.options.Dependencies.RandIntN = func(n int) int {
+		drawSizes = append(drawSizes, n)
+		return 0
+	}
 	f.run("y\n", "task", "reset", taskID)
 
+	assert.Equal(t, []int{2, 2}, drawSizes)
 	reset, _ := f.loadFinalTask(taskID)
 	require.Len(t, reset.Work.Workflows, 2)
 	assert.Equal(t, original.Work.Workflows[0], reset.Work.Workflows[0])
@@ -66,4 +95,22 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	view := readWorkflowInspection(t, f.workflowFixture, taskID)
 	assert.Equal(t, true, view["reset_pending"])
 	assert.Equal(t, map[string]any{"review_scope": "full"}, view["experiments"])
+
+	// Explicit valid env var on task start selects that variant without consulting RandIntN.
+	overrideTaskID := f.createOpenTask("Explicit override task")
+	f.options.Environment[env] = "incremental"
+	f.options.Dependencies.RandIntN = failIfRandomized
+	f.mustExecute("task", "start", overrideTaskID)
+	assert.Equal(t, map[string]any{"review_scope": "incremental"}, readWorkflowInspection(t, f.workflowFixture, overrideTaskID)["experiments"])
+
+	// Another fresh workflow with unset env draws independently from RandIntN.
+	freshTaskID := f.createOpenTask("Fresh random task")
+	delete(f.options.Environment, env)
+	f.options.Dependencies.RandIntN = func(n int) int {
+		drawSizes = append(drawSizes, n)
+		return 0
+	}
+	f.mustExecute("task", "start", freshTaskID)
+	assert.Equal(t, []int{2, 2, 2}, drawSizes)
+	assert.Equal(t, map[string]any{"review_scope": "full"}, readWorkflowInspection(t, f.workflowFixture, freshTaskID)["experiments"])
 }

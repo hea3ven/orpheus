@@ -622,15 +622,21 @@ orpheus task stats --experiment review_scope --group week
 orpheus task stats --experiment my_experiment --control baseline --detail
 ```
 
-- **Assignment:** Orpheus reads workflow selections captured at workflow
-  creation—not the current environment or active workflow configuration—across
-  every workflow that contributed implementation, review, or sync work. Empty
-  reset placeholders are ignored. Tasks with one consistent arm across
-  contributing workflows are counted once under that arm; two distinct recorded
-  arms are reported as `mixed` (even if other selections are missing); missing
-  selections or tasks with no contributing history are reported as `unrecorded`.
-  Both exclusion counts are shown outside lift calculations and reconcile with
-  the completed-task total.
+- **Assignment:** When creating a workflow (`task start`, an auto-starting
+  `task run`, or `task reset`), Orpheus assigns each registered experiment
+  independently and uniformly at random across its variants unless its
+  environment variable explicitly overrides the selection (unset or empty
+  values use random assignment; invalid values fail without changing state).
+  Resuming or retrying keeps the recorded selections. For reporting, Orpheus
+  reads workflow selections captured at workflow creation—not the current
+  environment or active workflow configuration—across every workflow that
+  contributed implementation, review, or sync work. Empty reset placeholders
+  are ignored. Tasks with one consistent arm across contributing workflows are
+  counted once under that arm; two distinct recorded arms are reported as
+  `mixed` (even if other selections are missing); missing selections or tasks
+  with no contributing history are reported as `unrecorded`. Both exclusion
+  counts are shown outside lift calculations and reconcile with the
+  completed-task total.
 - **Control selection:** Registered experiments can supply a catalog control arm
   (for example, `full` for `review_scope`). Pass `--control <arm>` to override
   the control or to compare a historical experiment not in the active catalog.

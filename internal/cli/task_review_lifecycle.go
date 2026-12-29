@@ -179,7 +179,9 @@ func newSyncConflictAgentResolver(
 func workflowExperimentCapture(deps *invocationDependencies, overrides Dependencies) func() (map[string]string, error) {
 	capture := overrides.CaptureExperiments
 	if capture == nil {
-		capture = experimentcatalog.Capture
+		capture = func(lookup func(string) string) (map[string]string, error) {
+			return experimentcatalog.Capture(lookup, overrides.RandIntN)
+		}
 	}
 	return func() (map[string]string, error) {
 		return capture(deps.environmentValue)
