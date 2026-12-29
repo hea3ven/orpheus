@@ -105,8 +105,8 @@ func (s *Phase) nextPipelineRecovery(ctx context.Context, current work.State) (P
 			return run(op), nil
 		}
 	}
-	if recovery, ok := s.pipeline.CheckoutRecoveryAfterError(current); ok {
-		return s.startCheckoutRecovery(ctx, current, recovery)
+	if s.pipeline.needsCheckoutRecovery(current) {
+		return s.startCheckoutRecovery(ctx, current, s.attempt.Review.Address)
 	}
 	if failure.verificationErr != nil {
 		return PhaseSelection{}, s.recordFailure(ctx, current, errors.Join(failure.cause, failure.verificationErr))
@@ -120,45 +120,31 @@ func (s *Phase) nextPipelineRecovery(ctx context.Context, current work.State) (P
 }
 
 type phaseCheckoutRecovery struct {
-	CheckoutRecoveryOptions
-	phase        CheckoutRecovery
-	request      *CheckoutRecoveryRequest
+	owner        work.AttemptRef
+	phase        checkoutRecovery
+	request      *checkoutRecoveryRequest
 	report       checkoutRecoveryReporter
 	receiptSaved bool
 }
 
-func (s *Phase) resumeCheckoutRecovery(ctx context.Context, current work.State, latest taskstate.ReviewAttempt) (PhaseSelection, error) {
-	opts, err := s.opts.CheckoutOptions(current, latest)
-	if err != nil {
-		return PhaseSelection{}, err
-	}
-	return s.startCheckoutRecovery(ctx, current, opts)
-}
-
-func (s *Phase) startCheckoutRecovery(ctx context.Context, current work.State, opts CheckoutRecoveryOptions) (PhaseSelection, error) {
-	if opts.Reporter == nil {
-		opts.Reporter = s.opts.Reporter
-	}
-	if opts.TaskID == "" {
-		opts.TaskID = s.opts.Task.ID
-	}
+func (s *Phase) startCheckoutRecovery(ctx context.Context, current work.State, owner work.AttemptRef) (PhaseSelection, error) {
 	s.checkout = &phaseCheckoutRecovery{
-		CheckoutRecoveryOptions: opts,
-		phase:                   CheckoutRecovery{Restore: opts.Restore},
-		report:                  checkoutRecoveryReporter{taskID: opts.TaskID, reporter: opts.Reporter, output: opts.Output},
+		owner:  owner,
+		phase:  checkoutRecovery{Restore: s.opts.Effects.RestoreCandidate},
+		report: checkoutRecoveryReporter{taskID: s.opts.Task.ID, reporter: s.opts.Reporter, output: s.opts.Presentation.Stderr},
 	}
 	return s.nextCheckoutRecovery(ctx, current)
 }
 
 func (s *Phase) nextCheckoutRecovery(ctx context.Context, current work.State) (PhaseSelection, error) {
 	recovery := s.checkout
-	selected, err := recovery.phase.Next(current, recovery.Owner)
+	selected, err := recovery.phase.Next(current, recovery.owner)
 	if err != nil {
 		return PhaseSelection{}, s.checkoutError(ctx, current, err)
 	}
 	if request, ok := selected.Input(); ok {
 		recovery.request = &request
-		answer, err := recovery.report.prompt(ctx, request, recovery.Prompt)
+		answer, err := recovery.report.prompt(ctx, request, s.opts.Presentation.PromptCheckoutRecovery)
 		if err != nil || !answer.Restore {
 			return PhaseSelection{}, s.checkoutError(ctx, current, err)
 		}

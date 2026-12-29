@@ -21,7 +21,7 @@ type admittedCheckout struct {
 	notice   *RevisionSelectionNotice
 }
 
-func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
+func (s *admission) inspect(intent admissionIntent) phaseexec.Operation {
 	return phaseexec.Operation{Name: "admit selected review checkout", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		frozen := *current
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
@@ -33,7 +33,7 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 			if err := s.admitCheckout(ctx, frozen, intent, &observed); err != nil {
 				return checkoutAdmissionFailure(intent, err)
 			}
-			if intent.Mode != AdmissionResume {
+			if intent.Mode != admissionResume {
 				observed.pipeline, err = s.freshPipeline(frozen)
 				if err != nil {
 					return phaseexec.Result{Err: fmt.Errorf("task run %s: %w", s.Task.ID, err)}
@@ -45,15 +45,15 @@ func (s *Admission) inspect(intent AdmissionIntent) phaseexec.Operation {
 	}}
 }
 
-func checkoutAdmissionFailure(intent AdmissionIntent, err error) phaseexec.Result {
-	if intent.Mode != AdmissionResume || !errors.Is(err, revisions.ErrCheckoutIdentityMismatch) {
+func checkoutAdmissionFailure(intent admissionIntent, err error) phaseexec.Result {
+	if intent.Mode != admissionResume || !errors.Is(err, revisions.ErrCheckoutIdentityMismatch) {
 		return phaseexec.Result{Err: err}
 	}
 	cause := fmt.Errorf("admit committed review revision: %w", err)
 	return phaseexec.Result{Update: AdmissionFailureChange(intent.Owner, cause), Err: cause}
 }
 
-func (s *Admission) freshPipeline(current work.State) (Pipeline, error) {
+func (s *admission) freshPipeline(current work.State) (Pipeline, error) {
 	name := ""
 	if w := current.ActiveWorkflow(); w != nil {
 		name = w.Config.ReviewPipeline
@@ -61,7 +61,7 @@ func (s *Admission) freshPipeline(current work.State) (Pipeline, error) {
 	return ResolveTaskReviewPipeline(s.Paths, s.Repository, name)
 }
 
-func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) {
+func (s *admission) reviewTarget(current work.State) (tasktarget.Target, error) {
 	view, err := taskstate.Project(current)
 	if err != nil {
 		return tasktarget.Target{}, err
@@ -88,8 +88,8 @@ func (s *Admission) reviewTarget(current work.State) (tasktarget.Target, error) 
 	return target, nil
 }
 
-func (s *Admission) admitCheckout(ctx context.Context, current work.State, intent AdmissionIntent, observed *admittedCheckout) error {
-	if intent.Mode == AdmissionResume {
+func (s *admission) admitCheckout(ctx context.Context, current work.State, intent admissionIntent, observed *admittedCheckout) error {
+	if intent.Mode == admissionResume {
 		candidate, err := committedInput(&current, intent.Owner)
 		if err != nil {
 			return err
@@ -120,7 +120,7 @@ func (s *Admission) admitCheckout(ctx context.Context, current work.State, inten
 		return err
 	}
 	revision := selection.Revision
-	if intent.Mode == AdmissionReplacePausedCheck && revision.Commit == comparison.Commit {
+	if intent.Mode == admissionReplacePausedCheck && revision.Commit == comparison.Commit {
 		return errors.New("paused check checkout returned to the reviewed commit; rerun to resume its decision")
 	}
 	if revision.Commit != comparison.Commit {

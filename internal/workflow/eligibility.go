@@ -52,7 +52,7 @@ func (s Controller) scanFactory() task.BackendFactory {
 
 // validateInitialEligibility checks readiness rules before starting or
 // preparing an open task. Retries and repairs after activation do not re-run it.
-func (s Controller) validateInitialEligibility(ctx context.Context, base ReviewContext, operation string) error {
+func (s Controller) validateInitialEligibility(ctx context.Context, base resolvedTask, operation string) error {
 	item := base.Task
 	if item.Status == task.StatusInProgress {
 		return nil
@@ -134,7 +134,7 @@ func IsEligibilityContextError(err error) (EligibilityContextError, bool) {
 
 // recheckInitialParent verifies the immediate parent epic under the mutation
 // lock so a concurrent epic block cannot race workflow creation.
-func (s Controller) recheckInitialParent(ctx context.Context, base ReviewContext, operation string) error {
+func (s Controller) recheckInitialParent(ctx context.Context, base resolvedTask, operation string) error {
 	parentID := strings.TrimSpace(base.Task.Relations.ParentID)
 	if base.Task.Status != task.StatusOpen || parentID == "" {
 		return nil

@@ -20,7 +20,7 @@ type externalReviewMerged struct{}
 func (publicationDelivered) phaseOutcome() {}
 func (externalReviewMerged) phaseOutcome() {}
 
-func (s Controller) newPublicationPhase(base ReviewContext) (*delivery.Service, error) {
+func (s Controller) newPublicationPhase(base resolvedTask) (*delivery.Service, error) {
 	backend, err := s.BackendFactory(base.Source)
 	if err != nil {
 		return nil, err
@@ -43,7 +43,7 @@ func (s Controller) newPublicationPhase(base ReviewContext) (*delivery.Service, 
 	}, nil
 }
 
-func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
+func (s Controller) publicationDriver(base resolvedTask) (phaseDriver, error) {
 	phase, err := s.newPublicationPhase(base)
 	if err != nil {
 		return phaseDriver{}, err
@@ -51,7 +51,7 @@ func (s Controller) publicationDriver(base ReviewContext) (phaseDriver, error) {
 	return s.publicationPhaseDriver(base, phase, true), nil
 }
 
-func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.Service, resumed bool) phaseDriver {
+func (s Controller) publicationPhaseDriver(base resolvedTask, phase *delivery.Service, resumed bool) phaseDriver {
 	runner := s.runner(base.RepoID(), base.TaskID())
 	return phaseDriver{
 		phase: progress.Phase{Kind: progress.PhasePublication, Resumed: resumed},
@@ -74,7 +74,7 @@ func (s Controller) publicationPhaseDriver(base ReviewContext, phase *delivery.S
 		}}
 }
 
-func (s Controller) newExternalReviewService(base ReviewContext, runner phaseexec.Runner) *externalreview.Service {
+func (s Controller) newExternalReviewService(base resolvedTask, runner phaseexec.Runner) *externalreview.Service {
 	return &externalreview.Service{
 		Paths:            s.Paths,
 		Repository:       base.Source.Repository,

@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
@@ -16,33 +16,26 @@ type repairRequested struct{ review.RepairNeeded }
 func (publicationReady) phaseOutcome() {}
 func (repairRequested) phaseOutcome()  {}
 
-func reviewAttemptContext(base ReviewContext, attempt review.AdmittedReview) ReviewAttemptContext {
-	base.Target, base.Workdir = attempt.Target, attempt.Target.Worktree
-	return ReviewAttemptContext{ReviewContext: base, Review: attempt.Review, Pipeline: attempt.Pipeline,
-		AgentConfig: attempt.AgentConfig, execution: attempt.Execution}
-}
-
 func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) *review.Phase {
 	base := inv.base
 	return review.NewPhase(review.PhaseOptions{
-		Admission: review.Admission{Paths: s.Paths, Repository: base.Source.Repository, Task: base.Task, Git: s.CandidateGit,
-			HasAgentLauncher: s.AgentLauncher != nil, Reporter: s.Reporter},
-		CandidateGit: s.CandidateGit,
-		Runner:       s.runner(base.RepoID(), base.TaskID()), Probe: s.ProcessProbe,
-		PipelineOptions: func(ctx context.Context, admitted review.AdmittedReview) (review.PipelineRunOptions, error) {
-			attempt := reviewAttemptContext(base, admitted)
-			return s.pipelineRunOptions(ctx, attempt)
+		Paths:           s.Paths,
+		Source:          base.Source,
+		Task:            base.Task,
+		CandidateGit:    s.CandidateGit,
+		Effects:         s.ReviewEffects,
+		Runner:          s.runner(base.RepoID(), base.TaskID()),
+		Probe:           s.ProcessProbe,
+		Reporter:        s.Reporter,
+		Logger:          s.Logger,
+		AgentLauncher:   s.AgentLauncher,
+		Environment:     s.Environment,
+		UsageCaptureEnv: s.UsageCaptureEnv,
+		RecordChildPID:  s.RecordReviewChildPID,
+		ValidateAnswer: func(responseCtx context.Context, id phaseexec.InputID) error {
+			return s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
 		},
-		PriorFindings: func(blockers []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error) {
-			return s.Frontend.PromptFreshReviewBlockerDispositions(base, blockers)
-		},
-		CheckoutOptions: func(current work.State, latest taskstate.ReviewAttempt) (review.CheckoutRecoveryOptions, error) {
-			checkout := base
-			checkout.Workdir = current.ActiveWorkflow().Context().Directory
-			presentation, err := s.Frontend.PipelinePresentation(ReviewAttemptContext{ReviewContext: checkout, Review: latest})
-			return review.CheckoutRecoveryOptions{Owner: latest.Address, Restore: s.ReviewEffects.RestoreCandidate,
-				Prompt: presentation.PromptCheckoutRecovery, Output: presentation.Stderr}, err
-		},
+		Presentation: s.ReviewPresentation,
 	}, entry)
 }
 

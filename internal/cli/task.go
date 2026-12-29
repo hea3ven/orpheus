@@ -24,7 +24,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstats"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
@@ -822,84 +821,6 @@ func taskRunProcessOutcomeAttrs(ctx context.Context, err error) []slog.Attr {
 
 func taskRunProcessCanceled(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
-}
-
-type taskReviewExecutionOptions struct {
-	diagnostics       *terminalDiagnostics
-	terminal          TerminalCapabilities
-	noColor           bool
-	pauseBeforeManual bool
-	interactiveManual bool
-}
-
-func taskReviewPipelinePresentation(command *cobra.Command,
-	start taskReviewStart,
-	reviewInput *promptInput,
-	logger *slog.Logger,
-	execOptions ...taskReviewExecutionOptions,
-) workflow.ReviewPipelinePresentation {
-	execOpts := taskReviewExecutionOptions{interactiveManual: true}
-	if len(execOptions) > 0 {
-		execOpts = execOptions[0]
-	}
-	outputMode := workflowOutputMode(command, logger, execOpts.terminal)
-	presentation := workflow.ReviewPipelinePresentation{
-		Stdout:     outputMode.stdout,
-		Stderr:     outputMode.stderr,
-		OpenOutput: reviewOutputFactory(outputMode, execOpts.diagnostics),
-		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
-			reportAmbiguousUsageCapture(command.ErrOrStderr(), harness, usage)
-		},
-		PauseBeforeManual: execOpts.pauseBeforeManual,
-	}
-	if !execOpts.interactiveManual {
-		return presentation
-	}
-	presentation.PromptCheckoutRecovery = func(failure review.CheckoutFailure) (bool, error) {
-		if err := requireOperatorInput(command, execOpts.terminal, start.taskID()); err != nil {
-			return false, err
-		}
-		return promptCheckoutRecovery(command.ErrOrStderr(), reviewInput, failure)
-	}
-	return attachInteractiveReviewHooks(command, start, reviewInput, presentation, execOpts)
-}
-
-func attachInteractiveReviewHooks(
-	command *cobra.Command,
-	start taskReviewStart,
-	reviewInput *promptInput,
-	presentation workflow.ReviewPipelinePresentation,
-	opts taskReviewExecutionOptions,
-) workflow.ReviewPipelinePresentation {
-	presentation.PromptManualStep = func(prompt review.ManualStepPrompt) (review.ManualResult, error) {
-		if err := requireOperatorInput(command, opts.terminal, prompt.TaskID()); err != nil {
-			return review.ManualResult{}, err
-		}
-		if opts.terminal.AssessReview != nil {
-			return opts.terminal.AssessReview(reviewInput.buffered, prompt)
-		}
-		return runThreadBrowser(command, reviewInput, prompt, opts.terminal.withDefaults(), opts.noColor)
-	}
-	presentation.PromptAutomatedBlockers = func(blockers review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error) {
-		if err := requireOperatorInput(command, opts.terminal, start.taskID()); err != nil {
-			return nil, err
-		}
-		return promptAutomatedBlockerDecisions(command, reviewInput, blockers)
-	}
-	return presentation
-}
-
-type taskReviewStart struct {
-	resolvedCtx resolvedTaskContext
-	workdir     string
-	target      tasktarget.Target
-	review      taskstate.ReviewAttempt
-	pipeline    review.Pipeline
-	resumed     bool
-}
-
-func (s taskReviewStart) taskID() string {
-	return s.resolvedCtx.Resolved.TaskID
 }
 
 type manualReviewStyle struct {

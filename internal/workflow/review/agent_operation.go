@@ -15,7 +15,7 @@ import (
 )
 
 func reviewerOperation(
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	step Step,
 	prepared agent.PreparedExecution,
 	checkCandidate CandidateCheck,
@@ -43,7 +43,7 @@ func reviewerOperation(
 
 func runReviewerStep(
 	ctx context.Context,
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	step Step,
 	prepared agent.PreparedExecution,
 	execution taskstate.AgentExecution,

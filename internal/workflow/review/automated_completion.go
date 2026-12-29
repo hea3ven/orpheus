@@ -55,11 +55,11 @@ type reviewerCompletion struct {
 	record      reviewerExecutionRecord
 }
 
-func newAutomatedStepCompletion(opts PipelineRunOptions, verification *checkoutVerification) *automatedStepCompletion {
+func newAutomatedStepCompletion(opts pipelineRunOptions, verification *checkoutVerification) *automatedStepCompletion {
 	return &automatedStepCompletion{
 		taskID:               opts.TaskID,
 		reporter:             progress.OrNop(opts.Reporter),
-		reportAmbiguousUsage: opts.ReportAmbiguousUsage,
+		reportAmbiguousUsage: opts.Presentation.ReportAmbiguousUsage,
 		verification:         verification,
 	}
 }
@@ -68,13 +68,13 @@ func (c *automatedStepCompletion) launched() bool {
 	return c.check != nil || c.reviewer != nil
 }
 
-func (c *automatedStepCompletion) beginLaunch(opts PipelineRunOptions) phaseexec.ProcessOutput {
+func (c *automatedStepCompletion) beginLaunch(opts pipelineRunOptions) phaseexec.ProcessOutput {
 	c.output = openStepOutput(opts)
 	*c.verification = checkoutUnverified
 	return c.output
 }
 
-func (c *automatedStepCompletion) launchCheck(opts PipelineRunOptions) phaseexec.ProcessOutput {
+func (c *automatedStepCompletion) launchCheck(opts pipelineRunOptions) phaseexec.ProcessOutput {
 	c.check = &checkCompletion{}
 	return c.beginLaunch(opts)
 }
@@ -102,7 +102,7 @@ func (c *automatedStepCompletion) checkResult() (interface{ ExitCode() int }, er
 }
 
 func (c *automatedStepCompletion) launchReviewer(
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	address work.AttemptRef,
 	startedAt time.Time,
 	harness string,

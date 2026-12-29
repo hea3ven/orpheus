@@ -22,28 +22,28 @@ const (
 	executionLimit
 )
 
-// ExecutionRequest selects exactly one execution alternative.
-type ExecutionRequest struct {
+// executionRequest selects exactly one execution alternative.
+type executionRequest struct {
 	owner work.AttemptRef
 	kind  executionKind
 	step  string
 }
 
-// FreshExecution starts a new attempt at the first pipeline step.
-func FreshExecution() ExecutionRequest {
-	return ExecutionRequest{kind: executionFresh}
+// freshExecution starts a new attempt at the first pipeline step.
+func freshExecution() executionRequest {
+	return executionRequest{kind: executionFresh}
 }
 
-// ResumeExecution derives the continuation from a persisted waiting attempt.
+// resumeExecution derives the continuation from a persisted waiting attempt.
 // Waiting is derived from the actual owned step; resumption never persists a
 // second running flag or cursor.
-func ResumeExecution(paused taskstate.ReviewAttempt) ExecutionRequest {
+func resumeExecution(paused taskstate.ReviewAttempt) executionRequest {
 	owner := paused.Steps[len(paused.Steps)-1].Address
 	if owner.Step != nil {
 		index := *owner.Step
 		owner.Step = &index
 	}
-	request := ExecutionRequest{owner: owner, step: paused.Step}
+	request := executionRequest{owner: owner, step: paused.Step}
 	switch paused.Status {
 	case taskstate.ReviewStatusBlocked:
 		request.kind = executionLimit
@@ -55,23 +55,23 @@ func ResumeExecution(paused taskstate.ReviewAttempt) ExecutionRequest {
 	return request
 }
 
-// ContinueExecution retries an interrupted check or advances past an answered
+// continueExecution retries an interrupted check or advances past an answered
 // step without manufacturing another review attempt.
-func ContinueExecution(attempt taskstate.ReviewAttempt) ExecutionRequest {
+func continueExecution(attempt taskstate.ReviewAttempt) executionRequest {
 	last := attempt.Steps[len(attempt.Steps)-1]
 	kind := executionContinue
 	if last.Outcome == work.StepInterrupted {
 		kind = executionRetryCheck
 	}
-	return ExecutionRequest{kind: kind, step: last.Name}
+	return executionRequest{kind: kind, step: last.Name}
 }
 
 // Resumed reports whether the request continues a paused review.
-func (r ExecutionRequest) Resumed() bool {
+func (r executionRequest) Resumed() bool {
 	return r.kind == executionResumeStep || r.kind == executionResumeDecision || r.kind == executionContinue || r.kind == executionRetryCheck || r.kind == executionLimit
 }
 
 // ResumesAutomatedDecision reports whether to present existing automated findings.
-func (r ExecutionRequest) ResumesAutomatedDecision() bool {
+func (r executionRequest) ResumesAutomatedDecision() bool {
 	return r.kind == executionResumeDecision
 }

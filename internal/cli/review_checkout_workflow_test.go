@@ -682,6 +682,21 @@ func TestIntegrationWorkflowReviewMutationRequiresExplicitRecoveryAndRemainsFail
 					assert.Contains(t, phase.CheckoutRecovery.Failures[0].Reason, "checkout locked")
 				}
 				stepsBeforeRetry := phase.Steps
+				if tc.noninteractive {
+					require.ErrorIs(t, err, review.ErrInteractionRequired)
+					assert.Contains(t, err.Error(), "for task "+taskID)
+					assert.Contains(t, err.Error(), "orpheus task run "+taskID)
+
+					// Resumed noninteractive checkout recovery keeps the pending choice
+					// and identifies the task without replaying the reviewer.
+					_, resumedStderr, resumedErr := fixture.runError("r\n", "task", "run", taskID)
+					require.ErrorIs(t, resumedErr, review.ErrInteractionRequired)
+					assert.Contains(t, resumedErr.Error(), "for task "+taskID)
+					assert.Contains(t, resumedErr.Error(), "orpheus task run "+taskID)
+					assert.Contains(t, resumedStderr, "  ! Checkout recovery input unavailable; changes preserved in "+checkout.dir+"\n    Resume with: orpheus task run "+taskID+"\n")
+					assert.Equal(t, "reviewer mutation\n", checkout.files["filters.conf"])
+					assert.Len(t, fixture.agent.launches, 2, "resumed noninteractive recovery must not replay review")
+				}
 				// Continuation resolves the durable choice before another agent or check.
 				checkout.restoreError = nil
 				fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }

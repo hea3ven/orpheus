@@ -46,12 +46,12 @@ type CommandOptions struct {
 }
 
 // normalizePipelineRunOptions resolves the local defaults before step execution.
-func normalizePipelineRunOptions(opts PipelineRunOptions) PipelineRunOptions {
-	if opts.Stdout == nil {
-		opts.Stdout = io.Discard
+func normalizePipelineRunOptions(opts pipelineRunOptions) pipelineRunOptions {
+	if opts.Presentation.Stdout == nil {
+		opts.Presentation.Stdout = io.Discard
 	}
-	if opts.Stderr == nil {
-		opts.Stderr = io.Discard
+	if opts.Presentation.Stderr == nil {
+		opts.Presentation.Stderr = io.Discard
 	}
 	if opts.CandidateGit == nil {
 		opts.CandidateGit = gitmeta.Commands{}
@@ -71,11 +71,11 @@ func restoreLocalCandidate(ctx context.Context, dir string, candidate CommittedC
 	return RestoreCommittedCandidate(ctx, gitmeta.Commands{}, dir, candidate)
 }
 
-func openLocalViewer(opts PipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {
+func openLocalViewer(opts pipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {
 	return reviewviewer.Open(reviewviewer.Options{
 		Workdir:     opts.Workdir,
 		Environment: opts.Environment,
-		Stderr:      opts.Stderr,
+		Stderr:      opts.Presentation.Stderr,
 		Logger:      opts.Logger,
 		LogAttrs:    reviewCommandAttrs(opts, step),
 	}, request)

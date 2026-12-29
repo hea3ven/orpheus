@@ -4,82 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-// ReviewPipelinePresentation contains frontend-owned review presentation hooks.
-// Core pipeline execution facts are assembled by workflow from ReviewAttemptContext.
-type ReviewPipelinePresentation struct {
-	Stdout io.Writer
-	Stderr io.Writer
-
-	OpenOutput           func() phaseexec.ProcessOutput
-	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
-
-	PauseBeforeManual bool
-
-	PromptManualStep        func(review.ManualStepPrompt) (review.ManualResult, error)
-	PromptAutomatedBlockers func(review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error)
-	PromptCheckoutRecovery  func(review.CheckoutFailure) (bool, error)
-}
-
-// ReviewLifecycleFrontend contains all operator-facing review interactions.
-// Implementations may render to terminals, prompt users, and choose output
-// streams; workflow only consumes typed decisions and callbacks.
-type ReviewLifecycleFrontend interface {
-	PipelinePresentation(ReviewAttemptContext) (ReviewPipelinePresentation, error)
-	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
-}
-
-// ReviewContext contains inputs that can be reused across review attempts.
-// It deliberately excludes pipeline execution and continuation state.
-type ReviewContext struct {
-	Source  task.RepositorySource
-	Task    task.Task
-	Workdir string
-	Target  tasktarget.Target
-}
-
-// ReviewAttemptContext carries the prepared pipeline and execution state for one attempt.
-type ReviewAttemptContext struct {
-	ReviewContext
-	Review      taskstate.ReviewAttempt
-	Pipeline    review.Pipeline
-	AgentConfig agent.Config
-	execution   review.ExecutionRequest
-}
-
-// Resumed reports whether this execution continues a paused review.
-func (c ReviewAttemptContext) Resumed() bool { return c.execution.Resumed() }
-
-// ResumesAutomatedBlockerDecision reports which paused interaction to present.
-func (c ReviewAttemptContext) ResumesAutomatedBlockerDecision() bool {
-	return c.execution.ResumesAutomatedDecision()
+// resolvedTask carries the resolved task and repository source shared across
+// controller phases without review execution or continuation state.
+type resolvedTask struct {
+	Source task.RepositorySource
+	Task   task.Task
 }
 
 // RepoID returns the registered repository id.
-func (c ReviewContext) RepoID() string { return c.Source.Repository.ID }
+func (c resolvedTask) RepoID() string { return c.Source.Repository.ID }
 
 // TaskID returns the resolved backend task id.
-func (c ReviewContext) TaskID() string { return c.Task.ID }
+func (c resolvedTask) TaskID() string { return c.Task.ID }
 
-func (s Controller) resolveTask(ctx context.Context, taskID, operation string, requireActive bool) (ReviewContext, error) {
+func (s Controller) resolveTask(ctx context.Context, taskID, operation string, requireActive bool) (resolvedTask, error) {
 	resolved, err := task.ResolveTaskSource(s.Sources, strings.TrimSpace(taskID))
 	if err != nil {
-		return ReviewContext{}, err
+		return resolvedTask{}, err
 	}
 	backend, err := s.BackendFactory(resolved.Source)
 	if err != nil {
-		return ReviewContext{}, fmt.Errorf(
+		return resolvedTask{}, fmt.Errorf(
 			"%s %s: create backend for repo %s (%s; prefix %s): %w",
 			operation,
 			resolved.TaskID,
@@ -91,57 +44,11 @@ func (s Controller) resolveTask(ctx context.Context, taskID, operation string, r
 	}
 	taskItem, err := fetchTask(ctx, backend, resolved, operation, requireActive)
 	if err != nil {
-		return ReviewContext{}, err
+		return resolvedTask{}, err
 	}
-	return ReviewContext{
+	return resolvedTask{
 		Source: resolved.Source,
 		Task:   taskItem,
-	}, nil
-}
-
-func (s Controller) pipelineRunOptions(runCtx context.Context, ctx ReviewAttemptContext) (review.PipelineRunOptions, error) {
-	presentation, err := s.Frontend.PipelinePresentation(ctx)
-	if err != nil {
-		return review.PipelineRunOptions{}, fmt.Errorf("task run %s: %w", ctx.TaskID(), err)
-	}
-
-	runner := s.runner(ctx.RepoID(), ctx.TaskID())
-	return review.PipelineRunOptions{
-		Effects: s.ReviewEffects,
-		ValidateAnswer: func(responseCtx context.Context, id phaseexec.InputID) error {
-			return s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
-		},
-		Source:       ctx.Source,
-		Task:         ctx.Task,
-		CandidateGit: s.CandidateGit,
-
-		Context:              runCtx,
-		Runner:               runner,
-		Logger:               s.Logger,
-		RepoID:               ctx.RepoID(),
-		TaskID:               ctx.TaskID(),
-		Branch:               ctx.Target.Branch,
-		Workdir:              ctx.Workdir,
-		Attempt:              ctx.Review,
-		Pipeline:             ctx.Pipeline,
-		SessionName:          ctx.Task.ReviewSessionName(),
-		Stdout:               presentation.Stdout,
-		Stderr:               presentation.Stderr,
-		OpenOutput:           presentation.OpenOutput,
-		Reporter:             s.Reporter,
-		ReportAmbiguousUsage: presentation.ReportAmbiguousUsage,
-		AgentConfig:          ctx.AgentConfig,
-		AgentLauncher:        s.AgentLauncher,
-		Environment:          s.Environment,
-		UsageCaptureEnv:      s.UsageCaptureEnv,
-		RecordChildPID:       s.RecordReviewChildPID,
-		AgentResults:         phaseexec.AgentResults{Commit: runner.Commit},
-		Execution:            ctx.execution,
-		PauseBeforeManual:    presentation.PauseBeforeManual,
-
-		PromptManualStep:        presentation.PromptManualStep,
-		PromptAutomatedBlockers: presentation.PromptAutomatedBlockers,
-		PromptCheckoutRecovery:  presentation.PromptCheckoutRecovery,
 	}, nil
 }
 

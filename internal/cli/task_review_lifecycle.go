@@ -7,8 +7,8 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/logging"
-	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type taskReviewLifecycleFrontend struct {
+type taskReviewPresentation struct {
 	terminal    TerminalCapabilities
 	noColor     bool
 	command     *cobra.Command
@@ -26,24 +26,45 @@ type taskReviewLifecycleFrontend struct {
 	reader      *promptInput
 }
 
-func (f *taskReviewLifecycleFrontend) PipelinePresentation(ctx workflow.ReviewAttemptContext) (workflow.ReviewPipelinePresentation, error) {
-	return taskReviewPipelinePresentation(
-		f.command,
-		taskReviewStartFromWorkflow(ctx),
-		f.reader,
-		f.logger,
-		taskReviewExecutionOptions{interactiveManual: true, terminal: f.terminal, noColor: f.noColor, diagnostics: f.diagnostics},
-	), nil
-}
-
-func (f taskReviewLifecycleFrontend) PromptFreshReviewBlockerDispositions(
-	ctx workflow.ReviewContext,
-	blockers []review.FreshReviewBlocker,
-) ([]review.FreshReviewBlockerDisposition, error) {
-	if err := requireOperatorInput(f.command, f.terminal, ctx.TaskID()); err != nil {
-		return nil, err
+func (p taskReviewPresentation) presentation() review.Presentation {
+	return review.Presentation{
+		Stdout: p.command.OutOrStdout(),
+		Stderr: p.command.ErrOrStderr(),
+		OpenOutput: func() phaseexec.ProcessOutput {
+			mode := workflowOutputMode(p.command, p.logger, p.terminal)
+			return openProcessOutput(mode, p.diagnostics, true)
+		},
+		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
+			reportAmbiguousUsageCapture(p.command.ErrOrStderr(), harness, usage)
+		},
+		PromptPriorFindings: func(taskID string, blockers []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error) {
+			if err := requireOperatorInput(p.command, p.terminal, taskID); err != nil {
+				return nil, err
+			}
+			return promptFreshReviewBlockerDispositions(p.command, p.reader, blockers)
+		},
+		PromptManualStep: func(prompt review.ManualStepPrompt) (review.ManualResult, error) {
+			if err := requireOperatorInput(p.command, p.terminal, prompt.TaskID()); err != nil {
+				return review.ManualResult{}, err
+			}
+			if p.terminal.AssessReview != nil {
+				return p.terminal.AssessReview(p.reader.buffered, prompt)
+			}
+			return runThreadBrowser(p.command, p.reader, prompt, p.terminal.withDefaults(), p.noColor)
+		},
+		PromptAutomatedBlockers: func(taskID string, blockers review.AutomatedBlockerReview) ([]review.AutomatedBlockerDecision, error) {
+			if err := requireOperatorInput(p.command, p.terminal, taskID); err != nil {
+				return nil, err
+			}
+			return promptAutomatedBlockerDecisions(p.command, p.reader, blockers)
+		},
+		PromptCheckoutRecovery: func(taskID string, failure review.CheckoutFailure) (bool, error) {
+			if err := requireOperatorInput(p.command, p.terminal, taskID); err != nil {
+				return false, err
+			}
+			return promptCheckoutRecovery(p.command.ErrOrStderr(), p.reader, failure)
+		},
 	}
-	return promptFreshReviewBlockerDispositions(f.command, f.reader, blockers)
 }
 
 type taskImplementationRunner struct {
@@ -86,23 +107,6 @@ func (r taskImplementationRunner) RunImplementation(
 	return implementation.ImplementationExecution{Result: result, FinishOutput: finish}
 }
 
-func taskReviewStartFromWorkflow(ctx workflow.ReviewAttemptContext) taskReviewStart {
-	return taskReviewStart{
-		workdir:  ctx.Workdir,
-		target:   ctx.Target,
-		review:   ctx.Review,
-		pipeline: ctx.Pipeline,
-		resumed:  ctx.Resumed(),
-		resolvedCtx: resolvedTaskContext{
-			Resolved: taskmodel.ResolvedTaskSource{
-				TaskID: ctx.TaskID(),
-				Source: ctx.Source,
-			},
-			Task:           ctx.Task,
-			RegisteredRepo: registry.Repo{ID: ctx.Source.Repository.ID},
-		},
-	}
-}
 func newTaskWorkflowController(
 	command *cobra.Command,
 	root *rootOptions,
@@ -141,14 +145,14 @@ func newTaskWorkflowController(
 		Environment:          environmentEntries(deps.environment),
 		UsageCaptureEnv:      deps.usageCaptureEnvironment(),
 		InspectResumeSession: deps.inspectResumeSession,
-		Frontend: &taskReviewLifecycleFrontend{
+		ReviewPresentation: taskReviewPresentation{
 			terminal:    deps.terminal,
 			noColor:     deps.noColor(),
 			command:     command,
 			logger:      logger,
 			diagnostics: root.diagnostics,
 			reader:      reader,
-		},
+		}.presentation(),
 		PublicationGit:    deps.finalizationGit,
 		DirectGit:         deps.directPublicationGit,
 		ExternalReviewGit: deps.syncGit,

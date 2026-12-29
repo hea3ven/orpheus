@@ -4,23 +4,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
+	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/state"
+	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-// PhaseOptions wires Review's effects and presentation. The phase owns when
-// they are needed; hooks do not select or execute Review operations.
+// PhaseOptions wires Review's dependencies, effects, and presentation.
+// The phase owns admission, pipeline execution, continuation, and recovery.
 type PhaseOptions struct {
-	Admission
+	Paths           state.Paths
+	Source          task.RepositorySource
+	Task            task.Task
 	CandidateGit    ReviewCandidateGit
+	Effects         Effects
 	Runner          phaseexec.Runner
 	Probe           phaseexec.ProcessProbe
-	PipelineOptions func(context.Context, AdmittedReview) (PipelineRunOptions, error)
-	PriorFindings   func([]FreshReviewBlocker) ([]FreshReviewBlockerDisposition, error)
-	CheckoutOptions func(work.State, taskstate.ReviewAttempt) (CheckoutRecoveryOptions, error)
+	Reporter        progress.Reporter
+	Logger          *slog.Logger
+	AgentLauncher   agentexec.Launcher
+	Environment     []string
+	UsageCaptureEnv map[string]string
+	RecordChildPID  func(work.AttemptRef, int) error
+	ValidateAnswer  func(context.Context, phaseexec.InputID) error
+	Presentation    Presentation
 }
 
 // Phase is the task-run selector for all Review work, including admission.
@@ -31,15 +43,15 @@ type Phase struct {
 	initial                 bool
 	initialReview           taskstate.ReviewAttempt
 	recovery                *ExecutionRecovery
-	attempt                 AdmittedReview
-	admission               *Admission
-	intent                  AdmissionIntent
-	pipeline                *PipelineExecution
-	finishDiagnostics       func(PipelineOutcome, error)
+	attempt                 admittedReview
+	admission               *admission
+	intent                  admissionIntent
+	pipeline                *pipelineExecution
+	finishDiagnostics       func(pipelineOutcome, error)
 	failure                 *phaseFailure
 	checkout                *phaseCheckoutRecovery
 	completed               bool
-	continueMode            *AdmissionMode
+	continueMode            *admissionMode
 	scopeReported           *work.AttemptRef
 	interruptedStepReported *work.AttemptRef
 	resumedCheckReported    *work.AttemptRef
@@ -128,7 +140,7 @@ func NewPhase(opts PhaseOptions, entry *work.AttemptRef) *Phase {
 	if entry == nil {
 		s.recovery = &ExecutionRecovery{Trigger: "task_run", Probe: opts.Probe}
 	} else {
-		s.beginAdmission(*entry, AdmissionFresh)
+		s.beginAdmission(*entry, admissionFresh)
 	}
 	return s
 }
@@ -190,7 +202,7 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		if err := s.reportScope(current, latest.Address); err != nil {
 			return PhaseSelection{}, err
 		}
-		return s.resumeCheckoutRecovery(ctx, current, latest)
+		return s.startCheckoutRecovery(ctx, current, latest.Address)
 	case ReviewContinue, ReviewHandoff:
 		if s.continueMode == nil {
 			return run(s.continuation(latest.Address)), nil
@@ -222,18 +234,18 @@ func (s *Phase) progress(ctx context.Context, current work.State) (PhaseSelectio
 		s.reporter().Outcome(reviewBlockedStopOutcome(s.opts.Task.ID))
 		return finish(Stopped{}), nil
 	default:
-		s.beginAdmission(latest.Address, AdmissionFresh)
+		s.beginAdmission(latest.Address, admissionFresh)
 		return s.nextAdmission(ctx, current)
 	}
 }
 
 func (s *Phase) continuation(owner work.AttemptRef) phaseexec.Operation {
-	return Continue(s.opts.Paths, owner, s.opts.CandidateGit,
-		func(mode AdmissionMode) { s.continueMode = &mode })
+	return continueAdmission(s.opts.Paths, owner, s.opts.CandidateGit,
+		func(mode admissionMode) { s.continueMode = &mode })
 }
 
 func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
-	admission := RepairAdmission{Paths: s.opts.Paths, Repository: s.opts.Repository}
+	admission := RepairAdmission{Paths: s.opts.Paths, Repository: s.opts.Source.Repository}
 	selected, err := admission.Next(current)
 	if err != nil {
 		return PhaseSelection{}, err
@@ -247,10 +259,16 @@ func (s *Phase) nextRepair(current work.State) (PhaseSelection, error) {
 	return finish(repair), nil
 }
 
-func (s *Phase) beginAdmission(owner work.AttemptRef, mode AdmissionMode) {
-	admission := s.opts.Admission
-	s.admission = &admission
-	s.intent = AdmissionIntent{Owner: owner, Mode: mode}
+func (s *Phase) beginAdmission(owner work.AttemptRef, mode admissionMode) {
+	s.admission = &admission{
+		Paths:            s.opts.Paths,
+		Repository:       s.opts.Source.Repository,
+		Task:             s.opts.Task,
+		Git:              s.opts.CandidateGit,
+		HasAgentLauncher: s.opts.AgentLauncher != nil,
+		Reporter:         s.opts.Reporter,
+	}
+	s.intent = admissionIntent{Owner: owner, Mode: mode}
 }
 
 func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSelection, error) {
@@ -266,13 +284,13 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 	}
 	outcome, _ := selected.Outcome()
 	switch outcome := outcome.(type) {
-	case AdmissionBlocked:
+	case admissionBlocked:
 		if !outcome.Interrupted {
 			s.logAdmissionBlocked(ctx, current)
 		}
 		s.reporter().Outcome(priorFindingsBlockedOutcome(s.opts.Task.ID, outcome.Interrupted))
 		return finish(Stopped{}), nil
-	case AdmittedReview:
+	case admittedReview:
 		s.logImplementationHandoff(ctx, current, outcome.Review)
 		return s.startPipeline(ctx, current, outcome)
 	default:
@@ -280,8 +298,14 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 	}
 }
 
-func (s *Phase) answerPriorFindings(ctx context.Context, current work.State, request PriorFindingsRequest) (PhaseSelection, error) {
-	dispositions, err := s.opts.PriorFindings(request.Blockers)
+func (s *Phase) answerPriorFindings(ctx context.Context, current work.State, request priorFindingsRequest) (PhaseSelection, error) {
+	var dispositions []FreshReviewBlockerDisposition
+	var err error
+	if s.opts.Presentation.PromptPriorFindings == nil {
+		err = ErrInteractionRequired
+	} else {
+		dispositions, err = s.opts.Presentation.PromptPriorFindings(s.opts.Task.ID, request.Blockers)
+	}
 	interrupted := errors.Is(err, ErrFreshReviewBlockerDispositionInterrupted)
 	if err != nil && !interrupted {
 		switch {
@@ -292,14 +316,14 @@ func (s *Phase) answerPriorFindings(ctx context.Context, current work.State, req
 		}
 		return PhaseSelection{}, fmt.Errorf("task run %s: prompt fresh review blocker dispositions: %w", s.opts.Task.ID, err)
 	}
-	op, err := s.admission.Respond(current, request.ID, PriorFindingsAnswer{Dispositions: dispositions, Interrupted: interrupted})
+	op, err := s.admission.Respond(current, request.ID, priorFindingsAnswer{Dispositions: dispositions, Interrupted: interrupted})
 	if err != nil {
 		return PhaseSelection{}, fmt.Errorf("task run %s: %w", s.opts.Task.ID, err)
 	}
 	return run(op), nil
 }
 
-func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt AdmittedReview) (PhaseSelection, error) {
+func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt admittedReview) (PhaseSelection, error) {
 	s.admission = nil
 	s.continueMode = nil
 	s.initial = false
@@ -317,13 +341,39 @@ func (s *Phase) startPipeline(ctx context.Context, current work.State, attempt A
 			return PhaseSelection{}, s.recordFailure(ctx, current, err)
 		}
 	}
-	opts, err := s.opts.PipelineOptions(ctx, attempt)
-	if err != nil {
-		return PhaseSelection{}, s.recordFailure(ctx, current, err)
-	}
-	s.finishDiagnostics = StartPipelineDiagnostics(opts)
-	s.pipeline = NewPipelineExecution(opts)
+	opts := s.pipelineRunOptions(ctx, attempt)
+	s.finishDiagnostics = startPipelineDiagnostics(opts)
+	s.pipeline = newPipelineExecution(opts)
 	return s.nextPipeline(ctx, current)
+}
+
+func (s *Phase) pipelineRunOptions(runCtx context.Context, attempt admittedReview) pipelineRunOptions {
+	return pipelineRunOptions{
+		Effects:         s.opts.Effects,
+		ValidateAnswer:  s.opts.ValidateAnswer,
+		Source:          s.opts.Source,
+		Task:            s.opts.Task,
+		CandidateGit:    s.opts.CandidateGit,
+		Context:         runCtx,
+		Runner:          s.opts.Runner,
+		Logger:          s.opts.Logger,
+		RepoID:          s.opts.Source.Repository.ID,
+		TaskID:          s.opts.Task.ID,
+		Branch:          attempt.Target.Branch,
+		Workdir:         attempt.Target.Worktree,
+		Attempt:         attempt.Review,
+		Pipeline:        attempt.Pipeline,
+		SessionName:     s.opts.Task.ReviewSessionName(),
+		Presentation:    s.opts.Presentation,
+		Reporter:        s.opts.Reporter,
+		AgentConfig:     attempt.AgentConfig,
+		AgentLauncher:   s.opts.AgentLauncher,
+		Environment:     s.opts.Environment,
+		UsageCaptureEnv: s.opts.UsageCaptureEnv,
+		RecordChildPID:  s.opts.RecordChildPID,
+		AgentResults:    phaseexec.AgentResults{Commit: s.opts.Runner.Commit},
+		Execution:       attempt.Execution,
+	}
 }
 
 func (s *Phase) nextPipeline(ctx context.Context, current work.State) (PhaseSelection, error) {
@@ -345,7 +395,7 @@ func (s *Phase) nextPipeline(ctx context.Context, current work.State) (PhaseSele
 	return s.pipelineFinished(ctx, current, outcome)
 }
 
-func (s *Phase) pipelineFinished(ctx context.Context, current work.State, outcome PipelineOutcome) (PhaseSelection, error) {
+func (s *Phase) pipelineFinished(ctx context.Context, current work.State, outcome pipelineOutcome) (PhaseSelection, error) {
 	s.finishDiagnostics(outcome, nil)
 	s.finishDiagnostics = nil
 	s.pipeline = nil
@@ -372,7 +422,7 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 	version := current.Version
 	saved, err := s.opts.Runner.Execute(ctx, current, op)
 	if err == nil {
-		if s.admission != nil && s.intent.Mode == AdmissionReplacePausedCheck && saved.Version != version {
+		if s.admission != nil && s.intent.Mode == admissionReplacePausedCheck && saved.Version != version {
 			// The prior abort commits before any disposition prompt or new review.
 			s.logReviewOutcome(ctx, saved, s.intent.Owner)
 		}
@@ -393,7 +443,7 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 		return saved, nil
 	case s.admission != nil:
 		// Resume admission can commit a checkout refusal and still return an error.
-		if s.intent.Mode == AdmissionResume && saved.Version > version {
+		if s.intent.Mode == admissionResume && saved.Version > version {
 			s.logReviewOutcome(ctx, saved, s.intent.Owner)
 		}
 		err = fmt.Errorf("task run %s: admit review attempt: %w", s.opts.Task.ID, err)
@@ -405,7 +455,7 @@ func (s *Phase) recordFailure(ctx context.Context, current work.State, cause err
 	if s.finishDiagnostics != nil {
 		finish := s.finishDiagnostics
 		s.finishDiagnostics = nil
-		defer func() { finish(PipelineOutcome{}, err) }()
+		defer func() { finish(pipelineOutcome{}, err) }()
 	}
 	// A checkpoint error can accompany a valid outer snapshot. Only an
 	// empty returned state means there is no committed state to continue from.

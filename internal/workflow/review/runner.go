@@ -23,8 +23,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-// PipelineRunOptions describes one local review pipeline execution.
-type PipelineRunOptions struct {
+// pipelineRunOptions describes one local review pipeline execution.
+type pipelineRunOptions struct {
 	Effects Effects
 	Context context.Context
 	Runner  phaseexec.Runner
@@ -43,13 +43,9 @@ type PipelineRunOptions struct {
 	Pipeline    Pipeline
 	SessionName string
 
-	Stdout io.Writer
-	Stderr io.Writer
-
-	OpenOutput           func() phaseexec.ProcessOutput
-	Reporter             progress.Reporter
-	ValidateAnswer       func(context.Context, phaseexec.InputID) error
-	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
+	Presentation   Presentation
+	Reporter       progress.Reporter
+	ValidateAnswer func(context.Context, phaseexec.InputID) error
 
 	AgentConfig     agent.Config
 	AgentLauncher   agentexec.Launcher
@@ -58,16 +54,11 @@ type PipelineRunOptions struct {
 	RecordChildPID  func(work.AttemptRef, int) error
 	AgentResults    phaseexec.AgentResults
 
-	Execution         ExecutionRequest
-	PauseBeforeManual bool
-
-	PromptManualStep        func(ManualStepPrompt) (ManualResult, error)
-	PromptAutomatedBlockers func(review AutomatedBlockerReview) ([]AutomatedBlockerDecision, error)
-	PromptCheckoutRecovery  func(CheckoutFailure) (bool, error)
+	Execution executionRequest
 }
 
-// PipelineOutcome records the terminal status from a pipeline execution.
-type PipelineOutcome struct {
+// pipelineOutcome records the terminal status from a pipeline execution.
+type pipelineOutcome struct {
 	ResumeProgress, Paused bool
 	Status                 taskstate.ReviewStatus
 }
@@ -130,9 +121,9 @@ var ErrInteractionRequired = errors.New("operator interaction required")
 // decision remains pending without launching a targeted fix.
 var ErrAutomatedBlockerInputUnavailable = errors.New("automated blocker decision input unavailable")
 
-// StartPipelineDiagnostics reports one admitted pipeline execution, regardless
+// startPipelineDiagnostics reports one admitted pipeline execution, regardless
 // of which caller drives its operations.
-func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, error) {
+func startPipelineDiagnostics(opts pipelineRunOptions) func(pipelineOutcome, error) {
 	identity := []slog.Attr{
 		slog.String("component", "review"),
 		slog.String("operation", "pipeline"),
@@ -152,7 +143,7 @@ func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, err
 		slog.String("branch", opts.Branch),
 		slog.String("cwd", opts.Workdir),
 	)...)
-	return func(outcome PipelineOutcome, err error) {
+	return func(outcome pipelineOutcome, err error) {
 		attrs := []slog.Attr{}
 		if outcome.Status != "" {
 			attrs = append(attrs, slog.String("review_status", string(outcome.Status)))
@@ -165,34 +156,34 @@ func StartPipelineDiagnostics(opts PipelineRunOptions) func(PipelineOutcome, err
 	}
 }
 
-func pipelineInteraction(opts PipelineRunOptions, request PipelineRequest) (phaseexec.InputID, PipelineAnswer) {
+func pipelineInteraction(opts pipelineRunOptions, request pipelineRequest) (phaseexec.InputID, pipelineAnswer) {
 	switch request := request.(type) {
-	case ManualAssessmentRequest:
-		result, err := opts.PromptManualStep(request.Prompt)
-		return request.ID, ManualAssessmentAnswer{Result: result, Err: err}
-	case AutomatedAssessmentRequest:
-		if opts.PromptAutomatedBlockers == nil {
-			return request.ID, AutomatedAssessmentAnswer{Unavailable: true}
+	case manualAssessmentRequest:
+		result, err := opts.Presentation.PromptManualStep(request.Prompt)
+		return request.ID, manualAssessmentAnswer{Result: result, Err: err}
+	case automatedAssessmentRequest:
+		if opts.Presentation.PromptAutomatedBlockers == nil {
+			return request.ID, automatedAssessmentAnswer{Unavailable: true}
 		}
-		decisions, err := opts.PromptAutomatedBlockers(request.Review)
-		return request.ID, AutomatedAssessmentAnswer{Decisions: decisions, Err: err}
+		decisions, err := opts.Presentation.PromptAutomatedBlockers(opts.TaskID, request.Review)
+		return request.ID, automatedAssessmentAnswer{Decisions: decisions, Err: err}
 	default:
 		panic("unknown review pipeline request")
 	}
 }
 
-func (s *PipelineExecution) contextCanceled() bool {
+func (s *pipelineExecution) contextCanceled() bool {
 	return s.opts.Context != nil && s.opts.Context.Err() != nil
 }
 
-func (s *PipelineExecution) finishSaveError(current work.State, cause error) error {
+func (s *pipelineExecution) finishSaveError(current work.State, cause error) error {
 	if a := s.active; a != nil && a.automated != nil {
 		return a.automated.finishSaveError(current, s.contextCanceled(), cause)
 	}
 	return cause
 }
 
-func (s *PipelineExecution) finishEmptyStateError(cause error) {
+func (s *pipelineExecution) finishEmptyStateError(cause error) {
 	if a := s.active; a != nil && a.automated != nil {
 		a.automated.finishFailure(work.State{}, s.contextCanceled(), cause)
 	}
@@ -201,7 +192,7 @@ func (s *PipelineExecution) finishEmptyStateError(cause error) {
 // VerifyAfterError selects the final read-only check after a failed step,
 // including a failed response or presentation. A previously completed
 // verification is never repeated in this invocation.
-func (s *PipelineExecution) VerifyAfterError(current work.State, cause error) (phaseexec.Operation, bool) {
+func (s *pipelineExecution) VerifyAfterError(current work.State, cause error) (phaseexec.Operation, bool) {
 	a := s.active
 	if a == nil {
 		return phaseexec.Operation{}, false
@@ -216,57 +207,47 @@ func (s *PipelineExecution) VerifyAfterError(current work.State, cause error) (p
 	return s.verifyOperation(), true
 }
 
-// CheckoutRecoveryAfterError allows a rollback prompt only after the step's
-// checkout violation receipt has been committed.
-func (s *PipelineExecution) CheckoutRecoveryAfterError(current work.State) (CheckoutRecoveryOptions, bool) {
+// needsCheckoutRecovery reports whether the step's checkout violation receipt
+// has been committed and still awaits explicit rollback confirmation.
+func (s *pipelineExecution) needsCheckoutRecovery(current work.State) bool {
 	if s.active == nil || s.active.verification != checkoutVerificationFailed {
-		return CheckoutRecoveryOptions{}, false
+		return false
 	}
 	owner := s.opts.Attempt.Address
 	owner.Step = nil
 	_, phase, err := currentReview(&current, owner)
-	if err != nil || phase.CheckoutRecovery == nil || phase.CheckoutRecovery.RestoredAt != nil {
-		return CheckoutRecoveryOptions{}, false
-	}
-	return CheckoutRecoveryOptions{
-		Owner:    s.opts.Attempt.Address,
-		TaskID:   s.opts.TaskID,
-		Prompt:   s.opts.PromptCheckoutRecovery,
-		Restore:  s.opts.Effects.RestoreCandidate,
-		Output:   s.opts.Stderr,
-		Reporter: s.opts.Reporter,
-	}, true
+	return err == nil && phase.CheckoutRecovery != nil && phase.CheckoutRecovery.RestoredAt == nil
 }
 
 // ErrorOutcome maps a manual interruption to an unanswered assessment, without
 // executing a check, writing a receipt or starting another attempt. A failed
 // safety check is not a pause.
-func (s *PipelineExecution) ErrorOutcome(current work.State, cause error) (PipelineOutcome, error) {
+func (s *pipelineExecution) ErrorOutcome(current work.State, cause error) (pipelineOutcome, error) {
 	if s.active == nil || s.active.verification == checkoutVerificationFailed || (s.active.step.Kind != KindManual && s.opts.Execution.kind != executionLimit) {
-		return PipelineOutcome{}, cause
+		return pipelineOutcome{}, cause
 	}
 	if errors.Is(cause, ErrInteractionRequired) {
 		s.reportManualOutcome(current)
 		s.reportLimitStopOutcome(cause)
-		return PipelineOutcome{}, cause
+		return pipelineOutcome{}, cause
 	}
 	if s.opts.Context.Err() == nil && !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) && !errors.Is(cause, ErrManualInputUnavailable) {
-		return PipelineOutcome{}, cause
+		return pipelineOutcome{}, cause
 	}
 	s.opts.current = &current
 	latest, err := pipelineReview(s.opts, s.opts.Attempt.Address)
 	if err != nil {
-		return PipelineOutcome{}, errors.Join(cause, err)
+		return pipelineOutcome{}, errors.Join(cause, err)
 	}
 	if latest.Status == taskstate.ReviewStatusFailed {
-		return PipelineOutcome{}, cause
+		return pipelineOutcome{}, cause
 	}
 	s.reportManualOutcome(current)
 	s.reportLimitStopOutcome(cause)
-	return PipelineOutcome{Status: latest.Status, Paused: true}, nil
+	return pipelineOutcome{Status: latest.Status, Paused: true}, nil
 }
 
-func reviewPipelineDiagnosticStatus(ctx context.Context, outcome PipelineOutcome, err error) string {
+func reviewPipelineDiagnosticStatus(ctx context.Context, outcome pipelineOutcome, err error) string {
 	if err == nil {
 		return logging.StatusSuccess
 	}
@@ -292,7 +273,7 @@ func pipelineStartIndex(pipeline Pipeline, stepName string) (int, error) {
 	)
 }
 
-func reviewStepAttrs(opts PipelineRunOptions, step Step) []slog.Attr {
+func reviewStepAttrs(opts pipelineRunOptions, step Step) []slog.Attr {
 	return []slog.Attr{
 		slog.String("repo_id", opts.RepoID),
 		slog.String("task_id", opts.TaskID),
@@ -305,7 +286,7 @@ func reviewStepAttrs(opts PipelineRunOptions, step Step) []slog.Attr {
 }
 
 func launchAgentReview(
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	step Step,
 	prepared agent.PreparedExecution,
 	execution taskstate.AgentExecution,
@@ -361,7 +342,7 @@ type reviewerExecutionRecord struct {
 	err         error
 }
 
-func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, checkoutErr error) reviewerExecutionRecord {
+func recordAgentReviewExecution(opts pipelineRunOptions, step Step, address work.AttemptRef, result agent.ExecutionResult, checkoutErr error) reviewerExecutionRecord {
 	var process work.ProcessResult
 	childPID := 0
 	switch {
@@ -413,7 +394,7 @@ func recordAgentReviewExecution(opts PipelineRunOptions, step Step, address work
 	return rec
 }
 
-func usageCaptureEnvironment(opts PipelineRunOptions) map[string]string {
+func usageCaptureEnvironment(opts pipelineRunOptions) map[string]string {
 	if opts.UsageCaptureEnv != nil {
 		return opts.UsageCaptureEnv
 	}
@@ -455,7 +436,7 @@ func automatedBlockerControlAction(decisions []AutomatedBlockerDecision) (Automa
 }
 
 func runStepCommandWithOutput(
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	step Step,
 	env []string,
 	stdout io.Writer,
@@ -483,7 +464,7 @@ func runStepCommandWithOutput(
 	return &exitCode, err
 }
 
-func reviewCommandAttrs(opts PipelineRunOptions, step Step) []slog.Attr {
+func reviewCommandAttrs(opts pipelineRunOptions, step Step) []slog.Attr {
 	attrs := []slog.Attr{
 		slog.String("component", "review"),
 		slog.String("operation", step.Kind+"_command"),
@@ -570,7 +551,7 @@ func mergeEnvironment(base []string, overrides []string) []string {
 	return merged
 }
 
-func stepEnvironment(opts PipelineRunOptions, stepName string, prompt string) []string {
+func stepEnvironment(opts pipelineRunOptions, stepName string, prompt string) []string {
 	return []string{
 		"ORPHEUS_REPO_ID=" + opts.RepoID,
 		"ORPHEUS_TASK_ID=" + opts.TaskID,

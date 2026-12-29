@@ -5,23 +5,11 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-// CheckoutRecoveryOptions supplies the existing attached conversation for
-// checkout rollback. A missing prompt, cancellation, EOF, or false answer preserves changes.
-type CheckoutRecoveryOptions struct {
-	Owner    work.AttemptRef
-	TaskID   string
-	Prompt   func(CheckoutFailure) (bool, error)
-	Restore  func(context.Context, string, CommittedCandidate) error
-	Output   io.Writer
-	Reporter progress.Reporter
-}
-
 // Advice explains why even a successful rollback leaves the review failed.
-func (r CheckoutRecoveryRequest) Advice() error {
+func (r checkoutRecoveryRequest) Advice() error {
 	f := r.Failure
 	if f.IsInspectionFailure() {
 		return fmt.Errorf("review checkout verification failed: %s; restoration target %s at %s in %q; review remains failed", f.Reason, f.Candidate.Identity.Ref, f.Candidate.Identity.Commit, f.Workdir)
@@ -31,13 +19,13 @@ func (r CheckoutRecoveryRequest) Advice() error {
 
 // Prompt discloses the rollback and obtains an explicit answer without running
 // effects or recording consent. Callers must still execute the response operation.
-func (r CheckoutRecoveryRequest) Prompt(ctx context.Context, output io.Writer, prompt func(CheckoutFailure) (bool, error)) (CheckoutRecoveryAnswer, error) {
+func (r checkoutRecoveryRequest) Prompt(ctx context.Context, taskID string, output io.Writer, prompt func(string, CheckoutFailure) (bool, error)) (checkoutRecoveryAnswer, error) {
 	if output != nil {
 		if _, err := fmt.Fprintf(output, "%v\n%s\n", r.Advice(), checkoutRecoveryGuidance(r.Failure)); err != nil {
-			return CheckoutRecoveryAnswer{}, err
+			return checkoutRecoveryAnswer{}, err
 		}
 	}
-	return r.promptChoice(ctx, prompt)
+	return r.promptChoice(ctx, taskID, prompt)
 }
 
 type checkoutRecoveryReporter struct {
@@ -51,21 +39,21 @@ type checkoutRecoveryReporter struct {
 
 func (r *checkoutRecoveryReporter) prompt(
 	ctx context.Context,
-	request CheckoutRecoveryRequest,
-	prompt func(CheckoutFailure) (bool, error),
-) (CheckoutRecoveryAnswer, error) {
+	request checkoutRecoveryRequest,
+	prompt func(string, CheckoutFailure) (bool, error),
+) (checkoutRecoveryAnswer, error) {
 	if r.reporter != nil {
 		if err := r.reporter.Context(checkoutRecoveryDisclosureFields(request.Failure)...); err != nil {
-			return CheckoutRecoveryAnswer{}, fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
+			return checkoutRecoveryAnswer{}, fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
 		}
 		r.disclosed = true
-		answer, err := request.promptChoice(ctx, prompt)
+		answer, err := request.promptChoice(ctx, r.taskID, prompt)
 		if err == nil && answer.Restore {
 			r.confirmed = true
 		}
 		return answer, err
 	}
-	answer, err := request.Prompt(ctx, r.output, prompt)
+	answer, err := request.Prompt(ctx, r.taskID, r.output, prompt)
 	r.disclosed = true
 	if err == nil && answer.Restore {
 		r.confirmed = true
@@ -76,7 +64,7 @@ func (r *checkoutRecoveryReporter) prompt(
 func (r *checkoutRecoveryReporter) report(
 	ctx context.Context,
 	f CheckoutFailure,
-	recovery CheckoutRecovery,
+	recovery checkoutRecovery,
 	receiptSaved bool,
 	cause error,
 ) error {
@@ -95,23 +83,23 @@ func (r *checkoutRecoveryReporter) report(
 	return recovery.reportRestoration(r.output, receiptSaved)
 }
 
-func (r CheckoutRecoveryRequest) promptChoice(ctx context.Context, prompt func(CheckoutFailure) (bool, error)) (CheckoutRecoveryAnswer, error) {
+func (r checkoutRecoveryRequest) promptChoice(ctx context.Context, taskID string, prompt func(string, CheckoutFailure) (bool, error)) (checkoutRecoveryAnswer, error) {
 	if err := ctx.Err(); err != nil {
-		return CheckoutRecoveryAnswer{}, err
+		return checkoutRecoveryAnswer{}, err
 	}
 	if prompt == nil {
-		return CheckoutRecoveryAnswer{}, ErrInteractionRequired
+		return checkoutRecoveryAnswer{}, ErrInteractionRequired
 	}
-	confirmed, err := prompt(r.Failure)
+	confirmed, err := prompt(taskID, r.Failure)
 	if err != nil {
-		return CheckoutRecoveryAnswer{}, err
+		return checkoutRecoveryAnswer{}, err
 	}
-	return CheckoutRecoveryAnswer{Restore: confirmed}, ctx.Err()
+	return checkoutRecoveryAnswer{Restore: confirmed}, ctx.Err()
 }
 
 // reportRestoration reports the actual effect even if its receipt could not
 // be saved. It does not authorize progression.
-func (s *CheckoutRecovery) reportRestoration(output io.Writer, receiptSaved bool) error {
+func (s *checkoutRecovery) reportRestoration(output io.Writer, receiptSaved bool) error {
 	if !s.restored || output == nil {
 		return nil
 	}
