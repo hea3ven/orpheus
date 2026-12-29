@@ -25,21 +25,21 @@ func (f CheckoutFailure) IsInspectionFailure() bool {
 
 const checkoutRecoveryInputKind = "review_checkout_recovery"
 
-// CheckoutRecoveryRequest discloses the exact retained rollback target.
-type CheckoutRecoveryRequest struct {
+// checkoutRecoveryRequest discloses the exact retained rollback target.
+type checkoutRecoveryRequest struct {
 	ID      phaseexec.InputID
 	Failure CheckoutFailure
 }
 
-// CheckoutRecoveryAnswer grants restoration explicitly; declining preserves the
+// checkoutRecoveryAnswer grants restoration explicitly; declining preserves the
 // checkout and the unresolved recovery record.
-type CheckoutRecoveryAnswer struct{ Restore bool }
+type checkoutRecoveryAnswer struct{ Restore bool }
 
-type CheckoutRecoveryOutcome struct{ Restored bool }
+type checkoutRecoveryOutcome struct{ Restored bool }
 
-// CheckoutRecovery owns read-only recovery selection and confirmed restoration.
+// checkoutRecovery owns read-only recovery selection and confirmed restoration.
 // The failed review evidence is never replaced by a successful rollback.
-type CheckoutRecovery struct {
+type checkoutRecovery struct {
 	Restore func(context.Context, string, CommittedCandidate) error
 
 	answered         bool
@@ -48,27 +48,27 @@ type CheckoutRecovery struct {
 	restoreErr       error
 }
 
-func (s *CheckoutRecovery) Next(current work.State, owner work.AttemptRef) (phaseexec.Selection[CheckoutRecoveryRequest, CheckoutRecoveryOutcome], error) {
+func (s *checkoutRecovery) Next(current work.State, owner work.AttemptRef) (phaseexec.Selection[checkoutRecoveryRequest, checkoutRecoveryOutcome], error) {
 	w, phase, err := currentReview(&current, owner)
 	if err != nil {
-		return phaseexec.Selection[CheckoutRecoveryRequest, CheckoutRecoveryOutcome]{}, err
+		return phaseexec.Selection[checkoutRecoveryRequest, checkoutRecoveryOutcome]{}, err
 	}
 	recovery := phase.CheckoutRecovery
 	if recovery == nil || recovery.RestoredAt != nil || s.answered {
-		return phaseexec.Return[CheckoutRecoveryRequest](CheckoutRecoveryOutcome{Restored: recovery != nil && recovery.RestoredAt != nil}), nil
+		return phaseexec.Return[checkoutRecoveryRequest](checkoutRecoveryOutcome{Restored: recovery != nil && recovery.RestoredAt != nil}), nil
 	}
 	candidate, err := committedInput(&current, owner)
 	if err != nil {
-		return phaseexec.Selection[CheckoutRecoveryRequest, CheckoutRecoveryOutcome]{}, err
+		return phaseexec.Selection[checkoutRecoveryRequest, checkoutRecoveryOutcome]{}, err
 	}
-	request := CheckoutRecoveryRequest{
+	request := checkoutRecoveryRequest{
 		ID:      phaseexec.InputID{Owner: owner, Version: current.Version, Kind: checkoutRecoveryInputKind},
 		Failure: CheckoutFailure{Workdir: w.Context().Directory, Candidate: candidate, Kind: recovery.Kind, Reason: recovery.Reason},
 	}
-	return phaseexec.Await[CheckoutRecoveryRequest, CheckoutRecoveryOutcome](request), nil
+	return phaseexec.Await[checkoutRecoveryRequest, checkoutRecoveryOutcome](request), nil
 }
 
-func (s *CheckoutRecovery) Respond(current work.State, id phaseexec.InputID, answer CheckoutRecoveryAnswer) (phaseexec.Operation, error) {
+func (s *checkoutRecovery) Respond(current work.State, id phaseexec.InputID, answer checkoutRecoveryAnswer) (phaseexec.Operation, error) {
 	selected, err := s.Next(current, id.Owner)
 	if err != nil {
 		return phaseexec.Operation{}, err

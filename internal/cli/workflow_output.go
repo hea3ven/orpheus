@@ -90,12 +90,6 @@ func openProcessOutput(mode workflowOutputModeResult, diagnostics *terminalDiagn
 	return output
 }
 
-func reviewOutputFactory(mode workflowOutputModeResult, diagnostics *terminalDiagnostics) func() phaseexec.ProcessOutput {
-	return func() phaseexec.ProcessOutput {
-		return openProcessOutput(mode, diagnostics, true)
-	}
-}
-
 func reportAmbiguousUsageCapture(output io.Writer, harness string, observation taskstate.RecordRunUsageOptions) {
 	if output == nil || observation.UsageCapture.Status != taskstate.UsageCaptureAmbiguous {
 		return

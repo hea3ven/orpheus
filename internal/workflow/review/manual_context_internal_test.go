@@ -28,7 +28,7 @@ func TestManualReviewContextComparesRecordedBaselineWithScopedOutput(t *testing.
 	later.Output = &work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "later-output", Tree: "later-tree"}, RetainedRef: "refs/orpheus/later"}
 	w.Phases = append(w.Phases, &later)
 	p := ManualStepPrompt{Baseline: w.Context().Baseline.Commit}
-	opts := PipelineRunOptions{
+	opts := pipelineRunOptions{
 		current: &snapshot,
 		Workdir: "/fixture/candidate",
 		CandidateGit: subjectReader{
@@ -72,7 +72,7 @@ func TestHistoricalRangesUseOnlyPrecedingSubmittedManualAssessments(t *testing.T
 		}})
 	}
 	p := ManualStepPrompt{Baseline: w.Context().Baseline.Commit}
-	require.NoError(t, p.history(PipelineRunOptions{current: &snapshot, CandidateGit: subjectReader{}}))
+	require.NoError(t, p.history(pipelineRunOptions{current: &snapshot, CandidateGit: subjectReader{}}))
 	require.Len(t, p.Revisions, 7)
 	full, inc, since := p.Comparisons(7)
 	assert.Equal(t, []string{"initial-commit", "seven", "six", "seven", "five", "seven"}, []string{full.From, full.To, inc.From, inc.To, since.From, since.To})

@@ -12,7 +12,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-func announceStep(opts PipelineRunOptions, step progress.Step) error {
+func announceStep(opts pipelineRunOptions, step progress.Step) error {
 	if opts.Reporter != nil {
 		if err := opts.Reporter.Step(step); err != nil {
 			return fmt.Errorf("%w: %w", ErrPresentationUnavailable, err)
@@ -126,7 +126,7 @@ type answeredFinding struct {
 	Reason string
 }
 
-func answeredFindingsFromReview(req AutomatedAssessmentRequest, decisions []AutomatedBlockerDecision) []answeredFinding {
+func answeredFindingsFromReview(req automatedAssessmentRequest, decisions []AutomatedBlockerDecision) []answeredFinding {
 	numbersByIndex := make(map[int]int, len(req.Review.Blockers))
 	for _, blocker := range req.Review.Blockers {
 		number := blocker.Number
@@ -571,7 +571,7 @@ func checkoutRestorationOutcome(
 	ctx context.Context,
 	taskID string,
 	f CheckoutFailure,
-	recovery CheckoutRecovery,
+	recovery checkoutRecovery,
 	receiptSaved bool,
 	cause error,
 ) progress.Outcome {

@@ -69,7 +69,7 @@ type Controller struct {
 	Environment          []string
 	UsageCaptureEnv      map[string]string
 	InspectResumeSession agent.ResumeSessionInspector
-	Frontend             ReviewLifecycleFrontend
+	ReviewPresentation   review.Presentation
 	PublicationPrompt    delivery.RecoveryPrompt
 	PublicationGit       delivery.Git
 	DirectGit            delivery.DirectGit
@@ -95,7 +95,7 @@ type AdvanceResult struct {
 // advanceInvocation retains invocation-scoped context, not a workflow cursor.
 type advanceInvocation struct {
 	options AdvanceOptions
-	base    ReviewContext
+	base    resolvedTask
 }
 
 type phaseSelection = phaseexec.Selection[struct{}, phaseOutcome]
@@ -180,7 +180,7 @@ func (s Controller) reporter() progress.Reporter {
 	return progress.OrNop(s.Reporter)
 }
 
-func (s Controller) announceTask(base ReviewContext) error {
+func (s Controller) announceTask(base resolvedTask) error {
 	if err := s.reporter().Task(progress.Task{ID: base.TaskID(), Title: base.Task.Title}); err != nil {
 		return fmt.Errorf("%w: %w", ErrProgressUnavailable, err)
 	}
@@ -194,7 +194,7 @@ func (s Controller) announcePhase(phase progress.Phase) error {
 	return nil
 }
 
-func (s Controller) autoStartTask(ctx context.Context, runner phaseexec.Runner, base ReviewContext, current work.State) (work.State, error) {
+func (s Controller) autoStartTask(ctx context.Context, runner phaseexec.Runner, base resolvedTask, current work.State) (work.State, error) {
 	if url := unexpectedPRURL(base.Task); url != "" {
 		return work.State{}, errors.New(unexpectedPRURLAdvice(url))
 	}

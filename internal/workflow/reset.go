@@ -64,7 +64,7 @@ func (s Controller) Reset(ctx context.Context, opts ResetOptions, confirm func(R
 	return s.scheduleReset(ctx, base, disclosure.NextConfig)
 }
 
-func (s Controller) inspectResetDisclosure(ctx context.Context, base ReviewContext, opts ResetOptions) (ResetDisclosure, error) {
+func (s Controller) inspectResetDisclosure(ctx context.Context, base resolvedTask, opts ResetOptions) (ResetDisclosure, error) {
 	snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
 	if err != nil {
 		return ResetDisclosure{}, err
@@ -126,7 +126,7 @@ func resetPreviousContext(state *work.State) (*work.WorkContext, work.WorkflowCo
 	return previous, last.Config, true
 }
 
-func (s Controller) checkResetRepoRootOwnership(ctx context.Context, base ReviewContext, sourceDir, targetDir, branch string) error {
+func (s Controller) checkResetRepoRootOwnership(ctx context.Context, base resolvedTask, sourceDir, targetDir, branch string) error {
 	if !preparation.IsWorktreeToRepoRootReset(s.Paths, base.Source.Repository, sourceDir, targetDir) {
 		return nil
 	}
@@ -190,7 +190,7 @@ func applyResetOptions(prev work.WorkflowConfig, opts ResetOptions) work.Workflo
 	return next
 }
 
-func (s Controller) scheduleReset(ctx context.Context, base ReviewContext, config work.WorkflowConfig) (bool, error) {
+func (s Controller) scheduleReset(ctx context.Context, base resolvedTask, config work.WorkflowConfig) (bool, error) {
 	selections, err := s.captureExperiments()
 	if err != nil {
 		return false, err

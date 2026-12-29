@@ -12,18 +12,18 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// Continue selects the effective admission mode under task ownership.
+// continueAdmission selects the effective admission mode under task ownership.
 // A replacement leaves the paused review's contract unchanged.
-func Continue(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, selected func(AdmissionMode)) phaseexec.Operation {
+func continueAdmission(paths state.Paths, owner work.AttemptRef, git ReviewCandidateGit, selected func(admissionMode)) phaseexec.Operation {
 	return phaseexec.Operation{Name: "capture forward review requirements", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			replace, err := pausedCheckCommitChanged(ctx, *current, owner, git)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
-			mode := AdmissionResume
+			mode := admissionResume
 			if replace {
-				mode = AdmissionReplacePausedCheck
+				mode = admissionReplacePausedCheck
 			}
 			selected(mode)
 			if replace {

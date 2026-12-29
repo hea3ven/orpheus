@@ -25,7 +25,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
-	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -118,14 +117,12 @@ func TestIntegrationAdapterContractThreadBrowserRestoresTerminalAfterPasteAndDec
 			if tc.color {
 				env = map[string]string{}
 			}
-			frontend := &taskReviewLifecycleFrontend{
+			presentation := taskReviewPresentation{
 				terminal: TerminalCapabilities{OutputIsTerminal: func(io.Writer) bool { return true }}.withDefaults(),
 				noColor:  (&invocationDependencies{environment: env}).noColor(),
 				command:  command,
 				reader:   newPromptInput(terminal, TerminalCapabilities{}),
-			}
-			presentation, err := frontend.PipelinePresentation(workflow.ReviewAttemptContext{})
-			require.NoError(t, err)
+			}.presentation()
 			go func() {
 				result, err := presentation.PromptManualStep(review.ManualStepPrompt{Revisions: []review.Revision{{Number: 1, Commit: "one"}}})
 				done <- outcome{result, err}

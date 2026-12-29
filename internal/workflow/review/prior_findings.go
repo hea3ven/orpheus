@@ -37,26 +37,26 @@ type FreshReviewBlockerDisposition struct {
 // unfinished-input boundary. No decisions have been accepted in that case.
 var ErrFreshReviewBlockerDispositionInterrupted = errors.New("fresh review blocker disposition interrupted")
 
-type PriorFindingsRequest struct {
+type priorFindingsRequest struct {
 	ID       phaseexec.InputID
 	Blockers []FreshReviewBlocker
 }
 
-type PriorFindingsAnswer struct {
+type priorFindingsAnswer struct {
 	Dispositions []FreshReviewBlockerDisposition
 	Interrupted  bool
 }
 
-type PriorFindingsOutcome struct {
+type priorFindingsOutcome struct {
 	Blocked     bool
 	Interrupted bool
 }
 
-// PriorFindings preserves the existing per-finding persistence boundary for
+// priorFindings preserves the existing per-finding persistence boundary for
 // accepted fresh-review dispositions. The complete answer is validated first;
 // each following operation records one decision, as before this extraction.
 // Saved disposition counts, not an executable cursor, determine what remains.
-type PriorFindings struct {
+type priorFindings struct {
 	Reporter    progress.Reporter
 	answered    bool
 	interrupted bool
@@ -74,32 +74,32 @@ type priorFindingChoice struct {
 
 const priorFindingsKind = "prior_review_findings"
 
-func (s *PriorFindings) Next(current work.State, owner work.AttemptRef) (phaseexec.Selection[PriorFindingsRequest, PriorFindingsOutcome], error) {
+func (s *priorFindings) Next(current work.State, owner work.AttemptRef) (phaseexec.Selection[priorFindingsRequest, priorFindingsOutcome], error) {
 	latest, ok, err := latestPriorReview(current)
 	if err != nil {
-		return phaseexec.Selection[PriorFindingsRequest, PriorFindingsOutcome]{}, err
+		return phaseexec.Selection[priorFindingsRequest, priorFindingsOutcome]{}, err
 	}
 	if s.interrupted {
-		return phaseexec.Return[PriorFindingsRequest](PriorFindingsOutcome{Interrupted: true}), nil
+		return phaseexec.Return[priorFindingsRequest](priorFindingsOutcome{Interrupted: true}), nil
 	}
 	if !ok {
-		return phaseexec.Return[PriorFindingsRequest](PriorFindingsOutcome{}), nil
+		return phaseexec.Return[priorFindingsRequest](priorFindingsOutcome{}), nil
 	}
 	if !s.answered {
 		blockers := priorReviewBlockers(latest)
 		if len(blockers) == 0 {
-			return phaseexec.Return[PriorFindingsRequest](PriorFindingsOutcome{}), nil
+			return phaseexec.Return[priorFindingsRequest](priorFindingsOutcome{}), nil
 		}
-		return phaseexec.Await[PriorFindingsRequest, PriorFindingsOutcome](PriorFindingsRequest{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: priorFindingsKind}, Blockers: blockers}), nil
+		return phaseexec.Await[priorFindingsRequest, priorFindingsOutcome](priorFindingsRequest{ID: phaseexec.InputID{Owner: owner, Version: current.Version, Kind: priorFindingsKind}, Blockers: blockers}), nil
 	}
 	for _, choice := range s.choices {
 		finding, err := current.ActiveWorkflow().Finding(choice.finding)
 		if err != nil {
-			return phaseexec.Selection[PriorFindingsRequest, PriorFindingsOutcome]{}, err
+			return phaseexec.Selection[priorFindingsRequest, priorFindingsOutcome]{}, err
 		}
 		if len(finding.Dispositions) == choice.before {
 			recorded := choice
-			return phaseexec.Run[PriorFindingsRequest, PriorFindingsOutcome](phaseexec.Operation{Name: "record prior finding decision", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
+			return phaseexec.Run[priorFindingsRequest, priorFindingsOutcome](phaseexec.Operation{Name: "record prior finding decision", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 				changed, err := FindingDecisionChange(owner, recorded.finding, recorded.disposition)(current)
 				if err != nil {
 					return phaseexec.Prepared{}, err
@@ -115,10 +115,10 @@ func (s *PriorFindings) Next(current work.State, owner work.AttemptRef) (phaseex
 			}}), nil
 		}
 	}
-	return phaseexec.Return[PriorFindingsRequest](PriorFindingsOutcome{Blocked: taskstate.ReviewHasOpenBlockers(latest)}), nil
+	return phaseexec.Return[priorFindingsRequest](priorFindingsOutcome{Blocked: taskstate.ReviewHasOpenBlockers(latest)}), nil
 }
 
-func (s *PriorFindings) Respond(current work.State, _ phaseexec.InputID, answer PriorFindingsAnswer) (phaseexec.Operation, error) {
+func (s *priorFindings) Respond(current work.State, _ phaseexec.InputID, answer priorFindingsAnswer) (phaseexec.Operation, error) {
 	latest, _, err := latestPriorReview(current)
 	if err != nil {
 		return phaseexec.Operation{}, err

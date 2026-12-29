@@ -15,7 +15,7 @@ import (
 // checkOperation reserves one automated check step, executes its command while
 // streaming into the step's completion owner, and records the observed result.
 func checkOperation(
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	step Step,
 	env []string,
 	completion *automatedStepCompletion,
@@ -40,7 +40,7 @@ func checkOperation(
 
 func runCheckStep(
 	ctx context.Context,
-	opts PipelineRunOptions,
+	opts pipelineRunOptions,
 	step Step,
 	env []string,
 	owner work.AttemptRef,

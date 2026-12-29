@@ -5,7 +5,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/work"
 )
 
-func pipelineReview(opts PipelineRunOptions, owner work.AttemptRef) (taskstate.ReviewAttempt, error) {
+func pipelineReview(opts pipelineRunOptions, owner work.AttemptRef) (taskstate.ReviewAttempt, error) {
 	if _, _, err := currentReview(opts.current, owner); err != nil {
 		return taskstate.ReviewAttempt{}, err
 	}

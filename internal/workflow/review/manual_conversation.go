@@ -65,7 +65,7 @@ func (p ManualStepPrompt) Comparisons(n int) (full, increment, since Comparison)
 	return
 }
 
-func manualAssessmentPrompt(opts PipelineRunOptions, owner work.AttemptRef, step Step) (ManualStepPrompt, phaseexec.InputID, error) {
+func manualAssessmentPrompt(opts pipelineRunOptions, owner work.AttemptRef, step Step) (ManualStepPrompt, phaseexec.InputID, error) {
 	pending, err := PendingDecision(*opts.current)
 	if err != nil {
 		return ManualStepPrompt{}, phaseexec.InputID{}, err
@@ -120,7 +120,7 @@ func manualAssessmentPrompt(opts PipelineRunOptions, owner work.AttemptRef, step
 	return p, pending.ID, nil
 }
 
-func (p *ManualStepPrompt) history(opts PipelineRunOptions) error {
+func (p *ManualStepPrompt) history(opts pipelineRunOptions) error {
 	view, err := taskstate.Project(*opts.current)
 	if err != nil {
 		return err

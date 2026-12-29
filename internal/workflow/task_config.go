@@ -120,7 +120,7 @@ func (s Controller) StartTask(ctx context.Context, opts StartTaskOptions) (Start
 	return StartTaskResult{TaskID: base.TaskID(), Config: cfg}, nil
 }
 
-func (s Controller) startWorkflow(ctx context.Context, runner phaseexec.Runner, base ReviewContext, current work.State, cfg work.WorkflowConfig, operation string) (work.State, error) {
+func (s Controller) startWorkflow(ctx context.Context, runner phaseexec.Runner, base resolvedTask, current work.State, cfg work.WorkflowConfig, operation string) (work.State, error) {
 	selections, err := s.captureExperiments()
 	if err != nil {
 		return work.State{}, err
@@ -162,7 +162,7 @@ func (s Controller) validateStartConfig(repo task.Repository, taskID string, opt
 	return cfg, nil
 }
 
-func (s Controller) validateStartTaskStatus(ctx context.Context, base ReviewContext) error {
+func (s Controller) validateStartTaskStatus(ctx context.Context, base resolvedTask) error {
 	switch base.Task.Status {
 	case task.StatusCancelled, task.StatusClosed:
 		return fmt.Errorf("task start %s: task is %s", base.TaskID(), base.Task.Status)
@@ -234,7 +234,7 @@ func (p workflowConfigPatch) needsCheckoutProbe() bool {
 	return p.repoRoot != nil && !p.hasRecordedTarget && p.recordedTargetErr == nil
 }
 
-func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.Runner, base ReviewContext, patch *workflowConfigPatch) error {
+func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.Runner, base resolvedTask, patch *workflowConfigPatch) error {
 	if !patch.needsCheckoutProbe() || s.DispatchGit == nil {
 		return nil
 	}
@@ -263,7 +263,7 @@ func (s Controller) probePreparedCheckout(ctx context.Context, runner phaseexec.
 	return nil
 }
 
-func (s Controller) validateConfigPatch(base ReviewContext, opts ConfigureTaskOptions) (workflowConfigPatch, error) {
+func (s Controller) validateConfigPatch(base resolvedTask, opts ConfigureTaskOptions) (workflowConfigPatch, error) {
 	repo, taskID := base.Source.Repository, base.TaskID()
 	patch := workflowConfigPatch{repoRoot: opts.RepoRoot, interactive: opts.Interactive, delivery: opts.Delivery}
 	if opts.RepoRoot != nil {

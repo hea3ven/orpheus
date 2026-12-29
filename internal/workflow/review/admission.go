@@ -18,9 +18,9 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// Admission owns checkout admission, prior-finding input, reservation and
+// admission owns checkout admission, prior-finding input, reservation and
 // executable configuration of the selected Review.
-type Admission struct {
+type admission struct {
 	Paths            state.Paths
 	Repository       task.Repository
 	Task             task.Task
@@ -29,42 +29,42 @@ type Admission struct {
 	Reporter         progress.Reporter
 
 	checkout   *admittedCheckout
-	prior      PriorFindings
-	configured *AdmittedReview
+	prior      priorFindings
+	configured *admittedReview
 }
 
-// AdmissionMode distinguishes a fresh Review, continuation, and replacement of
+// admissionMode distinguishes a fresh Review, continuation, and replacement of
 // a paused check. Only replacement stops the preceding Review during admission.
-type AdmissionMode uint8
+type admissionMode uint8
 
 const (
-	AdmissionFresh AdmissionMode = iota
-	AdmissionResume
-	AdmissionReplacePausedCheck
+	admissionFresh admissionMode = iota
+	admissionResume
+	admissionReplacePausedCheck
 )
 
-// AdmissionIntent authorizes admission at the selected owner. It is never persisted.
-type AdmissionIntent struct {
+// admissionIntent authorizes admission at the selected owner. It is never persisted.
+type admissionIntent struct {
 	Owner work.AttemptRef
-	Mode  AdmissionMode
+	Mode  admissionMode
 }
 
-type AdmissionOutcome interface{ admissionOutcome() }
+type admissionOutcome interface{ admissionOutcome() }
 
-// AdmissionBlocked returns the preserved finding stop boundary to workflow.
-type AdmissionBlocked struct {
+// admissionBlocked returns the preserved finding stop boundary to workflow.
+type admissionBlocked struct {
 	Interrupted bool
 }
 
-func (AdmissionBlocked) admissionOutcome() {}
+func (admissionBlocked) admissionOutcome() {}
 
-// AdmittedReview identifies the exact executable Review and its target.
-type AdmittedReview struct {
+// admittedReview identifies the exact executable Review and its target.
+type admittedReview struct {
 	Target      tasktarget.Target
 	Review      taskstate.ReviewAttempt
 	Pipeline    Pipeline
 	AgentConfig agent.Config
-	Execution   ExecutionRequest
+	Execution   executionRequest
 }
 
 // RevisionSelectionNotice describes a changed commit relative to the
@@ -75,55 +75,55 @@ type RevisionSelectionNotice struct {
 	Selection        ReviewRevisionSelection
 }
 
-func (AdmittedReview) admissionOutcome() {}
+func (admittedReview) admissionOutcome() {}
 
 // Next configures the selected execution, initializes Review when necessary,
 // and returns its admitted state without entering another phase.
-func (s *Admission) Next(current work.State, intent AdmissionIntent) (phaseexec.Selection[PriorFindingsRequest, AdmissionOutcome], error) {
+func (s *admission) Next(current work.State, intent admissionIntent) (phaseexec.Selection[priorFindingsRequest, admissionOutcome], error) {
 	if s.checkout == nil {
-		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.inspect(intent)), nil
+		return phaseexec.Run[priorFindingsRequest, admissionOutcome](s.inspect(intent)), nil
 	}
-	fresh := intent.Mode != AdmissionResume && isAdmissionInput(current, intent.Owner)
-	if fresh && intent.Mode == AdmissionReplacePausedCheck && current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Abort == nil {
-		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.stopPausedCheck(intent.Owner)), nil
+	fresh := intent.Mode != admissionResume && isAdmissionInput(current, intent.Owner)
+	if fresh && intent.Mode == admissionReplacePausedCheck && current.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Abort == nil {
+		return phaseexec.Run[priorFindingsRequest, admissionOutcome](s.stopPausedCheck(intent.Owner)), nil
 	}
 	if fresh {
 		s.prior.Reporter = s.Reporter
 		selected, err := s.prior.Next(current, intent.Owner)
 		if err != nil {
-			return phaseexec.Selection[PriorFindingsRequest, AdmissionOutcome]{}, err
+			return phaseexec.Selection[priorFindingsRequest, admissionOutcome]{}, err
 		}
 		if op, ok := selected.Operation(); ok {
-			return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](op), nil
+			return phaseexec.Run[priorFindingsRequest, admissionOutcome](op), nil
 		}
 		if request, ok := selected.Input(); ok {
-			return phaseexec.Await[PriorFindingsRequest, AdmissionOutcome](request), nil
+			return phaseexec.Await[priorFindingsRequest, admissionOutcome](request), nil
 		}
 		if outcome, _ := selected.Outcome(); outcome.Blocked || outcome.Interrupted {
-			return phaseexec.Return[PriorFindingsRequest, AdmissionOutcome](AdmissionBlocked{Interrupted: outcome.Interrupted}), nil
+			return phaseexec.Return[priorFindingsRequest, admissionOutcome](admissionBlocked{Interrupted: outcome.Interrupted}), nil
 		}
 	}
 	if s.configured == nil {
-		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.configure(intent)), nil
+		return phaseexec.Run[priorFindingsRequest, admissionOutcome](s.configure(intent)), nil
 	}
 	if fresh {
-		return phaseexec.Run[PriorFindingsRequest, AdmissionOutcome](s.initialize(intent)), nil
+		return phaseexec.Run[priorFindingsRequest, admissionOutcome](s.initialize(intent)), nil
 	}
 	owner := intent.Owner
-	if intent.Mode != AdmissionResume {
+	if intent.Mode != admissionResume {
 		owner.Phase++
 	}
 	owner.Step = nil
 	latest, err := reviewAt(current, owner)
 	if err != nil {
-		return phaseexec.Selection[PriorFindingsRequest, AdmissionOutcome]{}, err
+		return phaseexec.Selection[priorFindingsRequest, admissionOutcome]{}, err
 	}
 	ready := *s.configured
 	ready.Review = latest
-	return phaseexec.Return[PriorFindingsRequest, AdmissionOutcome](ready), nil
+	return phaseexec.Return[priorFindingsRequest, admissionOutcome](ready), nil
 }
 
-func (s *Admission) Respond(current work.State, id phaseexec.InputID, answer PriorFindingsAnswer) (phaseexec.Operation, error) {
+func (s *admission) Respond(current work.State, id phaseexec.InputID, answer priorFindingsAnswer) (phaseexec.Operation, error) {
 	return s.prior.Respond(current, id, answer)
 }
 
@@ -139,10 +139,10 @@ func implementationOutputForAdmission(w *work.Workflow, owner work.AttemptRef) w
 	return work.OutputRef{Phase: owner.Phase}
 }
 
-func (s *Admission) configure(intent AdmissionIntent) phaseexec.Operation {
+func (s *admission) configure(intent admissionIntent) phaseexec.Operation {
 	return phaseexec.Operation{Name: "configure selected review", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		var latest taskstate.ReviewAttempt
-		if intent.Mode == AdmissionResume {
+		if intent.Mode == admissionResume {
 			var err error
 			latest, err = reviewAt(*current, intent.Owner)
 			if err != nil {
@@ -159,31 +159,31 @@ func (s *Admission) configure(intent AdmissionIntent) phaseexec.Operation {
 	}}
 }
 
-func (s *Admission) configuration(intent AdmissionIntent, paused taskstate.ReviewAttempt) (AdmittedReview, error) {
-	if intent.Mode != AdmissionResume {
-		return s.prepareConfiguration(s.checkout.pipeline, s.checkout.pipeline, FreshExecution())
+func (s *admission) configuration(intent admissionIntent, paused taskstate.ReviewAttempt) (admittedReview, error) {
+	if intent.Mode != admissionResume {
+		return s.prepareConfiguration(s.checkout.pipeline, s.checkout.pipeline, freshExecution())
 	}
 	pipeline, err := ResolvePausedTaskReviewPipeline(s.Paths, paused)
 	if err != nil {
-		return AdmittedReview{}, fmt.Errorf("task run %s: %w", s.Task.ID, err)
+		return admittedReview{}, fmt.Errorf("task run %s: %w", s.Task.ID, err)
 	}
 	start, err := ContinuationIndex(pipeline, paused)
 	if err != nil {
-		return AdmittedReview{}, err
+		return admittedReview{}, err
 	}
 	remaining := pipeline
 	remaining.Steps = pipeline.Steps[start:]
-	request := FreshExecution()
+	request := freshExecution()
 	switch {
 	case len(paused.Steps) == 0:
 		pipeline = remaining
 	case paused.Status == taskstate.ReviewStatusRunning:
-		request = ContinueExecution(paused)
+		request = continueExecution(paused)
 		if request.kind == executionContinue {
 			remaining.Steps = pipeline.Steps[start+1:]
 		}
 	default:
-		request = ResumeExecution(paused)
+		request = resumeExecution(paused)
 		if savedAgentCapStop(paused) {
 			remaining.Steps = nil
 		}
@@ -191,8 +191,8 @@ func (s *Admission) configuration(intent AdmissionIntent, paused taskstate.Revie
 	return s.prepareConfiguration(pipeline, remaining, request)
 }
 
-func (s *Admission) prepareConfiguration(pipeline, remaining Pipeline, request ExecutionRequest) (AdmittedReview, error) {
-	ready := AdmittedReview{Target: s.checkout.target, Pipeline: pipeline, Execution: request}
+func (s *admission) prepareConfiguration(pipeline, remaining Pipeline, request executionRequest) (admittedReview, error) {
+	ready := admittedReview{Target: s.checkout.target, Pipeline: pipeline, Execution: request}
 	config, err := ResolveReviewAgentConfig(s.Paths, remaining)
 	if err != nil {
 		return ready, fmt.Errorf("task run %s: %w", s.Task.ID, err)
@@ -204,7 +204,7 @@ func (s *Admission) prepareConfiguration(pipeline, remaining Pipeline, request E
 	return ready, nil
 }
 
-func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
+func (s *admission) initialize(intent admissionIntent) phaseexec.Operation {
 	owner := intent.Owner
 	return phaseexec.Operation{Name: "reserve task review", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		w := current.ActiveWorkflow()
@@ -226,7 +226,7 @@ func (s *Admission) initialize(intent AdmissionIntent) phaseexec.Operation {
 			if err != nil {
 				return phaseexec.BeforeEffect(nil, err)
 			}
-			if intent.Mode != AdmissionReplacePausedCheck {
+			if intent.Mode != admissionReplacePausedCheck {
 				if err := s.reportSelection(); err != nil {
 					return phaseexec.BeforeEffect(nil, err)
 				}
@@ -249,7 +249,7 @@ func CaptureRequirements(item task.Task) string {
 // Stop the old assessment before accepting prior-finding dispositions. A
 // disposition for the new review must never authorize continuing or publishing
 // the old revision if fresh admission is interrupted.
-func (s *Admission) stopPausedCheck(owner work.AttemptRef) phaseexec.Operation {
+func (s *admission) stopPausedCheck(owner work.AttemptRef) phaseexec.Operation {
 	return phaseexec.Operation{Name: "stop paused check for changed revision", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		waiting, err := waitingForAutomatedDecision(*current, owner)
 		if err != nil {
@@ -270,7 +270,7 @@ func (s *Admission) stopPausedCheck(owner work.AttemptRef) phaseexec.Operation {
 }
 
 // Report before saving: resuming a reserved review does not repeat the notice.
-func (s *Admission) reportSelection() error {
+func (s *admission) reportSelection() error {
 	if s.checkout.notice == nil {
 		return nil
 	}

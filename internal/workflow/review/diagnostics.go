@@ -10,7 +10,7 @@ import (
 
 func (s *Phase) logImplementationHandoff(ctx context.Context, current work.State, attempt taskstate.ReviewAttempt) {
 	logger := s.opts.Runner.Logger
-	if logger == nil || s.intent.Mode != AdmissionFresh || s.intent.Owner.Phase+1 != attempt.Address.Phase {
+	if logger == nil || s.intent.Mode != admissionFresh || s.intent.Owner.Phase+1 != attempt.Address.Phase {
 		return
 	}
 	if _, ok := current.ActiveWorkflow().Phases[s.intent.Owner.Phase].(*work.ImplementationPhase); ok {
