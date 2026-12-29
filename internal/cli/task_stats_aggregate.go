@@ -45,6 +45,8 @@ func renderTaskStatsAggregate(
 		return renderStatsReviewView(output, width, report, detail)
 	case taskstats.ViewImplementationModel, taskstats.ViewReviewerModel, taskstats.ViewModelPair:
 		return renderStatsModelView(output, width, report, detail)
+	case taskstats.ViewExperiment:
+		return renderStatsExperimentView(output, width, report, detail)
 	default:
 		return renderStatsRecapView(output, width, report, detail)
 	}
@@ -59,13 +61,20 @@ func statsOutputWidth(output io.Writer, terminal TerminalCapabilities) int {
 }
 
 func renderStatsHeader(output io.Writer, width int, report taskstats.Report) error {
-	header := fmt.Sprintf("%s · completed tasks · UTC · %s", statsViewTitle(report.View), statsGroupPhrase(report.Group))
+	title := statsViewTitle(report.View)
+	if report.View == taskstats.ViewExperiment && report.Experiment != nil {
+		title = "Experiment " + report.Experiment.Name
+	}
+	header := fmt.Sprintf("%s · completed tasks · UTC · %s", title, statsGroupPhrase(report.Group))
 	if err := writeWrappedLine(output, width, header); err != nil {
 		return err
 	}
 	scope := "Window: " + formatStatsWindow(report.Window)
 	if len(report.Repos) > 0 {
 		scope += " · repo: " + strings.Join(report.Repos, ", ")
+	}
+	if report.View == taskstats.ViewExperiment && report.Experiment != nil {
+		scope += " · " + formatExperimentControlScope(report.Experiment)
 	}
 	if err := writeWrappedLine(output, width, scope); err != nil {
 		return err

@@ -8,11 +8,14 @@ import (
 )
 
 // Definition names one experiment, its environment input, and its allowed choices.
+// Control optionally names the baseline arm for comparisons; an empty Control
+// does not fall back to Default.
 type Definition struct {
 	Name     string
 	Env      string
 	Variants []string
 	Default  string
+	Control  string
 }
 
 // Resolve captures all named selections or returns an error without partial results.
@@ -28,6 +31,9 @@ func Resolve(lookup func(string) string, definitions ...Definition) (map[string]
 		}
 		if definition.Default == "" || !slices.Contains(definition.Variants, definition.Default) {
 			return nil, fmt.Errorf("invalid default %q for experiment %s", definition.Default, definition.Name)
+		}
+		if definition.Control != "" && !slices.Contains(definition.Variants, definition.Control) {
+			return nil, fmt.Errorf("invalid control %q for experiment %s", definition.Control, definition.Name)
 		}
 		choice := lookup(definition.Env)
 		if choice == "" {

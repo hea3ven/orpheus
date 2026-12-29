@@ -1,6 +1,7 @@
 package taskstats
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -138,6 +139,11 @@ type TaskObservation struct {
 	Implementation ImplementationObservation
 	Review         ReviewObservation
 	SyncConflict   UsageObservation
+
+	// ContributingWorkflowExperiments holds the recorded experiment selections
+	// (cloned, or nil when unrecorded) for each workflow that contributed
+	// implementation, review, or sync work. Empty reset placeholders are excluded.
+	ContributingWorkflowExperiments []map[string]string
 }
 
 // Selection holds the selected completed-task observations and effective window.
@@ -214,20 +220,95 @@ func ObserveTask(
 	reviewObs := observeReview(state, reviewerID, manualParticipated, reviewExecs)
 
 	return TaskObservation{
-		RepoID:         repo.ID,
-		RepoName:       repo.Name,
-		TaskID:         taskItem.ID,
-		CreatedAt:      cloneTimeUTC(taskItem.CreatedAt),
-		CompletedAt:    completedAt,
-		Implementer:    deriveImplementerIdentity(implExecs),
-		Reviewer:       reviewerID,
-		Full:           observeFullDuration(taskItem.CreatedAt, completedAt),
-		Flow:           observeFlowDuration(state, completedAt),
-		Whole:          observeUsage(allExecs),
-		Implementation: observeImplementation(state, implExecs),
-		Review:         reviewObs,
-		SyncConflict:   observeUsage(syncExecs),
+		RepoID:                          repo.ID,
+		RepoName:                        repo.Name,
+		TaskID:                          taskItem.ID,
+		CreatedAt:                       cloneTimeUTC(taskItem.CreatedAt),
+		CompletedAt:                     completedAt,
+		Implementer:                     deriveImplementerIdentity(implExecs),
+		Reviewer:                        reviewerID,
+		Full:                            observeFullDuration(taskItem.CreatedAt, completedAt),
+		Flow:                            observeFlowDuration(state, completedAt),
+		Whole:                           observeUsage(allExecs),
+		Implementation:                  observeImplementation(state, implExecs),
+		Review:                          reviewObs,
+		SyncConflict:                    observeUsage(syncExecs),
+		ContributingWorkflowExperiments: contributingWorkflowExperiments(state),
 	}
+}
+
+// ExperimentAssignmentKind classifies how a completed task maps to an experiment.
+type ExperimentAssignmentKind string
+
+const (
+	ExperimentAssignmentArm        ExperimentAssignmentKind = "arm"
+	ExperimentAssignmentMixed      ExperimentAssignmentKind = "mixed"
+	ExperimentAssignmentUnrecorded ExperimentAssignmentKind = "unrecorded"
+)
+
+// ExperimentAssignment resolves this task's arm for experiment across all
+// contributing workflows. Two distinct recorded arms yield mixed even if other
+// contributing workflows lack a selection; missing selections or no contributing
+// history yield unrecorded.
+func (o TaskObservation) ExperimentAssignment(experiment string) (ExperimentAssignmentKind, string) {
+	if len(o.ContributingWorkflowExperiments) == 0 {
+		return ExperimentAssignmentUnrecorded, ""
+	}
+	var firstArm string
+	hasMissing := false
+	for _, selections := range o.ContributingWorkflowExperiments {
+		arm := strings.TrimSpace(selections[experiment])
+		if arm == "" {
+			hasMissing = true
+			continue
+		}
+		if firstArm == "" {
+			firstArm = arm
+		} else if arm != firstArm {
+			return ExperimentAssignmentMixed, ""
+		}
+	}
+	if hasMissing || firstArm == "" {
+		return ExperimentAssignmentUnrecorded, ""
+	}
+	return ExperimentAssignmentArm, firstArm
+}
+
+func contributingWorkflowExperiments(state taskstate.TaskState) []map[string]string {
+	workflowSet := map[int]struct{}{}
+	for _, run := range state.Runs {
+		workflowSet[run.Address.Workflow] = struct{}{}
+	}
+	for _, reviewAttempt := range state.Reviews {
+		workflowSet[reviewAttempt.Address.Workflow] = struct{}{}
+	}
+	for _, event := range state.Events {
+		switch event.Type {
+		case taskstate.EventSyncConflictStarted,
+			taskstate.EventSyncConflictFinished,
+			taskstate.EventSyncConflictFailed,
+			taskstate.EventBranchSyncStarted:
+			workflowSet[event.Address.Workflow] = struct{}{}
+		}
+	}
+	if len(workflowSet) == 0 {
+		return nil
+	}
+	indices := make([]int, 0, len(workflowSet))
+	for wi := range workflowSet {
+		indices = append(indices, wi)
+	}
+	slices.Sort(indices)
+
+	selections := make([]map[string]string, 0, len(indices))
+	for _, wi := range indices {
+		if state.Work != nil && wi >= 0 && wi < len(state.Work.Workflows) && len(state.Work.Workflows[wi].Experiments) > 0 {
+			selections = append(selections, maps.Clone(state.Work.Workflows[wi].Experiments))
+		} else {
+			selections = append(selections, nil)
+		}
+	}
+	return selections
 }
 
 func completionTimestamp(taskItem taskmodel.Task, state taskstate.TaskState) (time.Time, bool) {

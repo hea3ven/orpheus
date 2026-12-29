@@ -30,6 +30,7 @@ const (
 	ViewImplementationModel View = "implementation-model"
 	ViewReviewerModel       View = "reviewer-model"
 	ViewModelPair           View = "model-pair"
+	ViewExperiment          View = "experiment"
 )
 
 // StateLoader loads read-only local Orpheus task state for aggregate statistics.
@@ -82,7 +83,7 @@ func ParseView(raw string) (View, error) {
 
 // DefaultGroup returns the default period grouping for a view when --group is omitted.
 func DefaultGroup(view View) Group {
-	if IsModelView(view) {
+	if IsModelView(view) || view == ViewExperiment {
 		return GroupAll
 	}
 	return GroupWeek
@@ -99,6 +100,8 @@ func IsModelView(view View) bool {
 type ReportOptions struct {
 	View         View
 	Group        Group
+	Experiment   string
+	Control      string
 	From         *time.Time // Inclusive UTC lower bound; nil means open (or default if To is also nil).
 	To           *time.Time // Exclusive UTC upper bound; nil means open (or default if From is also nil).
 	Repositories []string

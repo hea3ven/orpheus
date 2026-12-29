@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -73,6 +74,8 @@ func configureTaskFlagCompletions(task *cobra.Command, complete completionProvid
 	registerCompletion(taskStats, "view", fixedCompletion(
 		"throughput", "consumption", "implementation", "review", "implementation-model", "reviewer-model", "model-pair",
 	))
+	registerCompletion(taskStats, "experiment", fixedCompletion(experimentcatalog.Names()...))
+	registerCompletion(taskStats, "control", complete.experimentControls)
 
 	for _, name := range []string{"start", "config", "reset"} {
 		cmd := commandAt(task, name)
@@ -203,11 +206,19 @@ func (p completionProvider) inspectItems(command *cobra.Command, args []string, 
 	return p.tasks(command, toComplete, isTaskOrEpic, "")
 }
 
+func (p completionProvider) experimentControls(command *cobra.Command, _ []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	experiment, err := command.Flags().GetString("experiment")
+	if err != nil || strings.TrimSpace(experiment) == "" {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return filterCompletions(experimentcatalog.Variants(strings.TrimSpace(experiment)), toComplete), cobra.ShellCompDirectiveNoFileComp
+}
+
 func taskStatsAggregateFlagsSelected(command *cobra.Command) bool {
 	if command.Name() != "stats" {
 		return false
 	}
-	for _, flag := range []string{"group", "view", "from", "to", "repo", "detail"} {
+	for _, flag := range []string{"group", "view", "experiment", "control", "from", "to", "repo", "detail"} {
 		if current := command.Flags().Lookup(flag); current != nil && current.Changed {
 			return true
 		}

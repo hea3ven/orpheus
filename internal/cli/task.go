@@ -106,19 +106,23 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 	var statsOpts taskStatsOptions
 	cmd := &cobra.Command{
 		Use:   "stats [<task-id>]",
-		Short: "Show weekly task recap, aggregate reports, or single-task execution stats",
-		Long: "Show weekly task recap, aggregate completed-task reports, or single-task execution stats.\n\n" +
-			"Without arguments or --view, show a compact weekly recap of completed tasks, " +
+		Short: "Show weekly task recap, aggregate reports, experiment comparisons, or single-task stats",
+		Long: "Show weekly task recap, aggregate completed-task reports, experiment comparisons, or single-task execution stats.\n\n" +
+			"Without arguments, --view, or --experiment, show a compact weekly recap of completed tasks, " +
 			"median workflow time, repair frequency, and mean token and estimated cost usage. " +
-			"Pass <task-id> to inspect one task or epic directly, or --view for a detailed report.\n\n" +
-			"Aggregate reports select closed non-epic tasks by UTC completion date. " +
+			"Pass <task-id> to inspect one task or epic directly, --view for an aggregate report, " +
+			"or --experiment <name> to compare recorded experiment arms against a control.\n\n" +
+			"Aggregate and experiment reports select closed non-epic tasks by UTC completion date. " +
 			"Use --view throughput|consumption|implementation|review|implementation-model|reviewer-model|model-pair, " +
-			"--group day|week|month|all (defaults to week for the recap and time views, and all for model views), " +
+			"--experiment <name> [--control <arm>], " +
+			"--group day|week|month|all (defaults to week for the recap and time views, and all for model and experiment views), " +
 			"and --detail for distributions, totals, role breakdowns, coverage, and exact model selections.\n\n" +
 			"Date filters use inclusive YYYY-MM-DD UTC boundaries. When both --from and --to are omitted, " +
 			"aggregate reports default to the current UTC week through today plus the three previous UTC weeks. " +
 			"Repository filters match registered repository id or name.",
 		Args: func(command *cobra.Command, args []string) error {
+			statsOpts.experimentSet = command.Flags().Changed("experiment")
+			statsOpts.controlSet = command.Flags().Changed("control")
 			if statsOpts.aggregateSelected() {
 				if len(args) != 0 {
 					return fmt.Errorf("aggregate stats flags cannot be combined with a task id")
@@ -128,6 +132,8 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 			return cobra.MaximumNArgs(1)(command, args)
 		},
 		RunE: func(command *cobra.Command, args []string) error {
+			statsOpts.experimentSet = command.Flags().Changed("experiment")
+			statsOpts.controlSet = command.Flags().Changed("control")
 			taskID := ""
 			if len(args) == 1 {
 				taskID = args[0]
@@ -137,6 +143,8 @@ func newTaskStatsCommand(opts *rootOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&statsOpts.group, "group", "", "group aggregate stats by day, week, month, or all")
 	cmd.Flags().StringVar(&statsOpts.view, "view", "", "aggregate view: throughput, consumption, implementation, review, implementation-model, reviewer-model, or model-pair")
+	cmd.Flags().StringVar(&statsOpts.experiment, "experiment", "", "compare recorded arms of an experiment against a control")
+	cmd.Flags().StringVar(&statsOpts.control, "control", "", "control arm name for --experiment (overrides catalog default)")
 	cmd.Flags().StringVar(&statsOpts.from, "from", "", "include tasks completed on or after YYYY-MM-DD (UTC)")
 	cmd.Flags().StringVar(&statsOpts.to, "to", "", "include tasks completed on or before YYYY-MM-DD (UTC)")
 	cmd.Flags().StringArrayVar(&statsOpts.repos, "repo", nil, "limit aggregate stats to a repository id or name; repeatable")
@@ -520,17 +528,25 @@ func taskListCandidateKey(repositoryID, taskID string) string {
 }
 
 type taskStatsOptions struct {
-	group  string
-	view   string
-	from   string
-	to     string
-	repos  []string
-	detail bool
+	group         string
+	view          string
+	experiment    string
+	control       string
+	experimentSet bool
+	controlSet    bool
+	from          string
+	to            string
+	repos         []string
+	detail        bool
 }
 
 func (o taskStatsOptions) aggregateSelected() bool {
 	return strings.TrimSpace(o.group) != "" ||
 		strings.TrimSpace(o.view) != "" ||
+		strings.TrimSpace(o.experiment) != "" ||
+		strings.TrimSpace(o.control) != "" ||
+		o.experimentSet ||
+		o.controlSet ||
 		strings.TrimSpace(o.from) != "" ||
 		strings.TrimSpace(o.to) != "" ||
 		len(o.repos) > 0 ||
@@ -625,12 +641,34 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 }
 
 func parseTaskStatsAggregateOptions(statsOpts taskStatsOptions) (taskstats.ReportOptions, error) {
-	normalizedView, err := taskstats.ParseView(statsOpts.view)
-	if err != nil {
-		return taskstats.ReportOptions{}, err
+	experiment := strings.TrimSpace(statsOpts.experiment)
+	control := strings.TrimSpace(statsOpts.control)
+	if statsOpts.experimentSet && experiment == "" {
+		return taskstats.ReportOptions{}, fmt.Errorf("--experiment requires an experiment name")
+	}
+	if statsOpts.controlSet && control == "" {
+		return taskstats.ReportOptions{}, fmt.Errorf("--control requires an arm name")
+	}
+	if control != "" && experiment == "" {
+		return taskstats.ReportOptions{}, fmt.Errorf("--control requires --experiment")
+	}
+	if experiment != "" && strings.TrimSpace(statsOpts.view) != "" {
+		return taskstats.ReportOptions{}, fmt.Errorf("--view cannot be combined with --experiment")
+	}
+
+	var normalizedView taskstats.View
+	if experiment != "" {
+		normalizedView = taskstats.ViewExperiment
+	} else {
+		var err error
+		normalizedView, err = taskstats.ParseView(statsOpts.view)
+		if err != nil {
+			return taskstats.ReportOptions{}, err
+		}
 	}
 	normalizedGroup := taskstats.DefaultGroup(normalizedView)
 	if strings.TrimSpace(statsOpts.group) != "" {
+		var err error
 		normalizedGroup, err = taskstats.ParseGroup(statsOpts.group)
 		if err != nil {
 			return taskstats.ReportOptions{}, err
@@ -643,6 +681,8 @@ func parseTaskStatsAggregateOptions(statsOpts taskStatsOptions) (taskstats.Repor
 	return taskstats.ReportOptions{
 		Group:        normalizedGroup,
 		View:         normalizedView,
+		Experiment:   experiment,
+		Control:      control,
 		From:         rangeStart,
 		To:           rangeEnd,
 		Repositories: statsOpts.repos,
