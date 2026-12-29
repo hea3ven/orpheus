@@ -417,12 +417,12 @@ including dependency and parent checks, so later relationship changes do not
 prevent retries, reviews, or repairs. Run-state and target protections still
 apply.
 
-Preparation establishes or reconciles the task checkout in the recorded
-work-directory mode, activates the task in the task source, prepares the
-selected task branch from `origin/<default-branch>`, and records its starting
-commit as the task baseline. Implementation then launches the selected
-[agent profile](agents.md). Inspect the baseline with text
-`orpheus task show <task-id>`.
+Preparation establishes the task checkout in the recorded work-directory mode
+(and handles interrupted initial setup or authorized resets), activates the task
+in the task source, prepares the selected task branch from
+`origin/<default-branch>`, and records its starting commit as the task baseline.
+Implementation then launches the selected [agent profile](agents.md). Inspect
+the baseline with text `orpheus task show <task-id>`.
 The baseline does not change when a different integration destination is selected.
 If prior runs exist without a recorded baseline, dispatch stops before preparation.
 Preserve the checkout and explicitly repair the baseline using verified starting
@@ -433,28 +433,39 @@ branch or the matching task branch. Unrelated branches and divergent existing ta
 branches are refused rather than reset. Another non-closed task cannot own the
 same repository root; branch names also cannot belong to another task.
 
-Once Preparation establishes the work directory, it stays fixed across retries,
-repairs, and publication, even if the checked-out branch changes. Rerunning
-`task run` advances the existing workflow rather than blindly launching another
-implementer. It can resume [review](reviews.md), dispatch targeted repairs, or
-automatically [publish](publication.md) all committed output after review passes.
-The last recorded phase selects continuation: a PR URL does not prevent an
-already selected implementation or repair. After PR delivery stops for external
-review, rerun `task run <task-id>` to poll PR state, merge the integration
-branch into an open PR branch, finalize a merged PR, or retry pending closure
-and worktree cleanup (including on already-closed tasks). Verified direct
-delivery skips external review: the same `task run` closes the task and attempts
-safe cleanup. Use `task sync` to batch-reconcile published PRs and pending
-finalization across all registered repositories.
+Once Preparation establishes the workflow context (work directory, task branch,
+baseline, and checkpoint reference), it stays authoritative across retries,
+repairs, and publication. Rerunning `task run` advances the existing workflow
+rather than repeating Preparation or blindly launching another implementer. It
+can retry incomplete implementation, resume [review](reviews.md), dispatch
+repairs from a saved send-back, or automatically [publish](publication.md) all
+committed output after review passes. The last recorded phase selects
+continuation: a PR URL does not prevent an already selected implementation or
+repair. After PR delivery stops for external review, rerun
+`task run <task-id>` to poll PR state, merge the integration branch into an open
+PR branch, finalize a merged PR, or retry pending closure and worktree cleanup
+(including on already-closed tasks). Verified direct delivery skips external
+review: the same `task run` closes the task and attempts safe cleanup. Use
+`task sync` to batch-reconcile published PRs and pending finalization across all
+registered repositories.
 
-If a repo-root agent exits without recording completion, rerun
-`orpheus task run <task-id>`. Matching local run history and
-task metadata allow continuation in the recorded directory and branch, preserving staged,
-unstaged, and untracked changes. Setup does not fetch, merge, switch branches,
-stash, reset, or commit. This also applies after failure or an interruption that
-Orpheus can safely reconcile. Live or unverifiable processes still block a new
-attempt. The agent starts a new session from the existing files, not the previous
-conversation. Missing run history does not authorize dirty reuse.
+Retrying an incomplete, failed, or recoverably interrupted implementation—or
+resuming a previously saved review send-back—transitions directly to
+Implementation without repeating Preparation, repository-wide ownership checks,
+remote or branch-name validation, baseline verification, or task-source metadata
+reconciliation. Before launching a resumed implementation effort, Orpheus
+confirms only that the recorded work directory exists as a Git checkout on the
+expected task branch (skipping duplicate verification when Review already
+checked the checkout in the same invocation). If the directory is missing or the
+checkout is on another branch or detached HEAD, `task run` stops with an
+actionable error rather than recreating the worktree or switching branches;
+restore or repair the checkout manually before retrying. Continuation in both
+dedicated worktrees and repository-root workflows preserves staged, unstaged,
+and untracked changes without fetching, merging, switching branches, stashing,
+resetting, or committing. Live or unverifiable processes still block a new
+attempt. Initial retries start a fresh agent session from the existing files;
+repairs follow the [follow-up session resumption](reviews.md#follow-up-session-resumption)
+rules. Missing local history does not authorize dirty repository-root setup.
 
 ## Restart a workflow
 

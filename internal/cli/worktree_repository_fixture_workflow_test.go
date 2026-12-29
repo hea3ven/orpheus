@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -288,4 +290,91 @@ func (r *memoryWorktreeRepo) PublicationDiff(ctx context.Context, dir, from, to 
 		paths = append(paths, f.Path)
 	}
 	return strings.Join(paths, "\n"), err
+}
+
+// unavailablePreparation fails WorktreeRoot on DispatchGit without affecting Review's Git checks.
+type unavailablePreparation struct {
+	preparation.Git
+	err error
+}
+
+func (g unavailablePreparation) WorktreeRoot(context.Context, string) (string, error) {
+	return "", g.err
+}
+
+// minimalCheckoutOnlyGit permits only the minimal checkout checks used when
+// resuming an established workflow (PathMode, WorktreeRoot, CurrentBranch) and
+// explicitly denies every other preparation.Git method. Because it does not
+// embed preparation.Git, any new method added to preparation.Git must also be
+// explicitly denied here to compile.
+type minimalCheckoutOnlyGit struct {
+	checkout          preparation.ExistingCheckoutGit
+	err               error
+	pathModeCalls     int
+	worktreeRootCalls int
+	branchCalls       int
+	inspectedDirs     []string
+}
+
+var _ preparation.Git = (*minimalCheckoutOnlyGit)(nil)
+
+func (g *minimalCheckoutOnlyGit) PathMode(path string) (fs.FileMode, error) {
+	g.pathModeCalls++
+	g.inspectedDirs = append(g.inspectedDirs, path)
+	return g.checkout.PathMode(path)
+}
+
+func (g *minimalCheckoutOnlyGit) WorktreeRoot(ctx context.Context, dir string) (string, error) {
+	g.worktreeRootCalls++
+	g.inspectedDirs = append(g.inspectedDirs, dir)
+	return g.checkout.WorktreeRoot(ctx, dir)
+}
+
+func (g *minimalCheckoutOnlyGit) CurrentBranch(ctx context.Context, dir string) (string, error) {
+	g.branchCalls++
+	g.inspectedDirs = append(g.inspectedDirs, dir)
+	return g.checkout.CurrentBranch(ctx, dir)
+}
+
+func (g *minimalCheckoutOnlyGit) CanonicalPath(string) (string, error)                 { return "", g.err }
+func (g *minimalCheckoutOnlyGit) CheckRefFormat(context.Context, string, string) error { return g.err }
+func (g *minimalCheckoutOnlyGit) RemoteURL(context.Context, string, string) (string, error) {
+	return "", g.err
+}
+func (g *minimalCheckoutOnlyGit) LocalBranchExists(context.Context, string, string) (bool, error) {
+	return false, g.err
+}
+func (g *minimalCheckoutOnlyGit) HeadCommit(context.Context, string) (string, error) {
+	return "", g.err
+}
+func (g *minimalCheckoutOnlyGit) FetchBranch(context.Context, string, string) error { return g.err }
+func (g *minimalCheckoutOnlyGit) FetchTaskBranch(context.Context, string, string) (bool, error) {
+	return false, g.err
+}
+func (g *minimalCheckoutOnlyGit) VerifyRef(context.Context, string, string) error { return g.err }
+func (g *minimalCheckoutOnlyGit) RefCommit(context.Context, string, string) (string, error) {
+	return "", g.err
+}
+func (g *minimalCheckoutOnlyGit) CreateBranch(context.Context, string, string, string) error {
+	return g.err
+}
+func (g *minimalCheckoutOnlyGit) CommonDir(context.Context, string) (string, error) { return "", g.err }
+func (g *minimalCheckoutOnlyGit) AddWorktree(context.Context, string, string, string) error {
+	return g.err
+}
+func (g *minimalCheckoutOnlyGit) CheckoutBranch(context.Context, string, string) error { return g.err }
+func (g *minimalCheckoutOnlyGit) HasWorkingTreeChanges(context.Context, string) (bool, error) {
+	return false, g.err
+}
+func (g *minimalCheckoutOnlyGit) DirectRef(context.Context, string, string) (string, error) {
+	return "", g.err
+}
+func (g *minimalCheckoutOnlyGit) CreateRef(context.Context, string, string, string) error {
+	return g.err
+}
+func (g *minimalCheckoutOnlyGit) CommitTree(context.Context, string, string) (string, error) {
+	return "", g.err
+}
+func (g *minimalCheckoutOnlyGit) CheckoutIdentity(context.Context, string) (gitmeta.CheckoutIdentity, error) {
+	return gitmeta.CheckoutIdentity{}, g.err
 }

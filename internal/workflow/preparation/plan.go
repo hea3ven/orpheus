@@ -39,7 +39,6 @@ func (s *Service) planCheckoutPhase(ctx context.Context, current work.State) (In
 	}
 	span.Finish(ctx, logging.StatusSuccess,
 		slog.String("target_kind", string(intent.TargetKind)),
-		slog.Bool("review_follow_up", s.FollowUp != nil),
 	)
 	return intent, nil
 }
@@ -56,28 +55,17 @@ func (s *Service) planCheckout(ctx context.Context, current work.State) (Intent,
 	if err != nil {
 		return Intent{}, err
 	}
-	if active, ok := taskstate.ActiveRun(view); ok {
-		return Intent{}, s.activeDispatchRunError(active)
-	}
-	if _, hasRun := taskstate.LatestRun(view); hasRun && strings.TrimSpace(view.BaselineCommit) == "" {
-		return Intent{}, fmt.Errorf("task %s has prior run history but no recorded task baseline; preserve the checkout and explicitly repair the baseline before retrying", s.Task.ID)
-	}
 	if err := s.validateInitialParent(ctx, s.Task); err != nil {
 		return Intent{}, err
 	}
-	if s.FollowUp == nil {
-		if err := validateExternalReference(s.Repository, s.Task); err != nil {
-			return Intent{}, err
-		}
+	if err := validateExternalReference(s.Repository, s.Task); err != nil {
+		return Intent{}, err
 	}
 
 	repoRootMode := w.Config.IsRepoRoot()
 	lockedTarget, hasLockedTarget, err := resolveLockedTarget(s.Repository, s.Task, view, s.Paths, repoRootMode)
 	if err != nil {
 		return Intent{}, err
-	}
-	if s.FollowUp != nil && !hasLockedTarget {
-		return Intent{}, fmt.Errorf("task %s follow-up cannot preserve target: taskstate target is missing", s.Task.ID)
 	}
 
 	expected, targetKind, err := expectedSetup(s.Paths, s.Repository, s.Task, lockedTarget, hasLockedTarget, repoRootMode)
@@ -87,10 +75,9 @@ func (s *Service) planCheckout(ctx context.Context, current work.State) (Intent,
 	if targetKind == tasktarget.TargetMainSolo {
 		return Intent{}, errors.New("recorded repository-root context is on the default branch; preserve its files and repair the task context before dispatching on a task branch")
 	}
-	continuing := s.continuingRepoRootRun(view, s.Task, expected, targetKind)
 	restarted := w.ResetRequestedAt != nil || (view.CurrentWorkflow > 0 && w.Context() != nil)
 	metadataSyncPending := pendingCrossModeMetadataSync(s.Paths, current, s.Task, expected)
-	if err := ensureEligible(s.Paths, s.Task, expected, s.Repository, repoRootMode, s.FollowUp != nil || continuing || restarted, metadataSyncPending); err != nil {
+	if err := ensureEligible(s.Paths, s.Task, expected, s.Repository, repoRootMode, restarted, metadataSyncPending); err != nil {
 		return Intent{}, err
 	}
 	if err := s.checkCheckoutOwnership(ctx, targetKind, expected); err != nil {
@@ -99,7 +86,6 @@ func (s *Service) planCheckout(ctx context.Context, current work.State) (Intent,
 	return Intent{
 		Expected:     expected,
 		TargetKind:   targetKind,
-		AllowDirty:   s.FollowUp != nil || continuing,
 		OwnedContext: metadataMatches(s.Paths, s.Task.OrpheusMetadata(), expected) || metadataSyncPending,
 	}, nil
 }
@@ -175,22 +161,6 @@ func (s *Service) validateInitialParent(ctx context.Context, item task.Task) err
 		return fmt.Errorf("task %s is not eligible for dispatch: %s", item.ID, gate.Detail())
 	}
 	return nil
-}
-
-// Continuing an unfinished implementation reuses the files, not the agent session.
-// Backend metadata alone cannot authorize dirty reuse without local run history.
-func (s *Service) continuingRepoRootRun(history taskstate.TaskState, taskItem task.Task, expected tasktarget.Target, targetKind tasktarget.TargetKind) bool {
-	if targetKind != tasktarget.TargetRepoRootTeam {
-		return false
-	}
-	if _, ok := taskstate.LatestRun(history); !ok {
-		return false
-	}
-	facts, hasFacts := taskstate.GitFactsFor(s.Paths, history)
-	clean := s.Paths.CanonicalPath
-	return hasFacts && strings.TrimSpace(facts.Branch) == expected.Branch &&
-		pathutil.CleanPath(facts.Worktree, clean) == pathutil.CleanPath(expected.Worktree, clean) &&
-		metadataMatches(s.Paths, taskItem.OrpheusMetadata(), expected)
 }
 
 func lockedTargetFromState(paths state.Paths, repo task.Repository, history taskstate.TaskState) (tasktarget.Target, bool, error) {
@@ -412,20 +382,6 @@ func metadataMatchesRepoRootTaskBranch(paths state.Paths, metadata task.OrpheusM
 	}
 	return metadata.HasBranch && branch != defaultBranch &&
 		metadata.HasWorktree && pathutil.CleanPath(metadata.Worktree, paths.CanonicalPath) == repoPath
-}
-
-func (s *Service) activeDispatchRunError(active taskstate.RunAttempt) error {
-	statePath, pathErr := taskstate.NewStore(s.Paths).Path(s.Repository.ID, s.Task.ID)
-	if pathErr != nil {
-		statePath = "the per-task Orpheus state file"
-	}
-	return fmt.Errorf(
-		"latest run attempt %d is still running; "+
-			"attached supervision has not recorded a terminal boundary; "+
-			"wait for the attached agent to finish or repair %s manually",
-		active.Attempt,
-		statePath,
-	)
 }
 
 func metadataMismatchDetail(metadata task.OrpheusMetadata, expected tasktarget.Target) string {

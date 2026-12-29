@@ -5,7 +5,6 @@ package cli_test
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -152,14 +151,8 @@ func TestIntegrationWorkflowTaskRunInterruptedRepoRootContinuesThroughCompletion
 
 	require.NoError(t, err, "stderr: %s", stderr)
 	assert.Contains(t, stdout, "Recorded completion for "+taskID)
-	interruptedIdx := strings.Index(stderr, "◆ IMPLEMENTATION · resumed\n  ! Attempt 1 interrupted (supervisor_and_child_pids_absent)\n")
-	prepIdx := strings.Index(stderr, "◆ PREPARATION\n")
-	attempt2Idx := strings.Index(stderr, "◆ IMPLEMENTATION\n  Attempt: 2\n")
-	require.NotEqual(t, -1, interruptedIdx, "interruption must be reported under resumed Implementation")
-	require.NotEqual(t, -1, prepIdx)
-	require.NotEqual(t, -1, attempt2Idx)
-	assert.Less(t, interruptedIdx, prepIdx, "interruption must be reported before retry preparation")
-	assert.Less(t, prepIdx, attempt2Idx)
+	assert.Contains(t, stderr, "◆ IMPLEMENTATION · resumed\n  ! Attempt 1 interrupted (supervisor_and_child_pids_absent)\n\n◆ IMPLEMENTATION\n  Attempt: 2\n")
+	assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed", "◆ IMPLEMENTATION", "◆ REVIEW"}, extractPhaseHeadings(stderr))
 	assert.NotContains(t, stderr, "Attempt 1 interrupted (supervisor_and_child_pids_absent) (")
 	assert.Contains(t, stderr, "✓ Agent finished successfully (")
 	final, item := fixture.loadFinalTask(taskID)

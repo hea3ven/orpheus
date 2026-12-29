@@ -15,7 +15,6 @@ import (
 
 type preparationCompleted struct {
 	preparation.ContextEstablished
-	followUp *taskstate.ReviewFollowUp
 }
 
 type implementationCaptured struct{ owner work.AttemptRef }
@@ -25,20 +24,18 @@ func (preparationCompleted) phaseOutcome()   {}
 func (implementationCaptured) phaseOutcome() {}
 func (implementationRetry) phaseOutcome()    {}
 
-func (s Controller) retryImplementation(current work.State, inv *advanceInvocation, retry implementation.RetryRequested) (phaseDriver, error) {
+func (s Controller) retryImplementation(ctx context.Context, current work.State, inv *advanceInvocation, retry implementation.RetryRequested) (phaseDriver, error) {
+	w := current.ActiveWorkflow()
 	if retry.FollowUp != nil {
-		var cfg work.WorkflowConfig
-		if w := current.ActiveWorkflow(); w != nil {
-			cfg = w.Config
-		}
-		if _, err := review.ResolveFollowUpReviewPipeline(s.Paths, inv.base.Source.Repository, cfg); err != nil {
+		if _, err := review.ResolveFollowUpReviewPipeline(s.Paths, inv.base.Source.Repository, w.Config); err != nil {
 			return phaseDriver{}, err
 		}
 	}
-	return s.preparationDriver(inv, retry.FollowUp, false)
+	setup := preparation.SetupFromContext(*w.Context(), preparation.TaskWorktreeLifecycleReused)
+	return s.implementationEntry(ctx, inv, retry.FollowUp, setup, true)
 }
 
-func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, resumed bool) (phaseDriver, error) {
+func (s Controller) preparationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
 	base := inv.base
 	backend, err := s.BackendFactory(base.Source)
 	if err != nil {
@@ -51,7 +48,6 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 		Git:        s.DispatchGit,
 		Backend:    backend,
 		Parents:    s.Parents,
-		FollowUp:   followUp,
 		Reporter:   s.reporter(),
 		Logger:     s.Logger,
 	}
@@ -66,12 +62,17 @@ func (s Controller) preparationDriver(inv *advanceInvocation, followUp *taskstat
 				return runPhase(op), nil
 			}
 			outcome, _ := selected.Outcome()
-			return endPhase(preparationCompleted{ContextEstablished: outcome, followUp: followUp}), nil
+			return endPhase(preparationCompleted{ContextEstablished: outcome}), nil
 		},
 	}, nil
 }
 
-func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup preparation.Setup) (phaseDriver, error) {
+func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocation, followUp *taskstate.ReviewFollowUp, setup preparation.Setup, verifyCheckout bool) (phaseDriver, error) {
+	if verifyCheckout {
+		if err := preparation.VerifyEstablishedCheckout(ctx, s.DispatchGit, setup.WorktreePath, setup.Branch); err != nil {
+			return phaseDriver{}, err
+		}
+	}
 	// Preparation can activate the task, and its title can change during an attached review.
 	base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
 	if err != nil {

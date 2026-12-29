@@ -218,15 +218,13 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Contains(t, f.agent.contexts[1], "- **Workflow:** 2")
 			assert.Contains(t, f.agent.contexts[1], "- **Implementation attempt:** 1")
 
-			// A normal continuation preserves later edits and does not select a new tip.
+			// A normal continuation preserves later edits and transitions directly to Implementation.
 			checkout.write("continue.txt", "operator edit after reset\n")
 			f.withAgentExitingWithoutCompletion(1)
 			_, stderr, err = f.execute("task", "run", taskID)
 			require.NoError(t, err, stderr)
-			assert.Contains(t, stderr, "◆ PREPARATION\n  Baseline: "+advanced[:7]+"\n\n")
-			assert.NotContains(t, stderr, "Marked task in progress")
-			assert.NotContains(t, stderr, "Reset checkout")
-			assert.NotContains(t, stderr, "Established baseline")
+			assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed", "◆ IMPLEMENTATION"}, extractPhaseHeadings(stderr))
+			assert.Contains(t, stderr, "◆ IMPLEMENTATION · resumed\n  Attempt: 1\n  Status: previous attempt exited without completion\n\n◆ IMPLEMENTATION\n  Attempt: 2\n")
 			continued, _ := f.loadFinalTask(taskID)
 			assert.Equal(t, advanced, continued.BaselineCommit)
 			assert.Equal(t, "operator edit after reset\n", checkout.files["continue.txt"])
