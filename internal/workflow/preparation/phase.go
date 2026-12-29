@@ -11,7 +11,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/pathutil"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -28,7 +27,6 @@ type Service struct {
 	Git                  Git
 	Backend              Backend
 	Parents              task.Getter
-	FollowUp             *taskstate.ReviewFollowUp
 	Reporter             progress.Reporter
 	Logger               *slog.Logger
 	setup                *Setup
@@ -45,7 +43,6 @@ func (s *Service) reporter() progress.Reporter {
 type Intent struct {
 	Expected     tasktarget.Target
 	TargetKind   tasktarget.TargetKind
-	AllowDirty   bool
 	OwnedContext bool
 }
 
@@ -108,8 +105,9 @@ func (s *Service) checkoutOperation(recorded *work.WorkContext) phaseexec.Operat
 	}}
 }
 
-// Repairs and retries can verify an established dedicated checkout without
-// touching the repository root, shared refs or source lifecycle.
+// Same-mode resets and interrupted-Preparation recovery can reuse an
+// established dedicated checkout without touching the repository root,
+// shared refs or source lifecycle.
 func (s *Service) reusingWorktree(c *work.WorkContext) bool {
 	if c == nil || s.Task.Status != task.StatusInProgress {
 		return false
@@ -135,7 +133,7 @@ func (s *Service) prepareCheckout(ctx context.Context, current work.State, reuse
 			RepoID: s.Repository.ID, RepoName: s.Repository.Name, RepoPath: s.Repository.Path,
 			DefaultBranch: s.Repository.DefaultBranch, TaskID: s.Task.ID, Branch: intent.Expected.Branch, Paths: s.Paths,
 		},
-		AllowDirty: intent.AllowDirty, OwnedContext: intent.OwnedContext, reuseOnly: reuse,
+		OwnedContext: intent.OwnedContext, reuseOnly: reuse,
 	}
 	git := s.Git
 	var setup Setup

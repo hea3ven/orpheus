@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -23,9 +24,6 @@ const (
 
 type SetupOptions struct {
 	tasktarget.TaskWorktreeOptions
-	// AllowDirty reuses a validated repo-root target without switching branches
-	// or synchronizing with origin. The caller must establish task ownership.
-	AllowDirty bool
 	// OwnedContext permits reuse of a recorded task branch without refreshing it.
 	// The caller must establish matching task and directory ownership.
 	OwnedContext bool
@@ -179,8 +177,7 @@ func SetupTaskWorktree(ctx context.Context, opts SetupOptions, commands Worktree
 
 // SetupRepoRootTaskBranch prepares the registered repo root on the deterministic task branch.
 //
-// Initial setup requires a clean checkout. Owned dirty retries validate the
-// existing task branch without fetching, switching branches, or changing files.
+// Initial setup requires a clean checkout.
 func SetupRepoRootTaskBranch(ctx context.Context, opts SetupOptions, commands RepoRootCommands) (Setup, error) {
 	plan, err := tasktarget.ExpectedTaskWorktree(opts.TaskWorktreeOptions)
 	if err != nil {
@@ -192,7 +189,7 @@ func SetupRepoRootTaskBranch(ctx context.Context, opts SetupOptions, commands Re
 		Lifecycle:    TaskWorktreeLifecycleReused,
 	}
 
-	repoRoot, err := validateRepoRootTaskBranchRun(ctx, commands, plan, opts.AllowDirty)
+	repoRoot, err := validateRepoRootTaskBranchRun(ctx, commands, plan)
 	if err != nil {
 		return Setup{}, err
 	}
@@ -203,7 +200,7 @@ func SetupRepoRootTaskBranch(ctx context.Context, opts SetupOptions, commands Re
 	if current != plan.DefaultBranch && current != plan.Branch {
 		return Setup{}, fmt.Errorf("repo root is on unrelated branch %q; expected default branch %q or task branch %q", current, plan.DefaultBranch, plan.Branch)
 	}
-	if opts.OwnedContext || opts.AllowDirty {
+	if opts.OwnedContext {
 		if err := checkCurrentBranch(ctx, commands, repoRoot, plan.Branch, "task branch"); err != nil {
 			return Setup{}, fmt.Errorf("prepare repo-root task branch run %s: %w", plan.TaskID, err)
 		}
@@ -296,7 +293,7 @@ func createTaskWorktree(ctx context.Context, commands WorktreeCommands, repoRoot
 	return commands.AddWorktree(ctx, repoRoot, plan.WorktreePath, plan.Branch)
 }
 
-func validateRepoRootTaskBranchRun(ctx context.Context, commands RepoRootCommands, plan tasktarget.Plan, allowDirty bool) (string, error) {
+func validateRepoRootTaskBranchRun(ctx context.Context, commands RepoRootCommands, plan tasktarget.Plan) (string, error) {
 	repoRoot, err := commands.WorktreeRoot(ctx, plan.RepoPath)
 	if err != nil {
 		return "", fmt.Errorf(
@@ -334,16 +331,14 @@ func validateRepoRootTaskBranchRun(ctx context.Context, commands RepoRootCommand
 			err,
 		)
 	}
-	if !allowDirty {
-		if err := revisions.RequireClean(ctx, commands, repoRoot, "with --repo-root"); err != nil {
-			return "", fmt.Errorf(
-				"prepare repo-root task branch run %s for repo %s (%s): %w",
-				plan.TaskID,
-				plan.RepoID,
-				plan.RepoName,
-				err,
-			)
-		}
+	if err := revisions.RequireClean(ctx, commands, repoRoot, "with --repo-root"); err != nil {
+		return "", fmt.Errorf(
+			"prepare repo-root task branch run %s for repo %s (%s): %w",
+			plan.TaskID,
+			plan.RepoID,
+			plan.RepoName,
+			err,
+		)
 	}
 	return repoRoot, nil
 }
@@ -447,4 +442,48 @@ type ProbeGit interface {
 	PathMode(string) (fs.FileMode, error)
 	CanonicalPath(string) (string, error)
 	VerifyRef(context.Context, string, string) error
+}
+
+// ExistingCheckoutGit supplies the minimal local checks needed to confirm an
+// established checkout directory and task branch before resuming implementation.
+type ExistingCheckoutGit interface {
+	PathMode(path string) (fs.FileMode, error)
+	WorktreeRoot(ctx context.Context, dir string) (string, error)
+	CurrentBranch(ctx context.Context, dir string) (string, error)
+}
+
+// VerifyEstablishedCheckout confirms that the recorded work directory exists as
+// a Git checkout root on the expected task branch without mutating Git state,
+// consulting remotes, or reconciling task-source metadata.
+func VerifyEstablishedCheckout(ctx context.Context, commands ExistingCheckoutGit, dir, branch string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir = filepath.Clean(strings.TrimSpace(dir))
+	branch = strings.TrimSpace(branch)
+	mode, err := commands.PathMode(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("recorded checkout %q for task branch %q is missing; restore the checkout before retrying", dir, branch)
+		}
+		return fmt.Errorf("inspect recorded checkout %q for task branch %q: %w; repair the checkout before retrying", dir, branch, err)
+	}
+	if !mode.IsDir() {
+		return fmt.Errorf("recorded checkout %q for task branch %q is not a directory; repair the checkout before retrying", dir, branch)
+	}
+	root, err := commands.WorktreeRoot(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("recorded checkout %q for task branch %q is not a valid Git checkout: %w; repair the checkout before retrying", dir, branch, err)
+	}
+	if filepath.Clean(root) != dir {
+		return fmt.Errorf("recorded checkout %q for task branch %q resolves to Git root %q; repair the checkout before retrying", dir, branch, root)
+	}
+	current, err := commands.CurrentBranch(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("verify recorded checkout %q is on task branch %q: %w; repair the checkout before retrying", dir, branch, err)
+	}
+	if current != branch {
+		return fmt.Errorf("recorded checkout %q is on branch %q, expected task branch %q; switch to %q or repair the checkout before retrying", dir, current, branch, branch)
+	}
+	return nil
 }

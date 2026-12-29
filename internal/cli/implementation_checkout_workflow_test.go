@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -136,51 +138,40 @@ func TestIntegrationWorkflowTaskRunPreservesRecordedCheckoutAndBaselineAcrossRet
 			checkout.write("draft.txt", "unstaged operator draft")
 			checkout.write("untracked.txt", "keep untracked work")
 			files, index := maps.Clone(checkout.files), maps.Clone(checkout.index)
-			// Owned continuation needs local Git metadata, not a working remote.
-			repo.remotes["origin"] = "/fixture/offline-origin.git"
+			// Continuation reuses the established context directly without repeating Preparation.
+			delete(repo.remotes, "origin")
 			delete(repo.originHeads, "main")
+			baselineRef := before.Work.ActiveWorkflow().Context().CheckpointRef
+			delete(repo.refs, baselineRef)
 			fixture.mustExecute("repo", "config", "set", "alpha", "branch-template", "changed/{{task_title}}")
+			minimalGit := &minimalCheckoutOnlyGit{checkout: fixture.options.Dependencies.DispatchGit, err: errors.New("continuation repeated preparation")}
+			fixture.options.Dependencies.DispatchGit = minimalGit
+			listCallsBefore := fixture.backend.listCalls
+			markCallsBefore := len(fixture.backend.markCalls)
 
 			_, stderr3 := fixture.mustExecute("task", "run", taskID)
-			assert.Contains(t, stderr3, "◆ PREPARATION\n  Baseline: "+baseline[:7]+"\n\n")
-			assert.NotContains(t, stderr3, "Baseline: "+laterHead[:7], "existing baseline context must not report later HEAD")
-			if mode == "repo-root" {
-				assert.Contains(t, stderr3, "  ✓ Using "+branch+" in "+dir+"\n")
-			} else {
-				assert.Contains(t, stderr3, "  ✓ Reused worktree "+dir+" on "+branch+"\n")
-			}
-			assert.NotContains(t, stderr3, "Marked task in progress")
-			assert.NotContains(t, stderr3, "Established baseline")
+			assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed", "◆ IMPLEMENTATION"}, extractPhaseHeadings(stderr3))
+			assert.Contains(t, stderr3, "◆ IMPLEMENTATION · resumed\n  Attempt: 1\n  Status: previous attempt exited without completion\n\n◆ IMPLEMENTATION\n  Attempt: 2\n  Implementer: recovery-impl\n")
+			assert.Equal(t, 1, minimalGit.pathModeCalls)
+			assert.Equal(t, 1, minimalGit.worktreeRootCalls)
+			assert.Equal(t, 1, minimalGit.branchCalls)
+			assert.Equal(t, []string{dir, dir, dir}, minimalGit.inspectedDirs, "minimal verification inspects only the recorded checkout directory")
+			assert.Equal(t, listCallsBefore, fixture.backend.listCalls, "continuation must not query other tasks for ownership")
+			assert.Len(t, fixture.backend.markCalls, markCallsBefore, "continuation must not reactivate the task")
 
 			retried, retriedTask := fixture.loadFinalTask(taskID)
 			assertPersistedTaskTarget(t, retried, retriedTask, branch, dir)
 			require.Len(t, retried.Runs, 2)
 			assert.Equal(t, before.Runs[0], retried.Runs[0])
 			assert.Equal(t, baseline, retried.BaselineCommit, "a later HEAD must not replace the task baseline")
+			assert.Equal(t, baselineRef, retried.Work.ActiveWorkflow().Context().CheckpointRef)
 			assert.Equal(t, laterHead, checkout.head)
 			assert.Equal(t, "operator revision\n", checkout.files[file])
 			assert.Equal(t, files, checkout.files, "continuation preserves unstaged and untracked work")
 			assert.Equal(t, index, checkout.index, "continuation preserves the staged version")
 			require.Len(t, fixture.agent.launches, 2)
 			assert.Equal(t, dir, fixture.agent.launches[1].dir)
-
-			baselineRef := retried.Work.ActiveWorkflow().Context().CheckpointRef
-			delete(repo.refs, baselineRef)
-			_, stderr4, err := fixture.execute("task", "run", taskID)
-
-			require.ErrorContains(t, err, "revision retention ref no longer identifies the recorded commit")
-			assert.Contains(t, stderr4, "  Baseline: "+baseline[:7]+"\n")
-			if mode == "repo-root" {
-				assert.Contains(t, stderr4, "  ✓ Using "+branch+" in "+dir+"\n")
-			} else {
-				assert.Contains(t, stderr4, "  ✓ Reused worktree "+dir+" on "+branch+"\n")
-			}
-			assert.NotContains(t, stderr4, "Established baseline")
-			preserved, preservedTask := fixture.loadFinalTask(taskID)
-			assert.Equal(t, retried, preserved, "refusal must not invent a baseline or append run history")
-			assert.Equal(t, retriedTask, preservedTask)
-			assert.NotContains(t, repo.refs, baselineRef)
-			assert.Len(t, fixture.agent.launches, 2)
+			assert.Equal(t, branch, fixture.agent.launches[1].environment["ORPHEUS_BRANCH"])
 		})
 	}
 }
@@ -409,59 +400,113 @@ func TestIntegrationWorkflowTaskRunDirtyRepoRootDoesNotBlockWorktreeDispatch(t *
 	assert.Equal(t, branch, root.branch)
 }
 
-func TestIntegrationWorkflowTaskRunRepoRootContinuationRejectsConflictingTargets(t *testing.T) {
-	for _, scenario := range []struct {
-		name      string
-		change    func(*taskWorkflowFixture, *memoryWorktree, string)
-		wantError string
-	}{
-		{"branch mismatch", func(f *taskWorkflowFixture, _ *memoryWorktree, id string) {
-			f.withBackendTarget(id, "other", taskWorkflowRepoRoot)
-		}, "not tied to"},
-		{"directory mismatch", func(f *taskWorkflowFixture, _ *memoryWorktree, id string) {
-			f.withBackendTarget(id, "orpheus/"+id, "/fixture/other")
-		}, "not tied to"},
-		{"missing metadata", func(f *taskWorkflowFixture, _ *memoryWorktree, id string) {
-			item := f.backend.tasks[id]
-			item.Metadata = nil
-			f.backend.tasks[id] = item
-		}, "not tied to"},
-		{"operator switched branch", func(_ *taskWorkflowFixture, checkout *memoryWorktree, _ string) {
-			checkout.branch = "operator/other"
-			checkout.refs["refs/heads/"+checkout.branch] = checkout.head
-		}, "repo root is on unrelated branch"},
-		{"operator detached HEAD", func(_ *taskWorkflowFixture, checkout *memoryWorktree, _ string) {
-			checkout.branch = ""
-		}, "HEAD is detached"},
-		{"another owner", func(f *taskWorkflowFixture, _ *memoryWorktree, _ string) {
-			owner := f.createOpenTask("Other owner")
-			require.NoError(f.t, f.backend.MarkInProgress(f.t.Context(), owner, "orpheus/"+owner, taskWorkflowRepoRoot))
-		}, "already has non-closed task"},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			fixture := newCommandWorkflow(t).withTaskRunner()
-			taskID := fixture.withOpenTask()
-			repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			agentFailed := errors.New("implementer stopped")
-			fixture.withFailingAgent(agentFailed)
-			fixture.mustExecute("task", "start", "--repo-root", taskID)
-			_, _, err := fixture.execute("task", "run", taskID)
-			require.ErrorIs(t, err, agentFailed)
-			root := repo.worktrees[taskWorkflowRepoRoot]
-			root.write("draft.txt", "operator draft")
-			scenario.change(fixture, root, taskID)
-			checkoutBefore := snapshotFixtureCheckout(root)
-			before, item := fixture.loadFinalTask(taskID)
+func TestIntegrationWorkflowTaskRunContinuationRequiresValidExistingCheckout(t *testing.T) {
+	notGitErr := errors.New("not a git repository")
+	for _, mode := range []string{"worktree", "repo-root"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, scenario := range []struct {
+				name      string
+				change    func(*taskWorkflowFixture, *memoryWorktreeRepo, *memoryWorktree, string)
+				wantError []string
+				wantCause error
+			}{
+				{
+					name: "missing directory",
+					change: func(f *taskWorkflowFixture, repo *memoryWorktreeRepo, checkout *memoryWorktree, _ string) {
+						if mode == "worktree" {
+							delete(repo.worktrees, checkout.dir)
+							return
+						}
+						f.options.Dependencies.DispatchGit = missingCheckoutGit{Git: f.options.Dependencies.DispatchGit}
+					},
+					wantError: []string{"is missing", "restore the checkout before retrying"},
+				},
+				{
+					name: "non-directory path",
+					change: func(_ *taskWorkflowFixture, repo *memoryWorktreeRepo, checkout *memoryWorktree, _ string) {
+						if repo.pathModes == nil {
+							repo.pathModes = make(map[string]fs.FileMode)
+						}
+						repo.pathModes[checkout.dir] = 0o644
+					},
+					wantError: []string{"is not a directory", "repair the checkout before retrying"},
+				},
+				{
+					name: "not a git checkout",
+					change: func(f *taskWorkflowFixture, _ *memoryWorktreeRepo, _ *memoryWorktree, _ string) {
+						f.options.Dependencies.DispatchGit = unavailablePreparation{Git: f.options.Dependencies.DispatchGit, err: notGitErr}
+					},
+					wantError: []string{"not a valid Git checkout", "repair the checkout before retrying"},
+					wantCause: notGitErr,
+				},
+				{
+					name: "mismatched git root",
+					change: func(f *taskWorkflowFixture, _ *memoryWorktreeRepo, _ *memoryWorktree, _ string) {
+						f.options.Dependencies.DispatchGit = mismatchedRootGit{Git: f.options.Dependencies.DispatchGit, root: "/fixture/other-root"}
+					},
+					wantError: []string{"resolves to Git root", "/fixture/other-root", "repair the checkout before retrying"},
+				},
+				{
+					name: "operator switched branch",
+					change: func(_ *taskWorkflowFixture, _ *memoryWorktreeRepo, checkout *memoryWorktree, _ string) {
+						checkout.branch = "operator/other"
+						checkout.refs["refs/heads/"+checkout.branch] = checkout.head
+					},
+					wantError: []string{`is on branch "operator/other"`, "expected task branch", "repair the checkout before retrying"},
+				},
+				{
+					name: "operator detached HEAD",
+					change: func(_ *taskWorkflowFixture, _ *memoryWorktreeRepo, checkout *memoryWorktree, _ string) {
+						checkout.branch = ""
+					},
+					wantError: []string{"HEAD is detached", "repair the checkout before retrying"},
+				},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					fixture := newCommandWorkflow(t).withTaskRunner()
+					taskID := fixture.withOpenTask()
+					repo := fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+					agentFailed := errors.New("implementer stopped")
+					fixture.withFailingAgent(agentFailed)
+					branch, dir := fixture.expectedTarget(taskID)
+					if mode == "repo-root" {
+						dir = taskWorkflowRepoRoot
+						fixture.mustExecute("task", "start", "--repo-root", taskID)
+					}
+					_, _, err := fixture.execute("task", "run", taskID)
+					require.ErrorIs(t, err, agentFailed)
+					checkout, err := repo.checkout(dir)
+					require.NoError(t, err)
+					checkout.write("draft.txt", "operator draft")
+					worktreeCount := len(repo.worktrees)
+					scenario.change(fixture, repo, checkout, taskID)
+					checkoutBefore := snapshotFixtureCheckout(checkout)
+					before, item := fixture.loadFinalTask(taskID)
 
-			_, _, err = fixture.execute("task", "run", taskID)
+					_, stderr, err := fixture.execute("task", "run", taskID)
 
-			require.ErrorContains(t, err, scenario.wantError)
-			final, finalTask := fixture.loadFinalTask(taskID)
-			assert.Equal(t, before, final)
-			assert.Equal(t, item, finalTask)
-			assert.Len(t, fixture.agent.launches, 1)
-			assert.Len(t, repo.worktrees, 1)
-			assert.Equal(t, checkoutBefore, snapshotFixtureCheckout(root))
+					require.Error(t, err)
+					if scenario.wantCause != nil {
+						assert.ErrorIs(t, err, scenario.wantCause)
+					}
+					assert.ErrorContains(t, err, dir)
+					assert.ErrorContains(t, err, branch)
+					for _, want := range scenario.wantError {
+						assert.ErrorContains(t, err, want)
+					}
+					assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed"}, extractPhaseHeadings(stderr))
+					final, finalTask := fixture.loadFinalTask(taskID)
+					assert.Equal(t, before, final)
+					assert.Equal(t, item, finalTask)
+					assert.Len(t, fixture.agent.launches, 1)
+					if scenario.name == "missing directory" && mode == "worktree" {
+						assert.Nil(t, repo.worktrees[dir], "missing worktree must not be recreated automatically")
+					} else {
+						assert.Len(t, repo.worktrees, worktreeCount)
+						assert.Equal(t, checkoutBefore, snapshotFixtureCheckout(checkout))
+					}
+				})
+			}
 		})
 	}
 }
@@ -661,7 +706,7 @@ func TestIntegrationWorkflowTaskRunRecoversPartialAndMissingWorktreeSetup(t *tes
 		assert.NotContains(t, stderr2, "Created branch")
 	})
 
-	t.Run("missing established worktree stops on context write failure then recreates with baseline context", func(t *testing.T) {
+	t.Run("missing established worktree requires operator restoration before retry", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
 		id := f.withOpenTask()
 		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
@@ -676,27 +721,58 @@ func TestIntegrationWorkflowTaskRunRecoversPartialAndMissingWorktreeSetup(t *tes
 		laterHead := f.commitOperatorChanges(checkout, "Later commit")
 		require.NotEqual(t, baseline, laterHead)
 		delete(repo.worktrees, worktreeDir)
+		before, beforeTask := f.loadFinalTask(id)
 
-		writeErr := errors.New("stderr closed before preparation baseline context")
-		err = f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Baseline: " + baseline[:7], err: writeErr}, "task", "run", id)
-		require.ErrorIs(t, err, writeErr)
-		assert.Nil(t, repo.worktrees[worktreeDir], "failed baseline context write must stop before recreating worktree")
+		_, stderrMissing, err := f.runError("", "task", "run", id)
+		require.ErrorContains(t, err, worktreeDir)
+		assert.ErrorContains(t, err, branch)
+		assert.ErrorContains(t, err, "is missing")
+		assert.ErrorContains(t, err, "restore the checkout before retrying")
+		assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed"}, extractPhaseHeadings(stderrMissing))
+		assert.Nil(t, repo.worktrees[worktreeDir], "missing established worktree must not be recreated automatically")
 		assert.Len(t, f.agent.launches, 1)
+		unchanged, unchangedTask := f.loadFinalTask(id)
+		assert.Equal(t, before, unchanged)
+		assert.Equal(t, beforeTask, unchangedTask)
 
+		// Once the operator restores the worktree on the task branch, retry continues directly into Implementation.
+		require.NoError(t, repo.AddWorktree(t.Context(), repo.root, worktreeDir, branch))
 		_, stderr := f.run("", "task", "run", id)
 		expected := strings.Join([]string{
-			"◆ PREPARATION",
-			"  Baseline: " + baseline[:7],
+			"◆ IMPLEMENTATION · resumed",
+			"  Attempt: 1",
+			"  Status: previous attempt exited without completion",
 			"",
-			"  ✓ Recreated worktree " + worktreeDir + " on " + branch,
+			"◆ IMPLEMENTATION",
+			"  Attempt: 2",
 		}, "\n")
-		assert.Contains(t, stderr, expected+"\n\n◆ IMPLEMENTATION\n")
-		assert.Equal(t, 1, strings.Count(stderr, "Baseline: "), "baseline context is not repeated after reuse probe")
-		assert.NotContains(t, stderr, "Baseline: "+laterHead[:7], "baseline context shows original baseline, not current HEAD")
-		assert.NotContains(t, stderr, "Created branch")
-		assert.NotContains(t, stderr, "Marked task in progress")
-		assert.NotContains(t, stderr, "Established baseline")
+		assert.Equal(t, []string{"◆ IMPLEMENTATION · resumed", "◆ IMPLEMENTATION"}, extractPhaseHeadings(stderr))
+		assert.Contains(t, stderr, expected+"\n")
+		final, _ := f.loadFinalTask(id)
+		require.Len(t, final.Runs, 2)
+		assert.Equal(t, baseline, final.BaselineCommit)
+		restored, err := repo.checkout(worktreeDir)
+		require.NoError(t, err)
+		assert.Equal(t, laterHead, restored.head)
+		assert.Equal(t, "progress\n", restored.files["work.txt"])
 	})
+}
+
+type missingCheckoutGit struct {
+	preparation.Git
+}
+
+func (missingCheckoutGit) PathMode(string) (fs.FileMode, error) {
+	return 0, fs.ErrNotExist
+}
+
+type mismatchedRootGit struct {
+	preparation.Git
+	root string
+}
+
+func (g mismatchedRootGit) WorktreeRoot(context.Context, string) (string, error) {
+	return g.root, nil
 }
 
 type failingAddWorktreeGit struct {

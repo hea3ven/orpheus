@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
@@ -321,12 +322,12 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 	}
 	if w.Context() == nil {
 		_, resumed := w.LastPhase().(*work.PreparationPhase)
-		return s.preparationDriver(inv, nil, resumed)
+		return s.preparationDriver(inv, resumed)
 	}
 	switch phase := w.LastPhase().(type) {
 	case nil, *work.PreparationPhase:
 		_, resumed := phase.(*work.PreparationPhase)
-		return s.preparationDriver(inv, nil, resumed)
+		return s.preparationDriver(inv, resumed)
 	case *work.ImplementationPhase:
 		return implementationDriver(implementation.NewPhase(s.implementationOptions(inv)), true), nil
 	case *work.ReviewPhase:
@@ -356,15 +357,12 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 	case phaseStopped:
 		return phaseDriver{}, nil
 	case preparationCompleted:
-		return s.implementationEntry(ctx, inv, outcome.followUp, outcome.Setup)
+		return s.implementationEntry(ctx, inv, nil, outcome.Setup, false)
 	case implementationRetry:
-		return s.retryImplementation(current, inv, outcome.RetryRequested)
+		return s.retryImplementation(ctx, current, inv, outcome.RetryRequested)
 	case repairRequested:
-		if !outcome.PipelineRanThisInvocation {
-			return s.preparationDriver(inv, &outcome.FollowUp, false)
-		}
 		setup := preparation.SetupFromContext(*current.ActiveWorkflow().Context(), preparation.TaskWorktreeLifecycleReused)
-		return s.implementationEntry(ctx, inv, &outcome.FollowUp, setup)
+		return s.implementationEntry(ctx, inv, &outcome.FollowUp, setup, !outcome.PipelineRanThisInvocation)
 	case implementationCaptured:
 		base, err := s.resolveTask(ctx, inv.base.TaskID(), "task run", true)
 		if err != nil {
@@ -391,6 +389,13 @@ func (opts AdvanceOptions) gitBranchUpdatePolicy() branchsync.TaskBranchUpdatePo
 }
 
 func checkRunSource(item task.Task, current work.State) error {
+	if len(current.Workflows) > 0 && item.Status != task.StatusOpen && item.Status != task.StatusInProgress && item.Status != task.StatusClosed {
+		status := strings.TrimSpace(string(item.Status))
+		if status == "" {
+			status = "-"
+		}
+		return fmt.Errorf("task %s is not eligible for dispatch: status %s is not open or Orpheus-owned in_progress", item.ID, status)
+	}
 	if item.Status != task.StatusOpen {
 		return nil
 	}

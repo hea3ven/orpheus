@@ -28,6 +28,7 @@ type memoryTaskBackend struct {
 	nextID    int
 	markError error
 	markCalls []string
+	listCalls int
 }
 
 func newMemoryTaskBackend(tasks []taskmodel.Task) *memoryTaskBackend {
@@ -55,6 +56,7 @@ func (b *memoryTaskBackend) Get(_ context.Context, id string) (taskmodel.Task, e
 func (b *memoryTaskBackend) List(context.Context) ([]taskmodel.Task, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.listCalls++
 	ids := make([]string, 0, len(b.tasks))
 	for id := range b.tasks {
 		ids = append(ids, id)
