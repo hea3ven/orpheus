@@ -10,10 +10,7 @@ import (
 )
 
 func (s *Phase) publicationReady(latest taskstate.ReviewAttempt) (PhaseSelection, error) {
-	if s.attempt.Review.Address.RepositoryID == "" {
-		s.attempt = AdmittedReview{Review: latest}
-	}
-	return finish(PublicationReady{Review: s.attempt}), nil
+	return finish(PublicationReady{Review: latest.Address}), nil
 }
 
 // AbortChange records the operator's decision to stop the current review.

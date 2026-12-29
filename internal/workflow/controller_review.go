@@ -6,12 +6,11 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-type publicationReady struct{ review ReviewAttemptContext }
+type publicationReady struct{ review work.AttemptRef }
 type repairRequested struct{ review.RepairNeeded }
 
 func (publicationReady) phaseOutcome() {}
@@ -44,17 +43,10 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 			return review.CheckoutRecoveryOptions{Owner: latest.Address, Restore: s.ReviewEffects.RestoreCandidate,
 				Prompt: presentation.PromptCheckoutRecovery, Output: presentation.Stderr}, err
 		},
-		Finished: func(r review.AdmittedReview, status taskstate.ReviewStatus) {
-			inv.result.Review = &ReviewLifecycleOutcome{Kind: lifecycleKind(status), Context: reviewAttemptContext(base, r)}
-		},
-		Recovered: func(r taskstate.ReviewAttempt, inspection phaseexec.AttachedExecutionInspection) {
-			outcome := reviewLifecycleOutcome(ReviewAttemptContext{ReviewContext: base, Review: r}, inspection)
-			inv.result.Review = &outcome
-		},
 	}, entry)
 }
 
-func reviewDriver(base ReviewContext, phase *review.Phase, resumed bool) phaseDriver {
+func reviewDriver(phase *review.Phase, resumed bool) phaseDriver {
 	return phaseDriver{
 		phase:   progress.Phase{Kind: progress.PhaseReview, Resumed: resumed},
 		execute: phase.Execute,
@@ -73,26 +65,9 @@ func reviewDriver(base ReviewContext, phase *review.Phase, resumed bool) phaseDr
 			case review.RepairNeeded:
 				return endPhase(repairRequested{outcome}), nil
 			case review.PublicationReady:
-				return endPhase(publicationReady{review: reviewAttemptContext(base, outcome.Review)}), nil
+				return endPhase(publicationReady{review: outcome.Review}), nil
 			default:
 				return phaseSelection{}, errors.New("review returned no operation or outcome")
 			}
 		}}
-}
-
-func lifecycleKind(status taskstate.ReviewStatus) ReviewLifecycleOutcomeKind {
-	switch status {
-	case taskstate.ReviewStatusPassed:
-		return ReviewLifecycleOutcomePassed
-	case taskstate.ReviewStatusBlocked:
-		return ReviewLifecycleOutcomeBlocked
-	case taskstate.ReviewStatusWaitingForManual:
-		return ReviewLifecycleOutcomeWaitingForManual
-	case taskstate.ReviewStatusWaitingForAutomatedDecision:
-		return ReviewLifecycleOutcomeWaitingForAutomatedDecision
-	case taskstate.ReviewStatusAborted:
-		return ReviewLifecycleOutcomeAborted
-	default:
-		return ReviewLifecycleOutcomeOperationalFail
-	}
 }

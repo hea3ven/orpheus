@@ -14,16 +14,8 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-// PublicationResult reports delivery, not task-source closure or worktree cleanup.
-type PublicationResult struct {
-	TaskID          string
-	Branch          string
-	DeliveredCommit string
-	PRURL           string
-}
-
 type publicationDelivered struct{ Outcome delivery.Outcome }
-type externalReviewMerged struct{ PRURL string }
+type externalReviewMerged struct{}
 
 func (publicationDelivered) phaseOutcome() {}
 func (externalReviewMerged) phaseOutcome() {}
@@ -127,19 +119,10 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 func (s Controller) finishExternalReview(inv *advanceInvocation, outcome externalreview.Outcome) (phaseSelection, error) {
 	base := inv.base
 	switch outcome := outcome.(type) {
-	case externalreview.Reconciled:
-		inv.result.ExternalReview = &ExternalReviewResult{TaskID: base.TaskID(), Reconciled: true}
-		return endPhase(phaseStopped{}), nil
-	case externalreview.Open:
-		inv.result.ExternalReview = &ExternalReviewResult{
-			TaskID:  base.TaskID(),
-			PRURL:   outcome.PRURL,
-			Updated: outcome.Updated,
-			Reason:  outcome.Reason,
-		}
+	case externalreview.Reconciled, externalreview.Open:
 		return endPhase(phaseStopped{}), nil
 	case externalreview.Merged:
-		return endPhase(externalReviewMerged{PRURL: outcome.PRURL}), nil
+		return endPhase(externalReviewMerged{}), nil
 	case externalreview.ClosedUnmerged:
 		return phaseSelection{}, fmt.Errorf("task %s PR %s is closed without merge; use `orpheus task cancel %s` to retire it; no backend state was changed", base.TaskID(), outcome.PRURL, base.TaskID())
 	default:
@@ -166,43 +149,37 @@ func (s Controller) finalizationDriver(inv *advanceInvocation, resumed, liveHand
 	return phaseDriver{
 		phase: progress.Phase{Kind: progress.PhaseFinalization, Resumed: resumed},
 		execute: func(ctx context.Context, snapshot work.State, op phaseexec.Operation) (work.State, error) {
-			saved, outcome, err := phase.Execute(ctx, snapshot, op, runner.Execute)
-			inv.result.Finalization = outcome
-			return saved, err
+			return phase.Execute(ctx, snapshot, op, runner.Execute)
 		},
 		next: func(_ context.Context, snapshot work.State) (phaseSelection, error) {
-			op, err := phase.Next(snapshot)
+			selected, err := phase.Next(snapshot)
 			if err != nil {
 				return phaseSelection{}, err
 			}
-			return runPhase(op), nil
+			if op, ok := selected.Operation(); ok {
+				return runPhase(op), nil
+			}
+			return endPhase(phaseStopped{}), nil
 		},
 	}, nil
 }
 
-func (s Controller) completeDelivery(current work.State, inv *advanceInvocation, outcome delivery.Outcome) (phaseDriver, error) {
+func (s Controller) completeDelivery(inv *advanceInvocation, outcome delivery.Outcome) (phaseDriver, error) {
 	switch delivered := outcome.(type) {
 	case delivery.DirectDelivered:
-		w := &current.Workflows[delivered.Publication.Workflow]
-		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
-		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, DeliveredCommit: p.Integration.Result.Commit, Branch: p.Destination.Branch}
 		return s.finalizationDriver(inv, false, true)
 	case delivery.PRDelivered:
-		w := &current.Workflows[delivered.Publication.Workflow]
-		p := w.Phases[delivered.Publication.Phase].(*work.PublicationPhase)
-		public, _ := w.PublicCode(p)
-		inv.result.Delivery = &PublicationResult{TaskID: delivered.Task.ID, DeliveredCommit: public.Commit, Branch: w.Context().TaskBranch, PRURL: delivered.PRURL}
-		return s.externalReviewEntry(delivered), nil
+		return s.externalReviewEntry(delivered.Publication), nil
 	default:
 		return phaseDriver{}, errors.New("delivery returned no semantic outcome")
 	}
 }
 
-func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDriver {
+func (s Controller) externalReviewEntry(publication work.AttemptRef) phaseDriver {
 	return phaseDriver{
 		phase: progress.Phase{Kind: progress.PhaseExternalReview},
 		next: func(_ context.Context, current work.State) (phaseSelection, error) {
-			if op, pending := externalreview.AdmitDelivery(current, delivered.Publication); pending {
+			if op, pending := externalreview.AdmitDelivery(current, publication); pending {
 				return runPhase(op), nil
 			}
 			s.reporter().Outcome(progress.Info("Awaiting external review"))
@@ -211,12 +188,11 @@ func (s Controller) externalReviewEntry(delivered delivery.PRDelivered) phaseDri
 	}
 }
 
-func (s Controller) enterPublication(inv *advanceInvocation, passed ReviewAttemptContext) (phaseDriver, error) {
+func (s Controller) enterPublication(inv *advanceInvocation, passed work.AttemptRef) (phaseDriver, error) {
 	phase, err := s.newPublicationPhase(inv.base)
 	if err != nil {
 		return phaseDriver{}, err
 	}
-	phase.StartAfter(passed.Review.Address)
-	inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomePassed, Context: passed}
+	phase.StartAfter(passed)
 	return s.publicationPhaseDriver(inv.base, phase, false), nil
 }

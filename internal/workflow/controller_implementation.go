@@ -101,24 +101,10 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 func (s Controller) implementationOptions(inv *advanceInvocation) implementation.PhaseOptions {
 	base := inv.base
 	return implementation.PhaseOptions{
-		Runner: s.runner(base.RepoID(), base.TaskID()), OutputGit: s.OutputGit, Probe: s.ProcessProbe,
-		Reporter: s.reporter(),
-		Finished: func(finished implementation.ExecutionFinished) error {
-			attempt := finished.Start.Attempt
-			inv.result.Implementation = &ImplementationResult{Owner: attempt.Address, Completed: finished.Completed}
-			if finished.Completed || attempt.ReviewFollowUp == nil {
-				return nil
-			}
-			view, err := s.RunStore.Load(base.RepoID(), base.TaskID())
-			if err != nil {
-				return err
-			}
-			latest, _ := taskstate.LatestReview(view)
-			review := ReviewAttemptContext{ReviewContext: base, Review: latest}
-			inv.result.Review = &ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeBlocked, Context: review}
-			return nil
-		},
-		Inspected: func(inspection phaseexec.AttachedExecutionInspection) { inv.result.Inspection = inspection },
+		Runner:    s.runner(base.RepoID(), base.TaskID()),
+		OutputGit: s.OutputGit,
+		Probe:     s.ProcessProbe,
+		Reporter:  s.reporter(),
 	}
 }
 

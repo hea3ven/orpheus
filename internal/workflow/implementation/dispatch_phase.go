@@ -33,7 +33,6 @@ type ImplementationRun struct {
 }
 
 type ExecutionFinished struct {
-	Start     DispatchStartResult
 	Completed bool
 }
 
@@ -49,13 +48,13 @@ func (s *Dispatch) Next(current work.State, opts DispatchStartOptions) (phaseexe
 	if !s.executed {
 		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(opts)), nil
 	}
-	start, err := s.startResult(current, opts)
-	if err != nil {
-		return phaseexec.Selection[struct{}, ExecutionFinished]{}, err
+	p, ok := implementationAt(&current, *s.owner)
+	if !ok || s.owner.Workflow != len(current.Workflows)-1 || s.owner.Phase != len(current.Workflows[s.owner.Workflow].Phases)-1 {
+		return phaseexec.Selection[struct{}, ExecutionFinished]{}, errors.New("implementation no longer owns its result")
 	}
-	exit, observed := start.Attempt.Execution.Process.(*work.ExitedProcess)
-	completed := observed && exit.Code != nil && *exit.Code == 0 && start.Attempt.Completion != nil
-	return phaseexec.Return[struct{}](ExecutionFinished{Start: start, Completed: completed}), nil
+	exit, observed := p.Execution.Process.(*work.ExitedProcess)
+	completed := observed && exit.Code != nil && *exit.Code == 0 && p.Completion != nil
+	return phaseexec.Return[struct{}](ExecutionFinished{Completed: completed}), nil
 }
 
 func (s *Dispatch) resolveOperation(opts DispatchStartOptions) phaseexec.Operation {

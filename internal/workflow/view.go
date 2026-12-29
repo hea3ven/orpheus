@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"maps"
 	"time"
 
@@ -111,23 +110,10 @@ type PublicationView struct {
 	Delivered           *work.CodeIdentity
 }
 
-// Inspect reads without recovery, reservation, prompting, or external effects.
-func (s Controller) Inspect(ctx context.Context, taskID string) (View, error) {
-	base, err := s.resolveTask(ctx, taskID, "inspect", false)
-	if err != nil {
-		return View{}, err
-	}
-	snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
-	if err != nil {
-		return View{}, err
-	}
-	return InspectTaskWithProcessProbe(base.Task, snapshot, s.ProcessProbe)
-}
-
 // InspectTask projects workflow context and advice without selecting execution.
 // Exported context is copied so rendering cannot mutate the storage snapshot.
 // Without process observations, running executions remain explicitly unverifiable;
-// Controller.Inspect supplies the configured process probe.
+// InspectTaskWithProcessProbe supplies the configured process probe.
 func InspectTask(item task.Task, snapshot taskstate.TaskState) (View, error) {
 	return InspectTaskWithProcessProbe(item, snapshot, nil)
 }

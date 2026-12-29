@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
@@ -41,33 +40,9 @@ type ReviewLifecycleFrontend interface {
 	PromptFreshReviewBlockerDispositions(ReviewContext, []review.FreshReviewBlocker) ([]review.FreshReviewBlockerDisposition, error)
 }
 
-// ReviewLifecycleOutcomeKind identifies the terminal lifecycle outcome.
-type ReviewLifecycleOutcomeKind string
-
-const (
-	ReviewLifecycleOutcomeWaitingForManual            ReviewLifecycleOutcomeKind = "waiting_for_manual"
-	ReviewLifecycleOutcomeWaitingForAutomatedDecision ReviewLifecycleOutcomeKind = "waiting_for_automated_decision"
-	ReviewLifecycleOutcomeBlocked                     ReviewLifecycleOutcomeKind = "blocked"
-	ReviewLifecycleOutcomeOperationalFail             ReviewLifecycleOutcomeKind = "operational_failure"
-	ReviewLifecycleOutcomePassed                      ReviewLifecycleOutcomeKind = "passed"
-	ReviewLifecycleOutcomeAborted                     ReviewLifecycleOutcomeKind = "aborted"
-	ReviewLifecycleOutcomeExecutionRecovered          ReviewLifecycleOutcomeKind = "review_recovered"
-	ReviewLifecycleOutcomeExecutionLive               ReviewLifecycleOutcomeKind = "review_live"
-	ReviewLifecycleOutcomeExecutionUnknown            ReviewLifecycleOutcomeKind = "review_unverifiable"
-)
-
-// ReviewLifecycleOutcome is the typed result returned to frontends.
-type ReviewLifecycleOutcome struct {
-	Kind               ReviewLifecycleOutcomeKind
-	Context            ReviewAttemptContext
-	RecoveryInspection phaseexec.AttachedExecutionInspection
-}
-
 // ReviewContext contains inputs that can be reused across review attempts.
 // It deliberately excludes pipeline execution and continuation state.
 type ReviewContext struct {
-	paths   state.Paths
-	store   ControllerStore
 	Source  task.RepositorySource
 	Task    task.Task
 	Workdir string
@@ -97,17 +72,6 @@ func (c ReviewContext) RepoID() string { return c.Source.Repository.ID }
 // TaskID returns the resolved backend task id.
 func (c ReviewContext) TaskID() string { return c.Task.ID }
 
-func reviewLifecycleOutcome(ctx ReviewAttemptContext, inspection phaseexec.AttachedExecutionInspection) ReviewLifecycleOutcome {
-	switch inspection.Condition {
-	case phaseexec.AttachedExecutionRecoverable:
-		return ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeExecutionRecovered, Context: ctx, RecoveryInspection: inspection}
-	case phaseexec.AttachedExecutionLive:
-		return ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeExecutionLive, Context: ctx, RecoveryInspection: inspection}
-	default:
-		return ReviewLifecycleOutcome{Kind: ReviewLifecycleOutcomeExecutionUnknown, Context: ctx, RecoveryInspection: inspection}
-	}
-}
-
 func (s Controller) resolveTask(ctx context.Context, taskID, operation string, requireActive bool) (ReviewContext, error) {
 	resolved, err := task.ResolveTaskSource(s.Sources, strings.TrimSpace(taskID))
 	if err != nil {
@@ -130,8 +94,6 @@ func (s Controller) resolveTask(ctx context.Context, taskID, operation string, r
 		return ReviewContext{}, err
 	}
 	return ReviewContext{
-		paths:  s.Paths,
-		store:  s.RunStore,
 		Source: resolved.Source,
 		Task:   taskItem,
 	}, nil

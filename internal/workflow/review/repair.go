@@ -13,7 +13,6 @@ import (
 
 // RepairNeeded authorizes a targeted repair or generic follow-up.
 type RepairNeeded struct {
-	Review   taskstate.ReviewAttempt
 	FollowUp taskstate.ReviewFollowUp
 	// A saved send-back can reach repair admission without running the
 	// pipeline and its checkout checks in this invocation.
@@ -59,7 +58,7 @@ func (s RepairAdmission) Next(current work.State) (phaseexec.Selection[DecisionR
 	if needsAssessment {
 		return phaseexec.Run[DecisionRequest, RepairNeeded](requireRepairAssessment(latest.Address)), nil
 	}
-	return phaseexec.Return[DecisionRequest](RepairNeeded{Review: latest, FollowUp: followUp}), nil
+	return phaseexec.Return[DecisionRequest](RepairNeeded{FollowUp: followUp}), nil
 }
 
 // RepairTargets describes a blocked review's eligible findings. It is also

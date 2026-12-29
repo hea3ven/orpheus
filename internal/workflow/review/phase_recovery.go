@@ -37,7 +37,6 @@ func (s *Phase) reconcile(ctx context.Context, current work.State) (PhaseSelecti
 		if inspection.Condition == phaseexec.AttachedExecutionRecoverable {
 			s.reportReviewOutcome(ctx, latest)
 		}
-		s.opts.Recovered(latest, inspection)
 		return finish(Stopped{}), true, nil
 	}
 	// Only a new task-run controller reconciles a missing result. A check
