@@ -16,8 +16,6 @@ type PhaseOptions struct {
 	OutputGit OutputGit
 	Probe     phaseexec.ProcessProbe
 	Reporter  progress.Reporter
-	Finished  func(ExecutionFinished) error
-	Inspected func(phaseexec.AttachedExecutionInspection)
 }
 
 // Phase selects Implementation work for both a new effort in a prepared checkout
@@ -56,7 +54,6 @@ type Stopped struct{}
 // RetryRequested carries the original targets of an incomplete implementation.
 type RetryRequested struct {
 	FollowUp *taskstate.ReviewFollowUp
-	Review   taskstate.ReviewAttempt
 }
 
 func (Stopped) phaseOutcome()        {}
@@ -77,9 +74,6 @@ func (s *Phase) Next(_ context.Context, current work.State) (PhaseSelection, err
 			return phaseexec.Run[struct{}, PhaseOutcome](op), nil
 		}
 		finished, _ := selected.Outcome()
-		if err := s.opts.Finished(finished); err != nil {
-			return PhaseSelection{}, err
-		}
 		if !finished.Completed {
 			return phaseexec.Return[struct{}, PhaseOutcome](Stopped{}), nil
 		}
@@ -111,8 +105,7 @@ func (s *Phase) Next(_ context.Context, current work.State) (PhaseSelection, err
 		return PhaseSelection{}, err
 	}
 	run, _ := taskstate.LatestRun(view)
-	prior, _ := taskstate.LatestReview(view)
-	return phaseexec.Return[struct{}, PhaseOutcome](RetryRequested{FollowUp: run.ReviewFollowUp, Review: prior}), nil
+	return phaseexec.Return[struct{}, PhaseOutcome](RetryRequested{FollowUp: run.ReviewFollowUp}), nil
 }
 
 func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
@@ -125,7 +118,6 @@ func (s *Phase) reconcile(current work.State) (PhaseSelection, bool, error) {
 	}
 	s.recovery = nil
 	inspection, _ := selected.Outcome()
-	s.opts.Inspected(inspection)
 	reportRecoveryInspection(s.reporter(), current, inspection)
 	switch inspection.Condition {
 	case phaseexec.AttachedExecutionRecoverable:

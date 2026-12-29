@@ -433,35 +433,6 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 	}
 }
 
-func TestIntegrationWorkflowDirectDeliveryReportsCompletionWhenInspectionFails(t *testing.T) {
-	f := newCommandWorkflow(t).withTaskRunner()
-	id, checkout, direct := f.withCapturedDirectInput()
-	backend := &publicationSourceFault{memoryTaskBackend: f.backend}
-	f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) { return backend, nil }
-	injected := errors.New("task source unavailable after cleanup")
-	require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
-		snapshot, err := workstate.Decode(data)
-		if err != nil {
-			return err
-		}
-		if final, ok := snapshot.Workflows[0].LastPhase().(*work.FinalizationPhase); ok && len(final.Cleanup) > 0 {
-			backend.closedReadError = injected
-		}
-		return nil
-	}))
-
-	output, stderr, err := f.runError("a\n", "task", "run", id)
-
-	require.ErrorIs(t, err, injected)
-	assert.ErrorContains(t, err, "inspect task "+id)
-	assert.NotContains(t, err.Error(), "resume finalization")
-	assert.Empty(t, output)
-	assert.Contains(t, stderr, "  ✓ Pushed main to origin\n")
-	assert.Contains(t, stderr, "  ✓ Closed task\n")
-	assert.Contains(t, stderr, "  ✓ Removed worktree "+checkout.dir+"\n")
-	assert.NotContains(t, direct.memoryWorktreeRepo.worktrees, checkout.dir)
-}
-
 func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conflict_%t", conflict), func(t *testing.T) {

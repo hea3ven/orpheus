@@ -53,8 +53,6 @@ type AdmissionOutcome interface{ admissionOutcome() }
 
 // AdmissionBlocked returns the preserved finding stop boundary to workflow.
 type AdmissionBlocked struct {
-	Target      tasktarget.Target
-	Pipeline    Pipeline
 	Interrupted bool
 }
 
@@ -102,7 +100,7 @@ func (s *Admission) Next(current work.State, intent AdmissionIntent) (phaseexec.
 			return phaseexec.Await[PriorFindingsRequest, AdmissionOutcome](request), nil
 		}
 		if outcome, _ := selected.Outcome(); outcome.Blocked || outcome.Interrupted {
-			return phaseexec.Return[PriorFindingsRequest, AdmissionOutcome](AdmissionBlocked{Target: s.checkout.target, Pipeline: s.checkout.pipeline, Interrupted: outcome.Interrupted}), nil
+			return phaseexec.Return[PriorFindingsRequest, AdmissionOutcome](AdmissionBlocked{Interrupted: outcome.Interrupted}), nil
 		}
 	}
 	if s.configured == nil {

@@ -29,9 +29,6 @@ const (
 	// TaskBranchSyncAlreadyCurrent means the task branch already contains origin/default.
 	TaskBranchSyncAlreadyCurrent TaskBranchSyncStatus = "already_current"
 
-	// TaskBranchSyncPushed means the task branch already contains origin/default and was pushed.
-	TaskBranchSyncPushed TaskBranchSyncStatus = "pushed"
-
 	// TaskBranchSyncUpdated means origin/default was merged and the task branch was pushed.
 	TaskBranchSyncUpdated TaskBranchSyncStatus = "updated"
 

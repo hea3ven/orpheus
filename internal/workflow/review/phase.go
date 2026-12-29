@@ -21,8 +21,6 @@ type PhaseOptions struct {
 	PipelineOptions func(context.Context, AdmittedReview) (PipelineRunOptions, error)
 	PriorFindings   func([]FreshReviewBlocker) ([]FreshReviewBlockerDisposition, error)
 	CheckoutOptions func(work.State, taskstate.ReviewAttempt) (CheckoutRecoveryOptions, error)
-	Finished        func(AdmittedReview, taskstate.ReviewStatus)
-	Recovered       func(taskstate.ReviewAttempt, phaseexec.AttachedExecutionInspection)
 }
 
 // Phase is the task-run selector for all Review work, including admission.
@@ -141,7 +139,7 @@ type PhaseOutcome interface{ phaseOutcome() }
 type Stopped struct{}
 
 // PublicationReady reports that review is finished. It does not grant consent.
-type PublicationReady struct{ Review AdmittedReview }
+type PublicationReady struct{ Review work.AttemptRef }
 
 func (Stopped) phaseOutcome()          {}
 func (PublicationReady) phaseOutcome() {}
@@ -269,14 +267,10 @@ func (s *Phase) nextAdmission(ctx context.Context, current work.State) (PhaseSel
 	outcome, _ := selected.Outcome()
 	switch outcome := outcome.(type) {
 	case AdmissionBlocked:
-		status := taskstate.ReviewStatusBlocked
-		if outcome.Interrupted {
-			status = taskstate.ReviewStatusAborted
-		} else {
+		if !outcome.Interrupted {
 			s.logAdmissionBlocked(ctx, current)
 		}
 		s.reporter().Outcome(priorFindingsBlockedOutcome(s.opts.Task.ID, outcome.Interrupted))
-		s.opts.Finished(AdmittedReview{Target: outcome.Target, Pipeline: outcome.Pipeline}, status)
 		return finish(Stopped{}), nil
 	case AdmittedReview:
 		s.logImplementationHandoff(ctx, current, outcome.Review)
@@ -357,7 +351,6 @@ func (s *Phase) pipelineFinished(ctx context.Context, current work.State, outcom
 	s.pipeline = nil
 	s.completed = true
 	s.logReviewOutcome(ctx, current, s.attempt.Review.Address)
-	s.opts.Finished(s.attempt, outcome.Status)
 	if outcome.ResumeProgress || outcome.Status == taskstate.ReviewStatusPassed || (outcome.Status == taskstate.ReviewStatusBlocked && !outcome.Paused) {
 		return s.progress(ctx, current)
 	}

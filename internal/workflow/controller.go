@@ -87,39 +87,15 @@ type AdvanceOptions struct {
 	BatchSync bool
 }
 
-// ImplementationResult reports completion at an exact implementation owner.
-type ImplementationResult struct {
-	Owner     work.AttemptRef
-	Completed bool
-}
-
-// ExternalReviewResult reports an open-PR or closed-task branch-sync recovery observation.
-type ExternalReviewResult struct {
-	TaskID     string
-	PRURL      string
-	Updated    bool
-	Reconciled bool
-	Reason     string
-}
-
-// AdvanceResult supplies semantic outcomes for frontend rendering.
+// AdvanceResult reports the outcome of one workflow progression invocation.
 type AdvanceResult struct {
-	SyncSkipped    bool
-	Route          TaskRunRoute
-	Review         *ReviewLifecycleOutcome
-	Delivery       *PublicationResult
-	ExternalReview *ExternalReviewResult
-	Finalization   *finalization.Outcome
-	Implementation *ImplementationResult
-	Inspection     phaseexec.AttachedExecutionInspection
-	View           View
+	SyncSkipped bool
 }
 
 // advanceInvocation retains invocation-scoped context, not a workflow cursor.
 type advanceInvocation struct {
 	options AdvanceOptions
 	base    ReviewContext
-	result  AdvanceResult
 }
 
 type phaseSelection = phaseexec.Selection[struct{}, phaseOutcome]
@@ -180,22 +156,21 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 	if len(current.Workflows) == 0 {
 		current, err = s.autoStartTask(ctx, runner, base, current)
 		if err != nil {
-			return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
+			return AdvanceResult{}, err
 		}
 	} else if w := current.ActiveWorkflow(); w != nil && w.Context() == nil && w.ResetRequestedAt == nil && base.Task.Status == task.StatusOpen {
 		if err := s.validateInitialEligibility(ctx, base, "task run"); err != nil {
-			return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
+			return AdvanceResult{}, err
 		}
 	}
 	if err := s.announceTask(base); err != nil {
-		return s.inspectAdvanceResult(ctx, opts.TaskID, AdvanceResult{}, err)
+		return AdvanceResult{}, err
 	}
 	inv := advanceInvocation{
 		options: opts,
 		base:    base,
 	}
-	err = s.advance(ctx, runner, current, &inv)
-	return s.inspectAdvanceResult(ctx, opts.TaskID, inv.result, err)
+	return AdvanceResult{}, s.advance(ctx, runner, current, &inv)
 }
 
 // ErrProgressUnavailable means frontend output failed without answering a decision.
@@ -270,8 +245,8 @@ func (s Controller) advance(ctx context.Context, runner phaseexec.Runner, curren
 			return err
 		}
 		var outcome phaseOutcome
-		current, outcome, err = driver.run(ctx, runner, current, inv)
-		if err != nil || inv.result.Finalization != nil {
+		current, outcome, err = driver.run(ctx, runner, current)
+		if err != nil {
 			return err
 		}
 		switch delivered := outcome.(type) {
@@ -289,7 +264,6 @@ func (d phaseDriver) run(
 	ctx context.Context,
 	runner phaseexec.Runner,
 	current work.State,
-	inv *advanceInvocation,
 ) (work.State, phaseOutcome, error) {
 	execute := d.execute
 	if execute == nil {
@@ -302,7 +276,7 @@ func (d phaseDriver) run(
 		}
 		if op, ok := selected.Operation(); ok {
 			saved, err := execute(ctx, current, op)
-			if err != nil || inv.result.Finalization != nil {
+			if err != nil {
 				return saved, nil, err
 			}
 			current = saved
@@ -356,7 +330,7 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 	case *work.ImplementationPhase:
 		return implementationDriver(implementation.NewPhase(s.implementationOptions(inv)), true), nil
 	case *work.ReviewPhase:
-		return reviewDriver(inv.base, s.reviewPhase(inv, nil), true), nil
+		return reviewDriver(s.reviewPhase(inv, nil), true), nil
 	case *work.PublicationPhase:
 		if _, direct := phase.Delivery.(*work.DirectDelivery); direct {
 			return s.finalizationDriver(inv, false, false)
@@ -397,11 +371,11 @@ func (s Controller) transition(ctx context.Context, current work.State, inv *adv
 			return phaseDriver{}, err
 		}
 		inv.base = base
-		return reviewDriver(base, s.reviewPhase(inv, &outcome.owner), false), nil
+		return reviewDriver(s.reviewPhase(inv, &outcome.owner), false), nil
 	case publicationReady:
 		return s.enterPublication(inv, outcome.review)
 	case publicationDelivered:
-		return s.completeDelivery(current, inv, outcome.Outcome)
+		return s.completeDelivery(inv, outcome.Outcome)
 	case externalReviewMerged:
 		return s.finalizationDriver(inv, false, true)
 	default:
@@ -428,19 +402,4 @@ func checkRunSource(item task.Task, current work.State) error {
 		return errors.New(advice)
 	}
 	return nil
-}
-
-func (s Controller) inspectAdvanceResult(ctx context.Context, taskID string, result AdvanceResult, advanceErr error) (AdvanceResult, error) {
-	view, inspectErr := s.Inspect(ctx, taskID)
-	result.View = view
-	if inspectErr == nil {
-		result.Route = view.Next
-	}
-	if advanceErr != nil {
-		return result, advanceErr
-	}
-	if inspectErr != nil && (result.Delivery != nil || result.Finalization != nil || result.ExternalReview != nil) {
-		return result, fmt.Errorf("inspect task %s after workflow progress: %w", taskID, inspectErr)
-	}
-	return result, inspectErr
 }

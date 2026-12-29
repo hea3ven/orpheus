@@ -70,14 +70,9 @@ type Stopped struct{}
 
 type PRDelivered struct {
 	Publication work.AttemptRef
-	PRURL       string
-	Task        task.Task
 }
 
-type DirectDelivered struct {
-	Publication work.AttemptRef
-	Task        task.Task
-}
+type DirectDelivered struct{}
 
 func (Stopped) deliveryOutcome()         {}
 func (PRDelivered) deliveryOutcome()     {}
@@ -212,9 +207,9 @@ func (s *Service) delivered(current work.State, selected committedPublication) (
 		if !s.metadataObserved {
 			return run(s.recordPRMetadata(owner, delivered.PullRequest.URL)), nil
 		}
-		return finish(PRDelivered{Publication: owner, PRURL: delivered.PullRequest.URL, Task: s.Task}), nil
+		return finish(PRDelivered{Publication: owner}), nil
 	case *work.DirectDelivery:
-		return finish(DirectDelivered{Publication: owner, Task: s.Task}), nil
+		return finish(DirectDelivered{}), nil
 	default:
 		return PhaseSelection{}, errors.New("publication did not establish observed delivery")
 	}
