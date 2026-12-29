@@ -390,7 +390,7 @@ func (s *Phase) Execute(ctx context.Context, current work.State, op phaseexec.Op
 		err = s.checkoutError(ctx, saved, err)
 	case s.pipeline != nil:
 		if phaseexec.IsSaveError(err) {
-			return saved, s.recordFailure(ctx, saved, s.pipeline.finishSaveError(err))
+			return saved, s.recordFailure(ctx, saved, s.pipeline.finishSaveError(saved, err))
 		}
 		if saved.RepositoryID == "" {
 			s.pipeline.finishEmptyStateError(err)

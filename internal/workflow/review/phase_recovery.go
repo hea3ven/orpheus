@@ -92,7 +92,7 @@ type phaseFailure struct {
 
 func (s *Phase) startPipelineRecovery(ctx context.Context, current work.State, cause error) (PhaseSelection, error) {
 	if phaseexec.IsSaveError(cause) {
-		return PhaseSelection{}, s.recordFailure(ctx, current, s.pipeline.finishSaveError(cause))
+		return PhaseSelection{}, s.recordFailure(ctx, current, s.pipeline.finishSaveError(current, cause))
 	}
 	s.failure = &phaseFailure{cause: cause}
 	return s.nextPipelineRecovery(ctx, current)

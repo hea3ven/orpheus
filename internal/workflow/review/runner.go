@@ -181,44 +181,20 @@ func pipelineInteraction(opts PipelineRunOptions, request PipelineRequest) (phas
 	}
 }
 
-func (s *PipelineExecution) finishSaveError(cause error) error {
-	s.expandFailedStepOutput()
-	if a := s.active; a != nil && a.reviewer != nil {
-		s.reportReviewerFailure(work.State{}, cause)
-	}
-	// Ordinary check errors are interpreted after saving the result. If that
-	// save fails, report the observed command error without advancing to that step.
-	if a := s.active; a != nil && a.checkCommand != nil && a.checkCommand.ranCommand {
-		if a.verification == checkoutUnverified && !a.checkResultReported {
-			a.checkResultReported = true
-			s.reporter().Outcome(checkResultUnsavedOutcome(s.opts.TaskID, a.checkCommand))
-			if a.checkCommand.err != nil {
-				return errors.Join(cause, a.checkCommand.err)
-			}
-		} else if a.checkCommand.err != nil {
-			s.reportCheckFailure(a.checkCommand)
-		}
+func (s *PipelineExecution) contextCanceled() bool {
+	return s.opts.Context != nil && s.opts.Context.Err() != nil
+}
+
+func (s *PipelineExecution) finishSaveError(current work.State, cause error) error {
+	if a := s.active; a != nil && a.automated != nil {
+		return a.automated.finishSaveError(current, s.contextCanceled(), cause)
 	}
 	return cause
 }
 
 func (s *PipelineExecution) finishEmptyStateError(cause error) {
-	s.expandFailedStepOutput()
-	if a := s.active; a != nil && a.reviewer != nil {
-		s.reportReviewerFailure(work.State{}, cause)
-	}
-}
-
-func (s *PipelineExecution) expandFailedStepOutput() {
-	a := s.active
-	if a == nil {
-		return
-	}
-	if a.checkCommand != nil {
-		a.checkCommand.finishOutput(phaseexec.OutputExpanded)
-	}
-	if a.reviewer != nil {
-		a.reviewer.finishOutput(phaseexec.OutputExpanded, s.opts.ReportAmbiguousUsage)
+	if a := s.active; a != nil && a.automated != nil {
+		a.automated.finishFailure(work.State{}, s.contextCanceled(), cause)
 	}
 }
 
@@ -226,15 +202,14 @@ func (s *PipelineExecution) expandFailedStepOutput() {
 // including a failed response or presentation. A previously completed
 // verification is never repeated in this invocation.
 func (s *PipelineExecution) VerifyAfterError(current work.State, cause error) (phaseexec.Operation, bool) {
-	s.expandFailedStepOutput()
-	if a := s.active; a != nil && a.checkCommand != nil && a.ran && a.checkCommand.err != nil {
-		s.reportCheckFailure(a.checkCommand)
-	}
-	if a := s.active; a != nil && a.reviewer != nil {
-		s.reportReviewerFailure(current, cause)
-	}
 	a := s.active
-	if a == nil || a.check == nil || a.verification != checkoutUnverified {
+	if a == nil {
+		return phaseexec.Operation{}, false
+	}
+	if a.automated != nil {
+		a.automated.finishFailure(current, s.contextCanceled(), cause)
+	}
+	if a.check == nil || a.verification != checkoutUnverified {
 		return phaseexec.Operation{}, false
 	}
 	s.opts.current = &current
