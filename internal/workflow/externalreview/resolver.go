@@ -14,19 +14,14 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Service) takePendingResolver() *phaseexec.PendingConflictResolution {
+func (s *Service) takePendingResolver() *branchsync.PendingConflictResolution {
 	pending := s.pendingResolver
 	s.pendingResolver = nil
 	return pending
 }
 
 func (s *Service) finishUnverifiedResolver(ctx context.Context, cause error) {
-	pending := s.takePendingResolver()
-	if pending == nil {
-		return
-	}
-	pending.Finish(phaseexec.OutputExpanded)
-	pending.ReportVerificationFailure(ctx, s.reporter(), false, cause, s.resolverRecoveryAdvice(nil))
+	s.takePendingResolver().ReportVerificationFailure(ctx, s.reporter(), false, cause, s.resolverRecoveryAdvice(nil))
 }
 
 func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, url string) phaseexec.Operation {
@@ -42,7 +37,7 @@ func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsyn
 				cause := fmt.Errorf("update open PR branch for task %s: merge conflicts require a configured conflict resolver", s.Task.ID)
 				return s.recoverFailure(ctx, recovery, cause)
 			}
-			prepared, err := s.ConflictResolver.PrepareSyncConflictResolution(ctx, phaseexec.ConflictResolutionOptions{
+			prepared, err := s.ConflictResolver.PrepareSyncConflictResolution(ctx, branchsync.ConflictResolutionOptions{
 				Address: ref, Repository: s.Repository, Task: s.Task.Clone(), Branch: opts.Branch, Worktree: opts.Worktree, DefaultBranch: opts.DefaultBranch, PRURL: url, ConflictFiles: append([]string(nil), s.branchResult.ConflictFiles...),
 				RecordChildPID: func(pid int) error {
 					_, err := s.Checkpoint(context.Background(), branchChange(ref, func(sync *work.BranchSync) error {
@@ -97,19 +92,15 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 			}
 			exec := s.resolver.Execute(ctx, s.resolver.Execution)
 			result := exec.Result
-			pending := phaseexec.NewPendingConflictResolution(ctx, s.resolver.Execution.StartedAt, exec)
+			pending := branchsync.NewPendingConflictResolution(ctx, s.resolver.Execution.StartedAt, exec)
 			usageRecorded, processErr, usageErr := s.recordResolverResult(ctx, ref, result)
-			pending.ProcessSaveFailed = processErr != nil
-			pending.UsageSaveFailed = usageErr != nil
-			if usageRecorded {
-				pending.RecordUsageSaved(result.Usage)
-			}
+			pending.RecordPersistence(processErr == nil, usageRecorded)
 			cause := errors.Join(result.Err, processErr, usageErr)
 			if result.Exit != nil && result.Exit.Code != 0 && cause == nil {
 				cause = fmt.Errorf("resolver exited with code %d", result.Exit.Code)
 			}
 			if cause != nil {
-				pending.Finish(phaseexec.OutputExpanded)
+				pending.ExpandOutput()
 				// Checkpoint recording is independent of this result update. Reconciliation
 				// records only the verified native rollback/push and preserves those writes.
 				recovery.resolver = true

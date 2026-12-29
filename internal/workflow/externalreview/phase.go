@@ -27,7 +27,7 @@ type Service struct {
 	Task             task.Task
 	Git              branchsync.Git
 	PRProvider       pullrequest.Provider
-	ConflictResolver phaseexec.ConflictResolver
+	ConflictResolver branchsync.ConflictResolver
 	ProcessProbe     phaseexec.ProcessProbe
 	Load             func(context.Context) (work.State, error)
 	Checkpoint       func(context.Context, phaseexec.Change) (work.State, error)
@@ -40,8 +40,8 @@ type Service struct {
 	status          *pullrequest.PullRequestStatus
 	checkpointed    bool
 	branchResult    *branchsync.TaskBranchSyncResult
-	resolver        *phaseexec.PreparedConflictResolution
-	pendingResolver *phaseexec.PendingConflictResolution
+	resolver        *branchsync.PreparedConflictResolution
+	pendingResolver *branchsync.PendingConflictResolution
 	outcome         *Open
 }
 
@@ -441,8 +441,8 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
 			pending := s.takePendingResolver()
 			if err != nil {
-				pending.Finish(phaseexec.OutputExpanded)
-				unresolved := observed.Status == branchsync.TaskBranchSyncConflicted && len(observed.ConflictFiles) > 0
+				pending.ExpandOutput()
+				unresolved := observed.HasUnresolvedConflicts()
 				if unresolved {
 					s.reportUnresolvedConflicts(observed.ConflictFiles)
 				} else {
@@ -452,7 +452,6 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 				pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
 				return res
 			}
-			pending.Finish(phaseexec.OutputClear)
 			pending.ReportVerified(s.reporter())
 			head := observed.Head
 			s.afterExecute = func(_ work.State, err error) {

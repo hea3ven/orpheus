@@ -75,7 +75,7 @@ type Controller struct {
 	DirectGit            delivery.DirectGit
 	ExternalReviewGit    branchsync.Git
 	CleanupGit           tasktarget.CleanupGit
-	ConflictResolver     phaseexec.ConflictResolver
+	ConflictResolver     branchsync.ConflictResolver
 	PRProvider           pullrequest.Provider
 }
 

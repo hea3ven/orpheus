@@ -1,14 +1,16 @@
-package phaseexec
+package branchsync
 
 import (
 	"context"
+
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// ConflictResolver resolves merge conflicts left in a PR branch worktree.
+// ConflictResolver resolves merge conflicts left in a task branch worktree.
 type ConflictResolver interface {
 	PrepareSyncConflictResolution(
 		ctx context.Context,
@@ -22,7 +24,7 @@ type ConflictResolver interface {
 // settles.
 type ConflictResolutionExecution struct {
 	Result       agent.ExecutionResult
-	FinishOutput func(OutputDisposition)
+	FinishOutput func(phaseexec.OutputDisposition)
 }
 
 // PreparedConflictResolution describes a selected conflict-repair agent launch.
@@ -31,7 +33,7 @@ type PreparedConflictResolution struct {
 	Execute   func(context.Context, taskstate.AgentExecution) ConflictResolutionExecution
 }
 
-// ConflictResolutionOptions describes one conflicted open-PR branch repair.
+// ConflictResolutionOptions describes one conflicted task branch repair.
 type ConflictResolutionOptions struct {
 	Address       work.AttemptRef
 	Repository    task.Repository
