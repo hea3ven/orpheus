@@ -10,7 +10,7 @@ import (
 
 func TestResolveCapturesNamedDefaultsAndExplicitSelectionsAtomically(t *testing.T) {
 	definitions := []experiments.Definition{
-		{Name: "presentation", Env: "TEST_PRESENTATION", Variants: []string{"compact", "full"}, Default: "full"},
+		{Name: "presentation", Env: "TEST_PRESENTATION", Variants: []string{"compact", "full"}, Default: "full", Control: "compact"},
 		{Name: "layout", Env: "TEST_LAYOUT", Variants: []string{"rows", "columns"}, Default: "columns"},
 	}
 	for _, tc := range []struct {
@@ -37,6 +37,16 @@ func TestResolveCapturesNamedDefaultsAndExplicitSelectionsAtomically(t *testing.
 	}, definitions...)
 	require.ErrorContains(t, err, `invalid TEST_LAYOUT=" row " for experiment layout; expected one of: rows, columns`)
 	assert.Nil(t, selection, "an invalid later choice must not return a partial assignment")
+
+	t.Run("invalid control rejected atomically", func(t *testing.T) {
+		bad := []experiments.Definition{
+			{Name: "presentation", Env: "TEST_PRESENTATION", Variants: []string{"compact", "full"}, Default: "full", Control: "compact"},
+			{Name: "layout", Env: "TEST_LAYOUT", Variants: []string{"rows", "columns"}, Default: "columns", Control: "missing"},
+		}
+		selection, err := experiments.Resolve(func(string) string { return "" }, bad...)
+		require.ErrorContains(t, err, `invalid control "missing" for experiment layout`)
+		assert.Nil(t, selection, "an invalid later control must not return a partial assignment")
+	})
 
 	t.Run("empty catalog", func(t *testing.T) {
 		selection, err := experiments.Resolve(func(key string) string {

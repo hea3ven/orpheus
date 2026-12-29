@@ -12,11 +12,15 @@ type DurationSummary struct {
 	Applicable int
 	Known      int
 	Mean       time.Duration
+	MeanNanos  float64
 	Median     time.Duration
 	P75        time.Duration
+	HasSD      bool
+	SD         time.Duration
+	SDNanos    float64
 }
 
-// IntSummary summarizes a per-task integer distribution (such as repair cycles).
+// IntSummary summarizes a per-task integer distribution (such as repair cycles or executions).
 type IntSummary struct {
 	Selected   int
 	Applicable int
@@ -25,11 +29,13 @@ type IntSummary struct {
 	Mean       float64
 	Median     float64
 	P75        float64
+	HasSD      bool
+	SD         float64
 }
 
 // TokenSummary summarizes whole-task or role-scoped token usage.
 // KnownTotal includes measured executions from incomplete tasks;
-// Mean, Median, and P75 include only complete applicable tasks.
+// Mean, Median, P75, and SD include only complete applicable tasks.
 type TokenSummary struct {
 	Selected     int
 	Applicable   int
@@ -40,11 +46,13 @@ type TokenSummary struct {
 	Mean         float64
 	Median       float64
 	P75          float64
+	HasSD        bool
+	SD           float64
 }
 
 // CostSummary summarizes whole-task or role-scoped estimated USD cost in micro-USD.
 // KnownTotalMicroUSD includes measured executions from incomplete tasks;
-// MeanMicroUSD, MedianMicroUSD, and P75MicroUSD include only complete applicable tasks.
+// MeanMicroUSD, MedianMicroUSD, P75MicroUSD, and SDMicroUSD include only complete applicable tasks.
 type CostSummary struct {
 	Selected           int
 	Applicable         int
@@ -55,6 +63,8 @@ type CostSummary struct {
 	MeanMicroUSD       float64
 	MedianMicroUSD     float64
 	P75MicroUSD        float64
+	HasSD              bool
+	SDMicroUSD         float64
 	Bases              CostBases
 }
 
@@ -104,6 +114,7 @@ type GroupSummary struct {
 	Selected            int
 	TasksWithExecutions int
 	Executions          int
+	ExecutionCounts     IntSummary
 	Full                DurationSummary
 	Flow                DurationSummary
 	Working             DurationSummary
@@ -132,8 +143,14 @@ func Summarize(observations []TaskObservation) GroupSummary {
 	reviewRole := summarizeUsage(observations, func(o TaskObservation) UsageObservation { return o.Review.AIUsage })
 	syncRole := summarizeUsage(observations, func(o TaskObservation) UsageObservation { return o.SyncConflict })
 
+	execCounts := make([]int, len(observations))
+	for i, obs := range observations {
+		execCounts[i] = obs.Whole.Executions
+	}
+
 	summary.TasksWithExecutions = whole.Tasks
 	summary.Executions = whole.Executions
+	summary.ExecutionCounts = summarizeInts(selected, execCounts)
 	summary.Full = summarizeDurations(observations, func(o TaskObservation) DurationValue { return o.Full })
 	summary.Flow = summarizeDurations(observations, func(o TaskObservation) DurationValue { return o.Flow })
 	summary.Working = whole.Working
@@ -304,9 +321,20 @@ func finishDurationSummary(summary *DurationSummary, values []time.Duration) {
 		return
 	}
 	slices.Sort(values)
-	summary.Mean = meanDuration(values)
+	floats := make([]float64, len(values))
+	for i, v := range values {
+		floats[i] = float64(v)
+	}
+	meanNanos := meanFloat64(floats)
+	summary.MeanNanos = meanNanos
+	summary.Mean = time.Duration(math.Round(meanNanos))
 	summary.Median = medianDuration(values)
 	summary.P75 = p75Duration(values)
+	if sdNanos, ok := sampleSDFloat64(floats, meanNanos); ok {
+		summary.HasSD = true
+		summary.SDNanos = sdNanos
+		summary.SD = time.Duration(math.Round(sdNanos))
+	}
 }
 
 func summarizeInts(selected int, values []int) IntSummary {
@@ -327,6 +355,7 @@ func summarizeInts(selected int, values []int) IntSummary {
 	summary.Mean = meanFloat64(floats)
 	summary.Median = medianFloat64(floats)
 	summary.P75 = p75Float64(floats)
+	summary.SD, summary.HasSD = sampleSDFloat64(floats, summary.Mean)
 	return summary
 }
 
@@ -340,6 +369,7 @@ func finishTokenSummary(summary *TokenSummary, completeValues []float64) {
 	summary.Mean = meanFloat64(completeValues)
 	summary.Median = medianFloat64(completeValues)
 	summary.P75 = p75Float64(completeValues)
+	summary.SD, summary.HasSD = sampleSDFloat64(completeValues, summary.Mean)
 }
 
 func finishCostSummary(summary *CostSummary, completeValues []float64) {
@@ -352,14 +382,19 @@ func finishCostSummary(summary *CostSummary, completeValues []float64) {
 	summary.MeanMicroUSD = meanFloat64(completeValues)
 	summary.MedianMicroUSD = medianFloat64(completeValues)
 	summary.P75MicroUSD = p75Float64(completeValues)
+	summary.SDMicroUSD, summary.HasSD = sampleSDFloat64(completeValues, summary.MeanMicroUSD)
 }
 
-func meanDuration(values []time.Duration) time.Duration {
-	var sum float64
-	for _, v := range values {
-		sum += float64(v)
+func sampleSDFloat64(values []float64, mean float64) (float64, bool) {
+	if len(values) < 2 {
+		return 0, false
 	}
-	return time.Duration(math.Round(sum / float64(len(values))))
+	var sumSq float64
+	for _, v := range values {
+		diff := v - mean
+		sumSq += diff * diff
+	}
+	return math.Sqrt(sumSq / float64(len(values)-1)), true
 }
 
 func medianDuration(sorted []time.Duration) time.Duration {

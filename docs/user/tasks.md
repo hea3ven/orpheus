@@ -550,12 +550,15 @@ orpheus task stats --view throughput
 orpheus task stats --view consumption --group month \
   --from 2026-07-01 --to 2026-07-31 --repo my-repo --detail
 orpheus task stats --view model-pair --detail
+orpheus task stats --experiment review_scope
+orpheus task stats --experiment review_scope --control full --detail
 ```
 
-Running `orpheus task stats` without a task ID or `--view` displays a compact
-weekly recap combining completed-task volume, median workflow time (`Flow`),
-repaired-task fraction, mean tokens, and mean estimated USD. Pass filters,
-`--group`, or `--detail` without `--view` to slice or expand the recap.
+Running `orpheus task stats` without a task ID, `--view`, or `--experiment`
+displays a compact weekly recap combining completed-task volume, median
+workflow time (`Flow`), repaired-task fraction, mean tokens, and mean estimated
+USD. Pass filters, `--group`, or `--detail` without `--view` or `--experiment`
+to slice or expand the recap.
 
 Per-task reports (`orpheus task stats <task-id>`) inspect any task or epic and
 include implementation, review-agent, and terminal sync-conflict executions.
@@ -565,24 +568,25 @@ estimated cost. Purpose and combined totals sum measured times only.
 to elapsed time and to the working/agent/tool breakdown, respectively. A dash
 means unknown, not zero. Totals also count unknown usage and cost.
 
-The weekly recap and all seven explicit aggregate views operate on the same
-population of closed non-epic tasks, attributed to their UTC completion date
-(finalization closure, latest task-closed event, source `ClosedAt`, then source
-`CompletedAt`). Cancelled, open, in-progress, blocked, and unknown-status tasks
-are excluded, and closed tasks with no completion date are counted separately
-outside period totals. Every selected task includes all of its recorded
-implementation, AI review, and terminal sync-conflict executions—even work done
-before the date window or before a workflow reset.
+The weekly recap, all seven explicit aggregate views, and experiment
+comparisons operate on the same population of closed non-epic tasks, attributed
+to their UTC completion date (finalization closure, latest task-closed event,
+source `ClosedAt`, then source `CompletedAt`). Cancelled, open, in-progress,
+blocked, and unknown-status tasks are excluded, and closed tasks with no
+completion date are counted separately outside period totals. Every selected
+task includes all of its recorded implementation, AI review, and terminal
+sync-conflict executions—even work done before the date window or before a
+workflow reset.
 
 `--from` and `--to` are inclusive UTC `YYYY-MM-DD` boundaries; omitting both
 defaults to the current UTC ISO week through today plus the three previous UTC
 weeks. `--repo` matches registered repository IDs or names and is repeatable;
 unselected repositories are skipped before reading. `--group` accepts `day`,
 `week`, `month`, or `all` (pooled) and defaults to `week` for the recap and
-time views, and `all` for model views. Compact default reports target 80-column
-terminals; pass `--detail` to append distributions, totals, role breakdowns,
-exact model selections, pricing bases, and coverage without changing selection
-or grouping.
+time views, and `all` for model and experiment views. Compact default reports
+target 80-column terminals; pass `--detail` to append distributions, totals,
+role breakdowns, exact model selections, pricing bases, and coverage without
+changing selection or grouping.
 
 | View | Default group | Focus |
 | --- | --- | --- |
@@ -606,6 +610,49 @@ compact, unambiguous names across the selected range (`@harness` and `:effort`
 qualifiers appear only where they vary, alongside explicit `mixed`, `unknown`,
 `manual`, `checks-only`, and `unreviewed` groups). Model views describe the
 observed task mix, not controlled benchmarks.
+
+### Experiment comparisons
+
+Use `orpheus task stats --experiment <name>` to compare recorded arms of any
+active or historical experiment across the shared completed-task metrics:
+
+```sh
+orpheus task stats --experiment review_scope
+orpheus task stats --experiment review_scope --group week
+orpheus task stats --experiment my_experiment --control baseline --detail
+```
+
+- **Assignment:** Orpheus reads workflow selections captured at workflow
+  creation—not the current environment or active workflow configuration—across
+  every workflow that contributed implementation, review, or sync work. Empty
+  reset placeholders are ignored. Tasks with one consistent arm across
+  contributing workflows are counted once under that arm; two distinct recorded
+  arms are reported as `mixed` (even if other selections are missing); missing
+  selections or tasks with no contributing history are reported as `unrecorded`.
+  Both exclusion counts are shown outside lift calculations and reconcile with
+  the completed-task total.
+- **Control selection:** Registered experiments can supply a catalog control arm
+  (for example, `full` for `review_scope`). Pass `--control <arm>` to override
+  the control or to compare a historical experiment not in the active catalog.
+  When no control is identified, the named control has no observations, or only
+  the control arm is present, Orpheus shows raw arm summaries instead of
+  fabricating a baseline. With `--group day|week|month`, each period compares
+  only against that period's own control.
+- **Metrics and spread:** Each observed variant is compared independently
+  against the control on per-task means of `Flow`, `Working`, `Review`,
+  `Executions`, `Tokens`, and `Cost`, showing signed relative lift and a
+  zero-centered variant `+/- 1 SD` spread plot (using sample standard deviation)
+  plus an `in`/`out` indicator for whether the control mean falls within the
+  variant band (including endpoints). Zero-valued control means show absolute
+  change without percentage lift or relative plot; arms with fewer than two
+  observations omit SD, bands, or the `in`/`out` indicator as appropriate.
+  Rates (`Repaired`, and `First pass` in `--detail`) show counts and signed
+  percentage-point (`pp`) differences. `--detail` adds per-arm counts, means,
+  medians, sample SDs, absolute and relative band limits, `Full`/`Agent`/`Tools`
+  timings, review outcomes, repeat-review counts, and pricing bases.
+- **Interpretation:** Negative lift means less time, effort, or consumption,
+  not necessarily worse quality. The `+/- 1 SD` band describes observed task
+  variation—it is not a confidence interval or statistical significance test.
 
 ### Time and token interpretation
 

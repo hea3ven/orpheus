@@ -1,6 +1,7 @@
 package taskstats_test
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -89,6 +90,8 @@ func TestSummarizeComputesExactNearestRankP75AndMidpointMedian(t *testing.T) {
 	assert.Equal(t, 40*time.Minute, got.Full.Mean)
 	assert.Equal(t, 25*time.Minute, got.Full.Median)
 	assert.Equal(t, 30*time.Minute, got.Full.P75, "nearest-rank ceil(0.75*4)=3 -> 3rd sorted value (30m)")
+	assert.True(t, got.Full.HasSD)
+	assert.InDelta(t, math.Sqrt(5000.0/3.0)*float64(time.Minute), got.Full.SDNanos, 1e6, "sample SD of [10m,20m,30m,100m] = sqrt(5000/3)m")
 }
 
 type emptyStateLoader struct{}

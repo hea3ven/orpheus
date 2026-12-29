@@ -241,7 +241,8 @@ orpheus task run op-123
 
 The default is `full`. Orpheus captures the choice at `task start`, an
 auto-starting `task run`, or `task reset`. Resuming uses the recorded choice,
-not the current environment. Check it with `orpheus task show workflow op-123`.
+not the current environment. Check it with `orpheus task show workflow op-123`,
+and compare recorded arms with `orpheus task stats --experiment review_scope`.
 
 Each pipeline and step name identifies a reviewer, regardless of profile or
 model. Its first review in a workflow covers the full task. After a verified

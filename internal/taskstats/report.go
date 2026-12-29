@@ -3,6 +3,7 @@ package taskstats
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
@@ -43,6 +44,7 @@ type Report struct {
 	Periods      []PeriodReport
 	ModelPeriods []ModelPeriodBlock
 	EffortLegend []LegendEntry
+	Experiment   *ExperimentReport
 }
 
 // BuildReport selects completed tasks once and projects the requested aggregate view.
@@ -51,8 +53,11 @@ func BuildReport(
 	stateLoader StateLoader,
 	opts ReportOptions,
 ) (Report, []taskmodel.RepoFailure) {
+	experimentName := strings.TrimSpace(opts.Experiment)
 	view := opts.View
-	if view == "" {
+	if experimentName != "" {
+		view = ViewExperiment
+	} else if view == "" {
 		view = ViewRecap
 	}
 	group := opts.Group
@@ -72,6 +77,9 @@ func BuildReport(
 		Repositories: opts.Repositories,
 		Now:          now,
 	})
+	if experimentName != "" {
+		return ExperimentReportFromSelection(selection, experimentName, opts.Control, group, opts.Repositories, now), failures
+	}
 	report := ReportFromSelection(selection, view, group, opts.Repositories, now)
 	return report, failures
 }
