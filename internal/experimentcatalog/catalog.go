@@ -14,17 +14,18 @@ const (
 
 // definitions is the catalog of active workflow experiments.
 var definitions = []experiments.Definition{
-	{Name: reviewScope, Env: "ORPHEUS_EXPERIMENT_REVIEW_SCOPE", Variants: []string{"full", incremental}, Default: "full", Control: "full"},
+	{Name: reviewScope, Env: "ORPHEUS_EXPERIMENT_REVIEW_SCOPE", Variants: []string{"full", incremental}, Control: "full"},
 }
 
-// IncrementalReview reports whether the workflow opted into incremental reviewer guidance.
+// IncrementalReview reports whether the workflow uses incremental reviewer guidance.
 func IncrementalReview(selections map[string]string) bool {
 	return selections[reviewScope] == incremental
 }
 
 // Capture selects the registered experiments for a new workflow.
-func Capture(lookup func(string) string) (map[string]string, error) {
-	return experiments.Resolve(lookup, definitions...)
+// Unset or empty environment values are assigned uniformly at random via intn (defaulting to rand.IntN).
+func Capture(lookup func(string) string, intn func(int) int) (map[string]string, error) {
+	return experiments.Resolve(lookup, intn, definitions...)
 }
 
 // Control returns the explicitly configured control arm for a registered experiment.

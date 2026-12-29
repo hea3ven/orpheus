@@ -90,6 +90,7 @@ func TestIntegrationWorkflowAgentContextRendersNonInteractiveRunGuidance(t *test
 
 func TestIntegrationWorkflowAgentContextRendersReviewFollowUpCompletionHistory(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
+	f.options.Environment["ORPHEUS_EXPERIMENT_REVIEW_SCOPE"] = "full"
 	id := f.withOpenTask()
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
 	original, repair := aCompletion(), aRepairCompletion()

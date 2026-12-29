@@ -85,6 +85,7 @@ func newCommandWorkflow(t *testing.T) *workflowFixture {
 	fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 		return taskstate.RecordRunUsageOptions{UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "no supplied usage"}}
 	}
+	fixture.options.Dependencies.RandIntN = func(int) int { return 0 }
 	return fixture
 }
 

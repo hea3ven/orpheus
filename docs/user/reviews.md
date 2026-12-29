@@ -231,18 +231,25 @@ applies only to future fresh reviews.
 
 ### Incremental AI review experiment
 
-To focus repeat AI reviews on changes since each reviewer's last completed
-review, opt in when creating a workflow:
+The `review_scope` experiment compares full repeat AI reviews (`full`) against
+focusing repeat reviews on changes since each reviewer's last completed review
+(`incremental`).
+
+When `ORPHEUS_EXPERIMENT_REVIEW_SCOPE` is unset or empty, Orpheus automatically
+assigns `full` or `incremental` uniformly at random each time a new workflow is
+created (`task start`, an auto-starting `task run`, or `task reset`). Set the
+environment variable when creating a workflow to override random assignment
+explicitly:
 
 ```sh
 ORPHEUS_EXPERIMENT_REVIEW_SCOPE=incremental orpheus task start op-123
 orpheus task run op-123
 ```
 
-The default is `full`. Orpheus captures the choice at `task start`, an
-auto-starting `task run`, or `task reset`. Resuming uses the recorded choice,
-not the current environment. Check it with `orpheus task show workflow op-123`,
-and compare recorded arms with `orpheus task stats --experiment review_scope`.
+Resuming or retrying an existing workflow keeps its recorded choice, regardless
+of the current environment. Check it with `orpheus task show workflow op-123`,
+and compare recorded arms with `orpheus task stats --experiment review_scope`
+(`full` is the catalog control arm).
 
 Each pipeline and step name identifies a reviewer, regardless of profile or
 model. Its first review in a workflow covers the full task. After a verified
