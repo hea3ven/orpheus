@@ -9,6 +9,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
@@ -49,25 +50,25 @@ type ControllerStore interface {
 // Controller drives persisted workflow phases and applies their typed transitions.
 // Each driver owns its sequence of operations; inspection does not select work.
 type Controller struct {
-	Paths              state.Paths
-	Sources            []task.RepositorySource
-	BackendFactory     ControllerBackendFactory
-	ScanFactory        task.BackendFactory
-	RunStore           ControllerStore
-	WorkStore          phaseexec.Store
-	Reporter           progress.Reporter
-	Logger             *slog.Logger
-	ProcessProbe       phaseexec.ProcessProbe
-	Parents            task.Getter
-	CaptureExperiments func() (map[string]string, error)
-	DispatchGit        preparation.Git
-	OutputGit          implementation.OutputGit
-	CandidateGit       review.ReviewCandidateGit
-	ReviewEffects      review.Effects
+	Paths          state.Paths
+	Sources        []task.RepositorySource
+	BackendFactory ControllerBackendFactory
+	ScanFactory    task.BackendFactory
+	RunStore       ControllerStore
+	WorkStore      phaseexec.Store
+	Reporter       progress.Reporter
+	Logger         *slog.Logger
+	ProcessProbe   phaseexec.ProcessProbe
+	Parents        task.Getter
+	DispatchGit    preparation.Git
+	OutputGit      implementation.OutputGit
+	CandidateGit   review.ReviewCandidateGit
+	ReviewEffects  review.Effects
 
 	AgentRunner          implementation.AgentRunner
 	AgentLauncher        agentexec.Launcher
-	Environment          []string
+	Environment          map[string]string
+	RandIntN             func(int) int
 	UsageCaptureEnv      map[string]string
 	InspectResumeSession agent.ResumeSessionInspector
 	ReviewPresentation   review.Presentation
@@ -345,10 +346,7 @@ func (s Controller) driverFor(current work.State, inv *advanceInvocation) (phase
 }
 
 func (s Controller) captureExperiments() (map[string]string, error) {
-	if s.CaptureExperiments == nil {
-		return nil, nil
-	}
-	return s.CaptureExperiments()
+	return experimentcatalog.Capture(func(name string) string { return s.Environment[name] }, s.RandIntN)
 }
 
 // transition selects the next driver; only the main loop executes operations.

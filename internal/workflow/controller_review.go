@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -29,7 +30,7 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 		Reporter:        s.Reporter,
 		Logger:          s.Logger,
 		AgentLauncher:   s.AgentLauncher,
-		Environment:     s.Environment,
+		Environment:     environmentEntries(s.Environment),
 		UsageCaptureEnv: s.UsageCaptureEnv,
 		ValidateAnswer: func(responseCtx context.Context, id phaseexec.InputID) error {
 			return s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
@@ -62,4 +63,13 @@ func reviewDriver(phase *review.Phase, resumed bool) phaseDriver {
 				return phaseSelection{}, errors.New("review returned no operation or outcome")
 			}
 		}}
+}
+
+func environmentEntries(values map[string]string) []string {
+	entries := make([]string, 0, len(values))
+	for key, value := range values {
+		entries = append(entries, key+"="+value)
+	}
+	slices.Sort(entries)
+	return entries
 }

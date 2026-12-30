@@ -67,6 +67,7 @@ type invocationDependencies struct {
 	readAgentInputFile   func(string) ([]byte, error)
 	captureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 	inspectResumeSession agent.ResumeSessionInspector
+	randIntN             func(int) int
 	now                  func() time.Time
 }
 
@@ -121,6 +122,7 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		processProbe:         agentexec.ProbePID,
 		readAgentInputFile:   agentInputReader(overrides),
 		captureUsage:         agent.CaptureUsage,
+		randIntN:             overrides.RandIntN,
 		now:                  func() time.Time { return time.Now().UTC() },
 	}
 	deps.initializeGig = gig.Initialize
