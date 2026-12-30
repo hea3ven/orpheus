@@ -424,21 +424,21 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 	paths := deps.paths
 	logger.DebugContext(command.Context(), "resolved registry store")
 
-	gitInspection, err := deps.inspectGit(command.Context(), inputPath)
+	gitInspection, err := inspectRepository(gitmeta.ContextWithLogger(command.Context(), deps.logger), inputPath, deps.repositoryRegistrationGit)
 	if err != nil {
 		return err
 	}
 	logger.DebugContext(
 		command.Context(),
 		"inspected git repository",
-		slog.String("repo_root", gitInspection.Root),
-		slog.Bool("remote_detected", gitInspection.RemoteCandidate != ""),
-		slog.String("remote_candidate_name", gitInspection.RemoteCandidateName),
-		slog.String("default_branch_candidate", gitInspection.DefaultBranchCandidate),
-		slog.String("default_branch_source", string(gitInspection.DefaultBranchSource)),
+		slog.String("repo_root", gitInspection.root),
+		slog.Bool("remote_detected", gitInspection.remoteCandidate != ""),
+		slog.String("remote_candidate_name", gitInspection.remoteCandidateName),
+		slog.String("default_branch_candidate", gitInspection.defaultBranchCandidate),
+		slog.String("default_branch_source", string(gitInspection.defaultBranchSource)),
 	)
 
-	repo, err := registry.NewRepoFromRoot(gitInspection.Root)
+	repo, err := registry.NewRepoFromRoot(gitInspection.root)
 	if err != nil {
 		return err
 	}
@@ -452,7 +452,7 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 	if err := configureRepoGitValues(command.Context(), wizard, &repo, gitInspection, logger); err != nil {
 		return err
 	}
-	managed, err := configureRepoTaskSource(command, deps, &repo, gitInspection.Root, wizard, logger)
+	managed, err := configureRepoTaskSource(command, deps, &repo, gitInspection.root, wizard, logger)
 	if err != nil {
 		return err
 	}
@@ -538,7 +538,7 @@ func configureRepoGitValues(
 	ctx context.Context,
 	wizard repoAddWizard,
 	repo *registry.Repo,
-	inspection Inspection,
+	inspection repositoryInspection,
 	logger *slog.Logger,
 ) error {
 	remote, defaultBranch, err := confirmGitValues(wizard, inspection)
@@ -892,7 +892,7 @@ func newRepoBeadsDirCommand(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func confirmGitValues(wizard repoAddWizard, inspection Inspection) (string, string, error) {
+func confirmGitValues(wizard repoAddWizard, inspection repositoryInspection) (string, string, error) {
 	if !wizard.interactive {
 		remote, defaultBranch, err := confirmedGitValuesFromInspection(inspection)
 		if err != nil {
@@ -906,11 +906,11 @@ func confirmGitValues(wizard repoAddWizard, inspection Inspection) (string, stri
 		return "", "", err
 	}
 
-	remote, err := wizard.promptValue("Git remote", inspection.RemoteCandidate, false)
+	remote, err := wizard.promptValue("Git remote", inspection.remoteCandidate, false)
 	if err != nil {
 		return "", "", err
 	}
-	defaultBranch, err := wizard.promptValue("Default branch", inspection.DefaultBranchCandidate, true)
+	defaultBranch, err := wizard.promptValue("Default branch", inspection.defaultBranchCandidate, true)
 	if err != nil {
 		return "", "", err
 	}
@@ -925,36 +925,36 @@ func (w repoAddWizard) managedTaskPrefix(defaultPrefix string) (string, error) {
 	return w.promptValue("Task prefix", defaultPrefix, true)
 }
 
-func confirmedGitValuesFromInspection(inspection Inspection) (string, string, error) {
-	if inspection.RemoteErr != nil && !errors.Is(inspection.RemoteErr, gitmeta.ErrNoRemote) {
-		return "", "", fmt.Errorf("detect git remote: %w", inspection.RemoteErr)
+func confirmedGitValuesFromInspection(inspection repositoryInspection) (string, string, error) {
+	if inspection.remoteErr != nil && !errors.Is(inspection.remoteErr, gitmeta.ErrNoRemote) {
+		return "", "", fmt.Errorf("detect git remote: %w", inspection.remoteErr)
 	}
 
-	defaultBranch := strings.TrimSpace(inspection.DefaultBranchCandidate)
+	defaultBranch := strings.TrimSpace(inspection.defaultBranchCandidate)
 	if defaultBranch == "" {
-		if inspection.DefaultBranchErr != nil {
-			return "", "", fmt.Errorf("detect git default branch: %w", inspection.DefaultBranchErr)
+		if inspection.defaultBranchErr != nil {
+			return "", "", fmt.Errorf("detect git default branch: %w", inspection.defaultBranchErr)
 		}
 		return "", "", errors.New("detect git default branch: no default branch candidate found")
 	}
 
-	return strings.TrimSpace(inspection.RemoteCandidate), defaultBranch, nil
+	return strings.TrimSpace(inspection.remoteCandidate), defaultBranch, nil
 }
 
-func emitGitInspectionWarnings(output io.Writer, inspection Inspection) {
-	if inspection.RemoteErr != nil {
-		if errors.Is(inspection.RemoteErr, gitmeta.ErrNoRemote) {
+func emitGitInspectionWarnings(output io.Writer, inspection repositoryInspection) {
+	if inspection.remoteErr != nil {
+		if errors.Is(inspection.remoteErr, gitmeta.ErrNoRemote) {
 			_, _ = fmt.Fprintln(output, "No Git remote detected; storing repo without a remote URL.")
 		} else {
-			_, _ = fmt.Fprintf(output, "Could not detect Git remote; storing repo without a remote URL: %v\n", inspection.RemoteErr)
+			_, _ = fmt.Fprintf(output, "Could not detect Git remote; storing repo without a remote URL: %v\n", inspection.remoteErr)
 		}
 	}
 
-	if inspection.DefaultBranchSource == DefaultBranchSourceCurrentBranch {
+	if inspection.defaultBranchSource == defaultBranchSourceCurrentBranch {
 		_, _ = fmt.Fprintf(
 			output,
 			"Git origin/HEAD not configured; using current branch %q as the default branch.\n",
-			inspection.DefaultBranchCandidate,
+			inspection.defaultBranchCandidate,
 		)
 	}
 }
@@ -965,41 +965,41 @@ type repoAddWizard struct {
 	interactive bool
 }
 
-func (w repoAddWizard) presentInspection(inspection Inspection) error {
+func (w repoAddWizard) presentInspection(inspection repositoryInspection) error {
 	if _, err := fmt.Fprintln(w.output, "Detected Git repository values. Press Enter to accept a value, or type a replacement."); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w.output, "  repository path: %s\n", inspection.Root); err != nil {
+	if _, err := fmt.Fprintf(w.output, "  repository path: %s\n", inspection.root); err != nil {
 		return err
 	}
 	if err := w.presentRemoteInspection(inspection); err != nil {
 		return err
 	}
 
-	if inspection.DefaultBranchErr != nil {
-		_, err := fmt.Fprintf(w.output, "  default branch: not detected (%v)\n", inspection.DefaultBranchErr)
+	if inspection.defaultBranchErr != nil {
+		_, err := fmt.Fprintf(w.output, "  default branch: not detected (%v)\n", inspection.defaultBranchErr)
 		return err
 	}
 
 	_, err := fmt.Fprintf(
 		w.output,
 		"  default branch: %s (from %s)\n",
-		inspection.DefaultBranchCandidate,
-		inspection.DefaultBranchSource,
+		inspection.defaultBranchCandidate,
+		inspection.defaultBranchSource,
 	)
 	return err
 }
 
-func (w repoAddWizard) presentRemoteInspection(inspection Inspection) error {
-	if inspection.RemoteErr == nil {
-		_, err := fmt.Fprintf(w.output, "  git remote: %s (%s)\n", inspection.RemoteCandidate, inspection.RemoteCandidateName)
+func (w repoAddWizard) presentRemoteInspection(inspection repositoryInspection) error {
+	if inspection.remoteErr == nil {
+		_, err := fmt.Fprintf(w.output, "  git remote: %s (%s)\n", inspection.remoteCandidate, inspection.remoteCandidateName)
 		return err
 	}
-	if errors.Is(inspection.RemoteErr, gitmeta.ErrNoRemote) {
+	if errors.Is(inspection.remoteErr, gitmeta.ErrNoRemote) {
 		_, err := fmt.Fprintln(w.output, "  git remote: not detected")
 		return err
 	}
-	_, err := fmt.Fprintf(w.output, "  git remote: not detected (%v)\n", inspection.RemoteErr)
+	_, err := fmt.Fprintf(w.output, "  git remote: not detected (%v)\n", inspection.remoteErr)
 	return err
 }
 

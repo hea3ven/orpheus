@@ -8,34 +8,32 @@ import (
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 )
 
-// DefaultBranchSource describes the local metadata used to select a default branch candidate.
-type DefaultBranchSource string
+// defaultBranchSource describes the local metadata used to select a default branch candidate.
+type defaultBranchSource string
 
 const (
-	// DefaultBranchSourceOriginHEAD means refs/remotes/origin/HEAD selected the branch.
-	DefaultBranchSourceOriginHEAD DefaultBranchSource = "origin/HEAD"
+	// defaultBranchSourceOriginHEAD means refs/remotes/origin/HEAD selected the branch.
+	defaultBranchSourceOriginHEAD defaultBranchSource = "origin/HEAD"
 
-	// DefaultBranchSourceCurrentBranch means the current local branch was used as a fallback.
-	DefaultBranchSourceCurrentBranch DefaultBranchSource = "current branch"
+	// defaultBranchSourceCurrentBranch means the current local branch was used as a fallback.
+	defaultBranchSourceCurrentBranch defaultBranchSource = "current branch"
 )
 
-// Inspection is the result of local-only Git repository inspection.
-type Inspection struct {
-	Root string // Canonical absolute worktree root.
+// repositoryInspection is the result of local-only Git repository inspection.
+type repositoryInspection struct {
+	root string // Canonical absolute worktree root.
 
-	Remotes             []gitmeta.Remote
-	RemoteCandidate     string
-	RemoteCandidateName string
-	RemoteErr           error
+	remoteCandidate     string
+	remoteCandidateName string
+	remoteErr           error
 
-	DefaultBranchCandidate string
-	DefaultBranchSource    DefaultBranchSource
-	DefaultBranchErr       error
-	CurrentBranch          string
+	defaultBranchCandidate string
+	defaultBranchSource    defaultBranchSource
+	defaultBranchErr       error
 }
 
-// InspectionCommands reads Git facts without selecting registration defaults.
-type InspectionCommands interface {
+// RepositoryRegistrationGit reads local Git observations needed to register a repository.
+type RepositoryRegistrationGit interface {
 	// RepositoryRoot returns the canonical absolute root containing path.
 	RepositoryRoot(ctx context.Context, path string) (string, error)
 	Remotes(ctx context.Context, root string) ([]gitmeta.Remote, error)
@@ -43,40 +41,34 @@ type InspectionCommands interface {
 	OriginHEADBranch(ctx context.Context, root string) (string, error)
 }
 
-// InspectWithCommands selects repository defaults from the supplied Git observations.
-func InspectWithCommands(ctx context.Context, inputPath string, commands InspectionCommands) (Inspection, error) {
-	root, err := commands.RepositoryRoot(ctx, inputPath)
+func inspectRepository(ctx context.Context, inputPath string, git RepositoryRegistrationGit) (repositoryInspection, error) {
+	root, err := git.RepositoryRoot(ctx, inputPath)
 	if err != nil {
-		return Inspection{}, err
+		return repositoryInspection{}, err
 	}
 
-	inspection := Inspection{Root: root}
+	inspection := repositoryInspection{root: root}
 
-	remotes, err := commands.Remotes(ctx, root)
+	remotes, err := git.Remotes(ctx, root)
 	switch {
 	case err != nil:
-		inspection.RemoteErr = err
+		inspection.remoteErr = err
 	case len(remotes) == 0:
-		inspection.RemoteErr = gitmeta.ErrNoRemote
+		inspection.remoteErr = gitmeta.ErrNoRemote
 	default:
-		inspection.Remotes = remotes
 		candidate := chooseRemoteCandidate(remotes)
-		inspection.RemoteCandidate = candidate.URL
-		inspection.RemoteCandidateName = candidate.Name
+		inspection.remoteCandidate = candidate.URL
+		inspection.remoteCandidateName = candidate.Name
 	}
 
-	currentBranch, currentBranchErr := commands.CurrentBranch(ctx, root)
-	if currentBranchErr == nil {
-		inspection.CurrentBranch = currentBranch
-	}
-
-	originHEAD, originErr := commands.OriginHEADBranch(ctx, root)
+	currentBranch, currentBranchErr := git.CurrentBranch(ctx, root)
+	originHEAD, originErr := git.OriginHEADBranch(ctx, root)
 	branch, source, err := chooseDefaultBranch(currentBranch, currentBranchErr, originHEAD, originErr)
 	if err != nil {
-		inspection.DefaultBranchErr = err
+		inspection.defaultBranchErr = err
 	} else {
-		inspection.DefaultBranchCandidate = branch
-		inspection.DefaultBranchSource = source
+		inspection.defaultBranchCandidate = branch
+		inspection.defaultBranchSource = source
 	}
 
 	return inspection, nil
@@ -93,13 +85,13 @@ func chooseRemoteCandidate(remotes []gitmeta.Remote) gitmeta.Remote {
 
 var errNoDefaultBranch = errors.New("no git default branch candidate found")
 
-func chooseDefaultBranch(current string, currentErr error, originHEAD string, originErr error) (string, DefaultBranchSource, error) {
+func chooseDefaultBranch(current string, currentErr error, originHEAD string, originErr error) (string, defaultBranchSource, error) {
 	if originErr == nil && originHEAD != "" {
-		return originHEAD, DefaultBranchSourceOriginHEAD, nil
+		return originHEAD, defaultBranchSourceOriginHEAD, nil
 	}
 
 	if currentErr == nil && current != "" {
-		return current, DefaultBranchSourceCurrentBranch, nil
+		return current, defaultBranchSourceCurrentBranch, nil
 	}
 
 	if currentErr != nil {

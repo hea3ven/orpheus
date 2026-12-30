@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"context"
 	"io"
 	"log/slog"
 	"time"
@@ -47,7 +46,8 @@ type CommandOptions struct {
 // production adapters. Collaborators are shared by reference and must remain
 // valid for the lifetime of commands constructed with them.
 type Dependencies struct {
-	RepositoryRemovalGit RepositoryRemovalGit
+	RepositoryRegistrationGit RepositoryRegistrationGit
+	RepositoryRemovalGit      RepositoryRemovalGit
 	// InspectWorktree reports whether a deterministic checkout path exists for cancellation.
 	// It returns fs.ErrNotExist for an absent path.
 	InspectWorktree func(string) error
@@ -64,7 +64,6 @@ type Dependencies struct {
 	// that implements delivery.DirectGit is reused before selecting the local adapter.
 	DirectPublicationGit delivery.DirectGit
 	TaskBackendFactory   taskmodel.BackendFactory
-	InspectGit           func(context.Context, string) (Inspection, error)
 	InspectLocalBeads    func(string, ...slog.Attr) (beads.LocalInspection, error)
 	InitializeBeads      func(string, string, ...slog.Attr) error
 	InitializeGig        func(string, string) error
@@ -110,6 +109,7 @@ func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	invocation.prProvider = d.PRProvider
 	invocation.syncGit = cmp.Or(d.SyncGit, invocation.syncGit)
 	invocation.cleanupGit = cmp.Or(d.CleanupGit, invocation.cleanupGit)
+	invocation.repositoryRegistrationGit = cmp.Or(d.RepositoryRegistrationGit, invocation.repositoryRegistrationGit)
 	invocation.repositoryRemovalGit = cmp.Or(d.RepositoryRemovalGit, invocation.repositoryRemovalGit)
 	invocation.reviewEffects = d.ReviewEffects
 
@@ -128,9 +128,6 @@ func (d Dependencies) applyTo(invocation *invocationDependencies) {
 	}
 	if d.TaskBackendFactory != nil {
 		invocation.taskBackendFactory = d.TaskBackendFactory
-	}
-	if d.InspectGit != nil {
-		invocation.inspectGit = d.InspectGit
 	}
 	if d.InspectLocalBeads != nil {
 		invocation.inspectLocalBeads = d.InspectLocalBeads

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -34,8 +33,9 @@ import (
 )
 
 type invocationDependencies struct {
-	repositoryRemovalGit RepositoryRemovalGit
-	inspectWorktree      func(string) error
+	repositoryRegistrationGit RepositoryRegistrationGit
+	repositoryRemovalGit      RepositoryRemovalGit
+	inspectWorktree           func(string) error
 
 	terminal      TerminalCapabilities
 	doctorEffects doctor.Effects
@@ -50,7 +50,6 @@ type invocationDependencies struct {
 	logger               *slog.Logger
 	registryStore        registry.Store
 	taskBackendFactory   taskmodel.BackendFactory
-	inspectGit           func(context.Context, string) (Inspection, error)
 	inspectLocalBeads    func(string, ...slog.Attr) (beads.LocalInspection, error)
 	initializeBeads      func(string, string, ...slog.Attr) error
 	initializeGig        func(string, string) error
@@ -107,23 +106,24 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 	}
 	paths.PropagateEnvironment(environment)
 	deps := &invocationDependencies{
-		paths:                paths,
-		logger:               logger,
-		registryStore:        registry.NewStoreWithLogger(paths, logger),
-		environment:          environment,
-		agentLauncher:        agentexec.AttachedLauncher{Environment: environmentEntries(environment)},
-		repositoryRemovalGit: localCheckout{},
-		syncGit:              localCheckout{},
-		cleanupGit:           localCheckout{},
-		outputGit:            gitmeta.Commands{},
-		dispatchGit:          localCheckout{},
-		agentGit:             gitmeta.Commands{},
-		reviewCandidateGit:   gitmeta.Commands{},
-		processProbe:         agentexec.ProbePID,
-		readAgentInputFile:   agentInputReader(overrides),
-		captureUsage:         agent.CaptureUsage,
-		randIntN:             overrides.RandIntN,
-		now:                  func() time.Time { return time.Now().UTC() },
+		paths:                     paths,
+		logger:                    logger,
+		registryStore:             registry.NewStoreWithLogger(paths, logger),
+		environment:               environment,
+		agentLauncher:             agentexec.AttachedLauncher{Environment: environmentEntries(environment)},
+		repositoryRegistrationGit: gitmeta.Commands{},
+		repositoryRemovalGit:      localCheckout{},
+		syncGit:                   localCheckout{},
+		cleanupGit:                localCheckout{},
+		outputGit:                 gitmeta.Commands{},
+		dispatchGit:               localCheckout{},
+		agentGit:                  gitmeta.Commands{},
+		reviewCandidateGit:        gitmeta.Commands{},
+		processProbe:              agentexec.ProbePID,
+		readAgentInputFile:        agentInputReader(overrides),
+		captureUsage:              agent.CaptureUsage,
+		randIntN:                  overrides.RandIntN,
+		now:                       func() time.Time { return time.Now().UTC() },
 	}
 	deps.initializeGig = gig.Initialize
 	deps.taskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
@@ -139,9 +139,6 @@ func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, 
 		default:
 			return nil, fmt.Errorf("unsupported task source %q", source.Kind)
 		}
-	}
-	deps.inspectGit = func(ctx context.Context, path string) (Inspection, error) {
-		return InspectWithCommands(gitmeta.ContextWithLogger(ctx, logger), path, gitmeta.Commands{})
 	}
 	deps.inspectLocalBeads = func(path string, attrs ...slog.Attr) (beads.LocalInspection, error) {
 		runner := beads.NewInspectLocalRunner(logger, attrs...)

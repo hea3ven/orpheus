@@ -147,23 +147,32 @@ func TestIntegrationWorkflowRepoAddWarnsWhenRemoteIsMissing(t *testing.T) {
 }
 
 func TestIntegrationWorkflowRepoAddChoosesDefaultFromAvailableGitObservations(t *testing.T) {
+	const root = "/fixture/repos/alpha"
+	defaultRemote := virtualCheckoutAt(root).remotes[0].URL
 	for _, scenario := range []struct {
-		name, current, originHEAD, want string
+		name, current, originHEAD, wantBranch, wantRemote string
+		remotes                                           []gitmeta.Remote
+		originHEADError, currentBranchError               error
 	}{
-		{"missing origin HEAD", "feature", "", "feature"},
-		{"malformed origin HEAD", "main", "", "main"},
-		{"detached checkout", "", "trunk", "trunk"},
+		{name: "missing origin HEAD", current: "feature", wantBranch: "feature", wantRemote: defaultRemote},
+		{name: "malformed origin HEAD", current: "main", originHEADError: errors.New("origin/HEAD cannot be read as a symbolic ref"), wantBranch: "main", wantRemote: defaultRemote},
+		{name: "detached checkout", originHEAD: "trunk", currentBranchError: errors.New("HEAD is detached"), wantBranch: "trunk", wantRemote: defaultRemote},
+		{
+			name:       "first non-origin remote fallback",
+			remotes:    []gitmeta.Remote{{Name: "upstream", URL: "git@example.com:org/upstream.git"}, {Name: "fork", URL: "git@example.com:me/fork.git"}},
+			current:    "main",
+			originHEAD: "main",
+			wantBranch: "main",
+			wantRemote: "git@example.com:org/upstream.git",
+		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			const root = "/fixture/repos/alpha"
 			checkout := virtualCheckoutAt(root)
+			if scenario.remotes != nil {
+				checkout.remotes = scenario.remotes
+			}
 			checkout.currentBranch, checkout.originHEADBranch = scenario.current, scenario.originHEAD
-			if scenario.name == "malformed origin HEAD" {
-				checkout.originHEADError = errors.New("origin/HEAD cannot be read as a symbolic ref")
-			}
-			if scenario.current == "" {
-				checkout.currentBranchError = errors.New("HEAD is detached")
-			}
+			checkout.originHEADError, checkout.currentBranchError = scenario.originHEADError, scenario.currentBranchError
 			fixture := newCommandWorkflow(t)
 			fixture.withVirtualCheckouts(checkout)
 
@@ -171,26 +180,133 @@ func TestIntegrationWorkflowRepoAddChoosesDefaultFromAvailableGitObservations(t 
 
 			repos := fixture.loadFinalRegistry().Repos
 			require.Len(t, repos, 1)
-			assert.Equal(t, scenario.want, repos[0].DefaultBranch)
+			assert.Equal(t, scenario.wantBranch, repos[0].DefaultBranch)
+			assert.Equal(t, scenario.wantRemote, repos[0].Remote)
+		})
+	}
+}
+
+func TestIntegrationWorkflowRepoAddPromptsWithDetectedAndUnavailableGitObservations(t *testing.T) {
+	const root = "/fixture/repos/alpha"
+	remoteErr := errors.New("git config unreadable")
+	branchErr := errors.New("HEAD is detached")
+	for _, scenario := range []struct {
+		name, input, wantRemote, wantBranch string
+		checkout                            virtualGitCheckout
+		wantStderr                          []string
+	}{
+		{
+			name: "detected non-origin remote and current branch override",
+			checkout: virtualGitCheckout{
+				root:          root,
+				remotes:       []gitmeta.Remote{{Name: "upstream", URL: "git@example.com:org/upstream.git"}},
+				currentBranch: "develop",
+			},
+			input:      "git@example.com:org/custom.git\ntrunk\n\n\n\n",
+			wantRemote: "git@example.com:org/custom.git",
+			wantBranch: "trunk",
+			wantStderr: []string{
+				"  repository path: " + root,
+				"  git remote: git@example.com:org/upstream.git (upstream)",
+				"  default branch: develop (from current branch)",
+				"Git remote [git@example.com:org/upstream.git]:",
+				"Default branch [develop]:",
+			},
+		},
+		{
+			name: "unavailable remote and default branch allow manual entry",
+			checkout: virtualGitCheckout{
+				root:               root,
+				remotesError:       remoteErr,
+				originHEADError:    errors.New("origin/HEAD missing"),
+				currentBranchError: branchErr,
+			},
+			input:      "\nrelease\n\n\n\n",
+			wantRemote: "",
+			wantBranch: "release",
+			wantStderr: []string{
+				"  repository path: " + root,
+				"  git remote: not detected (git config unreadable)",
+				"  default branch: not detected (no git default branch candidate found:",
+				"Git remote (optional):",
+				"Default branch:",
+			},
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t)
+			fixture.withVirtualCheckouts(scenario.checkout)
+			fixture.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+
+			_, stderr, err := fixture.executeWithInput(scenario.input, "repo", "add", root)
+			require.NoError(t, err, "stderr: %s", stderr)
+			for _, line := range scenario.wantStderr {
+				assert.Contains(t, stderr, line)
+			}
+			repos := fixture.loadFinalRegistry().Repos
+			require.Len(t, repos, 1)
+			assert.Equal(t, scenario.wantRemote, repos[0].Remote)
+			assert.Equal(t, scenario.wantBranch, repos[0].DefaultBranch)
 		})
 	}
 }
 
 func TestIntegrationWorkflowRepoAddRejectsGitInspectionFailureWithoutRegistration(t *testing.T) {
-	repo := aGitRepository("alpha")
-	fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
-	inspectionErr := errors.New("not a git worktree")
-	checkout := virtualCheckoutAt(repo.path)
-	checkout.rootError = inspectionErr
-	fixture.withVirtualCheckouts(checkout)
+	rootErr := errors.New("not a git worktree")
+	remoteErr := errors.New("git config unreadable")
+	branchErr := errors.New("HEAD is detached")
+	for _, scenario := range []struct {
+		name      string
+		mutate    func(*virtualGitCheckout)
+		wantErr   error
+		wantError string
+	}{
+		{
+			name: "repository root failure",
+			mutate: func(c *virtualGitCheckout) {
+				c.rootError = rootErr
+			},
+			wantErr: rootErr,
+		},
+		{
+			name: "remote observation failure",
+			mutate: func(c *virtualGitCheckout) {
+				c.remotesError = remoteErr
+			},
+			wantErr:   remoteErr,
+			wantError: "detect git remote:",
+		},
+		{
+			name: "no default branch candidate",
+			mutate: func(c *virtualGitCheckout) {
+				c.originHEADBranch = ""
+				c.originHEADError = errors.New("origin/HEAD missing")
+				c.currentBranch = ""
+				c.currentBranchError = branchErr
+			},
+			wantErr:   branchErr,
+			wantError: "detect git default branch:",
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			repo := aGitRepository("alpha")
+			fixture := newCommandWorkflow(t).withRepoDiscovery(repo)
+			checkout := virtualCheckoutAt(repo.path)
+			scenario.mutate(&checkout)
+			fixture.withVirtualCheckouts(checkout)
 
-	stdout, _, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
+			stdout, _, err := fixture.execute("repo", "add", "--task-source", "beads", repo.path)
 
-	assert.ErrorIs(t, err, inspectionErr)
-	assert.Empty(t, stdout)
-	assert.Empty(t, fixture.loadFinalRegistry().Repos)
-	assert.Empty(t, fixture.beadsInspections)
-	assert.Empty(t, fixture.beadsStores)
+			assert.ErrorIs(t, err, scenario.wantErr)
+			if scenario.wantError != "" {
+				assert.ErrorContains(t, err, scenario.wantError)
+			}
+			assert.Empty(t, stdout)
+			assert.Empty(t, fixture.loadFinalRegistry().Repos)
+			assert.Empty(t, fixture.beadsInspections)
+			assert.Empty(t, fixture.beadsStores)
+		})
+	}
 }
 
 func TestIntegrationWorkflowRepoAddRejectsInvalidRegistrationBeforeInitialization(t *testing.T) {
