@@ -11,6 +11,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskbranch"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ func TestIntegrationAdapterContractStoreSaveLoadRoundTrip(t *testing.T) {
 		SummaryGuidance:        "Use sentence-case summaries without a type prefix.",
 		SummaryGuidanceStyle:   registry.SummaryGuidanceStyleCapitalized,
 		TitleTemplate:          "[{{external_ref}}] {{summary}}",
+		WorkDirectory:          taskbranch.WorkDirectoryRepoRoot,
 		PRDraft:                boolPtr(false),
 		IncludePRReviewProcess: boolPtr(false),
 		ReviewPipeline:         "go-standard",
@@ -73,6 +75,7 @@ func TestIntegrationAdapterContractStoreLoadsRegistryAndRejectsInvalidConfigurat
 		{name: "valid empty", contents: "repos: []\n"},
 		{name: "invalid alias", contents: "repos:\n  - id: alpha\n    name: alpha\n    path: /fixture/alpha\n    review_pipeline_aliases:\n      \" \": standard\n", wantErrors: []string{"review_pipeline_aliases name is required"}},
 		{name: "invalid summary style", contents: "repos:\n  - id: alpha\n    name: alpha\n    path: /fixture/alpha\n    summary_guidance_style: informal\n", wantErrors: []string{`summary_guidance_style "informal" is invalid`, `expected "typed" or "capitalized"`}},
+		{name: "invalid work directory", contents: "repos:\n  - id: alpha\n    name: alpha\n    path: /fixture/alpha\n    work_directory: repo_root\n", wantErrors: []string{`repo work_directory is invalid`, `expected "worktree" or "repo-root"`}},
 		{name: "malformed YAML", contents: "repos: [unterminated\n", wantErrors: []string{"load repo registry", "registry.yaml"}},
 		{name: "unknown field", contents: "repos: []\nunknown: true\n", wantErrors: []string{"field unknown not found"}},
 	} {
@@ -215,7 +218,8 @@ func TestIntegrationAdapterContractTaskRepositorySourcesProjectsNormalizedRegist
 	registered := registry.Registry{Repos: []registry.Repo{{
 		ID: " alpha ", Name: " Alpha ", Path: filepath.Join(testutil.CanonicalTempDir(t), "repo"),
 		BeadsMode: registry.BeadsModeManaged, BeadsPrefix: " op ", DefaultBranch: " main ",
-		PRDraft: &includeReview, IncludePRReviewProcess: &includeReview, ReviewPipelineAliases: map[string]string{" local ": " default "},
+		WorkDirectory: taskbranch.WorkDirectory(" repo-root "),
+		PRDraft:       &includeReview, IncludePRReviewProcess: &includeReview, ReviewPipelineAliases: map[string]string{" local ": " default "},
 	}}}
 	sources, err := store.TaskRepositorySources(registered)
 	if err != nil {
@@ -225,7 +229,7 @@ func TestIntegrationAdapterContractTaskRepositorySourcesProjectsNormalizedRegist
 		t.Fatalf("sources = %#v", sources)
 	}
 	source := sources[0]
-	if source.Repository.ID != "alpha" || source.Repository.Name != "Alpha" || source.Repository.TaskIDPrefix != "op" || source.Repository.DefaultBranch != "main" || source.Repository.BranchTemplate != "orpheus/{{task_id}}" {
+	if source.Repository.ID != "alpha" || source.Repository.Name != "Alpha" || source.Repository.TaskIDPrefix != "op" || source.Repository.DefaultBranch != "main" || source.Repository.BranchTemplate != "orpheus/{{task_id}}" || source.Repository.WorkDirectory != "repo-root" {
 		t.Fatalf("repository = %#v", source.Repository)
 	}
 	if source.BackendDir != filepath.Join(dataRoot, "repos", "alpha", "beads") {

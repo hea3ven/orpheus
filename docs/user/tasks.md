@@ -356,15 +356,16 @@ See [task sources](../developer/task-sources.md) for mapping and storage limits.
 ## Start, configure, and run a task
 
 ```sh
-orpheus task start op-123 [--repo-root] [--agent <profile>] [--pipeline <name>] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
-orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
+orpheus task start op-123 [--repo-root[=false]] [--agent <profile>] [--pipeline <name>] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
+orpheus task config op-123 [--agent <profile>] [--pipeline <name>] [--repo-root[=false]] [--interactive[=false]] [--integration-flow <flow>] [--pr-draft true|false]
 orpheus task run op-123
 orpheus task dir op-123
 ```
 
 `task start <task-id>` initializes an intent-only workflow for an open task
-with optional durable workflow settings: `--repo-root` (use the registered
-repository checkout instead of a dedicated worktree), `--agent <profile>`
+with optional durable workflow settings: `--repo-root` or `--repo-root=false`
+(override the default [work directory](#default-work-directory) to use the
+registered repository checkout or a dedicated worktree), `--agent <profile>`
 (implementer profile override), `--interactive` (enable operator input for
 implementation and repair), and `--pipeline <name>` (review pipeline name
 or repository alias override). It validates task eligibility and configured
@@ -402,9 +403,9 @@ stderr streams instead of using the rolling display, while deferring terminal
 diagnostics until the session exits.
 
 Running `task run <task-id>` directly on an unstarted eligible task auto-starts
-a workflow with default settings (dedicated worktree, non-interactive
-default implementer, repository/global review pipeline) and advances in one
-command.
+a workflow with default settings (the resolved [work directory](#default-work-directory),
+non-interactive default implementer, repository/global review pipeline) and
+advances in one command.
 `task run` accepts no setup or override flags; it always reads the persisted
 workflow configuration.
 
@@ -550,6 +551,40 @@ not already be recorded for another task.
 
 Once prepared, the branch remains authoritative despite later configuration
 changes, in both work-directory modes.
+
+## Default work directory
+
+New workflows default to a dedicated `worktree`. Set a global default in Orpheus
+`config.yaml`:
+
+```yaml
+tasks:
+  work_directory: repo-root
+```
+
+Inspect, override, or clear a repository default:
+
+```sh
+orpheus repo config get my-repo work-directory
+orpheus repo config set my-repo work-directory repo-root
+orpheus repo config set my-repo work-directory worktree
+orpheus repo config set my-repo work-directory ''
+```
+
+Supported values are `worktree` and `repo-root`; an empty repository value
+restores inheritance. Invalid values are rejected without changing an existing
+setting. New workflows started by `task start` or auto-started by `task run`
+resolve explicit `--repo-root` / `--repo-root=false`, repository override,
+global setting, then built-in `worktree`. Explicit `--repo-root=false` on
+`task start` selects a dedicated worktree even when the default is `repo-root`.
+
+The selected mode is persisted on the workflow (`worktree` or `repo_root` in
+workflow JSON) and does not change if defaults are edited later. Started and
+recovered workflows keep their recorded mode, pre-preparation `task config`
+edits still apply, and `task reset` retains the previous workflow's mode unless
+`--repo-root` or `--repo-root=false` is passed. Work directory and
+[integration flow](publication.md#integration-flow-and-destination) are
+independent: neither setting implies the other.
 
 ## Stats and usage
 

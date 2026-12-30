@@ -199,7 +199,11 @@ func (s Controller) autoStartTask(ctx context.Context, runner phaseexec.Runner, 
 		if err := s.validateInitialEligibility(ctx, base, "task run"); err != nil {
 			return work.State{}, err
 		}
-		cfg = work.WorkflowConfig{WorkDirectory: work.WorkDirectoryWorktree}
+		workDir, err := s.resolveWorkDirectoryMode(base.Source.Repository, nil)
+		if err != nil {
+			return work.State{}, err
+		}
+		cfg = work.WorkflowConfig{WorkDirectory: workDir}
 	case task.StatusInProgress:
 		recorded, ok, err := preparation.RecordedMetadataTarget(base.Source.Repository, base.Task, s.Paths)
 		if err != nil {

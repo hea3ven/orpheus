@@ -76,7 +76,7 @@ func TestIntegrationAdapterContractLoadConfigReadsAndValidatesGlobalTemplate(t *
 		t.Fatal(err)
 	}
 	if err := testutil.WriteConfigYAML(paths, "config.yaml", map[string]any{
-		"tasks":  map[string]any{"branch_template": "global/{{task_title}}"},
+		"tasks":  map[string]any{"branch_template": "global/{{task_title}}", "work_directory": "repo-root"},
 		"agents": map[string]any{"defaults": map[string]any{"implementer": "ignored"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -88,6 +88,9 @@ func TestIntegrationAdapterContractLoadConfigReadsAndValidatesGlobalTemplate(t *
 	if config.Template != "global/{{task_title}}" {
 		t.Fatalf("template = %q", config.Template)
 	}
+	if config.WorkDirectory != taskbranch.WorkDirectoryRepoRoot {
+		t.Fatalf("work directory = %q", config.WorkDirectory)
+	}
 
 	if err := testutil.WriteConfigYAML(paths, "config.yaml", map[string]any{
 		"tasks": map[string]any{"branch_template": "global/{{unknown}}"},
@@ -97,5 +100,15 @@ func TestIntegrationAdapterContractLoadConfigReadsAndValidatesGlobalTemplate(t *
 	_, err = taskbranch.LoadConfig(paths)
 	if err == nil || !strings.Contains(err.Error(), "unsupported placeholder") {
 		t.Fatalf("LoadConfig() error = %v, want validation error", err)
+	}
+
+	if err := testutil.WriteConfigYAML(paths, "config.yaml", map[string]any{
+		"tasks": map[string]any{"work_directory": "repo_root"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = taskbranch.LoadConfig(paths)
+	if err == nil || !strings.Contains(err.Error(), "work_directory") {
+		t.Fatalf("LoadConfig() error = %v, want work_directory validation error", err)
 	}
 }

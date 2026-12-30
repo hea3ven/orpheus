@@ -62,6 +62,7 @@ const (
 	repoConfigSummaryStyle           = "summary-style"
 	repoConfigTitleTemplate          = "title-template"
 	repoConfigBranchTemplate         = "branch-template"
+	repoConfigWorkDirectory          = "work-directory"
 	repoConfigIntegrationFlow        = "integration-flow"
 	repoConfigPRDraft                = "pr-draft"
 	repoConfigIncludePRReviewProcess = "include-pr-review-process"
@@ -125,7 +126,8 @@ func newRepoConfigSetCommand(opts *rootOptions) *cobra.Command {
 		Use:   "set <repo-id-name-or-prefix> <config-name> <config-value>",
 		Short: "Set or clear repository configuration",
 		Long: "Set one repository configuration value. Pass an empty config value to clear it.\n\n" +
-			repoConfigNamesHelp + "\n\npr-draft and include-pr-review-process values must be true or false. " +
+			repoConfigNamesHelp + "\n\nwork-directory values must be worktree or repo-root. " +
+			"pr-draft and include-pr-review-process values must be true or false. " +
 			"review-pipeline and review-pipeline-alias.<alias> values must name a configured " +
 			"global reviews.pipelines entry. Setting an alias to an empty value deletes it.",
 		Args: cobra.ExactArgs(3),
@@ -213,6 +215,7 @@ func normalizeRepoConfigName(value string) (string, error) {
 		repoConfigSummaryStyle,
 		repoConfigTitleTemplate,
 		repoConfigBranchTemplate,
+		repoConfigWorkDirectory,
 		repoConfigIntegrationFlow,
 		repoConfigPRDraft,
 		repoConfigIncludePRReviewProcess,
@@ -226,12 +229,13 @@ func normalizeRepoConfigName(value string) (string, error) {
 			return repoConfigReviewPipelineAliasPrefix + alias, nil
 		}
 		return "", fmt.Errorf(
-			"unknown repo config %q; expected %q, %q, %q, %q, %q, %q, %q, %q, or %q<alias>",
+			"unknown repo config %q; expected %q, %q, %q, %q, %q, %q, %q, %q, %q, or %q<alias>",
 			value,
 			repoConfigSummaryGuidance,
 			repoConfigSummaryStyle,
 			repoConfigTitleTemplate,
 			repoConfigBranchTemplate,
+			repoConfigWorkDirectory,
 			repoConfigIntegrationFlow,
 			repoConfigPRDraft,
 			repoConfigIncludePRReviewProcess,
@@ -252,6 +256,8 @@ func validateRepoConfigValue(name string, value string) error {
 		return publication.ValidateTitleTemplate(value)
 	case repoConfigBranchTemplate:
 		return taskbranch.ValidateTemplate(value)
+	case repoConfigWorkDirectory:
+		return taskbranch.ValidateWorkDirectory(taskbranch.WorkDirectory(value))
 	case repoConfigIntegrationFlow:
 		return publication.ValidateIntegrationFlow(publication.IntegrationFlow(value))
 	case repoConfigIncludePRReviewProcess, repoConfigPRDraft:
@@ -322,6 +328,8 @@ func setRepoConfigValue(repo registry.Repo, name string, value string) registry.
 		repo.TitleTemplate = value
 	case repoConfigBranchTemplate:
 		repo.BranchTemplate = value
+	case repoConfigWorkDirectory:
+		repo.WorkDirectory = taskbranch.WorkDirectory(value)
 	case repoConfigIntegrationFlow:
 		repo.IntegrationFlow = publication.IntegrationFlow(value)
 	case repoConfigPRDraft:
