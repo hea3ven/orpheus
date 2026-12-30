@@ -19,7 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const formatVersion = 3
+const formatVersion = 4
 
 // Encode serializes a validated snapshot without advancing its persistence
 // version. Save, not this codec, owns atomic expected-version storage.
@@ -56,7 +56,7 @@ func Decode(data []byte) (work.State, error) {
 type document struct {
 	State          work.State
 	inspectHistory bool
-	preThread      bool
+	historical     bool
 }
 
 func (d document) MarshalYAML() (any, error) {
@@ -80,17 +80,19 @@ func (d *document) UnmarshalYAML(node *yaml.Node) error {
 	if err := fields["format_version"].Decode(&version); err != nil {
 		return err
 	}
-	if version != formatVersion && (version != 2 || !d.inspectHistory) {
+	if version != formatVersion && ((version != 2 && version != 3) || !d.inspectHistory) {
 		return fmt.Errorf("unsupported workflow serialization format %d; preserve this record (no automatic migration)", version)
 	}
 	var decoded work.State
-	if err := decodeValue(fields["state"], reflect.ValueOf(&decoded).Elem()); err != nil {
+	dec := stateDecoder{version: version}
+	if err := dec.decodeValue(fields["state"], reflect.ValueOf(&decoded).Elem()); err != nil {
 		return err
 	}
-	if err := decoded.ValidateForInspection(version == 2); err != nil {
+	historical := version < formatVersion
+	if err := decoded.ValidateForInspection(historical); err != nil {
 		return fmt.Errorf("invalid workflow state: %w", err)
 	}
-	d.State, d.preThread = decoded, version == 2
+	d.State, d.historical = decoded, historical
 	return nil
 }
 
@@ -145,6 +147,7 @@ var requiredFields = map[reflect.Type][]string{
 	reflect.TypeFor[work.CheckStep]():          {"Slot"},
 	reflect.TypeFor[work.AgentReviewStep]():    {"Slot"},
 	reflect.TypeFor[work.ManualReviewStep]():   {"Slot"},
+	reflect.TypeFor[work.DirectIntegration]():  {"Sync"},
 }
 
 var (
@@ -282,7 +285,11 @@ func fieldsOf(node *yaml.Node) (map[string]*yaml.Node, error) {
 	return fields, nil
 }
 
-func decodeValue(node *yaml.Node, into reflect.Value) error {
+type stateDecoder struct {
+	version int
+}
+
+func (d stateDecoder) decodeValue(node *yaml.Node, into reflect.Value) error {
 	if node.Kind == yaml.AliasNode {
 		return fmt.Errorf("workflow aliases are not supported")
 	}
@@ -295,21 +302,21 @@ func decodeValue(node *yaml.Node, into reflect.Value) error {
 	}
 	switch into.Kind() {
 	case reflect.Interface:
-		return decodeAlternative(node, into)
+		return d.decodeAlternative(node, into)
 	case reflect.Pointer:
 		into.Set(reflect.New(into.Type().Elem()))
-		return decodeValue(node, into.Elem())
+		return d.decodeValue(node, into.Elem())
 	case reflect.Struct:
 		if into.Type() != reflect.TypeFor[time.Time]() {
-			return decodeStruct(node, into)
+			return d.decodeStruct(node, into)
 		}
 	case reflect.Slice:
-		return decodeSlice(node, into)
+		return d.decodeSlice(node, into)
 	}
 	return node.Decode(into.Addr().Interface())
 }
 
-func decodeAlternative(node *yaml.Node, into reflect.Value) error {
+func (d stateDecoder) decodeAlternative(node *yaml.Node, into reflect.Value) error {
 	fields, err := fieldsOf(node)
 	if err != nil {
 		return err
@@ -326,18 +333,41 @@ func decodeAlternative(node *yaml.Node, into reflect.Value) error {
 		return fmt.Errorf("workflow alternative %q requires a value", kind.Value)
 	}
 	value := reflect.New(typeOf.Elem())
-	if err := decodeValue(fields["value"], value.Elem()); err != nil {
+	if err := d.decodeValue(fields["value"], value.Elem()); err != nil {
 		return fmt.Errorf("%s: %w", kind.Value, err)
 	}
 	into.Set(value)
 	return nil
 }
 
-func decodeStruct(node *yaml.Node, into reflect.Value) error {
+func (d stateDecoder) decodeStruct(node *yaml.Node, into reflect.Value) error {
 	fields, err := fieldsOf(node)
 	if err != nil {
 		return err
 	}
+	if err := validateRequiredStructFields(into, fields); err != nil {
+		return err
+	}
+	legacyPub := d.version < formatVersion && into.Type() == reflect.TypeFor[work.PublicationPhase]()
+	for i := 0; i < into.NumField(); i++ {
+		field := into.Type().Field(i)
+		name := fieldName(field.Name)
+		if legacyPub && name == "input" {
+			continue
+		}
+		if fields[name] == nil && field.Type.Kind() == reflect.Struct && containsRequiredAddress(field.Type) {
+			return fmt.Errorf("%s.%s requires an explicit address", into.Type(), field.Name)
+		}
+		if child := fields[name]; child != nil {
+			if err := d.decodeValue(child, into.Field(i)); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
+	return d.applyStructPostDecode(fields, into, legacyPub)
+}
+
+func validateRequiredStructFields(into reflect.Value, fields map[string]*yaml.Node) error {
 	for _, field := range requiredFields[into.Type()] {
 		value := fields[fieldName(field)]
 		if value == nil || value.Tag == "!!null" || value.Tag != "!!int" {
@@ -352,16 +382,13 @@ func decodeStruct(node *yaml.Node, into reflect.Value) error {
 			into.FieldByName("ReviewerStep").SetInt(-1)
 		}
 	}
-	for i := 0; i < into.NumField(); i++ {
-		field := into.Type().Field(i)
-		name := fieldName(field.Name)
-		if fields[name] == nil && field.Type.Kind() == reflect.Struct && containsRequiredAddress(field.Type) {
-			return fmt.Errorf("%s.%s requires an explicit address", into.Type(), field.Name)
-		}
-		if child := fields[name]; child != nil {
-			if err := decodeValue(child, into.Field(i)); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
+	return nil
+}
+
+func (d stateDecoder) applyStructPostDecode(fields map[string]*yaml.Node, into reflect.Value, legacyPub bool) error {
+	if legacyPub {
+		if err := d.decodeLegacyPublicationPhase(fields, into.Addr().Interface().(*work.PublicationPhase)); err != nil {
+			return err
 		}
 	}
 	if into.Type() == reflect.TypeFor[work.ReviewPhase]() {
@@ -373,6 +400,105 @@ func decodeStruct(node *yaml.Node, into reflect.Value) error {
 	if into.Type() == reflect.TypeFor[work.ReadOnlyFailure]() && fields["kind"] == nil {
 		into.FieldByName("Kind").SetString(string(work.CheckoutFailureViolation))
 	}
+	return nil
+}
+
+// decodeLegacyPublicationPhase maps format-2/3 PublicationPhase fields into the
+// format-4 in-memory shape for read-only historical inspection.
+func (d stateDecoder) decodeLegacyPublicationPhase(fields map[string]*yaml.Node, p *work.PublicationPhase) error {
+	if err := d.decodeLegacyPublicationInput(fields["input"], p); err != nil {
+		return err
+	}
+	if err := d.decodeLegacyPublicationOperation(fields["operation"], p); err != nil {
+		return err
+	}
+	if syncNode := fields["direct_sync"]; syncNode != nil && syncNode.Tag != "!!null" && len(p.DirectSyncs) == 0 {
+		var sync work.DirectPublicationSync
+		if err := d.decodeValue(syncNode, reflect.ValueOf(&sync).Elem()); err != nil {
+			return fmt.Errorf("direct_sync: %w", err)
+		}
+		p.DirectSyncs = []work.DirectPublicationSync{sync}
+	}
+	return d.decodeLegacyPublicationIntegration(fields["integration"], p)
+}
+
+func (d stateDecoder) decodeLegacyPublicationInput(inputNode *yaml.Node, p *work.PublicationPhase) error {
+	if inputNode == nil || inputNode.Tag == "!!null" {
+		return nil
+	}
+	inputFields, err := fieldsOf(inputNode)
+	if err != nil {
+		return fmt.Errorf("input: %w", err)
+	}
+	target := inputNode
+	if codeNode := inputFields["code"]; codeNode != nil {
+		target = codeNode
+	}
+	if err := d.decodeValue(target, reflect.ValueOf(&p.Input).Elem()); err != nil {
+		return fmt.Errorf("input: %w", err)
+	}
+	return nil
+}
+
+func (d stateDecoder) decodeLegacyPublicationOperation(opNode *yaml.Node, p *work.PublicationPhase) error {
+	if opNode == nil || opNode.Tag == "!!null" || p.Packaging != nil {
+		return nil
+	}
+	opFields, err := fieldsOf(opNode)
+	if err != nil {
+		return fmt.Errorf("operation: %w", err)
+	}
+	pkg := &work.PublicationPackaging{}
+	for _, item := range []struct {
+		key string
+		dst reflect.Value
+	}{
+		{"started_at", reflect.ValueOf(&pkg.StartedAt).Elem()},
+		{"ref", reflect.ValueOf(&pkg.Ref).Elem()},
+		{"public", reflect.ValueOf(&pkg.Public).Elem()},
+	} {
+		if node := opFields[item.key]; node != nil {
+			if err := d.decodeValue(node, item.dst); err != nil {
+				return fmt.Errorf("operation.%s: %w", item.key, err)
+			}
+		}
+	}
+	p.Packaging = pkg
+	if prStarted := opFields["pr_creation_started_at"]; prStarted != nil && prStarted.Tag != "!!null" && p.PRCreationStartedAt == nil {
+		if err := d.decodeValue(prStarted, reflect.ValueOf(&p.PRCreationStartedAt).Elem()); err != nil {
+			return fmt.Errorf("operation.pr_creation_started_at: %w", err)
+		}
+	}
+	return nil
+}
+
+func (d stateDecoder) decodeLegacyPublicationIntegration(integNode *yaml.Node, p *work.PublicationPhase) error {
+	if integNode == nil || integNode.Tag == "!!null" || len(p.Integrations) > 0 {
+		return nil
+	}
+	intFields, err := fieldsOf(integNode)
+	if err != nil {
+		return fmt.Errorf("integration: %w", err)
+	}
+	integ := work.DirectIntegration{Sync: -1}
+	if len(p.DirectSyncs) > 0 {
+		integ.Sync = 0
+	}
+	for _, item := range []struct {
+		key string
+		dst reflect.Value
+	}{
+		{"started_at", reflect.ValueOf(&integ.StartedAt).Elem()},
+		{"result", reflect.ValueOf(&integ.Result).Elem()},
+		{"invalidated_at", reflect.ValueOf(&integ.InvalidatedAt).Elem()},
+	} {
+		if node := intFields[item.key]; node != nil {
+			if err := d.decodeValue(node, item.dst); err != nil {
+				return fmt.Errorf("integration.%s: %w", item.key, err)
+			}
+		}
+	}
+	p.Integrations = []work.DirectIntegration{integ}
 	return nil
 }
 
@@ -472,13 +598,13 @@ func containsRequiredAddress(typeOf reflect.Type) bool {
 	return false
 }
 
-func decodeSlice(node *yaml.Node, into reflect.Value) error {
+func (d stateDecoder) decodeSlice(node *yaml.Node, into reflect.Value) error {
 	if node.Kind != yaml.SequenceNode {
 		return fmt.Errorf("expected a sequence for %s", into.Type())
 	}
 	into.Set(reflect.MakeSlice(into.Type(), len(node.Content), len(node.Content)))
 	for i, child := range node.Content {
-		if err := decodeValue(child, into.Index(i)); err != nil {
+		if err := d.decodeValue(child, into.Index(i)); err != nil {
 			return fmt.Errorf("element %d: %w", i, err)
 		}
 	}

@@ -125,7 +125,7 @@ func hasBudgetStopFor(stops []RepairBudgetStop, reviewerStep int, at time.Time) 
 func (v *validator) validateBudgetStop(p *ReviewPhase, stop RepairBudgetStop, previous time.Time, seen map[int]struct{}) {
 	v.check(!stop.At.IsZero() && !stop.At.Before(previous), "repair budget stops require ordered observation times after review entry")
 	v.check(stop.Maximum > 0 && stop.Used >= stop.Maximum, "repair budget stop requires actual consumed and maximum attempts")
-	if v.preThread && stop.ReviewerStep == -1 {
+	if v.historical && stop.ReviewerStep == -1 {
 		return
 	}
 	step, err := element(p.Steps, stop.ReviewerStep)

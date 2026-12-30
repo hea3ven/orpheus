@@ -36,8 +36,6 @@ type InputGit interface {
 	revisions.Reader
 	revisions.Refs
 	IntegrationReader
-	MergeBase(context.Context, string, string, string) (string, error)
-	PublicationDiff(context.Context, string, string, string) (string, error)
 }
 
 type Git interface {
@@ -64,6 +62,5 @@ type DirectGit interface {
 	FastForward(ctx context.Context, dir, branch, commit string) error
 	FetchDestination(ctx context.Context, dir, destinationBranch string) (string, error)
 	LocalBranchExists(ctx context.Context, dir, branch string) (bool, error)
-	PublicationDiff(ctx context.Context, dir, from, to string) (string, error)
 	PushExactCommit(ctx context.Context, dir, branch, commit string) (string, error)
 }

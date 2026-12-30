@@ -89,7 +89,7 @@ func TestIntegrationWorkflowCheckNeedsDurableAdmissionReservationAndResult(t *te
 				assert.Equal(t, []string{"first", "later"}, calls)
 				assert.Equal(t, taskstate.ReviewStatusPassed, after.Reviews[0].Status)
 				assert.Equal(t, fixturePRURL, got.OrpheusMetadata().PRURL)
-				assert.Equal(t, before.Runs[0].Completion.Commit, assertPRDelivered(t, after).Input.Code.Commit)
+				assert.Equal(t, before.Runs[0].Completion.Commit, assertPRDelivered(t, after).Input.Commit)
 				return
 			}
 			require.ErrorIs(t, err, fault)

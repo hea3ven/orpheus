@@ -170,23 +170,14 @@ func TestProjectFinalizationFollowsItsOwnPredecessorAcrossWorkflows(t *testing.T
 	require.NoError(t, err)
 	old := &snapshot.Workflows[0]
 	external := old.Phases[4].(*work.ExternalReviewPhase)
-	// Put a newer, unrelated delivery between the owning publication and
-	// external review. Neither it nor a later workflow owns this closure.
-	other := *old.Phases[3].(*work.PublicationPhase)
-	other.Consent = nil
-	other.Delivery = nil
-	old.Phases = append(old.Phases[:4], &other)
-	require.NoError(t, snapshot.AuthorizePublication(0, work.PublicationRef{Phase: 4}, projectionAt(40), "Explicit authorization for the other PR"))
-	other.Operation = &work.PublicationOperation{StartedAt: projectionAt(40), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "other-public", Tree: "fixture-tree"}}
-	other.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: "https://example.test/pull/2"}, ObservedAt: projectionAt(41)}
 	external.Outcome = &work.PROutcome{State: work.PRMerged, ObservedAt: projectionAt(42)}
 	intent := projectionAt(43)
 	final := &work.FinalizationPhase{ClosureIntentAt: &intent}
-	old.Phases = append(old.Phases, external, final)
+	old.Phases = append(old.Phases, final)
 
 	pending, err := taskstate.Project(snapshot)
 	require.NoError(t, err)
-	assert.Equal(t, "fixture-output", pending.Finalization.Commit, "older delivery uses selected input, not a later package")
+	assert.Equal(t, "fixture-output", pending.Finalization.Commit, "older delivery uses selected input when packaging is absent")
 	assert.Nil(t, pending.Finalization.ClosedAt)
 	final.Closure = &work.TaskClosure{At: projectionAt(44), Reason: "pr_merged"}
 	final.Cleanup = []work.CleanupObservation{&work.WorktreeRemoved{At: projectionAt(45), Evidence: "Native removal completed"}}
@@ -194,18 +185,12 @@ func TestProjectFinalizationFollowsItsOwnPredecessorAcrossWorkflows(t *testing.T
 	require.NoError(t, err)
 	next := &newer.Workflows[0]
 	nextPublication := next.Phases[3].(*work.PublicationPhase)
-	nextDelivery := nextPublication.Delivery
-	nextPublication.Consent, nextPublication.Delivery = nil, nil
+	nextPublication.Delivery.(*work.PullRequestDelivery).ObservedAt = projectionAt(61)
 	snapshot.Workflows = append(snapshot.Workflows, *next)
-	snapshot.Workflows[1].Phases = next.Phases[:4]
-	require.NoError(t, snapshot.AuthorizePublication(1, work.PublicationRef{Phase: 3}, projectionAt(60), "Authorize the new workflow"))
-	nextPublication.Delivery = nextDelivery
-	nextDelivery.(*work.PullRequestDelivery).ObservedAt = projectionAt(61)
-	snapshot.Workflows[1].Phases = next.Phases
 
 	view, err := taskstate.Project(snapshot)
 	require.NoError(t, err)
-	prerequisite, err := view.Work.Workflows[0].FinalizationContext(6)
+	prerequisite, err := view.Work.Workflows[0].FinalizationContext(5)
 	require.NoError(t, err)
 	assert.Equal(t, work.PublicationRef{Phase: 3}, prerequisite.Publication)
 	assert.Equal(t, projectionAt(42), prerequisite.ObservedAt)
@@ -223,7 +208,7 @@ func TestProjectFinalizationFollowsItsOwnPredecessorAcrossWorkflows(t *testing.T
 		}
 	}
 	require.Len(t, closed, 1)
-	assert.Equal(t, work.AttemptRef{RepositoryID: "repo", TaskID: "task", Workflow: 0, Phase: 6}, closed[0].Address)
+	assert.Equal(t, work.AttemptRef{RepositoryID: "repo", TaskID: "task", Workflow: 0, Phase: 5}, closed[0].Address)
 	assert.Equal(t, "https://example.test/pull/1", closed[0].PRURL)
 	assert.Equal(t, "merged", closed[0].ObservedPRState)
 	assert.Equal(t, "pr_merged", closed[0].CloseReason)
@@ -330,15 +315,14 @@ func projectionHistory(t *testing.T) work.State {
 	repair.Execution.Usage = nil
 	repair.Execution.UsageCapture = work.UsageCapture{Status: work.UsageUnknown, Reason: "Incremental counters unavailable"}
 	secondReview := &work.ReviewPhase{Contract: 1, StartedAt: projectionAt(30), Scope: projectionScope(3), Steps: []work.ReviewStep{&work.AgentReviewStep{Slot: 0, Execution: work.AgentExecution{Profile: "reviewer", StartedAt: projectionAt(31), Process: &work.ExitedProcess{At: projectionAt(32), Code: &zero}}}}}
-	pub := &work.PublicationPhase{Review: work.ReviewRef{Phase: 4}, Target: &work.PullRequestTarget{}}
+	pub := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
 	w := work.Workflow{ReviewContracts: []work.ReviewContract{
 		{PipelineKey: "check", Slots: []work.ReviewSlot{{Kind: work.ReviewCheck, ConfigKey: "bounds"}}},
 		{PipelineKey: "review", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "reviewer"}}},
 	}, Phases: []work.Phase{projectionPreparation(), projectionImplementation("feat: feature intent", "R1", 1), firstReview, repair, secondReview, pub}}
 	snapshot := work.State{Version: 9, RepositoryID: "repo", TaskID: "task", Workflows: []work.Workflow{w}}
 	testutil.SeedPublicationInputs(&snapshot)
-	require.NoError(t, snapshot.AuthorizePublication(0, work.PublicationRef{Phase: 5}, projectionAt(40), "Explicit pre-existing operator grant in this fixture"))
-	pub.Operation = &work.PublicationOperation{StartedAt: projectionAt(40), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: pub.Input.Code.Tree}}
+	pub.Packaging = &work.PublicationPackaging{StartedAt: projectionAt(40), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: pub.Input.Tree}}
 	pub.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: "https://example.test/pull/1"}, ObservedAt: projectionAt(41)}
 	sync := work.BranchSync{StartedAt: projectionAt(42), Checkpoint: work.BranchSyncCheckpoint{LocalHead: "P2", RemoteHead: "P2", MergeSource: "D2"}, ConflictResolution: &work.ConflictResolution{Files: []string{"app.go"}, Execution: work.AgentExecution{Profile: "resolver", Harness: "pi", StartedAt: projectionAt(43), Process: &work.ExitedProcess{At: projectionAt(44), Code: &zero}, Usage: &work.Usage{TotalTokens: 700}, Cost: &work.UsageCost{Kind: "reported", Currency: "USD", AmountMicroUSD: 29}}}, LocalCommit: &work.BranchSyncCommit{Head: "S1", ObservedAt: projectionAt(45)}, Push: &work.BranchSyncPush{ObservedAt: projectionAt(46)}}
 	latest := projectionImplementation("fix: latest repair", "R3", 50)

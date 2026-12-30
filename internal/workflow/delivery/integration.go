@@ -10,6 +10,10 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
+// ErrDestinationAdvanced reports that the remote destination moved past the
+// checkpoint synchronized into the task branch.
+var ErrDestinationAdvanced = errors.New("destination advanced after synchronization; reconcile before delivery, without overwrite")
+
 // DirectIntegrationRequest binds local integration and push to a synchronized
 // public head and one fixed destination checkpoint. It never pushes the source.
 type DirectIntegrationRequest struct {
@@ -25,41 +29,48 @@ type DirectIntegrationCheckpoints struct {
 	Destination revisions.Record
 }
 
-// PrepareDirectIntegration fast-forwards the destination to the synchronized
-// task tip without pushing. Its caller must save the exact result before push.
-func PrepareDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegrationRequest) (revisions.Record, error) {
+// PreflightDirectIntegration performs all non-mutating integration checks
+// before local destination fast-forward intent is persisted. When advanced is
+// true, the remote destination moved since the last sync and no local checkout
+// was modified so the caller can automatically loop back for a fresh sync.
+func PreflightDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegrationRequest) (source revisions.Record, advanced bool, err error) {
 	dir := req.Repository.Path
 	if err := gitmeta.CheckBranchRef(ctx, git, dir, "integration destination branch", req.Destination); err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, false, err
 	}
 	if err := gitmeta.CheckBranchRef(ctx, git, dir, "task branch", req.Branch); err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, false, err
 	}
 	current, err := InspectPublicationCheckout(ctx, git, req.Directory, req.Branch)
 	if err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, false, err
+	}
+	if current.Commit != req.Source.Commit || current.Tree != req.Source.Tree {
+		return revisions.Record{}, false, errors.New("task checkout differs from the recorded synchronized commit")
 	}
 	if err := revisions.RequireClean(ctx, git, dir, "direct integration"); err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, false, err
 	}
 	fetched, err := git.FetchDestination(ctx, dir, req.Destination)
 	if err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, false, err
 	}
 	if fetched != req.DestinationCommit {
-		return revisions.Record{}, errors.New("destination advanced after sync; retry task run to reconcile")
+		return revisions.Record{}, true, nil
 	}
 	if err := VerifyDirectIntegration(ctx, git, dir, req.DestinationCommit, req.Source); err != nil {
-		return revisions.Record{}, err
+		return revisions.Record{}, false, err
 	}
-	return fastForwardDirectDestination(ctx, git, req, current)
+	if err := checkLocalDirectDestination(ctx, git, req); err != nil {
+		return revisions.Record{}, false, err
+	}
+	return current, false, nil
 }
 
-func fastForwardDirectDestination(ctx context.Context, git DirectGit, req DirectIntegrationRequest, source revisions.Record) (revisions.Record, error) {
+// FastForwardDirectDestination fast-forwards the local destination branch to
+// the verified synchronized task tip without pushing.
+func FastForwardDirectDestination(ctx context.Context, git DirectGit, req DirectIntegrationRequest, source revisions.Record) (revisions.Record, error) {
 	dir := req.Repository.Path
-	if err := checkLocalDirectDestination(ctx, git, req); err != nil {
-		return revisions.Record{}, err
-	}
 	if err := git.CheckoutTrackingBranch(ctx, dir, req.Destination); err != nil {
 		return revisions.Record{}, err
 	}
@@ -80,6 +91,19 @@ func fastForwardDirectDestination(ctx context.Context, git DirectGit, req Direct
 		return revisions.Record{}, errors.New("fast-forward did not produce the exact synchronized commit and tree; destination was not pushed")
 	}
 	return result, nil
+}
+
+// PrepareDirectIntegration fast-forwards the destination to the synchronized
+// task tip without pushing. Its caller must save the exact result before push.
+func PrepareDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegrationRequest) (revisions.Record, error) {
+	current, advanced, err := PreflightDirectIntegration(ctx, git, req)
+	if err != nil {
+		return revisions.Record{}, err
+	}
+	if advanced {
+		return revisions.Record{}, errors.New("destination advanced after sync; retry task run to reconcile")
+	}
+	return FastForwardDirectDestination(ctx, git, req, current)
 }
 
 func checkLocalDirectDestination(ctx context.Context, git DirectGit, req DirectIntegrationRequest) error {
@@ -143,17 +167,23 @@ func PushDirectIntegration(ctx context.Context, git DirectGit, req DirectIntegra
 		}, nil // The exact native tree was verified above.
 	}
 	if remote != req.DestinationCommit {
-		return DirectPushResult{}, errors.New("destination advanced after synchronization; reconcile before delivery, without overwrite")
+		return DirectPushResult{}, ErrDestinationAdvanced
 	}
 	remote, pushErr := git.PushExactCommit(ctx, dir, req.Destination, result.Commit)
 	if remote == "" && pushErr != nil {
 		return DirectPushResult{}, pushErr
 	}
+	if remote != result.Commit {
+		if remote != req.DestinationCommit {
+			return DirectPushResult{}, errors.Join(pushErr, ErrDestinationAdvanced)
+		}
+		return DirectPushResult{}, errors.Join(pushErr, errors.New("destination delivery does not match recorded integration; reconcile before retry"))
+	}
 	tree, err := git.CommitTree(ctx, dir, remote)
 	if err != nil {
 		return DirectPushResult{}, errors.Join(pushErr, err)
 	}
-	if remote != result.Commit || tree != result.Tree {
+	if tree != result.Tree {
 		return DirectPushResult{}, errors.Join(pushErr, errors.New("destination delivery does not match recorded integration; reconcile before retry"))
 	}
 	status := DirectDestinationPushed
@@ -173,14 +203,6 @@ func ResumeDirectTaskCheckout(ctx context.Context, git DirectGit, dir, branch st
 		return err
 	}
 	return git.CheckoutBranch(ctx, dir, branch)
-}
-
-// DescribePublicChanges compares retained public checkpoints, not released review objects.
-func DescribePublicChanges(ctx context.Context, git DirectGit, dir, from, to string) (string, error) {
-	if !gitmeta.ValidObjectID(from) || !gitmeta.ValidObjectID(to) {
-		return "", errors.New("public comparison requires exact identities")
-	}
-	return git.PublicationDiff(ctx, dir, from, to)
 }
 
 // InspectDirectIntegrationCheckpoints reads both affected clean checkouts without

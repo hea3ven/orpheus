@@ -36,7 +36,7 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 		git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
 		git.beforePackage = func() {
 			saved, _ := f.loadFinalTask(id)
-			require.NotNil(t, saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent)
+			require.IsType(t, &work.PublicationPhase{}, saved.Work.ActiveWorkflow().LastPhase())
 			require.NoError(t, state.WithGlobalMutationLock(f.paths, "claim root", func() error {
 				f.backend.tasks[owner.ID] = owner
 				return root.resetTo("other-work", baseline)
@@ -54,10 +54,11 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 		assert.Equal(t, baseline, direct.originHeads["main"])
 		saved, _ := f.loadFinalTask(id)
 		p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		require.NotNil(t, p.DirectSync)
-		require.NotNil(t, p.DirectSync.Result)
-		assert.Equal(t, checkout.head, p.DirectSync.Result.Commit)
-		assert.Nil(t, p.Integration, "a refused checkout must not require integration recovery")
+		sync := p.LatestSync()
+		require.NotNil(t, sync)
+		require.NotNil(t, sync.Result)
+		assert.Equal(t, checkout.head, sync.Result.Commit)
+		assert.Empty(t, p.Integrations, "a refused checkout must not require integration recovery")
 	})
 
 	for _, repoRoot := range []bool{false, true} {
@@ -108,10 +109,10 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				assert.Equal(t, checkout.initial, repo.originHeads[dest])
 				saved, _ := f.loadFinalTask(id)
 				p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, p.Operation.Public)
+				require.NotNil(t, p.Packaging.Public)
 				require.NotNil(t, p.PrivateRefsReleasedAt, "private history release precedes local synchronization")
-				assert.Equal(t, reviewed, p.Input.Code.Commit)
-				public = p.Operation.Public.Commit
+				assert.Equal(t, reviewed, p.Input.Commit)
+				public = p.Packaging.Public.Commit
 				assert.Equal(t, checkout.head, public)
 				assert.Equal(t, checkout.initial, repo.originHeads["main"])
 				for ref, commit := range checkout.refs {
@@ -129,8 +130,10 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				assert.Equal(t, commit, repo.refs["refs/heads/"+branch])
 				saved, _ := f.loadFinalTask(id)
 				p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, p.Integration.Result, "integration result must be durable before push")
-				assert.Equal(t, work.CodeIdentity{Commit: commit, Tree: memoryTreeID(repo.commits[commit].files)}, *p.Integration.Result)
+				integ := p.LatestIntegration()
+				require.NotNil(t, integ)
+				require.NotNil(t, integ.Result, "integration result must be durable before push")
+				assert.Equal(t, work.CodeIdentity{Commit: commit, Tree: memoryTreeID(repo.commits[commit].files)}, *integ.Result)
 				assert.Nil(t, p.Delivery)
 			}
 
@@ -281,7 +284,8 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			assert.Equal(t, taskmodel.StatusClosed, item.Status)
 			assert.Equal(t, before.Reviews, closed.Reviews)
 			assert.Equal(t, before.Runs, closed.Runs)
-			assert.Equal(t, pending.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent, closed.Work.Workflows[0].Phases[3].(*work.PublicationPhase).Consent)
+			assert.IsType(t, &work.PublicationPhase{}, closed.Work.Workflows[0].Phases[3])
+			assert.IsType(t, &work.FinalizationPhase{}, closed.Work.Workflows[0].Phases[4], "single PublicationPhase across retries")
 			facts := taskstate.FinalizationFacts(closed)
 			assert.Equal(t, public, facts.Commit, "prepared history remains distinct from the reviewed revision")
 			assert.Equal(t, public, facts.MergeCommit)
@@ -296,7 +300,6 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 			assert.Nil(t, terminal["published"], "there was no PR delivery")
 			assert.Nil(t, terminal["pending"])
 			publication := workflowJSONObject(t, terminal["publication"])
-			assert.Equal(t, true, publication["consented"])
 			assert.Equal(t, facts.PushedAt.UTC().Format(time.RFC3339Nano), publication["delivery_observed_at"])
 			assert.Nil(t, publication["pr_draft"], "draft is not a direct-merge choice")
 			assert.Nil(t, publication["pr_url"])
@@ -329,12 +332,14 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 				require.ErrorIs(t, err, direct.pushError)
 				recorded, _ := f.loadFinalTask(id)
 				original := recorded.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, original.Integration.Result)
-				public := original.Integration.Result.Commit
+				origInteg := original.LatestIntegration()
+				require.NotNil(t, origInteg)
+				require.NotNil(t, origInteg.Result)
+				public := origInteg.Result.Commit
 				assert.Equal(t, public, root.head)
 				direct.pushError = nil
 				require.NoError(t, delivery.ResumeDirectTaskCheckout(t.Context(), direct, checkout.dir, branch))
-				source := recorded.Work.ActiveWorkflow().PublicSync(original).Result
+				source := original.LatestSync().Result
 				require.NotNil(t, source)
 				selectedCommit := source.Commit
 				if amend {
@@ -365,10 +370,11 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 
 				invalidated, _ := f.loadFinalTask(id)
 				old := invalidated.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, old.Integration.InvalidatedAt)
-				assert.Equal(t, original.Integration.Result, old.Integration.Result, "the old integration is history, not rewritten to match the new source")
-				assert.Equal(t, original.Consent, old.Consent)
-				assert.Equal(t, public, invalidated.Work.ActiveWorkflow().PublicSync(old).Result.Commit)
+				oldInteg := old.LatestIntegration()
+				require.NotNil(t, oldInteg)
+				require.NotNil(t, oldInteg.InvalidatedAt)
+				assert.Equal(t, origInteg.Result, oldInteg.Result, "the old integration is history, not rewritten to match the new source")
+				assert.Equal(t, public, old.LatestSync().Result.Commit)
 				assert.Equal(t, selectedCommit, direct.memoryWorktreeRepo.refs["refs/heads/"+branch])
 				assert.Equal(t, baseline, direct.memoryWorktreeRepo.originHeads["main"])
 				pending := inspectTaskRunWorkflow(t, f, id)
@@ -413,12 +419,18 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 					}, "\n")+"\n")
 				}
 				delivered, item := f.loadFinalTask(id)
-				plan := delivered.Work.Workflows[0].Phases[4].(*work.PublicationPhase)
+				require.Len(t, delivered.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+				plan := delivered.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
 				require.NotNil(t, plan.Delivery)
-				require.NotNil(t, plan.PreparedFrom)
-				assert.Equal(t, work.InputOperator, plan.Input.Provenance)
-				assert.Equal(t, selectedCommit, plan.Input.Code.Commit)
-				assert.Equal(t, selectedTree, plan.Input.Code.Tree)
+				require.Len(t, plan.Integrations, 2)
+				require.NotNil(t, plan.Integrations[0].InvalidatedAt)
+				require.NotNil(t, plan.Integrations[0].Recovery)
+				assert.Equal(t, work.DirectRecoveryManualRepair, plan.Integrations[0].Recovery.Kind)
+				assert.Equal(t, selectedCommit, plan.Integrations[0].Recovery.Result.Commit)
+				assert.Equal(t, selectedTree, plan.Integrations[0].Recovery.Result.Tree)
+				require.NotNil(t, plan.Integrations[1].Result)
+				assert.Equal(t, selectedCommit, plan.Integrations[1].Result.Commit)
+				assert.Equal(t, selectedTree, plan.Integrations[1].Result.Tree)
 				assert.Equal(t, selectedCommit, direct.memoryWorktreeRepo.refs["refs/heads/"+branch])
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.Equal(t, recorded.Reviews, delivered.Reviews, "recovery does not rerun review")
@@ -454,10 +466,12 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, runCommands: checkConflictContextOwnership(t), exitWithoutCompletion: true, editWorktree: editFixtureCheckout(direct.memoryWorktreeRepo, func(w *memoryWorktree) {
 					snapshot, _ := f.loadFinalTask(id)
 					p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-					require.NotNil(t, p.DirectSync.Execution)
-					assert.NotZero(t, p.DirectSync.Execution.ChildPID, "attached work must release mutation protection for PID persistence")
+					sync := p.LatestSync()
+					require.NotNil(t, sync)
+					require.NotNil(t, sync.Execution)
+					assert.NotZero(t, sync.Execution.ChildPID, "attached work must release mutation protection for PID persistence")
 					assert.NotNil(t, p.PrivateRefsReleasedAt)
-					assert.Nil(t, p.DirectSync.Result)
+					assert.Nil(t, sync.Result)
 					edit(w)
 				})})
 			}
@@ -473,10 +487,10 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 				saved, openItem := f.loadFinalTask(id)
 				assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
 				blockedPlan := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				assert.Equal(t, work.InputSynchronized, blockedPlan.Input.Provenance)
-				assert.Equal(t, checkout.head, blockedPlan.Input.Code.Commit)
-				assert.Nil(t, blockedPlan.Consent, "failed synchronized-input disclosure must stop before consent")
-				assert.Nil(t, blockedPlan.Integration, "failed synchronized-input disclosure must stop before local integration")
+				require.Len(t, blockedPlan.DirectSyncs, 1)
+				require.NotNil(t, blockedPlan.DirectSyncs[0].Result)
+				assert.Equal(t, checkout.head, blockedPlan.DirectSyncs[0].Result.Commit)
+				assert.Empty(t, blockedPlan.Integrations, "failed synchronized-input disclosure must stop before local integration")
 				assert.Nil(t, blockedPlan.Delivery, "failed synchronized-input disclosure must stop before destination delivery")
 				assert.Equal(t, baseline, root.head, "local destination must stay at baseline")
 				assert.Equal(t, baseline, direct.memoryWorktreeRepo.originHeads["main"], "remote destination must stay at baseline")
@@ -523,13 +537,12 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 			require.Len(t, snapshot.Reviews, 1, "neither clean sync nor resolver edits rerun task review")
 			assert.Equal(t, reviewed.Runs, snapshot.Runs, "sync must not fabricate an implementation handoff")
 			w := &snapshot.Work.Workflows[0]
-			p := w.Phases[4].(*work.PublicationPhase)
+			require.Len(t, w.Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+			p := w.Phases[3].(*work.PublicationPhase)
 			require.NotNil(t, p.Delivery)
-			assert.Equal(t, reviewed.Runs[0].Completion.Commit, w.Phases[3].(*work.PublicationPhase).Input.Code.Commit)
-			assert.Equal(t, work.InputSynchronized, p.Input.Provenance)
-			assert.Equal(t, synced, p.Input.Code.Commit)
-			require.NotNil(t, p.SyncFrom)
-			source := w.Phases[p.SyncFrom.Phase].(*work.PublicationPhase).DirectSync
+			assert.Equal(t, reviewed.Runs[0].Completion.Commit, p.Input.Commit)
+			source := p.LatestSync()
+			require.NotNil(t, source)
 			require.NotNil(t, source.Result)
 			assert.Equal(t, synced, source.Result.Commit)
 			if conflict {
@@ -619,10 +632,10 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					if !ok {
 						return nil
 					}
-					if tc.sync && p.DirectSync != nil && p.DirectSync.Result != nil {
+					if sync := p.LatestSync(); tc.sync && sync != nil && sync.Result != nil {
 						return errors.New("local result recording lost")
 					}
-					if !tc.sync && p.Integration != nil && p.Integration.Result != nil {
+					if integ := p.LatestIntegration(); !tc.sync && integ != nil && integ.Result != nil {
 						return errors.New("local result recording lost")
 					}
 					return nil
@@ -651,7 +664,7 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 				require.NotNil(t, pending.Pending)
 				assert.Equal(t, "publication_recovery", pending.Pending.Kind)
 				before, item := f.loadFinalTask(id)
-				public := before.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Operation.Public
+				public := before.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Packaging.Public
 				if tc.sameCommit {
 					require.Equal(t, reviewed, public.Commit)
 				} else {
@@ -738,20 +751,12 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 					}
 				}
 				closed, item := f.loadFinalTask(id)
-				p := closed.Work.Workflows[0].Phases[4].(*work.PublicationPhase)
-				require.NotNil(t, p.PreparedFrom)
+				require.Len(t, closed.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+				p := closed.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
 				require.NotNil(t, p.Delivery)
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.Equal(t, before.Reviews, closed.Reviews)
 				assert.Equal(t, before.Runs, closed.Runs)
-				assert.Equal(t, before.Work.Workflows[0].Phases[3], closed.Work.Workflows[0].Phases[3], "continuation preserves the original consent and historical scope")
-				if tc.sameCommit {
-					assert.Equal(t, work.InputReviewed, p.Input.Provenance)
-					assert.Equal(t, "reviewed", p.Comparison.Relationship)
-				} else {
-					assert.Equal(t, work.InputOperator, p.Input.Provenance)
-					assert.NotEqual(t, "reviewed", p.Comparison.Relationship)
-				}
 				assert.Equal(t, 1, packages)
 				assert.Equal(t, root.head, repo.originHeads["main"])
 				assert.NotEqual(t, baseline, root.head)
@@ -781,10 +786,14 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 				return nil
 			}
 			p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			if !ok || p.DirectSync == nil || p.DirectSync.Execution == nil {
+			if !ok {
 				return nil
 			}
-			if _, exited := p.DirectSync.Execution.Process.(*work.ExitedProcess); exited {
+			sync := p.LatestSync()
+			if sync == nil || sync.Execution == nil {
+				return nil
+			}
+			if _, exited := sync.Execution.Process.(*work.ExitedProcess); exited {
 				return lostExit
 			}
 			return nil
@@ -814,8 +823,12 @@ func TestIntegrationWorkflowDirectPublicRecoveryUsesCheckpointsAndSupportsManual
 		direct.conflictFile = ""
 		f.run("r\n", "task", "run", id)
 		closed, item := f.loadFinalTask(id)
-		previous := closed.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
-		assert.IsType(t, &work.InterruptedProcess{}, previous.DirectSync.Execution.Process)
+		require.Len(t, closed.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+		pub := closed.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+		require.Len(t, pub.DirectSyncs, 2)
+		assert.IsType(t, &work.InterruptedProcess{}, pub.DirectSyncs[0].Execution.Process)
+		require.NotNil(t, pub.DirectSyncs[0].Recovery)
+		assert.Equal(t, work.DirectRecoveryRestored, pub.DirectSyncs[0].Recovery.Kind)
 		assert.Equal(t, taskmodel.StatusClosed, item.Status)
 		assert.Equal(t, before.Reviews, closed.Reviews)
 	})
@@ -848,7 +861,7 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 					if !ok {
 						return nil
 					}
-					if failure == "public record" && p.Operation != nil && p.Operation.Public != nil {
+					if failure == "public record" && p.Packaging != nil && p.Packaging.Public != nil {
 						return errors.New("publication record unavailable")
 					}
 					if failure == "cleanup record" && p.PrivateRefsReleasedAt != nil {
@@ -862,16 +875,15 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 
 			snapshot, item := f.loadFinalTask(id)
 			p := snapshot.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
-			retained := p.Input.Code.RetainedRef
+			retained := p.Input.RetainedRef
 			if failure == "hook changed tree" {
 				require.NoError(t, err)
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				assert.Equal(t, 1, packages)
-				assert.Contains(t, p.Operation.InputChanges, "hook.txt")
-				assert.Equal(t, reviewed, p.Input.Code.Commit)
-				assert.NotEqual(t, p.Input.Code.Tree, p.Operation.Public.Tree)
-				assert.Equal(t, p.Operation.Public, p.Integration.Result)
-				assert.Equal(t, p.Operation.Public.Commit, direct.memoryWorktreeRepo.originHeads["main"])
+				assert.Equal(t, reviewed, p.Input.Commit)
+				assert.NotEqual(t, p.Input.Tree, p.Packaging.Public.Tree)
+				assert.Equal(t, p.Packaging.Public, p.LatestIntegration().Result)
+				assert.Equal(t, p.Packaging.Public.Commit, direct.memoryWorktreeRepo.originHeads["main"])
 				return
 			}
 			require.Error(t, err)
@@ -880,13 +892,13 @@ func TestIntegrationWorkflowDirectPreparationPersistsMappingBeforeRetryablePriva
 			assert.Equal(t, baseline, direct.memoryWorktreeRepo.originHeads["main"])
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			if failure == "public record" {
-				assert.Nil(t, p.Operation.Public)
+				assert.Nil(t, p.Packaging.Public)
 				assert.Zero(t, releases, "failed public persistence cannot authorize ref deletion")
 				assert.Contains(t, checkout.refs, retained)
 			} else {
-				require.NotNil(t, p.Operation.Public)
-				assert.Equal(t, reviewed, p.Input.Code.Commit)
-				assert.Equal(t, checkout.head, p.Operation.Public.Commit)
+				require.NotNil(t, p.Packaging.Public)
+				assert.Equal(t, reviewed, p.Input.Commit)
+				assert.Equal(t, checkout.head, p.Packaging.Public.Commit)
 			}
 			if failure == "cleanup record" {
 				assert.NotContains(t, checkout.refs, retained)
@@ -965,8 +977,10 @@ func TestIntegrationWorkflowDirectConflictDetectionWithoutSavedResolutionNeverCl
 						return nil
 					}
 					p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-					if ok && p.DirectSync != nil && p.DirectSync.Result != nil {
-						return saveErr
+					if ok {
+						if sync := p.LatestSync(); sync != nil && sync.Result != nil {
+							return saveErr
+						}
 					}
 					return nil
 				}))
@@ -1011,10 +1025,11 @@ func TestIntegrationWorkflowDirectConflictDetectionWithoutSavedResolutionNeverCl
 			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 			pub, ok := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 			require.True(t, ok)
-			require.NotNil(t, pub.DirectSync)
-			assert.Equal(t, []string{"feature.txt"}, pub.DirectSync.ConflictFiles)
-			assert.Nil(t, pub.DirectSync.Result)
-			assert.Nil(t, pub.Integration)
+			sync := pub.LatestSync()
+			require.NotNil(t, sync)
+			assert.Equal(t, []string{"feature.txt"}, sync.ConflictFiles)
+			assert.Nil(t, sync.Result)
+			assert.Empty(t, pub.Integrations)
 			assert.Nil(t, pub.Delivery)
 		})
 	}
@@ -1033,8 +1048,10 @@ func TestIntegrationWorkflowDirectRecoveryRefreshesDestinationDisclosureBeforeDe
 			return nil
 		}
 		p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		if ok && p.Integration != nil && p.Integration.Result != nil {
-			return errors.New("integration result save interrupted")
+		if ok {
+			if integ := p.LatestIntegration(); integ != nil && integ.Result != nil {
+				return errors.New("integration result save interrupted")
+			}
 		}
 		return nil
 	}))
@@ -1043,6 +1060,7 @@ func TestIntegrationWorkflowDirectRecoveryRefreshesDestinationDisclosureBeforeDe
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 
 	advanced := direct.advanceOriginMain("Destination moved before recovery")
+	direct.syncEdit = func(w *memoryWorktree) { w.write("synced.txt", "merged after destination change\n") }
 	writeErr := errors.New("stderr closed before refreshed destination disclosure")
 	var beforeFail bytes.Buffer
 	err = f.runWithWriters("r\n", io.Discard, failingOutputWriter{
@@ -1058,16 +1076,14 @@ func TestIntegrationWorkflowDirectRecoveryRefreshesDestinationDisclosureBeforeDe
 
 	blocked, openItem := f.loadFinalTask(id)
 	assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
+	require.Len(t, blocked.Work.ActiveWorkflow().Phases, 4, "single PublicationPhase across direct recovery and re-sync")
 	plan := blocked.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	assert.Equal(t, advanced, plan.Destination.Commit)
-	assert.Nil(t, plan.Consent, "failed destination disclosure must stop before consent")
-	assert.Nil(t, plan.DirectSync, "failed destination disclosure must stop before sync")
-	assert.Nil(t, plan.Integration, "failed destination disclosure must stop before local integration")
+	require.Len(t, plan.DirectSyncs, 1, "failed destination disclosure must stop before recording the new sync")
+	require.Len(t, plan.Integrations, 1, "failed destination disclosure must stop before new local integration")
 	assert.Nil(t, plan.Delivery, "failed destination disclosure must stop before delivery")
 	assert.Equal(t, advanced, direct.originHeads["main"])
 	assert.Equal(t, baseline, root.head)
 
-	direct.syncEdit = func(w *memoryWorktree) { w.write("synced.txt", "merged after destination change\n") }
 	_, resumedStderr := f.run("", "task", "run", id)
 	synced := checkout.head
 	assert.Contains(t, resumedStderr, "  ! Destination changed since review: "+baseline[:7]+" → "+advanced[:7]+"\n")
@@ -1084,6 +1100,10 @@ func TestIntegrationWorkflowDirectRecoveryRefreshesDestinationDisclosureBeforeDe
 	assert.Equal(t, synced, direct.originHeads["main"])
 	final, item := f.loadFinalTask(id)
 	assert.Equal(t, taskmodel.StatusClosed, item.Status)
+	require.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+	finalPub := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+	require.Len(t, finalPub.DirectSyncs, 2)
+	assert.Equal(t, advanced, finalPub.DirectSyncs[1].Destination.Commit)
 	assert.Equal(t, synced, taskstate.FinalizationFacts(final).MergeCommit)
 	require.NotNil(t, taskstate.FinalizationFacts(final).PushedAt)
 }
@@ -1108,8 +1128,10 @@ func TestIntegrationWorkflowDirectDestinationPushDistinguishesConfirmationAndPre
 				configure: func(f *taskWorkflowFixture, id string, direct *memoryDirectGit) {
 					f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
 						p, ok := w.LastPhase().(*work.PublicationPhase)
-						if ok && p.Integration != nil && p.Integration.Result != nil && p.Delivery == nil {
-							direct.originHeads["main"] = p.Integration.Result.Commit
+						if ok && p.Delivery == nil {
+							if integ := p.LatestIntegration(); integ != nil && integ.Result != nil {
+								direct.originHeads["main"] = integ.Result.Commit
+							}
 						}
 						return false
 					})
@@ -1135,9 +1157,10 @@ func TestIntegrationWorkflowDirectDestinationPushDistinguishesConfirmationAndPre
 				assert.Equal(t, taskmodel.StatusClosed, item.Status)
 				delivered := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
 				require.IsType(t, &work.DirectDelivery{}, delivered.Delivery)
-				require.NotNil(t, delivered.Integration)
-				require.NotNil(t, delivered.Integration.Result)
-				assert.Equal(t, public, delivered.Integration.Result.Commit)
+				integ := delivered.LatestIntegration()
+				require.NotNil(t, integ)
+				require.NotNil(t, integ.Result)
+				assert.Equal(t, public, integ.Result.Commit)
 				assert.Equal(t, public, taskstate.FinalizationFacts(final).MergeCommit)
 				require.NotNil(t, taskstate.FinalizationFacts(final).PushedAt)
 			})
@@ -1177,9 +1200,10 @@ func TestIntegrationWorkflowDirectDestinationPushDistinguishesConfirmationAndPre
 		assert.Equal(t, taskmodel.StatusInProgress, openItem.Status)
 		pendingPub, ok := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 		require.True(t, ok)
-		require.NotNil(t, pendingPub.Integration)
-		require.NotNil(t, pendingPub.Integration.Result)
-		assert.Equal(t, public, pendingPub.Integration.Result.Commit)
+		integ := pendingPub.LatestIntegration()
+		require.NotNil(t, integ)
+		require.NotNil(t, integ.Result)
+		assert.Equal(t, public, integ.Result.Commit)
 		assert.Nil(t, pendingPub.Delivery)
 
 		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
@@ -1253,11 +1277,11 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 				assertDirectNotDelivered(t, stateAfter, itemAfter)
 				pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.True(t, ok)
-				require.NotNil(t, pub.Operation)
-				require.NotNil(t, pub.Operation.Public)
+				require.NotNil(t, pub.Packaging)
+				require.NotNil(t, pub.Packaging.Public)
 				assert.NotNil(t, pub.PrivateRefsReleasedAt)
-				assert.Nil(t, pub.DirectSync, "failed direct-sync precondition must not record recovery intent")
-				assert.Nil(t, pub.Integration)
+				assert.Empty(t, pub.DirectSyncs, "failed direct-sync precondition must not record recovery intent")
+				assert.Empty(t, pub.Integrations)
 				assert.Nil(t, pub.Delivery)
 
 				pending := inspectTaskRunWorkflow(t, f, id)
@@ -1313,7 +1337,7 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 					"  ✓ Pushed main to origin",
 				}, "\n")+"\n")
 				if pushOperatorChange {
-					assert.Contains(t, resumedStderr, "  Input: "+public[:7]+"\n")
+					assert.Contains(t, resumedStderr, "  Public commit: "+public[:7]+"\n")
 					assert.Contains(t, resumedStderr, "  ! Destination changed since review: "+originBefore[:7]+" → "+operatorCommit[:7]+"\n")
 					assert.Contains(t, resumedStderr, "  ✓ Synchronized locally with origin/main at "+checkout.head[:7]+"\n")
 					assert.Equal(t, operatorCommit, direct.mergedAncestors[checkout.head], "sync must incorporate operator's pushed destination commit")
@@ -1333,63 +1357,6 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 	})
 
 	t.Run("other direct-sync precondition failures allow ordinary retry without recovery", func(t *testing.T) {
-		t.Run("destination advanced before merge", func(t *testing.T) {
-			f := newCommandWorkflow(t).withTaskRunner()
-			id, checkout, direct := f.withCapturedDirectInput()
-			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
-			packages := 0
-			git.beforePackage = func() { packages++ }
-			root := direct.worktrees[taskWorkflowRepoRoot]
-			require.NotNil(t, root)
-			headBefore := root.head
-			var advancedOrigin string
-			direct.beforeSync = func(string, string) {
-				if advancedOrigin == "" {
-					direct.advanceOriginMain("advanced before sync")
-					advancedOrigin = direct.originHeads["main"]
-				}
-			}
-
-			_, firstStderr, err := f.runError("a\n", "task", "run", id)
-			require.ErrorContains(t, err, "destination advanced")
-			require.ErrorContains(t, err, "orpheus task run "+id)
-			assert.Zero(t, direct.pushCalls)
-			require.NotEmpty(t, advancedOrigin)
-			assert.Equal(t, advancedOrigin, direct.originHeads["main"])
-			assert.Equal(t, headBefore, root.head)
-			assert.Contains(t, firstStderr, strings.Join([]string{
-				"  ✗ Cannot synchronize: destination advanced (origin/main)",
-				"    Directory: " + taskWorkflowRepoRoot,
-				"    Retry to synchronize against the updated destination.",
-				"    Resume with: orpheus task run " + id,
-			}, "\n")+"\n")
-
-			stateAfter, itemAfter := f.loadFinalTask(id)
-			assertDirectNotDelivered(t, stateAfter, itemAfter)
-			pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			require.True(t, ok)
-			assert.Nil(t, pub.DirectSync)
-			assert.Nil(t, pub.Integration)
-			assert.Nil(t, pub.Delivery)
-			pending := inspectTaskRunWorkflow(t, f, id)
-			assert.Nil(t, pending.Pending)
-			assert.Equal(t, "publish", pending.Next.Action)
-
-			f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
-			direct.syncEdit = func(w *memoryWorktree) { w.write("upstream.txt", "advanced destination\n") }
-			_, retryStderr := f.run("", "task", "run", id)
-			assert.NotContains(t, retryStderr, "PUBLICATION RECOVERY")
-			assert.NotContains(t, retryStderr, "Squashed changes into public commit")
-			assert.Contains(t, retryStderr, "  ✓ Synchronized locally with origin/main at "+checkout.head[:7]+"\n")
-			assert.Equal(t, checkout.head, direct.originHeads["main"])
-			assert.Equal(t, advancedOrigin, direct.mergedAncestors[checkout.head])
-			final, itemFinal := f.loadFinalTask(id)
-			assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
-			assert.Equal(t, 1, packages)
-			assert.Equal(t, stateAfter.Runs, final.Runs)
-			assert.Equal(t, stateAfter.Reviews, final.Reviews)
-		})
-
 		t.Run("fetch failed before merge", func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			id, checkout, direct := f.withCapturedDirectInput()
@@ -1414,7 +1381,7 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 			assertDirectNotDelivered(t, stateAfter, itemAfter)
 			pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 			require.True(t, ok)
-			assert.Nil(t, pub.DirectSync)
+			assert.Empty(t, pub.DirectSyncs)
 			pending := inspectTaskRunWorkflow(t, f, id)
 			assert.Nil(t, pending.Pending)
 			assert.Equal(t, "publish", pending.Next.Action)
@@ -1471,7 +1438,7 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 					assertDirectNotDelivered(t, stateAfter, itemAfter)
 					pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 					require.True(t, ok)
-					assert.Nil(t, pub.DirectSync)
+					assert.Empty(t, pub.DirectSyncs)
 					pending := inspectTaskRunWorkflow(t, f, id)
 					assert.Nil(t, pending.Pending)
 
@@ -1521,8 +1488,9 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 		assertDirectNotDelivered(t, stateAfter, itemAfter)
 		pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 		require.True(t, ok)
-		require.NotNil(t, pub.DirectSync, "attempted checkout mutation must persist recovery intent")
-		assert.Nil(t, pub.DirectSync.Result)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync, "attempted checkout mutation must persist recovery intent")
+		assert.Nil(t, sync.Result)
 
 		pending := inspectTaskRunWorkflow(t, f, id)
 		require.NotNil(t, pending.Pending)
@@ -1546,6 +1514,11 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 		assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
 		assert.Equal(t, stateAfter.Reviews, final.Reviews)
 		assert.Equal(t, stateAfter.Runs, final.Runs)
+		require.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+		finalPub := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+		require.Len(t, finalPub.DirectSyncs, 2)
+		require.NotNil(t, finalPub.DirectSyncs[0].Recovery)
+		assert.Equal(t, work.DirectRecoveryRestored, finalPub.DirectSyncs[0].Recovery.Kind)
 	})
 
 	t.Run("integration rejects unrecorded local destination commits", func(t *testing.T) {
@@ -1568,61 +1541,156 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 		assertDirectNotDelivered(t, stateAfter, itemAfter)
 		pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 		require.True(t, ok)
-		if pub.Integration != nil {
-			assert.Nil(t, pub.Integration.Result)
-		}
+		assert.Empty(t, pub.Integrations, "preflight failure must not append an integration entry")
 		assert.Nil(t, pub.Delivery)
 	})
 
-	t.Run("integration rejects remote destination advancing before local integration or push", func(t *testing.T) {
-		for _, beforePush := range []bool{false, true} {
-			name := "before local integration"
-			wantErr := "destination advanced after sync"
-			if beforePush {
-				name = "before destination push"
-				wantErr = "destination advanced after synchronization"
+	t.Run("destination advanced before merge syncs cleanly in the same run", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+		packages := 0
+		git.beforePackage = func() { packages++ }
+		var advancedOrigin string
+		direct.beforeSync = func(string, string) {
+			if advancedOrigin == "" {
+				direct.advanceOriginMain("advanced before sync")
+				advancedOrigin = direct.originHeads["main"]
+			}
+		}
+		direct.syncEdit = func(w *memoryWorktree) { w.write("upstream.txt", "advanced destination\n") }
+
+		_, stderr := f.run("a\n", "task", "run", id)
+		require.NotEmpty(t, advancedOrigin)
+		assert.NotContains(t, stderr, "PUBLICATION RECOVERY")
+		assert.Contains(t, stderr, "  ✓ Synchronized locally with origin/main at "+checkout.head[:7]+"\n")
+		assert.Equal(t, checkout.head, direct.originHeads["main"])
+		assert.Equal(t, advancedOrigin, direct.mergedAncestors[checkout.head])
+		final, itemFinal := f.loadFinalTask(id)
+		assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+		assert.Equal(t, 1, packages)
+		require.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+		pub := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+		require.Len(t, pub.DirectSyncs, 1)
+		assert.Equal(t, advancedOrigin, pub.DirectSyncs[0].Destination.Commit)
+	})
+
+	t.Run("remote destination advancing between DirectSync and local fast-forward auto-resyncs in the same run", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		var advancedOrigin string
+		f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
+			p, ok := w.LastPhase().(*work.PublicationPhase)
+			if !ok || advancedOrigin != "" {
+				return false
+			}
+			if len(p.DirectSyncs) == 1 && p.DirectSyncs[0].Result != nil && len(p.Integrations) == 0 {
+				direct.advanceOriginMain("remote moved after sync before local fast-forward")
+				advancedOrigin = direct.originHeads["main"]
+				direct.syncEdit = func(wt *memoryWorktree) { wt.write("resync.txt", "resynced\n") }
+			}
+			return false
+		})
+
+		_, stderr := f.run("a\n", "task", "run", id)
+		require.NotEmpty(t, advancedOrigin)
+		assert.NotContains(t, stderr, "PUBLICATION RECOVERY")
+		assert.Equal(t, checkout.head, direct.originHeads["main"])
+		assert.Equal(t, advancedOrigin, direct.mergedAncestors[checkout.head])
+		final, itemFinal := f.loadFinalTask(id)
+		assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+		require.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+		pub := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+		require.Len(t, pub.DirectSyncs, 2, "auto-resync appends a second DirectSync in the same PublicationPhase")
+		assert.Equal(t, advancedOrigin, pub.DirectSyncs[1].Destination.Commit)
+		require.Len(t, pub.Integrations, 1, "local fast-forward ran only after the fresh sync")
+		assert.Equal(t, 1, pub.Integrations[0].Sync)
+	})
+
+	t.Run("push rejected after local fast-forward invalidates integration and recovers inside the same PublicationPhase", func(t *testing.T) {
+		for _, duringPush := range []bool{false, true} {
+			name := "detected before push"
+			if duringPush {
+				name = "rejected during push with unfetched remote commit"
 			}
 			t.Run(name, func(t *testing.T) {
 				f := newCommandWorkflow(t).withTaskRunner()
-				id, _, direct := f.withCapturedDirectInput()
+				id, checkout, direct := f.withCapturedDirectInput()
 				root := direct.worktrees[taskWorkflowRepoRoot]
 				require.NotNil(t, root)
-				headBefore := root.head
 				var advancedOrigin string
-				f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
-					p, ok := w.LastPhase().(*work.PublicationPhase)
-					if !ok || p.Integration == nil {
+				var unfetchedCommit memoryCommit
+				if duringPush {
+					direct.beforePush = func(_, _, _ string) {
+						if advancedOrigin != "" {
+							return
+						}
+						// Simulate a concurrent remote push whose commit object has not been
+						// fetched into the local object database yet (so CommitTree fails).
+						advancedOrigin = direct.advanceOriginMain("remote moved during PushExactCommit")
+						unfetchedCommit = direct.commits[advancedOrigin]
+						delete(direct.commits, advancedOrigin)
+						direct.pushError = errors.New("non-fast-forward rejected")
+					}
+					direct.beforeSync = func(_, _ string) {
+						if advancedOrigin != "" {
+							if _, exists := direct.commits[advancedOrigin]; !exists {
+								// Subsequent git fetch brings the remote commit object locally.
+								direct.commits[advancedOrigin] = unfetchedCommit
+							}
+						}
+					}
+				} else {
+					f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
+						p, ok := w.LastPhase().(*work.PublicationPhase)
+						if !ok || advancedOrigin != "" {
+							return false
+						}
+						if integ := p.LatestIntegration(); integ != nil && integ.Result != nil && p.Delivery == nil {
+							direct.advanceOriginMain("remote moved after local fast-forward")
+							advancedOrigin = direct.originHeads["main"]
+						}
 						return false
-					}
-					if !beforePush && p.Integration.Result == nil {
-						direct.advanceOriginMain("remote moved before integration")
-						advancedOrigin = direct.originHeads["main"]
-					}
-					if beforePush && p.Integration.Result != nil && p.Delivery == nil {
-						direct.advanceOriginMain("remote moved before push")
-						advancedOrigin = direct.originHeads["main"]
-					}
-					return false
-				})
+					})
+				}
 
 				_, _, err := f.runError("a\n", "task", "run", id)
-				require.ErrorContains(t, err, wantErr)
-				assert.Zero(t, direct.pushCalls)
+				require.ErrorIs(t, err, delivery.ErrDestinationAdvanced)
+				if duringPush {
+					assert.Equal(t, 1, direct.pushCalls)
+					require.ErrorContains(t, err, "non-fast-forward rejected")
+					direct.pushError = nil
+				} else {
+					assert.Zero(t, direct.pushCalls)
+				}
 				require.NotEmpty(t, advancedOrigin)
 				assert.Equal(t, advancedOrigin, direct.originHeads["main"])
 				stateAfter, itemAfter := f.loadFinalTask(id)
 				assertDirectNotDelivered(t, stateAfter, itemAfter)
 				pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.True(t, ok)
-				require.NotNil(t, pub.Integration)
+				require.Len(t, pub.Integrations, 1)
+				require.NotNil(t, pub.Integrations[0].Result)
+				require.NotNil(t, pub.Integrations[0].InvalidatedAt, "rejected push must invalidate the integration entry")
+				assert.Equal(t, pub.Integrations[0].Result.Commit, root.head)
 				assert.Nil(t, pub.Delivery)
-				if beforePush {
-					require.NotNil(t, pub.Integration.Result)
-					assert.Equal(t, pub.Integration.Result.Commit, root.head)
-				} else {
-					assert.Nil(t, pub.Integration.Result)
-					assert.Equal(t, headBefore, root.head)
-				}
+
+				// Recovery restores local main and finishes with a fresh sync and integration
+				// inside the SAME PublicationPhase.
+				direct.syncEdit = func(wt *memoryWorktree) { wt.write("post-push-resync.txt", "resynced\n") }
+				f.run("r\n", "task", "run", id)
+				final, itemFinal := f.loadFinalTask(id)
+				assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+				require.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by FinalizationPhase")
+				finalPub := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+				require.Len(t, finalPub.DirectSyncs, 2)
+				assert.Equal(t, advancedOrigin, finalPub.DirectSyncs[1].Destination.Commit)
+				require.Len(t, finalPub.Integrations, 2)
+				require.NotNil(t, finalPub.Integrations[0].Recovery)
+				assert.Equal(t, work.DirectRecoveryRestored, finalPub.Integrations[0].Recovery.Kind)
+				assert.Equal(t, 1, finalPub.Integrations[1].Sync)
+				assert.Equal(t, checkout.head, direct.originHeads["main"])
+				assert.Equal(t, advancedOrigin, direct.mergedAncestors[checkout.head])
 			})
 		}
 	})

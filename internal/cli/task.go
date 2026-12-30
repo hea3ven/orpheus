@@ -836,8 +836,6 @@ func newManualReviewStyle(command *cobra.Command, terminal TerminalCapabilities,
 
 func (s manualReviewStyle) blue(value string) string { return s.color("34", value) }
 
-func (s manualReviewStyle) amber(value string) string { return s.color("33", value) }
-
 func (s manualReviewStyle) bold(value string) string { return s.color("1", value) }
 
 func (s manualReviewStyle) color(code string, value string) string {

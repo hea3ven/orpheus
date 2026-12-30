@@ -179,20 +179,9 @@ func (w *Workflow) Execution(ref ExecutionRef) (*AgentExecution, error) {
 		return nil, fmt.Errorf("execution cannot select both a review step and branch sync")
 	}
 	if ref.BranchSync != nil {
-		p, err := phaseAs[*ExternalReviewPhase](w, ref.Phase)
-		if err != nil || p == nil {
-			return nil, fmt.Errorf("execution reference requires external review")
-		}
-		sync, err := element(p.BranchSyncs, *ref.BranchSync)
-		if err != nil || sync.ConflictResolution == nil {
-			return nil, fmt.Errorf("execution reference requires branch-sync conflict resolution")
-		}
-		return &sync.ConflictResolution.Execution, nil
+		return w.branchSyncExecution(ref.Phase, *ref.BranchSync)
 	}
 	if ref.Step == nil {
-		if p, err := phaseAs[*PublicationPhase](w, ref.Phase); err == nil && p != nil && p.DirectSync != nil && p.DirectSync.Execution != nil {
-			return p.DirectSync.Execution, nil
-		}
 		p, err := phaseAs[*ImplementationPhase](w, ref.Phase)
 		if err != nil || p == nil {
 			return nil, fmt.Errorf("execution reference requires implementation")
@@ -225,6 +214,25 @@ func (w *Workflow) Finding(ref FindingRef) (*Finding, error) {
 		return nil, err
 	}
 	return element(stepFindings(*step), ref.Finding)
+}
+
+func (w *Workflow) branchSyncExecution(phase, syncIndex int) (*AgentExecution, error) {
+	if p, err := phaseAs[*PublicationPhase](w, phase); err == nil && p != nil {
+		sync, err := element(p.DirectSyncs, syncIndex)
+		if err != nil || sync.Execution == nil {
+			return nil, fmt.Errorf("execution reference requires direct-sync conflict resolution")
+		}
+		return sync.Execution, nil
+	}
+	p, err := phaseAs[*ExternalReviewPhase](w, phase)
+	if err != nil || p == nil {
+		return nil, fmt.Errorf("execution reference requires external review")
+	}
+	sync, err := element(p.BranchSyncs, syncIndex)
+	if err != nil || sync.ConflictResolution == nil {
+		return nil, fmt.Errorf("execution reference requires branch-sync conflict resolution")
+	}
+	return &sync.ConflictResolution.Execution, nil
 }
 
 // Equal compares containment values, not the allocation identity of optional

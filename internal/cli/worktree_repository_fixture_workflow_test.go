@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
-	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
@@ -281,15 +280,6 @@ func (r *memoryWorktreeRepo) Resolve(ctx context.Context, dir, ref string) (stri
 func (r *memoryWorktreeRepo) Contains(ctx context.Context, dir, tip, ancestor string) (bool, error) {
 	base, err := r.MergeBase(ctx, dir, tip, ancestor)
 	return base == ancestor, err
-}
-
-func (r *memoryWorktreeRepo) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
-	files, err := r.DiffFiles(ctx, dir, from, to)
-	var paths []string
-	for _, f := range files {
-		paths = append(paths, f.Path)
-	}
-	return strings.Join(paths, "\n"), err
 }
 
 // unavailablePreparation fails WorktreeRoot on DispatchGit without affecting Review's Git checks.

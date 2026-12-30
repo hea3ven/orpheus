@@ -225,24 +225,45 @@ func TestSuccessorPreservesAddressesAndRecordedFacts(t *testing.T) {
 		{"changed publication intent", repairHistory, func(s *work.State) {
 			s.Workflows[0].Phases[9].(*work.PublicationPhase).Target = &work.DirectMergeTarget{}
 		}, "publication target"},
-		{"removed public operation", packagedPublicationHistory, func(s *work.State) {
-			s.Workflows[0].Phases[9].(*work.PublicationPhase).Operation = nil
-		}, "publication operation"},
-		{"rewritten operation identity", packagedPublicationHistory, func(s *work.State) {
-			s.Workflows[0].Phases[9].(*work.PublicationPhase).Operation.Ref = "refs/orpheus/other-operation"
-		}, "publication operation intent"},
-		{"rewritten packaged commit", packagedPublicationHistory, func(s *work.State) {
-			s.Workflows[0].Phases[9].(*work.PublicationPhase).Operation.Public.Commit = "substituted-public-commit"
+		{"changed publication content after publication starts", repairHistory, func(s *work.State) {
+			s.Workflows[0].Publication.CommitSubject = "feat: rewritten subject"
+		}, "publication content after publication starts"},
+		{"removed public packaging after public commit", packagedPublicationHistory, func(s *work.State) {
+			s.Workflows[0].Phases[9].(*work.PublicationPhase).Packaging = nil
 		}, "packaged public commit"},
+		{"rewritten packaging ref after public commit", packagedPublicationHistory, func(s *work.State) {
+			s.Workflows[0].Phases[9].(*work.PublicationPhase).Packaging.Ref = "refs/orpheus/other-operation"
+		}, "packaged public commit"},
+		{"rewritten packaged commit", packagedPublicationHistory, func(s *work.State) {
+			s.Workflows[0].Phases[9].(*work.PublicationPhase).Packaging.Public.Commit = "substituted-public-commit"
+		}, "packaged public commit"},
+		{"rewritten input after packaging", packagedPublicationHistory, func(s *work.State) {
+			s.Workflows[0].Phases[9].(*work.PublicationPhase).Input.Commit = "operator-edit"
+		}, "publication input after packaging"},
 
 		{"rewritten private history release", releasedPublicationHistory, func(s *work.State) {
-			at := at(103)
-			s.Workflows[0].Phases[9].(*work.PublicationPhase).PrivateRefsReleasedAt = &at
+			t := at(103)
+			s.Workflows[0].Phases[9].(*work.PublicationPhase).PrivateRefsReleasedAt = &t
 		}, "private history release"},
 
 		{"rewritten delivered observation", deliveredHistory, func(s *work.State) {
 			s.Workflows[0].Phases[9].(*work.PublicationPhase).Delivery.(*work.PullRequestDelivery).ObservedAt = at(102)
 		}, "observed delivery"},
+		{"rewritten delivered direct integration", deliveredDirectHistory, func(s *work.State) {
+			p := s.Workflows[0].Phases[3].(*work.PublicationPhase)
+			inv := at(32)
+			p.Integrations[0].InvalidatedAt = &inv
+			p.Integrations[0].Recovery = &work.DirectRecovery{At: at(33), Kind: work.DirectRecoveryRestored, Result: *p.DirectSyncs[0].Result}
+			newCode := work.CodeIdentity{Commit: "M4", Tree: "tree-M4"}
+			p.DirectSyncs = append(p.DirectSyncs, work.DirectPublicationSync{StartedAt: at(34), Source: *p.DirectSyncs[0].Result, Destination: *s.Workflows[0].FixedDestination(), Result: &newCode})
+			p.Integrations = append(p.Integrations, work.DirectIntegration{Sync: 1, StartedAt: at(35), Result: &newCode})
+		}, "delivered direct integrations"},
+		{"mutated recovered direct integration", recoveredDirectIntegrationHistory, func(s *work.State) {
+			p := s.Workflows[0].Phases[3].(*work.PublicationPhase)
+			inv := at(31)
+			p.Integrations[0].Result = &work.CodeIdentity{Commit: "M3", Tree: p.DirectSyncs[0].Result.Tree}
+			p.Integrations[0].InvalidatedAt = &inv
+		}, "recovered direct integration"},
 		{"rewritten terminal PR observation", finalizedBranchSyncState, func(s *work.State) {
 			s.Workflows[0].Phases[10].(*work.ExternalReviewPhase).Outcome.ObservedAt = at(141)
 		}, "PR outcome"},
@@ -343,13 +364,12 @@ func TestSuccessorRecordsWaiverAndNewIntentWithoutOverwritingTheirSources(t *tes
 	t.Run("decision on the delivered exact review", func(t *testing.T) {
 		before, after := publishedWaivedFindingState(t), publishedWaivedFindingState(t)
 		publication := after.Workflows[0].Phases[3].(*work.PublicationPhase)
-		grant, delivery := *publication.Consent, *publication.Delivery.(*work.PullRequestDelivery)
+		delivery := *publication.Delivery.(*work.PullRequestDelivery)
 		finding, err := after.Workflows[0].Finding(localFindingRef(t))
 		require.NoError(t, err)
 		finding.Dispositions = append(finding.Dispositions, &work.DismissedFinding{Waiver: work.Waiver{Reason: "Later evidence supports dismissal", At: at(40)}})
 
-		require.NoError(t, after.ValidateSuccessor(&before), "a later decision must not move the historical grant or delivery")
-		require.Equal(t, grant, *publication.Consent)
+		require.NoError(t, after.ValidateSuccessor(&before), "a later non-blocking disposition must not move historical delivery")
 		require.Equal(t, delivery, *publication.Delivery.(*work.PullRequestDelivery))
 		original, err := before.Workflows[0].Finding(localFindingRef(t))
 		require.NoError(t, err)
@@ -358,34 +378,17 @@ func TestSuccessorRecordsWaiverAndNewIntentWithoutOverwritingTheirSources(t *tes
 		outcome, err := after.Workflows[0].ReviewOutcome(work.ReviewRef{Phase: 2})
 		require.NoError(t, err)
 		require.Equal(t, work.ReviewPassedWithWaivers, outcome)
-
-		reopened := publishedWaivedFindingState(t)
-		reopenedFinding, err := reopened.Workflows[0].Finding(localFindingRef(t))
-		require.NoError(t, err)
-		decision := &work.RepairRequired{}
-		reopenedFinding.Dispositions = append(reopenedFinding.Dispositions,
-			&work.DismissedFinding{Waiver: work.Waiver{Reason: "Later evidence supports dismissal", At: at(40)}}, decision)
-		require.ErrorContains(t, reopened.Validate(), "later finding decisions require observation time")
-		decision.At = at(45)
-		require.NoError(t, reopened.ValidateSuccessor(&after), "reopening changes current progression, not the grant's historical authority")
-		outcome, err = reopened.Workflows[0].ReviewOutcome(work.ReviewRef{Phase: 2})
-		require.NoError(t, err)
-		require.Equal(t, work.ReviewChangesRequired, outcome)
-		retained := reopened.Workflows[0].Phases[3].(*work.PublicationPhase)
-		require.Equal(t, grant, *retained.Consent)
-		require.Equal(t, delivery, *retained.Delivery.(*work.PullRequestDelivery))
-		require.Len(t, finding.Dispositions, 3)
 	})
 
-	previous, next := repairHistory(t), repairHistory(t)
-	p := &work.PublicationPhase{Review: work.ReviewRef{Phase: 8}, Target: &work.DirectMergeTarget{}}
-	next.Workflows[0].Phases = append(next.Workflows[0].Phases, p)
-	testutil.SeedPublicationInputs(&next)
-	require.NoError(t, next.AuthorizePublication(0, work.PublicationRef{Phase: 10}, at(110), "Explicitly authorize new flow"))
-	require.NoError(t, next.ValidateSuccessor(&previous))
-	require.Nil(t, next.Workflows[0].Phases[9].(*work.PublicationPhase).Consent)
-	require.NotNil(t, p.Consent)
-	require.Equal(t, "Fixture PR description", previous.Workflows[0].Publication.PRDescription)
+	t.Run("packaging input and intent can be replaced before public commit is recorded", func(t *testing.T) {
+		before, after := repairHistory(t), repairHistory(t)
+		beforePub := before.Workflows[0].Phases[9].(*work.PublicationPhase)
+		beforePub.Packaging = &work.PublicationPackaging{StartedAt: at(100), Ref: "refs/orpheus/public"}
+		afterPub := after.Workflows[0].Phases[9].(*work.PublicationPhase)
+		afterPub.Input = work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "repaired-head", Tree: "repaired-tree"}, RetainedRef: "refs/orpheus/repaired"}
+		afterPub.Packaging = nil
+		require.NoError(t, after.ValidateSuccessor(&before))
+	})
 }
 
 func TestSuccessorAllowsCleanupAfterClosureWithoutRepeatingPublicationOrInheritingIt(t *testing.T) {
@@ -457,10 +460,9 @@ func publishedWaivedFindingState(t *testing.T) work.State {
 	finding, err := s.Workflows[0].Finding(localFindingRef(t))
 	require.NoError(t, err)
 	finding.Dispositions = append(finding.Dispositions, &work.WaivedFinding{Waiver: work.Waiver{Reason: "Operator accepts the reported limitation", At: at(25)}})
-	publication := &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.PullRequestTarget{}}
+	publication := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
 	s.Workflows[0].Phases = append(s.Workflows[0].Phases, publication)
 	testutil.SeedPublicationInputs(&s)
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at(30), "Explicit publication grant"))
 	publication.Delivery = &work.PullRequestDelivery{PullRequest: nativePR(), ObservedAt: at(31)}
 	require.NoError(t, s.Validate())
 	return s
@@ -563,8 +565,7 @@ func answeredInterruptedManualState(t *testing.T) work.State {
 func packagedPublicationHistory(t *testing.T) work.State {
 	t.Helper()
 	s := repairHistory(t)
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 9}, at(100), "Explicit update grant"))
-	s.Workflows[0].Phases[9].(*work.PublicationPhase).Operation = &work.PublicationOperation{StartedAt: at(101), Ref: "refs/orpheus/publication/update", Public: &work.CodeIdentity{Commit: "P2", Tree: "T3"}}
+	s.Workflows[0].Phases[9].(*work.PublicationPhase).Packaging = &work.PublicationPackaging{StartedAt: at(101), Ref: "refs/orpheus/publication/update", Public: &work.CodeIdentity{Commit: "P2", Tree: "T3"}}
 	require.NoError(t, s.Validate())
 	return s
 }
@@ -643,4 +644,29 @@ func TestSuccessorWorkflowConfigInvariants(t *testing.T) {
 			require.Error(t, state.Validate())
 		}
 	})
+}
+
+func deliveredDirectHistory(t *testing.T) work.State {
+	t.Helper()
+	s := reviewingState(t)
+	p := &work.PublicationPhase{Target: &work.DirectMergeTarget{}}
+	s.Workflows[0].Phases = append(s.Workflows[0].Phases, p)
+	testutil.SeedPublicationInputs(&s)
+	testutil.SeedDirectCheckpoints(p, *s.Workflows[0].FixedDestination(), at(30), "P3", "M3")
+	p.Delivery = &work.DirectDelivery{ObservedAt: at(31)}
+	require.NoError(t, s.Validate())
+	return s
+}
+
+func recoveredDirectIntegrationHistory(t *testing.T) work.State {
+	t.Helper()
+	s := reviewingState(t)
+	p := &work.PublicationPhase{Target: &work.DirectMergeTarget{}}
+	s.Workflows[0].Phases = append(s.Workflows[0].Phases, p)
+	testutil.SeedPublicationInputs(&s)
+	testutil.SeedDirectCheckpoints(p, *s.Workflows[0].FixedDestination(), at(30), "P3", "M3")
+	p.Integrations[0].Result = nil
+	p.Integrations[0].Recovery = &work.DirectRecovery{At: at(32), Kind: work.DirectRecoveryRestored, Result: *p.DirectSyncs[0].Result}
+	require.NoError(t, s.Validate())
+	return s
 }

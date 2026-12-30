@@ -16,8 +16,8 @@ import (
 // ErrConflict means the proposed state is not based on the stored version.
 var ErrConflict = errors.New("workflow persistence version conflict")
 
-// ErrPreThreadActive requires source-terminal evidence before historical inspection.
-var ErrPreThreadActive = errors.New("pre-thread workflow is not closed; preserve this record and complete work with the previous Orpheus version")
+// ErrHistoricalActive requires source-terminal evidence before historical inspection.
+var ErrHistoricalActive = errors.New("pre-cutover workflow is not closed; preserve this record and complete work with the previous Orpheus version")
 
 // Store reads workflow history. Acquire binds a copy to an exclusive task
 // session shared by the controller, projections and checkpoint writers.
@@ -101,10 +101,10 @@ func (s Store) LoadHistory(repositoryID, taskID string, sourceTerminal bool) (wo
 	if err != nil {
 		return work.State{}, false, err
 	}
-	if loaded.preThread && !sourceTerminal && loaded.State.ActiveWorkflow() != nil {
-		return work.State{}, false, ErrPreThreadActive
+	if loaded.historical && !sourceTerminal && loaded.State.ActiveWorkflow() != nil {
+		return work.State{}, false, ErrHistoricalActive
 	}
-	return loaded.State, loaded.preThread, nil
+	return loaded.State, loaded.historical, nil
 }
 
 func (s Store) load(repositoryID, taskID string, inspectHistory bool) (document, error) {
@@ -115,7 +115,7 @@ func (s Store) load(repositoryID, taskID string, inspectHistory bool) (document,
 	if err != nil {
 		return document{}, err
 	}
-	return document{State: clone(d.State), preThread: d.preThread}, nil
+	return document{State: clone(d.State), historical: d.historical}, nil
 }
 
 // snapshot never hands the committed tree to an editor or projection.
@@ -132,8 +132,8 @@ func (s Store) snapshot(repositoryID, taskID string, inspectHistory bool) (*docu
 		d.State = clone(d.State)
 		owner.committed = &d
 	}
-	if owner.committed.preThread && !inspectHistory {
-		return nil, ErrPreThreadActive
+	if owner.committed.historical && !inspectHistory {
+		return nil, ErrHistoricalActive
 	}
 	return owner.committed, nil
 }

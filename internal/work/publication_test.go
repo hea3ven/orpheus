@@ -9,137 +9,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPublicationAuthorizationIsBoundToExactIntentAndOwnerAcrossRetryAndReset(t *testing.T) {
-	s := repairHistory(t)
-	p := s.Workflows[0].Phases[9].(*work.PublicationPhase)
-	ref := work.PublicationRef{Phase: 9}
-	require.Nil(t, p.Consent)
-	require.NoError(t, s.AuthorizePublication(0, ref, at(100), "Explicitly authorize R3 update"))
-	require.Equal(t, at(100), p.Consent.GrantedAt)
-	require.Equal(t, "Explicitly authorize R3 update", p.Consent.Evidence)
-	first := *p.Consent
-	require.NoError(t, s.AuthorizePublication(0, ref, at(101), "Repeated request"))
-	require.Equal(t, first, *p.Consent, "unchanged retry retains the first exact-plan grant")
-	p.Delivery = updateDelivery()
-	require.NoError(t, s.Validate(), "a verified recovered/imported PR needs no invented Operation")
-	s.Workflows[0].Publication.CommitBody = "Different publication body"
-	require.ErrorContains(t, s.Validate(), "exact intent and owner")
-	require.Error(t, s.AuthorizePublication(0, ref, at(103), "Cannot silently replace old intent"))
+func TestPublicationLocksContentAtEntryAndDerivesPredecessorReview(t *testing.T) {
+	s := reviewingState(t)
+	w := &s.Workflows[0]
+	require.False(t, w.PublicationLocked(), "publication content stays editable until Publication starts")
 
-	copied := repairHistory(t)
-	other := repairHistory(t)
-	copied.Workflows = append(copied.Workflows, other.Workflows[0])
-	require.ErrorContains(t, copied.Validate(), "exact intent and owner", "identical indexes/content in another workflow cannot inherit consent")
-	fresh := repairHistory(t)
-	require.Error(t, fresh.AuthorizePublication(-1, ref, at(100), "Negative workflow is not workflow zero"))
-	require.Error(t, fresh.AuthorizePublication(0, work.PublicationRef{Phase: 5}, at(100), "Historical publication"))
-	require.Error(t, fresh.AuthorizePublication(0, ref, at(80), "Too early"))
-	require.Nil(t, fresh.Workflows[0].Phases[9].(*work.PublicationPhase).Consent)
+	pub := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
+	w.Phases = append(w.Phases, pub)
+	testutil.SeedPublicationInputs(&s)
+	require.True(t, w.PublicationLocked(), "publication content locks as soon as Publication starts")
+	require.NoError(t, s.Validate())
 
-	t.Run("owned finding must be waived at the grant", func(t *testing.T) {
+	reviewRef, reviewPhase, err := w.PublicationReview(3)
+	require.NoError(t, err)
+	require.Equal(t, work.ReviewRef{Phase: 2}, reviewRef)
+	require.Same(t, w.Phases[2], reviewPhase)
+
+	pub.Delivery = updateDelivery()
+	require.NoError(t, s.Validate(), "a verified PR delivery without packaging needs no invented Packaging record")
+
+	t.Run("owned finding must be waived for publication", func(t *testing.T) {
 		state := blockingReviewerState(t)
 		w := &state.Workflows[0]
-		publication := &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.PullRequestTarget{}}
+		publication := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
 		w.Phases = append(w.Phases, publication)
+		testutil.SeedPublicationInputs(&state)
+		require.ErrorContains(t, state.Validate(), "passed review")
+
 		finding, err := w.Finding(localFindingRef(t))
 		require.NoError(t, err)
 		finding.Dispositions = append(finding.Dispositions,
-			&work.WaivedFinding{Waiver: work.Waiver{Reason: "Earlier exception", At: at(30)}},
-			&work.RepairRequired{At: at(35)},
 			&work.WaivedFinding{Waiver: work.Waiver{Reason: "Operator accepts the unresolved issue", At: at(50)}})
-		testutil.SeedPublicationInputs(&state)
 		require.NoError(t, state.Validate())
 		outcome, err := w.ReviewOutcome(work.ReviewRef{Phase: 2})
 		require.NoError(t, err)
 		require.Equal(t, work.ReviewPassedWithWaivers, outcome)
-
-		err = state.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at(45), "Grant before the required exception")
-		require.Error(t, err, "the passing reviewer process cannot borrow a future finding waiver")
-		require.Nil(t, publication.Consent, "a premature grant must not mint consent")
-		require.Len(t, finding.Dispositions, 4)
-		require.NoError(t, state.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at(50), "Grant after accepting the issue"))
-		grant := *publication.Consent
-		finding.Dispositions = append(finding.Dispositions, &work.DismissedFinding{Waiver: work.Waiver{Reason: "Later evidence supports dismissal", At: at(60)}})
-		require.NoError(t, state.Validate(), "later finding decisions must not reinterpret an established grant")
-		require.Equal(t, grant, *publication.Consent)
 	})
 
-	t.Run("capped override and its suffix check must precede the grant", func(t *testing.T) {
+	t.Run("capped override requires suffix check before publication", func(t *testing.T) {
 		state := continuedCappedReviewState(t)
 		w := state.ActiveWorkflow()
 		r := w.Phases[2].(*work.ReviewPhase)
 		contract := &w.ReviewContracts[r.Contract]
 		contract.Slots = append(contract.Slots, work.ReviewSlot{Kind: work.ReviewCheck, ConfigKey: "final-check"})
 
-		outcome, err := w.ReviewOutcome(work.ReviewRef{Phase: 2})
-		require.NoError(t, err)
-		require.Equal(t, work.ReviewPending, outcome, "Continue leaves the unrun suffix outstanding")
-
-		r.Steps = append(r.Steps, &work.CheckStep{Slot: 4, Result: &work.CheckResult{ExitCode: exitValue(0), FinishedAt: at(25)}})
-		publication := &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.PullRequestTarget{}}
+		publication := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
 		w.Phases = append(w.Phases, publication)
 		testutil.SeedPublicationInputs(&state)
+		require.ErrorContains(t, state.Validate(), "passed review")
 
-		ref := work.PublicationRef{Phase: 3}
-		require.ErrorContains(t, state.AuthorizePublication(0, ref, at(23), "Premature grant"), "must follow completed review at grant time")
-		require.Nil(t, publication.Consent)
-		require.ErrorContains(t, state.AuthorizePublication(0, ref, at(24), "Grant before final check"), "must follow completed review at grant time")
-		require.Nil(t, publication.Consent, "manual Continue cannot borrow a later suffix result")
-		require.NoError(t, state.AuthorizePublication(0, ref, at(25), "Grant after final check"))
-		require.Equal(t, at(25), publication.Consent.GrantedAt)
+		r.Steps = append(r.Steps, &work.CheckStep{Slot: 4, Result: &work.CheckResult{ExitCode: exitValue(0), FinishedAt: at(25)}})
+		require.NoError(t, state.Validate())
 	})
 }
 
-func TestPublicationRequiresConsentAndIndependentMatchingRemoteEvidence(t *testing.T) {
+func TestPublicationRequiresPassedReviewAndIndependentMatchingRemoteEvidence(t *testing.T) {
 	cases := []struct {
 		name   string
 		change func(*work.State, *work.PublicationPhase)
 		want   string
 	}{
-		{"no consent", func(_ *work.State, p *work.PublicationPhase) { p.Consent = nil }, "explicit exact-plan consent"},
-		{"unbound grant", func(_ *work.State, p *work.PublicationPhase) { p.Consent.IntentDigest = [32]byte{} }, "exact intent and owner"},
-		{"changed draft mode under grant", func(_ *work.State, p *work.PublicationPhase) { p.Target.(*work.PullRequestTarget).Draft = true }, "exact intent and owner"},
-		{"changed selected input under grant", func(_ *work.State, p *work.PublicationPhase) {
-			p.Input.Code.Commit = "operator-changed"
-			p.Input.Provenance = work.InputOperator
-			p.Comparison.Relationship = "amended or rewritten history"
-		}, "exact intent and owner"},
-		{"forged reviewed provenance", func(_ *work.State, p *work.PublicationPhase) { p.Input.Code.Commit = "operator-changed" }, "cannot claim review approval"},
-		{"retargeted publication branch", func(_ *work.State, p *work.PublicationPhase) { p.Destination.Branch = "other" }, "cannot be retargeted"},
-		{"changed reviewed scope", func(s *work.State, _ *work.PublicationPhase) {
-			s.Workflows[0].Phases[8].(*work.ReviewPhase).Scope.Requirements = "Changed requirements"
-		}, "exact intent and owner"},
-		{"changed reviewed destination context", func(s *work.State, _ *work.PublicationPhase) {
-			s.Workflows[0].Phases[8].(*work.ReviewPhase).Scope.Destination.Commit = "changed-review-context"
-		}, "exact intent and owner"},
-		{"changed review pipeline source under grant", func(s *work.State, _ *work.PublicationPhase) {
-			s.Workflows[0].ReviewContracts[0].BuiltinManual = true
-		}, "exact intent and owner"},
-		{"changed assessment requirement under grant", func(s *work.State, _ *work.PublicationPhase) {
-			s.Workflows[0].ReviewContracts[0].Slots[2].RepairAssessment = true
-		}, "exact intent and owner"},
-		{"changed inherited baseline", func(s *work.State, _ *work.PublicationPhase) {
-			s.Workflows[0].Phases[0].(*work.PreparationPhase).Context.Baseline.Commit = "different-baseline"
-		}, "exact intent and owner"},
 		{"failed latest reviewer", func(s *work.State, _ *work.PublicationPhase) {
 			*s.Workflows[0].Phases[8].(*work.ReviewPhase).Steps[2].(*work.AgentReviewStep).Execution.Process.(*work.ExitedProcess).Code = 1
-		}, "passed exact review"},
-		{"packaging changed tree without recording changes", func(_ *work.State, p *work.PublicationPhase) {
-			p.Operation = &work.PublicationOperation{StartedAt: at(101), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: "unreviewed-tree"}}
-		}, "packaging changes"},
+		}, "passed review"},
 		{"packaging intent without result", func(_ *work.State, p *work.PublicationPhase) {
-			p.Operation = &work.PublicationOperation{StartedAt: at(101), Ref: "refs/orpheus/public"}
+			p.Packaging = &work.PublicationPackaging{StartedAt: at(101), Ref: "refs/orpheus/public"}
 		}, "packaged PR delivery"},
 		{"invalid native PR", func(_ *work.State, p *work.PublicationPhase) {
 			p.Delivery.(*work.PullRequestDelivery).PullRequest.URL = "invalid-native-url"
 		}, "native HTTP(S) URL"},
 		{"private ref release without delivery", func(_ *work.State, p *work.PublicationPhase) {
 			p.Delivery = nil
-			at := at(102)
-			p.PrivateRefsReleasedAt = &at
+			t := at(102)
+			p.PrivateRefsReleasedAt = &t
 		}, "release requires observed PR delivery"},
-		{"private ref release before delivery", func(_ *work.State, p *work.PublicationPhase) { at := at(100); p.PrivateRefsReleasedAt = &at }, "released before delivery"},
-
+		{"private ref release before delivery", func(_ *work.State, p *work.PublicationPhase) {
+			t := at(100)
+			p.PrivateRefsReleasedAt = &t
+		}, "released before delivery"},
+		{"PR creation intent without packaging public", func(_ *work.State, p *work.PublicationPhase) {
+			p.Delivery = nil
+			t := at(101)
+			p.PRCreationStartedAt = &t
+		}, "PR creation intent requires recorded public output"},
 		{"receipt without observation time", func(_ *work.State, p *work.PublicationPhase) {
 			p.Delivery.(*work.PullRequestDelivery).ObservedAt = time.Time{}
 		}, "remote delivery requires observation time"},
@@ -156,7 +108,6 @@ func TestPublicationRequiresConsentAndIndependentMatchingRemoteEvidence(t *testi
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := repairHistory(t)
-			require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 9}, at(100), "Operator authorizes update"))
 			p := s.Workflows[0].Phases[9].(*work.PublicationPhase)
 			p.Delivery = updateDelivery()
 			tc.change(&s, p)
@@ -204,15 +155,14 @@ func TestFinalizationRequiresMergeConfirmationAndPreservesSeparatelyRetryableCle
 
 func TestDirectFinalizationNeedsObservedDestinationPushNotJustLocalMerge(t *testing.T) {
 	s := reviewingState(t)
-	p := &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.DirectMergeTarget{}}
+	p := &work.PublicationPhase{Target: &work.DirectMergeTarget{}}
 	s.Workflows[0].Phases = append(s.Workflows[0].Phases, p)
 	testutil.SeedPublicationInputs(&s)
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at(30), "Authorize destination delivery"))
 	s.Workflows[0].Phases = append(s.Workflows[0].Phases, &work.FinalizationPhase{})
 	require.ErrorContains(t, s.Validate(), "observed destination push")
 	p.Delivery = &work.DirectDelivery{ObservedAt: at(31)}
-	require.ErrorContains(t, s.Validate(), "recorded integration")
-	testutil.SeedDirectCheckpoints(p, "P3", "M3")
+	require.ErrorContains(t, s.Validate(), "recorded active integration")
+	testutil.SeedDirectCheckpoints(p, *s.Workflows[0].FixedDestination(), at(30), "P3", "M3")
 	receipt := p.Delivery
 	p.Delivery = nil
 	require.ErrorContains(t, s.Validate(), "observed destination push", "the local integration result is not delivery")
@@ -222,19 +172,77 @@ func TestDirectFinalizationNeedsObservedDestinationPushNotJustLocalMerge(t *test
 	s.Workflows[0].Phases[4].(*work.FinalizationPhase).ClosureIntentAt = &intent
 	s.Workflows[0].Phases[4].(*work.FinalizationPhase).Closure = &work.TaskClosure{At: at(40), Reason: "destination_published"}
 	require.NoError(t, s.Validate())
-	p.Integration.Result.Tree = "different-tree"
-	require.ErrorContains(t, s.Validate(), "preserves authorized sync result")
+	p.Integrations[0].Result.Tree = "different-tree"
+	require.ErrorContains(t, s.Validate(), "preserves sync result tree")
+	p.Integrations[0].Result.Tree = p.DirectSyncs[0].Result.Tree
+	require.NoError(t, s.Validate())
+
+	// Appending a newer direct sync past an active or unrecovered integration is rejected.
+	dest := *s.Workflows[0].FixedDestination()
+	newerResult := work.CodeIdentity{Commit: "M4", Tree: p.DirectSyncs[0].Result.Tree}
+	p.DirectSyncs = append(p.DirectSyncs, work.DirectPublicationSync{StartedAt: at(32), Source: *p.DirectSyncs[0].Result, Destination: dest, Result: &newerResult})
+	require.ErrorContains(t, s.Validate(), "unrecovered or active integration must reference the latest direct sync")
+	p.Delivery = nil
+	s.Workflows[0].Phases = s.Workflows[0].Phases[:4]
+	invalidated := at(31)
+	p.Integrations[0].InvalidatedAt = &invalidated
+	require.ErrorContains(t, s.Validate(), "unrecovered or active integration must reference the latest direct sync")
+	p.Integrations[0].Recovery = &work.DirectRecovery{At: at(31), Kind: work.DirectRecoveryRestored, Result: *p.DirectSyncs[0].Result}
+	require.NoError(t, s.Validate(), "a recovered integration permits appending a newer direct sync")
+}
+
+func TestPublicationExpectedPublicHead(t *testing.T) {
+	pubCode := work.CodeIdentity{Commit: "P1", Tree: "T1"}
+	syncCode := work.CodeIdentity{Commit: "S1", Tree: "T2"}
+	recoveredSync := work.CodeIdentity{Commit: "R1", Tree: "T3"}
+	recoveredInteg := work.CodeIdentity{Commit: "R2", Tree: "T4"}
+	dest := work.Destination{Remote: "origin", Branch: "main", Commit: "D1"}
+
+	phase := &work.PublicationPhase{
+		Target:    &work.DirectMergeTarget{},
+		Packaging: &work.PublicationPackaging{StartedAt: at(1), Ref: "refs/orpheus/public", Public: &pubCode},
+	}
+	got, ok := phase.ExpectedPublicHead()
+	require.True(t, ok)
+	require.Equal(t, pubCode, got)
+
+	phase.DirectSyncs = append(phase.DirectSyncs, work.DirectPublicationSync{StartedAt: at(2), Source: pubCode, Destination: dest, Result: &syncCode})
+	got, ok = phase.ExpectedPublicHead()
+	require.True(t, ok)
+	require.Equal(t, syncCode, got)
+
+	// Newer unsettled sync must not fall back to Packaging.Public.
+	phase.DirectSyncs = append(phase.DirectSyncs, work.DirectPublicationSync{StartedAt: at(3), Source: syncCode, Destination: dest})
+	_, ok = phase.ExpectedPublicHead()
+	require.False(t, ok)
+
+	phase.DirectSyncs[1].Recovery = &work.DirectRecovery{At: at(4), Kind: work.DirectRecoveryManualRepair, Result: recoveredSync}
+	got, ok = phase.ExpectedPublicHead()
+	require.True(t, ok)
+	require.Equal(t, recoveredSync, got)
+
+	// Pending or invalidated integration also clears ExpectedPublicHead until recovered.
+	phase.DirectSyncs = append(phase.DirectSyncs, work.DirectPublicationSync{StartedAt: at(5), Source: recoveredSync, Destination: dest, Result: &syncCode})
+	invalidated := at(7)
+	phase.Integrations = append(phase.Integrations, work.DirectIntegration{Sync: 2, StartedAt: at(6), Result: &syncCode, InvalidatedAt: &invalidated})
+	_, ok = phase.ExpectedPublicHead()
+	require.False(t, ok)
+
+	phase.Integrations[0].Recovery = &work.DirectRecovery{At: at(8), Kind: work.DirectRecoveryManualRepair, Result: recoveredInteg}
+	got, ok = phase.ExpectedPublicHead()
+	require.True(t, ok)
+	require.Equal(t, recoveredInteg, got)
 }
 
 func updateDelivery() *work.PullRequestDelivery {
 	return &work.PullRequestDelivery{PullRequest: nativePR(), ObservedAt: at(101)}
 }
+
 func deliveredHistory(t *testing.T) work.State {
 	t.Helper()
 	s := repairHistory(t)
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 9}, at(100), "Operator authorizes update"))
 	p := s.Workflows[0].Phases[9].(*work.PublicationPhase)
-	p.Operation = &work.PublicationOperation{StartedAt: at(100), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: p.Input.Code.Tree}}
+	p.Packaging = &work.PublicationPackaging{StartedAt: at(100), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: p.Input.Tree}}
 	p.Delivery = updateDelivery()
 	return s
 }

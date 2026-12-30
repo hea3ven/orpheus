@@ -18,6 +18,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestIntegrationWorkflowTaskListListsAllActiveItemsWithStatusProjectionPresentation(t *testing.T) {
@@ -801,11 +802,10 @@ func TestIntegrationWorkflowTaskShowRendersChronologicalHistoryForClosedEpic(t *
 			effort.Execution.Process = &workmodel.ExitedProcess{At: at.Add(4 * time.Minute), Code: &zero}
 			effort.Output = &workmodel.CodeOutput{CodeIdentity: workmodel.CodeIdentity{Commit: "abc123", Tree: "reviewed-tree"}, RetainedRef: "refs/orpheus/fixture-output"}
 			w.ReviewContracts = []workmodel.ReviewContract{{PipelineKey: "manual", Slots: []workmodel.ReviewSlot{{Kind: workmodel.ReviewManual, ConfigKey: "approval"}}}}
-			w.Phases = append(w.Phases, &workmodel.ReviewPhase{Contract: 0, Scope: workmodel.ReviewScope{Requirements: "Closed epic requirements", Output: workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}, StartedAt: at.Add(4*time.Minute + time.Second), Steps: []workmodel.ReviewStep{&workmodel.ManualReviewStep{Slot: 0, Decision: &workmodel.ApprovedReview{At: at.Add(5 * time.Minute)}}}}, &workmodel.PublicationPhase{Review: workmodel.ReviewRef{Phase: 2}, Target: &workmodel.DirectMergeTarget{}})
+			w.Phases = append(w.Phases, &workmodel.ReviewPhase{Contract: 0, Scope: workmodel.ReviewScope{Requirements: "Closed epic requirements", Output: workmodel.OutputRef{Phase: 1}, Destination: &workmodel.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}, StartedAt: at.Add(4*time.Minute + time.Second), Steps: []workmodel.ReviewStep{&workmodel.ManualReviewStep{Slot: 0, Decision: &workmodel.ApprovedReview{At: at.Add(5 * time.Minute)}}}}, &workmodel.PublicationPhase{Target: &workmodel.DirectMergeTarget{}})
 			testutil.SeedPublicationInputs(&snapshot)
-			require.NoError(t, snapshot.AuthorizePublication(0, workmodel.PublicationRef{Phase: 3}, at.Add(5*time.Minute+time.Second), "Explicit historical fixture grant"))
 			w.Phases[3].(*workmodel.PublicationPhase).Delivery = &workmodel.DirectDelivery{ObservedAt: at.Add(6 * time.Minute)}
-			testutil.SeedDirectCheckpoints(w.Phases[3].(*workmodel.PublicationPhase), "abc123", "native-merge")
+			testutil.SeedDirectCheckpoints(w.Phases[3].(*workmodel.PublicationPhase), workmodel.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}, at.Add(5*time.Minute+time.Second), "abc123", "native-merge")
 			intent := at.Add(7 * time.Minute)
 			w.Phases = append(w.Phases, &workmodel.FinalizationPhase{ClosureIntentAt: &intent, Closure: &workmodel.TaskClosure{At: at.Add(7 * time.Minute), Reason: "destination_published"}})
 			saveReaderHistory(t, f, snapshot)
@@ -910,6 +910,217 @@ func TestIntegrationWorkflowTaskShowProjectsReviewAttemptMilestonesIntoHistory(t
 	step := readReviewInspectionJSON(t, f, "op-review", "3", "--step", "1")
 	assert.JSONEq(t, `{"kind":"start_failed","observed_at":"2026-01-02T03:11:05Z","reason":"Fixture command did not start"}`,
 		reviewInspectionJSON(t, step["result"]))
+}
+
+func TestIntegrationWorkflowFormat3HistoricalPublicationIsInspectableReadOnlyAndRejectsRun(t *testing.T) {
+	f := newCommandWorkflow(t).withTaskRunner()
+	taskID := f.withOpenTask()
+	closedAt := workflowTime("2026-07-07T10:30:00Z")
+	f.backend.tasks[taskID] = taskWFTask(taskID, "Historical format 3 task", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFClosed(closedAt.Format(time.RFC3339)))
+	format3YAML := strings.ReplaceAll(`format_version: 3
+state:
+  version: 6
+  repository_id: alpha
+  task_id: op-hist3
+  workflows:
+    - reset_requested_at: null
+      experiments: null
+      publication:
+        commit_subject: "feat: ship"
+        commit_body: "body"
+        pr_description: "desc"
+      threads: null
+      review_contracts:
+        - pipeline_key: standard
+          slots:
+            - kind: manual
+              config_key: manual
+              repair_assessment: false
+      phases:
+        - kind: preparation
+          value:
+            reset_target: null
+            context:
+              directory: /fixture/worktree
+              task_branch: orpheus/op-hist3
+              checkpoint_ref: refs/orpheus/baselines/alpha/op-hist3/0
+              baseline:
+                commit: base111
+                tree: basetree
+            established_at: 2026-07-07T10:00:00Z
+        - kind: implementation
+          value:
+            requirements: Implement task
+            execution:
+              profile: coder
+              harness: codex
+              model: gpt-5
+              command: codex
+              started_at: 2026-07-07T10:01:00Z
+              launch:
+                kind: fresh
+                value:
+                  fallback_reason: ""
+              process:
+                kind: exited
+                value:
+                  at: 2026-07-07T10:02:00Z
+                  code: 0
+              usage:
+                input_tokens: 100
+                output_tokens: 50
+                total_tokens: 150
+              usage_capture:
+                status: captured
+                reason: matched_codex_session
+                candidate_count: 1
+            output:
+              kind: code
+              value:
+                code_identity:
+                  commit: out111
+                  tree: outtree
+                retained_ref: refs/orpheus/revisions/alpha/op-hist3/0/1/output
+            completion:
+              commit_subject: "feat: ship"
+              commit_body: "body"
+              technical_explanation: "details"
+              completed_at: 2026-07-07T10:02:00Z
+        - kind: review
+          value:
+            contract: 0
+            started_at: 2026-07-07T10:03:00Z
+            scope:
+              output:
+                phase: 1
+              requirements: Implement task
+              destination:
+                remote: origin
+                branch: main
+                commit: base111
+            steps:
+              - kind: manual_review
+                value:
+                  slot: 0
+                  decision:
+                    kind: approved
+                    value:
+                      at: 2026-07-07T10:04:00Z
+        - kind: publication
+          value:
+            review:
+              phase: 2
+            target:
+              kind: direct_merge_target
+              value: {}
+            destination:
+              remote: origin
+              branch: main
+              commit: base111
+            input:
+              code:
+                code_identity:
+                  commit: out111
+                  tree: outtree
+                retained_ref: refs/orpheus/revisions/alpha/op-hist3/0/1/output
+              provenance: reviewed_output
+            comparison:
+              relationship: reviewed
+              changes: ""
+            consent:
+              granted_at: 2026-07-07T10:05:00Z
+              evidence: interactive
+              intent_digest: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+            operation:
+              started_at: 2026-07-07T10:05:00Z
+              ref: refs/orpheus/public/alpha/op-hist3/0/3
+              public:
+                commit: pub111
+                tree: outtree
+            direct_sync:
+              started_at: 2026-07-07T10:05:10Z
+              source:
+                commit: pub111
+                tree: outtree
+              destination:
+                remote: origin
+                branch: main
+                commit: dest222
+              result:
+                commit: synced111
+                tree: syncedtree
+        - kind: publication
+          value:
+            review:
+              phase: 2
+            target:
+              kind: direct_merge_target
+              value: {}
+            destination:
+              remote: origin
+              branch: main
+              commit: dest222
+            input:
+              code:
+                code_identity:
+                  commit: synced111
+                  tree: syncedtree
+                retained_ref: refs/orpheus/revisions/alpha/op-hist3/0/1/output
+              provenance: direct_sync_not_reviewed
+            prepared_from:
+              phase: 3
+            sync_from:
+              phase: 3
+            integration:
+              started_at: 2026-07-07T10:05:25Z
+              result:
+                commit: synced111
+                tree: syncedtree
+            delivery:
+              kind: direct_delivery
+              value:
+                observed_at: 2026-07-07T10:05:30Z
+        - kind: finalization
+          value:
+            closure_intent_at: 2026-07-07T10:05:35Z
+            closure:
+              at: 2026-07-07T10:30:00Z
+              reason: destination_published
+`, "op-hist3", taskID)
+	var record map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(format3YAML), &record))
+	relPath := filepath.Join("repos", "alpha", "tasks", taskID+".yaml")
+	require.NoError(t, f.paths.WriteDataYAML(relPath, record))
+
+	wfJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
+	assert.Equal(t, "finalization", wfJSON["phase"])
+	pub := workflowJSONObject(t, wfJSON["publication"])
+	assert.Equal(t, "direct-merge", pub["flow"])
+	assert.Equal(t, "2026-07-07T10:05:30Z", pub["delivery_observed_at"])
+	assert.Equal(t, "pub111", pub["public_commit"], "historical multi-phase inspection must resolve packaging public commit from earlier publication phase")
+	assert.Equal(t, map[string]any{"commit": "synced111", "tree": "syncedtree"}, pub["delivered"])
+	assert.Equal(t, map[string]any{"workflow": float64(1), "attempt": float64(1)}, pub["review"])
+	assert.Equal(t, map[string]any{
+		"code":         map[string]any{"commit": "synced111", "tree": "syncedtree"},
+		"retained_ref": "refs/orpheus/revisions/alpha/" + taskID + "/0/1/output",
+		"provenance":   "operator_selected",
+	}, pub["input"])
+
+	statsOut, statsErr := f.mustExecute("task", "stats", taskID)
+	assert.Empty(t, statsErr)
+	assert.Contains(t, statsOut, "total=150")
+
+	listOut, listErr := f.mustExecute("task", "list", "--status", "closed")
+	assert.Empty(t, listErr)
+	assert.Contains(t, listOut, taskID)
+
+	// Verify an in-progress format-3 task refuses active continuation without rewriting disk.
+	f.backend.tasks[taskID] = taskWFTask(taskID, "Historical format 3 task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)
+	_, _, err := f.execute("task", "run", taskID)
+	require.ErrorContains(t, err, "unsupported workflow serialization format 3")
+	var preserved map[string]any
+	require.NoError(t, f.paths.ReadDataYAML(relPath, &preserved))
+	assert.Equal(t, record, preserved, "inspection and rejected continuation must not modify format-3 record")
 }
 
 func saveReaderHistory(t *testing.T, f *workflowFixture, snapshot workmodel.State) {

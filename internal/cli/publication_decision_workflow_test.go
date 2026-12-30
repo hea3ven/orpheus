@@ -19,7 +19,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 	"github.com/hea3ven/orpheus/internal/workstate"
@@ -49,17 +48,16 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 	item := f.backend.tasks[id]
 	item.Title = "Edited title during interruption"
 	f.backend.tasks[id] = item
-	advanced := pr.repo.advanceOriginMain("Advance destination")
-	_, notice, err := f.runError("", "task", "run", id)
+	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, git.observeError)
 	git.observeError = nil
-	assert.Contains(t, notice, advanced[:7])
 	refreshed := inspectTaskRunWorkflow(t, f, id)
-	assert.Equal(t, advanced, refreshed.Publication.Destination.Commit)
+	assert.Equal(t, checkout.initial, refreshed.Publication.Destination.Commit)
 	assert.True(t, *refreshed.Publication.PRDraft, "selection survives refreshed input context")
 	assert.Equal(t, checkout.initial, refreshed.Publication.ReviewedDestination.Commit)
-	assert.Equal(t, original.Publication.Review, refreshed.Publication.Review, "same-branch advancement does not replay review")
+	assert.Equal(t, original.Publication.Review, refreshed.Publication.Review, "retry does not replay review")
 	before, _ := f.loadFinalTask(id)
+	assert.True(t, before.Work.ActiveWorkflow().PublicationLocked(), "publication content locks as soon as Publication starts")
 	checkout.write("operator.txt", "dirty operator changes\n")
 	_, _, err = f.runError("", "task", "run", id)
 	require.ErrorContains(t, err, "uncommitted changes")
@@ -69,8 +67,8 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, branch)
 
-	// Authorization continues immediately; interrupt after PR creation succeeded
-	// but before its observation can be saved. The same operation must reconcile.
+	// Interrupt after PR creation succeeded but before its observation can be
+	// saved. The same single PublicationPhase must reconcile on retry.
 	pr.statusError = errors.New("observation disconnected")
 	_, pubStderr, err := f.runError("", "task", "run", id)
 	require.ErrorIs(t, err, pr.statusError)
@@ -79,7 +77,6 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 		"  Flow: Pull request (draft)",
 		"  Destination: origin/main",
 		"  Input: R1 (" + reviewed[:7] + ")",
-		"  ! Destination changed since review: " + checkout.initial[:7] + " → " + advanced[:7],
 	}, "\n")+"\n")
 	assert.Equal(t, 1, strings.Count(pubStderr, "  ✓ Squashed changes into public commit "+pr.repo.originHeads[branch][:7]+"\n"))
 	assert.Contains(t, pubStderr, "  ✓ Pushed "+branch+"\n")
@@ -88,10 +85,8 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 	assert.NotContains(t, pubStderr, "Recovered PR")
 	assert.NotContains(t, pubStderr, "Linked PR to task")
 	authorized, _ := f.loadFinalTask(id)
-	grant := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
-	require.NotNil(t, grant)
-	assert.NotZero(t, grant.IntentDigest)
 	plan := authorized.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	assert.Len(t, authorized.Work.ActiveWorkflow().Phases, 4, "single PublicationPhase per entry")
 	assert.True(t, plan.Target.(*work.PullRequestTarget).Draft)
 	assert.Nil(t, plan.Delivery)
 	unobserved := readWorkflowInspection(t, f.workflowFixture, id)
@@ -102,15 +97,14 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 		"reviewed_destination": map[string]any{"remote": "origin", "branch": "main", "commit": checkout.initial},
 		"input": map[string]any{
 			"code":         map[string]any{"commit": reviewed, "tree": memoryTreeID(checkout.filesAt(reviewed))},
-			"retained_ref": plan.Input.Code.RetainedRef, "provenance": "reviewed_output",
+			"retained_ref": plan.Input.RetainedRef, "provenance": "reviewed_output",
 		},
-		"comparison": map[string]any{"relationship": "reviewed", "changes": ""},
-		"flow":       "pull-request", "pr_draft": true, "destination": map[string]any{"remote": "origin", "branch": "main", "commit": advanced},
+		"flow": "pull-request", "pr_draft": true, "destination": map[string]any{"remote": "origin", "branch": "main", "commit": checkout.initial},
 		"operation": "create-pr", "effects": []any{
-			"Squash authorized input in the existing task checkout", "Push task branch", "Create pull request",
+			"Squash selected input in the existing task checkout", "Push task branch", "Create pull request",
 			"Release obsolete private refs after durable delivery", "Record pull request URL; keep task open",
 		},
-		"consented": true, "public_commit": pr.repo.originHeads[branch], "delivery_observed_at": nil, "pr_url": nil, "pr_outcome": nil,
+		"public_commit": pr.repo.originHeads[branch], "delivery_observed_at": nil, "pr_url": nil, "pr_outcome": nil,
 		"public_tree": memoryTreeID(checkout.filesAt(reviewed)), "delivered": nil,
 	}, unobserved["publication"])
 	assert.Len(t, authorized.Reviews, 1, "flow edits do not repeat review")
@@ -155,7 +149,7 @@ func TestIntegrationWorkflowPublicationRetryPreservesConfiguredTargetAndVerified
 	final, item := f.loadFinalTask(id)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	assert.Same(t, created, pr.request)
-	assert.Equal(t, grant, final.Work.Workflows[0].Phases[refreshed.Publication.PhaseNumber-1].(*work.PublicationPhase).Consent)
+	assert.Equal(t, 4, refreshed.Publication.PhaseNumber, "single PublicationPhase across retries")
 	assert.Len(t, final.Reviews, 1, "task and configuration edits do not retrospectively invalidate reviewed evidence")
 	assert.Equal(t, authorized.Reviews, final.Reviews, "task and configuration edits preserve actual review results and findings")
 	assert.Equal(t, authorized.Work.Workflows[0].ReviewContracts, final.Work.Workflows[0].ReviewContracts, "delivery does not reconcile earlier review requirements")
@@ -288,7 +282,7 @@ func (f *taskWorkflowFixture) interruptBeforePackaging(id string) {
 	interrupted := errors.New("stop before packaging")
 	f.rejectWorkWrite(id, interrupted, func(w *work.Workflow) bool {
 		p, ok := w.LastPhase().(*work.PublicationPhase)
-		return ok && p.Operation != nil
+		return ok && p.Packaging != nil
 	})
 	_, _, err := f.runError("a\n", "task", "run", id)
 	require.ErrorIs(f.t, err, interrupted)
@@ -327,10 +321,6 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDeliveredWithoutRepeatingR
 					reviewedCommit := checkout.head
 					assert.Equal(t, reviewedCommit, reviewed.Revision.Code.Commit)
 					content := "operator " + kind + " output\n"
-					relation := "amended or rewritten history"
-					if kind == "added" {
-						relation = "additional commits after review"
-					}
 					if kind == "amended" {
 						content = checkout.files["filters.conf"]
 					}
@@ -351,9 +341,8 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDeliveredWithoutRepeatingR
 						require.ErrorIs(t, err, writeErr)
 						blocked, _ := f.loadFinalTask(id)
 						blockedPhase := blocked.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-						assert.Equal(t, actual, blockedPhase.Input.Code.Commit)
-						assert.Nil(t, blockedPhase.Consent, "failed mandatory disclosure must stop before consent is recorded")
-						assert.Nil(t, blockedPhase.Operation, "failed mandatory disclosure must stop before packaging")
+						assert.Equal(t, actual, blockedPhase.Input.Commit)
+						assert.Nil(t, blockedPhase.Packaging, "failed mandatory disclosure must stop before packaging")
 						assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 						assert.Nil(t, pr.request)
 					}
@@ -362,19 +351,18 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDeliveredWithoutRepeatingR
 						direct.pushError = errors.New("destination disconnected")
 						_, _, err := f.runError("", "task", "run", id)
 						require.ErrorIs(t, err, direct.pushError)
-						accepted, _ := f.loadFinalTask(id)
-						grant := *accepted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent
 						direct.pushError = nil
 						_, pubStderr = f.run("", "task", "run", id)
 						recovered, _ := f.loadFinalTask(id)
-						assert.Equal(t, grant, *recovered.Work.Workflows[0].Phases[4].(*work.PublicationPhase).Consent)
+						assert.IsType(t, &work.PublicationPhase{}, recovered.Work.Workflows[0].Phases[3])
+						assert.IsType(t, &work.FinalizationPhase{}, recovered.Work.Workflows[0].Phases[4], "single PublicationPhase even across push retry")
 					} else {
 						_, pubStderr = f.run("", "task", "run", id)
 					}
 					if flow == "pull-request" && !repoRoot && (kind == "added" || kind == "amended") {
-						wantDisclosure := "additional commits after review; changes not reviewed"
+						wantDisclosure := "changes not reviewed"
 						if kind == "amended" {
-							wantDisclosure = "amended or rewritten history; tree unchanged, not separately reviewed"
+							wantDisclosure = "tree unchanged, not separately reviewed"
 						}
 						assert.Contains(t, pubStderr, strings.Join([]string{
 							"  Reviewed: R1 (" + reviewedCommit[:7] + ")",
@@ -396,12 +384,10 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDeliveredWithoutRepeatingR
 					assert.Equal(t, before.Reviews, final.Reviews, "operator input must not replay or fabricate review")
 					assert.Equal(t, before.Runs, final.Runs, "operator commits must not manufacture an agent effort or completion")
 					plan := final.Work.Workflows[0].Phases[pending.Publication.PhaseNumber-1].(*work.PublicationPhase)
-					require.NotNil(t, plan.Consent)
-					assert.Equal(t, actual, plan.Input.Code.Commit)
-					assert.Equal(t, relation, plan.Comparison.Relationship)
+					assert.Equal(t, 4, pending.Publication.PhaseNumber, "single PublicationPhase")
+					assert.Equal(t, actual, plan.Input.Commit)
 					if kind == "amended" {
 						assert.Equal(t, reviewed.Revision.Code.Tree, actualTree)
-						assert.Contains(t, plan.Comparison.Changes, "No tree differences; commit identity changed.")
 					}
 					assert.Equal(t, reviewedCommit, final.Runs[0].Completion.Commit)
 					public := taskstate.FinalizationFacts(final).Commit
@@ -414,13 +400,13 @@ func TestIntegrationWorkflowPublicationOperatorInputIsDeliveredWithoutRepeatingR
 						assert.Contains(t, pr.request.Body, actual)
 						assert.Contains(t, pr.request.Body, "not reviewed")
 						require.IsType(t, &work.PullRequestDelivery{}, plan.Delivery)
-						assert.Equal(t, actualTree, plan.Operation.Public.Tree)
+						assert.Equal(t, actualTree, plan.Packaging.Public.Tree)
 						assert.Equal(t, actualTree, memoryTreeID(checkout.filesAt(pr.repo.originHeads[before.GitFacts.Branch])))
 					} else {
 						assert.Equal(t, taskmodel.StatusClosed, item.Status)
 						assert.Equal(t, public, pr.repo.originHeads["main"])
 						require.IsType(t, &work.DirectDelivery{}, plan.Delivery)
-						assert.Equal(t, actualTree, plan.Integration.Result.Tree)
+						assert.Equal(t, actualTree, plan.LatestIntegration().Result.Tree)
 						assert.Equal(t, actualTree, memoryTreeID(checkout.filesAt(pr.repo.originHeads["main"])))
 						assert.Nil(t, pr.request)
 					}
@@ -444,9 +430,9 @@ func TestIntegrationWorkflowPublicationInputChangingBeforePackagingIsReselectedO
 			return nil
 		}
 		if w := snapshot.ActiveWorkflow(); w != nil {
-			if p, ok := w.LastPhase().(*work.PublicationPhase); ok && p.Consent != nil && p.Operation == nil {
+			if p, ok := w.LastPhase().(*work.PublicationPhase); ok && p.Packaging == nil {
 				checkout.write("operator.txt", "operator race output\n")
-				moved = f.commitOperatorChanges(checkout, "Operator change between consent and delivery")
+				moved = f.commitOperatorChanges(checkout, "Operator change before packaging")
 			}
 		}
 		return nil
@@ -457,16 +443,15 @@ func TestIntegrationWorkflowPublicationInputChangingBeforePackagingIsReselectedO
 	require.NotEmpty(t, moved)
 	assert.Nil(t, pr.request)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
-	accepted, _ := f.loadFinalTask(taskID)
-	old := accepted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	require.NotNil(t, old.Consent)
-	assert.Equal(t, reviewed, old.Input.Code.Commit)
+	beforeRetry, _ := f.loadFinalTask(taskID)
+	old := beforeRetry.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	assert.Nil(t, old.Packaging, "preflight failure before packaging leaves Packaging unset")
+	assert.Equal(t, reviewed, old.Input.Commit)
 	f.run("", "task", "run", taskID)
 	pending := inspectTaskRunWorkflow(t, f, taskID)
 	require.Nil(t, pending.Pending)
+	assert.Equal(t, 4, pending.Publication.PhaseNumber, "retry updates input in place inside the same PublicationPhase")
 	assert.Equal(t, moved, pending.Publication.Input.Code.Commit)
-	retained, _ := f.loadFinalTask(taskID)
-	assert.Equal(t, old, retained.Work.Workflows[0].Phases[len(accepted.Work.Workflows[0].Phases)-1])
 	final, item := f.loadFinalTask(taskID)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
 	public := pr.repo.originHeads[checkout.branch]
@@ -474,6 +459,85 @@ func TestIntegrationWorkflowPublicationInputChangingBeforePackagingIsReselectedO
 	assert.Equal(t, checkout.filesAt(moved), checkout.filesAt(public))
 	assert.Len(t, final.Reviews, 1)
 	assert.Len(t, final.Runs, 1)
+}
+
+func TestIntegrationWorkflowPublicationRejectsManualBranchChangesAfterPackaging(t *testing.T) {
+	for _, flow := range []string{"pull-request", "direct-merge"} {
+		t.Run(flow, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			var (
+				taskID   string
+				checkout *memoryWorktree
+				pr       *memoryHostedPR
+				direct   *memoryDirectGit
+			)
+			if flow == "pull-request" {
+				taskID, checkout, pr = f.withCapturedPRInput()
+			} else {
+				taskID, checkout, direct = f.withCapturedDirectInput()
+			}
+			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+			packages := 0
+			stopErr := errors.New("stop right after packaging")
+			if flow == "pull-request" {
+				git.beforePackage = func() {
+					packages++
+					git.observeError = stopErr
+				}
+			} else {
+				git.beforePackage = func() { packages++ }
+				direct.fetchError = stopErr
+			}
+			_, _, err := f.runError("a\n", "task", "run", taskID)
+			require.ErrorIs(t, err, stopErr)
+			git.beforePackage = func() { packages++ }
+			git.observeError = nil
+			if direct != nil {
+				direct.fetchError = nil
+			}
+			assert.Equal(t, 1, packages)
+			packaged := checkout.head
+			beforeRefusal, _ := f.loadFinalTask(taskID)
+
+			// Mutating the task branch after Packaging.Public is recorded must be rejected
+			// with clear guidance rather than re-squashing, preserving files and state.
+			checkout.write("post-package.txt", "manual edit after packaging\n")
+			edited := f.commitOperatorChanges(checkout, "Manual edit after packaging")
+			_, _, err = f.runError("", "task", "run", taskID)
+			require.ErrorContains(t, err, "task branch changed after public commit "+packaged[:7]+" was packaged")
+			require.ErrorContains(t, err, "orpheus task reset "+taskID)
+			assert.Equal(t, 1, packages, "refusal must not re-squash")
+			assert.Equal(t, edited, checkout.head)
+			assert.Equal(t, "manual edit after packaging\n", checkout.files["post-package.txt"])
+			afterRefusal, _ := f.loadFinalTask(taskID)
+			assert.Equal(t, beforeRefusal, afterRefusal, "refusal must preserve persisted workflow state")
+			if flow == "pull-request" {
+				assert.Nil(t, pr.request)
+				assert.NotContains(t, pr.repo.originHeads, checkout.branch)
+			} else {
+				assert.Equal(t, checkout.initial, direct.originHeads["main"])
+			}
+
+			// Restoring the checkout to the packaged public commit allows delivery to finish
+			// in the same PublicationPhase without re-squashing.
+			require.NoError(t, checkout.resetTo(checkout.branch, packaged))
+			f.run("", "task", "run", taskID)
+			assert.Equal(t, 1, packages, "resuming after restore must reuse packaged commit")
+			final, item := f.loadFinalTask(taskID)
+			require.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by next phase")
+			pub := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
+			assert.Equal(t, packaged, pub.Packaging.Public.Commit)
+			if flow == "pull-request" {
+				assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+				assertPRDelivered(t, final)
+				assert.Equal(t, packaged, pr.repo.originHeads[checkout.branch])
+			} else {
+				assert.Equal(t, taskmodel.StatusClosed, item.Status)
+				assert.IsType(t, &work.FinalizationPhase{}, final.Work.Workflows[0].Phases[4])
+				assert.Equal(t, packaged, direct.originHeads["main"])
+			}
+		})
+	}
 }
 
 type publicationConsentMutation struct {
@@ -515,7 +579,7 @@ func TestIntegrationWorkflowInitialPublicationRefusesUnrelatedRemoteHistory(t *t
 				require.ErrorContains(t, err, "without this operation's creation intent")
 				saved, _ := f.loadFinalTask(id)
 				p := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				assert.Nil(t, p.Operation.PRCreationStartedAt)
+				assert.Nil(t, p.PRCreationStartedAt)
 				assert.Nil(t, p.Delivery)
 				_, _, err = f.runError("", "task", "run", id)
 				require.ErrorContains(t, err, "cannot import")
@@ -538,23 +602,13 @@ func TestIntegrationWorkflowPackagingTreeChangesDeliverActualCommitAndDiscloseRe
 		w.stageWorkingFiles()
 		return nil
 	}
-	diffErr := errors.New("comparison diff unavailable")
-	git.diffError = diffErr
-	_, stderr1, err := f.runError("a\n", "task", "run", id)
-	require.ErrorIs(t, err, diffErr)
-	afterDiffErr, _ := f.loadFinalTask(id)
-	pendingPub := afterDiffErr.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	require.NotNil(t, pendingPub.Operation)
-	require.NotNil(t, pendingPub.Operation.Public)
-	assert.Empty(t, pendingPub.Operation.InputChanges, "comparison failed before saving diff")
-	assert.NotContains(t, pr.repo.originHeads, checkout.branch, "push must not occur before comparison completes")
-
-	git.diffError = nil
-	diffCallsBeforeWriteErr := git.diffCalls
 	writeErr := errors.New("stderr closed before packaging disclosure")
-	err = f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Packaging changed tree", err: writeErr}, "task", "run", id)
+	err := f.runWithWriters("a\n", io.Discard, failingOutputWriter{trigger: "Packaging changed tree", err: writeErr}, "task", "run", id)
 	require.ErrorIs(t, err, writeErr)
-	assert.Equal(t, diffCallsBeforeWriteErr, git.diffCalls, "failed packaging disclosure must stop before comparison")
+	afterDisclosureErr, _ := f.loadFinalTask(id)
+	pendingPub := afterDisclosureErr.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	require.NotNil(t, pendingPub.Packaging)
+	require.NotNil(t, pendingPub.Packaging.Public)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch, "failed packaging disclosure must stop before push")
 	assert.Nil(t, pr.request)
 
@@ -566,22 +620,21 @@ func TestIntegrationWorkflowPackagingTreeChangesDeliverActualCommitAndDiscloseRe
 	final, _ := f.loadFinalTask(id)
 	p := assertPRDelivered(t, final)
 	hookCommit := checkout.head
-	disclosure := "  ! Packaging changed tree " + p.Input.Code.Tree[:7] + " → " + p.Operation.Public.Tree[:7] + " (commit " + hookCommit[:7] + "); changes not reviewed\n"
-	assert.Equal(t, 1, strings.Count(stderr1, "  ✓ Squashed changes into public commit "+hookCommit[:7]+"\n"))
-	assert.Contains(t, stderr1, disclosure, "unreviewed packaging changes must be disclosed as soon as known, even if comparison fails")
-	assert.Less(t, strings.Index(stderr1, "Squashed changes into public commit"), strings.Index(stderr1, disclosure))
+	disclosure := "  ! Packaging changed tree " + p.Input.Tree[:7] + " → " + p.Packaging.Public.Tree[:7] + " (commit " + hookCommit[:7] + "); changes not reviewed\n"
 	assert.Contains(t, stderr2, "  Public commit: "+hookCommit[:7]+"\n"+disclosure)
 	assert.NotContains(t, stderr2, "Squashed changes into public commit", "resuming an already-packaged commit reports it as context, not a new squash")
-	assert.Equal(t, memoryTreeID(map[string]string{"filters.conf": "alpha\n", "hook.txt": "actual hook output\n"}), p.Operation.Public.Tree)
-	assert.Equal(t, p.Operation.Public.Commit, hookCommit)
-	assert.Equal(t, reviewed, p.Input.Code.Commit)
-	assert.Contains(t, p.Operation.InputChanges, "hook.txt")
+	assert.Equal(t, memoryTreeID(map[string]string{"filters.conf": "alpha\n", "hook.txt": "actual hook output\n"}), p.Packaging.Public.Tree)
+	assert.Equal(t, p.Packaging.Public.Commit, hookCommit)
+	assert.Equal(t, reviewed, p.Input.Commit)
 	assert.Equal(t, hookCommit, pr.repo.originHeads[checkout.branch])
 	inspection := readWorkflowInspection(t, f.workflowFixture, id)
 	delivered := workflowJSONObject(t, workflowJSONObject(t, inspection["publication"])["delivered"])
 	assert.Equal(t, hookCommit, delivered["commit"])
-	assert.Equal(t, p.Operation.Public.Tree, delivered["tree"])
+	assert.Equal(t, p.Packaging.Public.Tree, delivered["tree"])
 	assert.Len(t, final.Reviews, 1)
+	assert.Contains(t, pr.request.Body, "## Packaging changes")
+	assert.Contains(t, pr.request.Body, p.Input.Tree)
+	assert.Contains(t, pr.request.Body, p.Packaging.Public.Tree)
 	assert.Contains(t, pr.request.Body, "not reviewed")
 	assert.Equal(t, checkout.filesAt(hookCommit), checkout.filesAt(pr.repo.originHeads[checkout.branch]))
 }
@@ -607,55 +660,35 @@ func TestIntegrationWorkflowPublicationRepairVerifiesSavedSelectionUntilNextInvo
 	assert.Equal(t, before, refused)
 	repaired := f.commitOperatorChanges(checkout, "Complete repair")
 
-	// A destination change at the recovery checkpoint must fail authorization,
-	// not silently replace the just-selected plan through a second resume.
-	var advanced string
-	f.rejectWorkWrite(id, nil, func(w *work.Workflow) bool {
-		p, ok := w.LastPhase().(*work.PublicationPhase)
-		if ok && p.Input.Code.Commit == repaired && p.Consent == nil && advanced == "" {
-			advanced = pr.repo.advanceOriginMain("Destination advanced during recovery")
-		}
-		return false
-	})
-	_, notice, err := f.runError("c\n", "task", "run", id)
-	require.ErrorIs(t, err, phaseexec.ErrStaleInput)
-	assert.Equal(t, 1, strings.Count(notice, "Recovery ["))
-	assert.Contains(t, notice, "  Selected repaired input "+repaired[:7]+"\n")
-	assert.Contains(t, notice, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+repaired[:7]+"\n  ! Operator input "+repaired[:7]+" differs from reviewed "+reviewed[:7]+" (")
-	assert.NotContains(t, notice, "Restored publication input")
-	assert.NotContains(t, notice, "Squashed changes into public commit")
+	// Failing mandatory disclosure after selecting the repaired input must stop
+	// before packaging, leaving the updated input and cleared Packaging in place
+	// inside the single PublicationPhase.
+	writeErr := errors.New("stderr closed before repaired input disclosure")
+	var notice bytes.Buffer
+	err = f.runWithWriters("c\n", io.Discard, failingOutputWriter{trigger: "Operator input " + repaired[:7], err: writeErr, out: &notice}, "task", "run", id)
+	require.ErrorIs(t, err, writeErr)
+	assert.Equal(t, 1, strings.Count(notice.String(), "Recovery ["))
+	assert.Contains(t, notice.String(), "  Selected repaired input "+repaired[:7]+"\n")
+	assert.NotContains(t, notice.String(), "Restored publication input")
+	assert.NotContains(t, notice.String(), "Squashed changes into public commit")
 	selected, _ := f.loadFinalTask(id)
+	assert.Len(t, selected.Work.ActiveWorkflow().Phases, 4, "recovery option c updates the single PublicationPhase in place")
 	plan := selected.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	assert.Equal(t, repaired, plan.Input.Code.Commit)
-	assert.Equal(t, work.InputOperator, plan.Input.Provenance)
-	assert.Equal(t, checkout.initial, plan.Destination.Commit)
-	assert.Nil(t, plan.Consent)
-	assert.Nil(t, plan.Operation)
+	assert.Equal(t, repaired, plan.Input.Commit)
+	assert.Nil(t, plan.Packaging, "failed disclosure on repaired selection must stop before packaging")
 	assert.Equal(t, repaired, checkout.head)
 	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 	assert.Nil(t, pr.request)
 
-	writeErr := errors.New("stderr closed before repaired input disclosure")
-	err = f.runWithWriters("", io.Discard, failingOutputWriter{trigger: "Operator input " + repaired[:7], err: writeErr}, "task", "run", id)
-	require.ErrorIs(t, err, writeErr)
-	blocked, _ := f.loadFinalTask(id)
-	blockedPlan := blocked.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	assert.Equal(t, repaired, blockedPlan.Input.Code.Commit)
-	assert.Nil(t, blockedPlan.Consent, "failed disclosure on repaired selection must stop before consent")
-	assert.Nil(t, blockedPlan.Operation, "failed disclosure on repaired selection must stop before packaging")
-	assert.NotContains(t, pr.repo.originHeads, checkout.branch)
-	assert.Nil(t, pr.request)
-
-	_, notice = f.run("", "task", "run", id)
-	assert.NotContains(t, notice, "Recovery [")
+	_, retryNotice := f.run("", "task", "run", id)
+	assert.NotContains(t, retryNotice, "Recovery [")
 	final, _ := f.loadFinalTask(id)
 	delivered := assertPRDelivered(t, final)
-	assert.Contains(t, notice, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+repaired[:7]+"\n")
-	assert.Contains(t, notice, "  ! Destination changed since review: "+checkout.initial[:7]+" → "+advanced[:7]+"\n")
-	assert.Equal(t, 1, strings.Count(notice, "  ✓ Squashed changes into public commit "+delivered.Operation.Public.Commit[:7]+"\n"))
-	assert.NotContains(t, notice, "Selected repaired input", "retry must not replay previous recovery selection")
-	assert.Equal(t, advanced, delivered.Destination.Commit)
-	assert.Equal(t, repaired, delivered.Input.Code.Commit)
+	assert.Len(t, final.Work.Workflows[0].Phases, 5, "single PublicationPhase followed by ExternalReviewPhase")
+	assert.Contains(t, retryNotice, "  Reviewed: R1 ("+reviewed[:7]+")\n  Input: "+repaired[:7]+"\n")
+	assert.Equal(t, 1, strings.Count(retryNotice, "  ✓ Squashed changes into public commit "+delivered.Packaging.Public.Commit[:7]+"\n"))
+	assert.NotContains(t, retryNotice, "Selected repaired input", "retry must not replay previous recovery selection")
+	assert.Equal(t, repaired, delivered.Input.Commit)
 	assert.Equal(t, "operator repair\n", checkout.filesAt(pr.repo.originHeads[checkout.branch])["repair.txt"])
 	assert.Equal(t, before.Runs, final.Runs)
 	assert.Equal(t, before.Reviews, final.Reviews)
@@ -702,10 +735,10 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				if !ok {
 					return nil
 				}
-				if failure == "intent save" && p.Operation != nil && p.Operation.Public == nil {
+				if failure == "intent save" && p.Packaging != nil && p.Packaging.Public == nil {
 					return persistenceFailure
 				}
-				if failure == "public commit save" && p.Operation != nil && p.Operation.Public != nil && p.Delivery == nil {
+				if failure == "public commit save" && p.Packaging != nil && p.Packaging.Public != nil && p.Delivery == nil {
 					return persistenceFailure
 				}
 				if failure == "cleanup record save" && p.PrivateRefsReleasedAt != nil {
@@ -720,41 +753,38 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 				packages++
 				persisted, _ := f.loadFinalTask(id)
 				p := persisted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, p.Operation, "intent must be durable before branch rewriting")
-				assert.Nil(t, p.Operation.Public)
-				assert.Equal(t, p.Input.Code.Commit, checkout.refs[p.Operation.Ref+"/input"])
+				require.NotNil(t, p.Packaging, "intent must be durable before branch rewriting")
+				assert.Nil(t, p.Packaging.Public)
+				assert.Equal(t, p.Input.Commit, checkout.refs[p.Packaging.Ref+"/input"])
 			}
 			git.beforePush = func() {
 				persisted, _ := f.loadFinalTask(id)
 				p := persisted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, p.Operation.Public, "public commit must be durable before push")
-				assert.Equal(t, checkout.head, p.Operation.Public.Commit)
+				require.NotNil(t, p.Packaging.Public, "public commit must be durable before push")
+				assert.Equal(t, checkout.head, p.Packaging.Public.Commit)
 				assert.Nil(t, p.Delivery)
 				assert.Nil(t, p.PrivateRefsReleasedAt)
-				assert.Contains(t, checkout.refs, p.Operation.Ref+"/input")
+				assert.Contains(t, checkout.refs, p.Packaging.Ref+"/input")
 			}
 			pr.beforeCreate = func() {
 				persisted, _ := f.loadFinalTask(id)
 				p := persisted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, p.Operation.Public)
-				require.NotNil(t, p.Operation.PRCreationStartedAt, "creation intent must be durable before the provider write")
+				require.NotNil(t, p.Packaging.Public)
+				require.NotNil(t, p.PRCreationStartedAt, "creation intent must be durable before the provider write")
 			}
 			git.beforeRelease = func() {
 				releases++
 				persisted, _ := f.loadFinalTask(id)
 				p := persisted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 				require.NotNil(t, p.Delivery, "verified delivery must be durable before private ref deletion")
-				require.NotNil(t, p.Consent)
 			}
 			_, firstStderr, err := f.runError("a\n", "task", "run", id)
 			require.Error(t, err)
 			interrupted, _ := f.loadFinalTask(id)
 			p := interrupted.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			require.NotNil(t, p.Consent)
-			retained := p.Input.Code.RetainedRef
-			grant := *p.Consent
-			if p.Operation != nil && p.Operation.Public != nil {
-				public = p.Operation.Public.Commit
+			retained := p.Input.RetainedRef
+			if p.Packaging != nil && p.Packaging.Public != nil {
+				public = p.Packaging.Public.Commit
 			}
 			_, item := f.loadFinalTask(id)
 			if failure == "source metadata write" {
@@ -1005,8 +1035,7 @@ func TestIntegrationWorkflowInPlacePublicationOrdersPersistenceRecoveryAndPrivat
 			delivered := final.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
 			require.NotNil(t, delivered.Delivery)
 			require.NotNil(t, delivered.PrivateRefsReleasedAt)
-			assert.Equal(t, grant, *delivered.Consent)
-			assert.Equal(t, reviewed, delivered.Input.Code.Commit)
+			assert.Equal(t, reviewed, delivered.Input.Commit)
 			if public != "" {
 				assert.Equal(t, public, checkout.head)
 			}

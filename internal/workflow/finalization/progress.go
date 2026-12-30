@@ -43,12 +43,12 @@ func finalizationContextFields(current work.State) []progress.Field {
 			return []progress.Field{progress.Fieldf("Merged PR", "%s", prerequisite.PullRequest.URL)}
 		}
 		if pub, ok := w.Phases[prerequisite.Publication.Phase].(*work.PublicationPhase); ok && pub != nil {
-			return directDeliveryContextFields(pub)
+			return directDeliveryContextFields(w, pub)
 		}
 		return nil
 	case *work.PublicationPhase:
 		if _, direct := last.Delivery.(*work.DirectDelivery); direct {
-			return directDeliveryContextFields(last)
+			return directDeliveryContextFields(w, last)
 		}
 		return nil
 	default:
@@ -56,11 +56,16 @@ func finalizationContextFields(current work.State) []progress.Field {
 	}
 }
 
-func directDeliveryContextFields(pub *work.PublicationPhase) []progress.Field {
-	dest := destinationLabel(pub.Destination)
+func directDeliveryContextFields(w *work.Workflow, pub *work.PublicationPhase) []progress.Field {
+	var dest string
+	if sync := pub.LatestSync(); sync != nil {
+		dest = destinationLabel(sync.Destination)
+	} else if fixed := w.FixedDestination(); fixed != nil {
+		dest = destinationLabel(*fixed)
+	}
 	commit := ""
-	if pub.Integration != nil && pub.Integration.Result != nil {
-		commit = strings.TrimSpace(pub.Integration.Result.Commit)
+	if integ := pub.ActiveIntegration(); integ != nil && integ.Result != nil {
+		commit = strings.TrimSpace(integ.Result.Commit)
 	}
 	switch {
 	case dest != "" && commit != "":

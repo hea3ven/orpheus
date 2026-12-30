@@ -217,18 +217,7 @@ func (s Controller) scheduleReset(ctx context.Context, base resolvedTask, config
 }
 
 func (s Controller) checkResetResolver(snapshot taskstate.TaskState) error {
-	var execution *taskstate.AgentExecution
-	if sync := snapshot.ActiveSyncConflict; sync != nil {
-		execution = sync.Execution
-	}
-	if snapshot.Work != nil && snapshot.Work.ActiveWorkflow() != nil {
-		if p, ok := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase); ok && p.DirectSync != nil && p.DirectSync.Execution != nil {
-			e := p.DirectSync.Execution
-			if _, running := e.Process.(*work.RunningProcess); running {
-				execution = &taskstate.AgentExecution{Status: taskstate.RunStatusRunning, SupervisorPID: e.SupervisorPID, ChildPID: e.ChildPID}
-			}
-		}
-	}
+	execution := activeResetResolverExecution(snapshot)
 	if execution == nil || execution.Status != taskstate.RunStatusRunning {
 		return nil
 	}
@@ -237,4 +226,33 @@ func (s Controller) checkResetResolver(snapshot taskstate.TaskState) error {
 		return fmt.Errorf("cannot reset workflow: %s", inspection.Advice(snapshot.TaskID, "sync resolver", 0))
 	}
 	return nil
+}
+
+func activeResetResolverExecution(snapshot taskstate.TaskState) *taskstate.AgentExecution {
+	if exec := activeDirectSyncResolverExecution(snapshot.Work); exec != nil {
+		return exec
+	}
+	if sync := snapshot.ActiveSyncConflict; sync != nil {
+		return sync.Execution
+	}
+	return nil
+}
+
+func activeDirectSyncResolverExecution(state *work.State) *taskstate.AgentExecution {
+	if state == nil || state.ActiveWorkflow() == nil {
+		return nil
+	}
+	p, ok := state.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+	if !ok {
+		return nil
+	}
+	sync := p.LatestSync()
+	if sync == nil || sync.Execution == nil {
+		return nil
+	}
+	e := sync.Execution
+	if _, running := e.Process.(*work.RunningProcess); !running {
+		return nil
+	}
+	return &taskstate.AgentExecution{Status: taskstate.RunStatusRunning, SupervisorPID: e.SupervisorPID, ChildPID: e.ChildPID}
 }

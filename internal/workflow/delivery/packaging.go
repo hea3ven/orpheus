@@ -10,14 +10,14 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// PublicCommitRequest packages one authorized input in the owned task checkout.
+// PublicCommitRequest packages one selected input in the owned task checkout.
 // Ref names its temporary recovery input, not a second working history.
 type PublicCommitRequest struct {
 	Directory, Branch, Parent, Ref, Message string
 	Input                                   revisions.Record
 }
 
-// RetainPublicationInput precedes durable operation intent and local rewriting.
+// RetainPublicationInput precedes durable packaging intent and local rewriting.
 func RetainPublicationInput(ctx context.Context, git Git, req PublicCommitRequest) error {
 	if !strings.HasPrefix(req.Ref, "refs/orpheus/") || !gitmeta.ValidObjectID(req.Parent) || strings.TrimSpace(req.Message) == "" {
 		return errors.New("publication requires owned intent, baseline and content")
@@ -28,19 +28,26 @@ func RetainPublicationInput(ctx context.Context, git Git, req PublicCommitReques
 	return revisions.Retain(ctx, git, req.Directory, req.Ref+"/input", req.Input.Commit)
 }
 
-// PackagePublicCommit performs the initial squash in place using ordinary hooks
-// and signing. It never reconstructs an interrupted commit: without a durable
-// result, Publication must request explicit restoration or manual repair.
-func PackagePublicCommit(ctx context.Context, git Git, req PublicCommitRequest) (revisions.Record, error) {
+// PreflightPackagePublicCommit verifies the saved recovery input and clean
+// checkout state before durable packaging intent is recorded.
+func PreflightPackagePublicCommit(ctx context.Context, git Git, req PublicCommitRequest) error {
 	saved := req.Input
 	saved.RetainedRef = req.Ref + "/input"
 	before := gitmeta.CheckoutIdentity{Commit: saved.Commit, Ref: "refs/heads/" + req.Branch}
 	if err := revisions.VerifyRevision(ctx, git, req.Directory, before, saved); err != nil {
+		return err
+	}
+	return git.CheckNoOperation(ctx, req.Directory)
+}
+
+// PackagePublicCommit performs the initial squash in place using ordinary hooks
+// and signing. It never reconstructs an interrupted commit: without a durable
+// result, Publication must request explicit restoration or manual repair.
+func PackagePublicCommit(ctx context.Context, git Git, req PublicCommitRequest) (revisions.Record, error) {
+	if err := PreflightPackagePublicCommit(ctx, git, req); err != nil {
 		return revisions.Record{}, err
 	}
-	if err := git.CheckNoOperation(ctx, req.Directory); err != nil {
-		return revisions.Record{}, err
-	}
+	before := gitmeta.CheckoutIdentity{Commit: req.Input.Commit, Ref: "refs/heads/" + req.Branch}
 	if err := git.ResetSoft(ctx, req.Directory, before, req.Parent); err != nil {
 		return revisions.Record{}, err
 	}
@@ -107,7 +114,7 @@ func PushPublicCommit(ctx context.Context, git Git, req PublicCommitRequest, pub
 		return PublicBranchUnverified, err
 	}
 	if current.Commit != public.Commit || current.Tree != public.Tree {
-		return PublicBranchUnverified, errors.New("public checkout differs from the recorded authorized publication")
+		return PublicBranchUnverified, errors.New("public checkout differs from the recorded packaged publication")
 	}
 	if err := verifyPublicParent(ctx, git, req, public.Commit); err != nil {
 		return PublicBranchUnverified, err
@@ -147,47 +154,20 @@ type PublicationInputRequest struct {
 	Reviewed               revisions.Record
 }
 
-// PublicationInputObservation keeps native input and comparison separate from
-// review approval. A rewritten commit has no implied agent producer.
-type PublicationInputObservation struct {
-	Revision     revisions.Record
-	Relationship string
-	Changes      string
-}
-
-// ObservePublicationInput retains the clean owned task-branch HEAD and describes
-// its relationship and patch to the reviewed commit, without changing the checkout.
-func ObservePublicationInput(ctx context.Context, git InputGit, req PublicationInputRequest) (PublicationInputObservation, error) {
+// ObservePublicationInput retains the clean owned task-branch HEAD without
+// changing the checkout.
+func ObservePublicationInput(ctx context.Context, git InputGit, req PublicationInputRequest) (revisions.Record, error) {
 	if !strings.HasPrefix(req.Ref, "refs/orpheus/") {
-		return PublicationInputObservation{}, fmt.Errorf("publication input requires an owned retention namespace")
+		return revisions.Record{}, fmt.Errorf("publication input requires an owned retention namespace")
 	}
 	if err := revisions.VerifyRetainedRevision(ctx, git, req.Directory, req.Reviewed); err != nil {
-		return PublicationInputObservation{}, err
+		return revisions.Record{}, err
 	}
 	head, err := git.CheckoutIdentity(ctx, req.Directory)
 	if err != nil {
-		return PublicationInputObservation{}, err
+		return revisions.Record{}, err
 	}
-	input, err := selectPublicationHead(ctx, git, req, head)
-	if err != nil {
-		return PublicationInputObservation{}, err
-	}
-	relationship := "reviewed"
-	var changes string
-	if input.Commit != req.Reviewed.Commit {
-		relationship, err = publicationRelationship(ctx, git, req.Directory, req.Reviewed.Commit, input.Commit)
-		if err != nil {
-			return PublicationInputObservation{}, err
-		}
-		changes, err = git.PublicationDiff(ctx, req.Directory, req.Reviewed.Commit, input.Commit)
-		if err != nil {
-			return PublicationInputObservation{}, err
-		}
-		if changes == "" {
-			changes = "No tree differences; commit identity changed."
-		}
-	}
-	return PublicationInputObservation{Revision: input, Relationship: relationship, Changes: changes}, nil
+	return selectPublicationHead(ctx, git, req, head)
 }
 
 func selectPublicationHead(ctx context.Context, git InputGit, req PublicationInputRequest, head gitmeta.CheckoutIdentity) (revisions.Record, error) {
@@ -215,22 +195,6 @@ func selectPublicationHead(ctx context.Context, git InputGit, req PublicationInp
 		return revisions.Record{}, err
 	}
 	return input, revisions.VerifyRetainedRevision(ctx, git, req.Directory, input)
-}
-
-func publicationRelationship(ctx context.Context, git InputGit, dir, reviewed, input string) (string, error) {
-	base, err := git.MergeBase(ctx, dir, reviewed, input)
-	if err != nil {
-		return "", err
-	}
-	relation := revisions.CompareHistory(base, reviewed, input)
-	switch relation {
-	case revisions.Advanced:
-		return "additional commits after review", nil
-	case revisions.Earlier:
-		return "earlier commit than reviewed output", nil
-	default:
-		return string(relation), nil
-	}
 }
 
 // PublishedRevision observes the actual origin branch. Its tree is read from the

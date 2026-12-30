@@ -443,7 +443,7 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 	assert.NotContains(t, saveErrStderr, "Selected manual review", "failed route save must not claim the route was confirmed")
 	assert.NotContains(t, saveErrStderr, "Skipped:")
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-	seedFormat3CapStop(t, f, id)
+	seedCapStopWithoutHandoff(t, f, id)
 	assert.Equal(t, "resume_review", inspectTaskRunWorkflow(t, f, id).Next.Action)
 
 	f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
@@ -534,7 +534,7 @@ func TestIntegrationWorkflowSavedAgentCapStopResumesInBuiltinManualReview(t *tes
 
 // The previous writer recorded a budget stop without the new handoff field.
 // Seed that wire shape directly so the current writer cannot mask a read regression.
-func seedFormat3CapStop(t *testing.T, f *taskWorkflowFixture, id string) {
+func seedCapStopWithoutHandoff(t *testing.T, f *taskWorkflowFixture, id string) {
 	t.Helper()
 	path := filepath.Join("repos", "alpha", "tasks", id+".yaml")
 	var record struct {
@@ -552,7 +552,7 @@ func seedFormat3CapStop(t *testing.T, f *taskWorkflowFixture, id string) {
 		} `yaml:"state"`
 	}
 	require.NoError(t, f.paths.ReadDataYAML(path, &record))
-	record.FormatVersion = 3
+	record.FormatVersion = 4
 	record.State.Version++
 	require.Len(t, record.State.Workflows, 1)
 	phases := record.State.Workflows[0].Phases

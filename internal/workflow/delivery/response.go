@@ -82,7 +82,7 @@ func (s *Service) recoverPublication(ctx context.Context, current work.State, se
 func (s *Service) responseOperation(owner work.AttemptRef, publication *work.PublicationPhase, disclosure PublicationRecovery, answer Answer) phaseexec.Operation {
 	op := operation("respond to publication interaction", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if err := s.validateRecoveryAnswer(ctx, owner, w); err != nil {
+			if err := s.validateRecoveryAnswer(ctx, owner, w, p); err != nil {
 				return phaseexec.Result{Err: err}
 			}
 			if _, restore := answer.(RestoreAnswer); restore {
@@ -91,22 +91,23 @@ func (s *Service) responseOperation(owner work.AttemptRef, publication *work.Pub
 			return s.manualRepair(ctx, w, p, owner)
 		}}, nil
 	})
-	op.SharedMutation = publication.Integration != nil
+	op.SharedMutation = activeRecoveryTarget(publication) == recoveryDirectIntegration
 	return op
 }
 
 func (s *Service) restore(ctx context.Context, w *work.Workflow, p *work.PublicationPhase, owner work.AttemptRef, disclosure PublicationRecovery) phaseexec.Result {
+	target := activeRecoveryTarget(p)
 	req := recoveryRequest(w, p, s.Source.Repository)
 	if err := RestorePublicationInput(ctx, s.Git, req, disclosure); err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	if p.Integration != nil {
+	if target == recoveryDirectIntegration {
 		s.reporter().Outcome(progress.Success("Restored destination %s to %.7s", req.Branch, req.Input.Commit))
-	} else {
-		s.reporter().Outcome(progress.Success("Restored publication input %.7s", req.Input.Commit))
+		return s.recordDirectIntegrationRecovery(ctx, owner, w, p, work.DirectRecoveryRestored)
 	}
-	if p.DirectSync != nil || p.Integration != nil {
-		return s.repairedPublicHistory(ctx, owner, w, p, false)
+	s.reporter().Outcome(progress.Success("Restored publication input %.7s", req.Input.Commit))
+	if target == recoveryDirectSync {
+		return s.recordDirectSyncRecovery(ctx, owner, w, p, work.DirectRecoveryRestored)
 	}
 	public, err := PackagePublicCommit(ctx, s.Git, req)
 	if err != nil {
@@ -119,26 +120,37 @@ func (s *Service) restore(ctx context.Context, w *work.Workflow, p *work.Publica
 		}
 	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-		p.Operation.Public = &actual
+		p.Packaging.Public = &actual
 		return true, nil
 	})}
 }
 
 func (s *Service) manualRepair(ctx context.Context, w *work.Workflow, p *work.PublicationPhase, owner work.AttemptRef) phaseexec.Result {
-	if p.DirectSync != nil || p.Integration != nil {
-		return s.repairedPublicHistory(ctx, owner, w, p, true)
-	}
-	plan := publicationContinuation(p)
-	nextOwner := owner
-	nextOwner.Phase++
-	if err := s.observePublicationInput(ctx, w, nextOwner, &plan); err != nil {
-		return phaseexec.Result{Err: err}
-	}
-	commit := plan.Input.Code.Commit
-	s.afterExecute = func(err error) {
-		if err == nil {
-			s.reportSelectedRepairedInput(commit)
+	switch activeRecoveryTarget(p) {
+	case recoveryDirectIntegration:
+		return s.recordDirectIntegrationRecovery(ctx, owner, w, p, work.DirectRecoveryManualRepair)
+	case recoveryDirectSync:
+		return s.recordDirectSyncRecovery(ctx, owner, w, p, work.DirectRecoveryManualRepair)
+	default:
+		reviewRef, _, err := w.PublicationReview(owner.Phase)
+		if err != nil {
+			return phaseexec.Result{Err: err}
 		}
+		code, err := s.observePublicationInput(ctx, w, owner, reviewRef, p.Input)
+		if err != nil {
+			return phaseexec.Result{Err: err}
+		}
+		s.preflight = nil
+		commit := code.Commit
+		s.afterExecute = func(err error) {
+			if err == nil {
+				s.reportSelectedRepairedInput(commit)
+			}
+		}
+		return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+			p.Input = code
+			p.Packaging = nil
+			return true, nil
+		})}
 	}
-	return phaseexec.Result{Update: appendPublication(owner, &plan)}
 }

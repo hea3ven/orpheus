@@ -86,10 +86,15 @@ type PublishedView struct {
 	PRURL        string
 }
 
+// PublicationInputView projects the selected input with derived provenance.
+type PublicationInputView struct {
+	Code       work.CodeOutput
+	Provenance string
+}
+
 // PublicationView describes selected intent and independent observed delivery.
 type PublicationView struct {
-	Input               work.PublicationInput
-	Comparison          work.PublicationComparison
+	Input               PublicationInputView
 	ReviewedDestination work.Destination
 	Phase               work.PublicationRef
 	Review              work.ReviewRef
@@ -100,7 +105,6 @@ type PublicationView struct {
 	Flow                string
 	PRDraft             bool
 	Destination         work.Destination
-	Consented           bool
 	DeliveryObservedAt  *time.Time
 	PRURL               string
 	PRState             string
@@ -211,13 +215,13 @@ func fillPhaseView(v *View, w *work.Workflow) error {
 	case *work.ReviewPhase:
 		fillReviewView(v, w, p)
 	case *work.PublicationPhase:
-		fillPublicationView(v, w, p)
+		fillPublicationView(v, w, len(w.Phases)-1, p)
 		v.Step = &StepView{Name: "deliver-plan", Kind: "system", Attempt: 1}
 		if p.NeedsPublicationRecovery() {
 			v.Step = &StepView{Name: "recover-publication", Kind: "manual", Attempt: 1}
 		}
 	case *work.ExternalReviewPhase:
-		fillPublicationView(v, w, w.Phases[p.Publication.Phase].(*work.PublicationPhase))
+		fillPublicationView(v, w, p.Publication.Phase, w.Phases[p.Publication.Phase].(*work.PublicationPhase))
 		v.Step = &StepView{Name: "observe-pr", Kind: "system", Attempt: 1}
 		v.BranchSyncNumber = len(p.BranchSyncs)
 		if p.Outcome != nil {
@@ -230,7 +234,7 @@ func fillPhaseView(v *View, w *work.Workflow) error {
 		if err != nil {
 			return err
 		}
-		fillPublicationView(v, w, w.Phases[prerequisite.Publication.Phase].(*work.PublicationPhase))
+		fillPublicationView(v, w, prerequisite.Publication.Phase, w.Phases[prerequisite.Publication.Phase].(*work.PublicationPhase))
 		if prerequisite.Outcome != nil {
 			v.Publication.PROutcome = prerequisite.Outcome
 			v.Publication.PRState = string(prerequisite.Outcome.State)
@@ -285,7 +289,7 @@ func fillReviewView(v *View, w *work.Workflow, p *work.ReviewPhase) {
 }
 
 func fillPublishedView(v *View, w *work.Workflow) {
-	for _, phase := range w.Phases {
+	for i, phase := range w.Phases {
 		publication, ok := phase.(*work.PublicationPhase)
 		if !ok {
 			continue
@@ -294,9 +298,12 @@ func fillPublishedView(v *View, w *work.Workflow) {
 		if !ok {
 			continue
 		}
-		reviewed := w.Phases[publication.Review.Phase].(*work.ReviewPhase)
+		reviewRef, reviewed, err := w.PublicationReview(i)
+		if err != nil {
+			continue
+		}
 		public, _ := w.PublicCode(publication)
-		v.Published = &PublishedView{Input: publication.Input.Code.CodeIdentity, Revision: revisionView(w, reviewed.Scope.RevisionRef(publication.Review.Phase)), PublicCommit: public.Commit, PRURL: delivered.PullRequest.URL}
+		v.Published = &PublishedView{Input: publication.Input.CodeIdentity, Revision: revisionView(w, reviewed.Scope.RevisionRef(reviewRef.Phase)), PublicCommit: public.Commit, PRURL: delivered.PullRequest.URL}
 	}
 }
 
@@ -336,35 +343,69 @@ func reviewStepView(w *work.Workflow, p *work.ReviewPhase, index int) *StepView 
 	return &StepView{Name: required.ConfigKey, Kind: string(required.Kind), Attempt: attempt, Number: index + 1}
 }
 
-func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
-	review := w.Phases[p.Review.Phase].(*work.ReviewPhase)
-	v.Revision = revisionView(w, review.Scope.RevisionRef(p.Review.Phase))
-	info := &PublicationView{Input: p.Input, Comparison: p.Comparison, ReviewedDestination: *review.Scope.Destination, Destination: p.Destination, Review: p.Review, Consented: p.Consent != nil, Flow: "pull-request", PRState: "awaiting observation"}
-	info.ReviewOutcome, _ = w.ReviewOutcome(p.Review)
-	for index, phase := range w.Phases {
-		if phase == p {
-			info.Phase = work.PublicationRef{Phase: index}
-			break
-		}
+func fillPublicationView(v *View, w *work.Workflow, phaseIndex int, p *work.PublicationPhase) {
+	reviewRef, review, err := w.PublicationReview(phaseIndex)
+	if err != nil {
+		return
 	}
-	if target, ok := p.Target.(*work.PullRequestTarget); ok {
-		info.PRDraft = target.Draft
+	reviewedRef := review.Scope.RevisionRef(reviewRef.Phase)
+	v.Revision = revisionView(w, reviewedRef)
+	reviewedDest := *review.Scope.Destination
+	dest := reviewedDest
+	if sync := p.LatestSync(); sync != nil {
+		dest = sync.Destination
 	}
-	info.Operation = "create-pr"
-	info.Effects = []string{"Squash authorized input in the existing task checkout", "Push task branch", "Create pull request", "Release obsolete private refs after durable delivery", "Record pull request URL; keep task open"}
-	if _, direct := p.Target.(*work.DirectMergeTarget); direct {
-		info.Flow = "direct-merge"
-		info.Operation = "direct-merge"
-		info.Effects = []string{"Squash once in the task checkout and record public history", "Release obsolete private refs before sync or delivery", "Locally sync the fixed destination without another task review", "Record integration merge before destination push", "Push destination", "Close task after verified delivery", "Attempt safe worktree cleanup after closure"}
+	info := &PublicationView{
+		Input:               PublicationInputView{Code: p.Input, Provenance: publicationInputProvenance(w, reviewedRef, p.Input)},
+		ReviewedDestination: reviewedDest,
+		Destination:         dest,
+		Phase:               work.PublicationRef{Phase: phaseIndex},
+		Review:              reviewRef,
+		ReviewAttempt:       reviewAttemptNumber(w, reviewRef.Phase),
+		PRState:             "awaiting observation",
 	}
+	info.ReviewOutcome, _ = w.ReviewOutcome(reviewRef)
+	applyPublicationTargetView(info, p.Target)
+	applyPublicationDeliveryView(info, w, p)
+	v.Publication = info
+}
+
+func publicationInputProvenance(w *work.Workflow, reviewedRef work.OutputRef, input work.CodeOutput) string {
+	if reviewed, err := w.Output(reviewedRef); err == nil && reviewed != nil && input.CodeIdentity == reviewed.CodeIdentity {
+		return "reviewed_output"
+	}
+	return "operator_selected"
+}
+
+func reviewAttemptNumber(w *work.Workflow, reviewPhase int) int {
+	attempt := 0
 	for i, phase := range w.Phases {
-		if i > p.Review.Phase {
+		if i > reviewPhase {
 			break
 		}
 		if _, ok := phase.(*work.ReviewPhase); ok {
-			info.ReviewAttempt++
+			attempt++
 		}
 	}
+	return attempt
+}
+
+func applyPublicationTargetView(info *PublicationView, target work.PublicationTarget) {
+	if _, direct := target.(*work.DirectMergeTarget); direct {
+		info.Flow = "direct-merge"
+		info.Operation = "direct-merge"
+		info.Effects = []string{"Squash once in the task checkout and record public history", "Release obsolete private refs before sync or delivery", "Locally sync the destination without another task review", "Record integration merge before destination push", "Push destination", "Close task after verified delivery", "Attempt safe worktree cleanup after closure"}
+		return
+	}
+	info.Flow = "pull-request"
+	info.Operation = "create-pr"
+	info.Effects = []string{"Squash selected input in the existing task checkout", "Push task branch", "Create pull request", "Release obsolete private refs after durable delivery", "Record pull request URL; keep task open"}
+	if pr, ok := target.(*work.PullRequestTarget); ok {
+		info.PRDraft = pr.Draft
+	}
+}
+
+func applyPublicationDeliveryView(info *PublicationView, w *work.Workflow, p *work.PublicationPhase) {
 	public, ok := w.PublicCode(p)
 	if ok {
 		info.PublicCommit = public.Commit
@@ -377,9 +418,11 @@ func fillPublicationView(v *View, w *work.Workflow, p *work.PublicationPhase) {
 		observed := delivered.ObservedAt
 		info.DeliveryObservedAt = &observed
 	case *work.DirectDelivery:
-		info.Delivered = p.Integration.Result
+		if integ := p.ActiveIntegration(); integ != nil && integ.Result != nil {
+			code := *integ.Result
+			info.Delivered = &code
+		}
 		observed := delivered.ObservedAt
 		info.DeliveryObservedAt = &observed
 	}
-	v.Publication = info
 }

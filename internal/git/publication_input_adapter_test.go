@@ -11,30 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegrationAdapterContractPublicationDiffReportsCommittedChangesWithoutEditingCheckout(t *testing.T) {
-	repo := newGitRepo(t)
-	dir := addTaskBranchWorktree(t, repo, "task")
-	commands := gitmeta.Commands{}
-	commitFile(t, dir, "feature.txt", "reviewed\n", "reviewed output")
-	reviewed := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-	runGit(t, dir, "commit", "--amend", "-m", "change commit identity")
-	amended := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-	commitFile(t, dir, "feature.txt", "operator change\n", "operator output")
-	changed := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-	// Local config must not substitute an external diff for the committed patch.
-	runGit(t, dir, "config", "diff.external", "nonexistent-diff-fixture")
-	before := captureRepoRootCheckout(t, dir)
-
-	patch, err := commands.PublicationDiff(t.Context(), dir, reviewed, changed)
-	require.NoError(t, err)
-	assert.Contains(t, patch, "diff --git a/feature.txt b/feature.txt")
-	assert.Contains(t, patch, "-reviewed\n+operator change\n")
-	patch, err = commands.PublicationDiff(t.Context(), dir, reviewed, amended)
-	require.NoError(t, err)
-	assert.Empty(t, patch, "an identity-only amendment has no tree diff")
-	assert.Equal(t, before, captureRepoRootCheckout(t, dir))
-}
-
 func TestIntegrationAdapterContractCommitResolutionAndAncestryRequireNativeCommits(t *testing.T) {
 	dir := newGitRepo(t)
 	base := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))

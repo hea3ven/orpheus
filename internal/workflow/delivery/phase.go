@@ -26,28 +26,31 @@ type Backend interface {
 // Service is scoped to one task and invocation. Its transient observations never
 // authorize recovery after restart; unresolved local effects still require input.
 type Service struct {
-	Paths                    state.Paths
-	Source                   task.RepositorySource
-	Task                     task.Task
-	Backend                  Backend
-	Git                      Git
-	DirectGit                DirectGit
-	PRProvider               pullrequest.Provider
-	ConflictResolver         branchsync.ConflictResolver
-	ProcessProbe             phaseexec.ProcessProbe
-	Commit                   func(context.Context, phaseexec.Change) (work.State, error)
-	Reporter                 progress.Reporter
-	PromptRecovery           RecoveryPrompt
-	Logger                   *slog.Logger
-	reportedContext          *reportedPublicationContext
-	disclosedPackagingCommit string
-	afterExecute             func(error)
-	afterResolverRun         func(work.State, error)
-	pendingDirectRefresh     func()
-	entry                    *work.AttemptRef
+	Paths                      state.Paths
+	Source                     task.RepositorySource
+	Task                       task.Task
+	Backend                    Backend
+	Git                        Git
+	DirectGit                  DirectGit
+	PRProvider                 pullrequest.Provider
+	ConflictResolver           branchsync.ConflictResolver
+	ProcessProbe               phaseexec.ProcessProbe
+	Commit                     func(context.Context, phaseexec.Change) (work.State, error)
+	Reporter                   progress.Reporter
+	PromptRecovery             RecoveryPrompt
+	Logger                     *slog.Logger
+	reportedContext            *reportedPublicationContext
+	disclosedPackagingCommit   string
+	disclosedDestinationCommit string
+	disclosedSyncCommit        string
+	afterExecute               func(error)
+	afterResolverRun           func(work.State, error)
+	pendingDirectRefresh       func()
+	entry                      *work.AttemptRef
 
 	refreshed        bool
 	freshConflict    bool
+	resyncNeeded     bool
 	preflight        *publicPreflight
 	prObservation    *prObservation
 	metadataObserved bool
@@ -107,16 +110,13 @@ func (s *Service) Next(ctx context.Context, current work.State) (selection Phase
 	if request := Pending(current); request != nil && !s.canContinueLocal(p) {
 		return s.recoverPublication(ctx, current, selected)
 	}
-	if p.Consent == nil {
-		return run(s.authorize(owner)), nil
-	}
 	if p.Delivery == nil {
 		if err := s.disclosePackagingChanges(p); err != nil {
 			return PhaseSelection{}, err
 		}
 		switch p.Target.(type) {
 		case *work.PullRequestTarget:
-			return s.nextPR(current, selected)
+			return s.nextPR(ctx, current, selected)
 		case *work.DirectMergeTarget:
 			return s.nextDirect(ctx, current, selected)
 		default:
@@ -161,16 +161,23 @@ func latestPublication(current work.State) *work.PublicationPhase {
 }
 
 func (s *Service) logDelivery(ctx context.Context, saved work.State) {
-	p, ok := lastWorkflow(&saved).LastPhase().(*work.PublicationPhase)
+	w := lastWorkflow(&saved)
+	p, ok := w.LastPhase().(*work.PublicationPhase)
 	if !ok || p.Delivery == nil {
 		return
+	}
+	destBranch := ""
+	if sync := p.LatestSync(); sync != nil {
+		destBranch = sync.Destination.Branch
+	} else if fixed := w.FixedDestination(); fixed != nil {
+		destBranch = fixed.Branch
 	}
 	attrs := []slog.Attr{
 		slog.String("component", "workflow"),
 		slog.String("operation", "publish_task"),
 		slog.String("repo_id", saved.RepositoryID),
 		slog.String("task_id", saved.TaskID),
-		slog.String("destination", p.Destination.Branch),
+		slog.String("destination", destBranch),
 	}
 	switch p.Delivery.(type) {
 	case *work.PullRequestDelivery:
@@ -183,8 +190,8 @@ func (s *Service) logDelivery(ctx context.Context, saved work.State) {
 
 // The initial plan is already refreshed once its reservation is committed.
 func (s *Service) entered(current work.State, w *work.Workflow) bool {
-	p, ok := w.LastPhase().(*work.PublicationPhase)
-	if !ok || p.Review.Phase != s.entry.Phase || len(w.Phases)-1 != s.entry.Phase+1 ||
+	_, ok := w.LastPhase().(*work.PublicationPhase)
+	if !ok || len(w.Phases)-1 != s.entry.Phase+1 ||
 		len(current.Workflows)-1 != s.entry.Workflow || current.TaskID != s.entry.TaskID || current.RepositoryID != s.entry.RepositoryID {
 		return false
 	}
@@ -270,13 +277,6 @@ func change(owner work.AttemptRef, update func(*work.State, *work.Workflow, *wor
 	}
 }
 
-func appendPublication(owner work.AttemptRef, plan *work.PublicationPhase) phaseexec.Change {
-	return change(owner, func(_ *work.State, w *work.Workflow, _ *work.PublicationPhase) (bool, error) {
-		w.Phases = append(w.Phases, plan)
-		return true, nil
-	})
-}
-
 type prLinkResult uint8
 
 const (
@@ -329,7 +329,7 @@ func needsRefRelease(p *work.PublicationPhase) bool {
 	if _, pr := p.Target.(*work.PullRequestTarget); pr && p.Delivery == nil {
 		return false
 	}
-	return p.Operation != nil && p.Operation.Public != nil && p.PrivateRefsReleasedAt == nil
+	return p.Packaging != nil && p.Packaging.Public != nil && p.PrivateRefsReleasedAt == nil
 }
 
 func (s *Service) releaseHistory(owner work.AttemptRef) phaseexec.Operation {
@@ -367,24 +367,8 @@ func (s *Service) releaseHistory(owner work.AttemptRef) phaseexec.Operation {
 }
 
 func (s *Service) canContinueLocal(p *work.PublicationPhase) bool {
-	return p.DirectSync != nil && p.DirectSync.Result == nil && s.freshConflict
-}
-
-// task run authorizes committed output after review. Bind that authority to
-// each immutable selection before performing any delivery effects.
-func (s *Service) authorize(owner work.AttemptRef) phaseexec.Operation {
-	return operation("authorize configured delivery", owner, func(snapshot *work.State, _ *work.Workflow, _ *work.PublicationPhase) (phaseexec.Prepared, error) {
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			if err := s.verifyPublicationInput(ctx, *snapshot, owner); err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			at := time.Now().UTC()
-			return phaseexec.Result{Update: change(owner, func(current *work.State, _ *work.Workflow, _ *work.PublicationPhase) (bool, error) {
-				err := current.AuthorizePublication(owner.Workflow, work.PublicationRef{Phase: owner.Phase}, at, "task run authorized delivery of committed output after successful review")
-				return err == nil, err
-			})}
-		}}, nil
-	})
+	sync := p.LatestSync()
+	return sync != nil && !sync.Settled() && s.freshConflict
 }
 
 func lastWorkflow(current *work.State) *work.Workflow {

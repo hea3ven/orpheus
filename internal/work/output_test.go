@@ -77,7 +77,7 @@ func TestCaptureKeepsHandoffSeparateFromSafeCodeAndUnchangedOutput(t *testing.T)
 	require.ErrorContains(t, s.Validate(), "earlier input")
 }
 
-func TestReviewAndConsentCannotPredateSafeOutputCapture(t *testing.T) {
+func TestReviewAndPublicationCannotPredateSafeOutputCapture(t *testing.T) {
 	cases := []struct {
 		name  string
 		reuse bool
@@ -98,25 +98,19 @@ func TestReviewAndConsentCannotPredateSafeOutputCapture(t *testing.T) {
 			}
 			reviewIndex := len(w.Phases)
 			w.Phases = append(w.Phases, passedReview(t, output, earlyEntry))
-			publication := &work.PublicationPhase{Review: work.ReviewRef{Phase: reviewIndex}, Target: &work.PullRequestTarget{}}
-			publicationIndex := len(w.Phases)
+			publication := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
 			w.Phases = append(w.Phases, publication)
 			testutil.SeedPublicationInputs(&s)
 
 			require.ErrorContains(t, s.Validate(), "safe capture boundary")
 			_, err := w.ReviewOutcome(work.ReviewRef{Phase: reviewIndex})
 			require.ErrorContains(t, err, "safe capture boundary")
-			err = s.AuthorizePublication(0, work.PublicationRef{Phase: publicationIndex}, at(earlyEntry+5), "Premature authorization")
-			require.ErrorContains(t, err, "safe capture boundary")
-			require.Nil(t, publication.Consent, "invalid historical approval must not mint consent")
 
 			w.Phases[reviewIndex] = passedReview(t, output, safeEntry)
 			require.NoError(t, s.Validate(), "review may begin at the observed safe boundary")
 			outcome, err := w.ReviewOutcome(work.ReviewRef{Phase: reviewIndex})
 			require.NoError(t, err)
 			require.Equal(t, work.ReviewPassed, outcome)
-			require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: publicationIndex}, at(safeEntry+5), "Authorize after actual review"))
-			require.NotNil(t, publication.Consent)
 		})
 	}
 }

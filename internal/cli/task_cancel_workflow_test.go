@@ -253,11 +253,8 @@ func TestIntegrationWorkflowTaskCancelChecksExecutionLivenessAndPublicationSettl
 	}
 	basePub := func() *work.PublicationPhase {
 		return &work.PublicationPhase{
-			Review:      work.ReviewRef{Phase: 2},
-			Input:       work.PublicationInput{Code: work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"}, Provenance: work.InputReviewed},
-			Comparison:  work.PublicationComparison{Relationship: "reviewed"},
-			Destination: work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"},
-			Target:      &work.PullRequestTarget{},
+			Input:  work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"},
+			Target: &work.PullRequestTarget{},
 		}
 	}
 	pubContent := &work.PublicationContent{CommitSubject: "feat: done", CommitBody: "Done.", PRDescription: "PR body."}
@@ -350,7 +347,6 @@ func TestIntegrationWorkflowTaskCancelChecksExecutionLivenessAndPublicationSettl
 					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
 					Phases:          []work.Phase{basePrep(), baseImpl(), passedReview(), pub},
 				}}}
-				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
 				pub.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: url}, ObservedAt: at}
 				s.Workflows[0].Phases = append(s.Workflows[0].Phases, &work.ExternalReviewPhase{
 					Publication: work.PublicationRef{Phase: 3},
@@ -371,8 +367,7 @@ func TestIntegrationWorkflowTaskCancelChecksExecutionLivenessAndPublicationSettl
 					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
 					Phases:          []work.Phase{basePrep(), baseImpl(), passedReview(), pub},
 				}}}
-				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
-				testutil.SeedDirectCheckpoints(pub, "output-commit", "merged")
+				testutil.SeedDirectCheckpoints(pub, work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}, at, "output-commit", "merged")
 				pub.Delivery = &work.DirectDelivery{ObservedAt: at}
 				s.Workflows = append(s.Workflows, work.Workflow{})
 				return s
@@ -389,7 +384,6 @@ func TestIntegrationWorkflowTaskCancelChecksExecutionLivenessAndPublicationSettl
 					ReviewContracts: []work.ReviewContract{{PipelineKey: "manual", Slots: []work.ReviewSlot{{Kind: work.ReviewManual, ConfigKey: "inspect"}}}},
 					Phases:          []work.Phase{basePrep(), baseImpl(), passedReview(), pub},
 				}}}
-				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
 				pub.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: url}, ObservedAt: at}
 				s.Workflows[0].Phases = append(s.Workflows[0].Phases, &work.ExternalReviewPhase{
 					Publication: work.PublicationRef{Phase: 3},

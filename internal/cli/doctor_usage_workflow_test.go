@@ -1230,24 +1230,27 @@ func TestIntegrationWorkflowDoctorRecalculatesHistoricalDirectSyncOnlyWithMatchi
 	w.Phases[2].(*workmodel.ReviewPhase).Steps[0].(*workmodel.AgentReviewStep).Execution.Harness = "raw"
 	owner := w.Phases[3].(*workmodel.PublicationPhase)
 	owner.Target, owner.Delivery = &workmodel.DirectMergeTarget{}, nil
-	owner.Consent = nil
 	w.Phases = w.Phases[:4]
-	require.NoError(t, snapshot.AuthorizePublication(0, workmodel.PublicationRef{Phase: 3}, start.Add(14*time.Minute), "Authorize direct publication"))
-	testutil.SeedDirectCheckpoints(owner, "public-commit", "")
-	owner.Integration = nil
-	owner.DirectSync.Result = &workmodel.CodeIdentity{Commit: "sync-result", Tree: "synced-tree"}
-	owner.DirectSync.ConflictFiles = []string{"conflict.txt"}
-	owner.DirectSync.Execution = &workmodel.AgentExecution{
+	testutil.SeedDirectCheckpoints(owner, workmodel.Destination{Remote: "origin", Branch: "main", Commit: "dest-1"}, start.Add(14*time.Minute), "public-commit", "")
+	owner.Integrations = nil
+	owner.DirectSyncs[0].Result = &workmodel.CodeIdentity{Commit: "sync-result-1", Tree: "synced-tree-1"}
+	owner.DirectSyncs[0].ConflictFiles = []string{"conflict.txt"}
+	owner.DirectSyncs[0].Execution = &workmodel.AgentExecution{
 		Harness: "pi", Command: "pi", StartedAt: start.Add(20 * time.Minute),
 		Process:      &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(21 * time.Minute)},
 		Usage:        &workmodel.Usage{TotalTokens: 17},
 		UsageCapture: workmodel.UsageCapture{Status: workmodel.UsageCaptured, Reason: "matched_pi_session", CandidateCount: 1},
 	}
-	w.Phases = append(w.Phases, &workmodel.PublicationPhase{
-		Review: owner.Review, Destination: owner.Destination, Target: &workmodel.DirectMergeTarget{},
-		PreparedFrom: &workmodel.PublicationRef{Phase: 3}, SyncFrom: &workmodel.PublicationRef{Phase: 3},
-		Input:      workmodel.PublicationInput{Code: workmodel.CodeOutput{CodeIdentity: *owner.DirectSync.Result, RetainedRef: "refs/heads/orpheus/" + taskID}, Provenance: workmodel.InputSynchronized},
-		Comparison: workmodel.PublicationComparison{Relationship: "public history continuation"},
+	owner.DirectSyncs = append(owner.DirectSyncs, workmodel.DirectPublicationSync{
+		StartedAt:     start.Add(25 * time.Minute),
+		Source:        *owner.DirectSyncs[0].Result,
+		Destination:   workmodel.Destination{Remote: "origin", Branch: "main", Commit: "dest-2"},
+		Result:        &workmodel.CodeIdentity{Commit: "sync-result-2", Tree: "synced-tree-2"},
+		ConflictFiles: []string{"conflict.txt"},
+		Execution: &workmodel.AgentExecution{
+			Harness: "pi", Command: "pi", StartedAt: start.Add(25 * time.Minute),
+			Process: &workmodel.ExitedProcess{Code: fixtureExitCode(0), At: start.Add(26 * time.Minute)},
+		},
 	})
 	saveReaderHistory(t, fixture, snapshot)
 	store := workfixture.NewStore(fixture.paths)
@@ -1266,15 +1269,27 @@ func TestIntegrationWorkflowDoctorRecalculatesHistoricalDirectSyncOnlyWithMatchi
 	require.NoError(t, err)
 	assert.Equal(t, before.Work.Workflows[0].Phases, loaded.Work.Workflows[0].Phases, "ambiguity must not mutate historical direct-sync state")
 
-	measured := doctorCapturedUsage("pi", "direct", 180)
-	supplyDoctorUsage(t, fixture, "pi", repoDir, measured)
+	measuredFirst := doctorCapturedUsage("pi", "direct-1", 180)
+	measuredSecond := doctorCapturedUsage("pi", "direct-2", 240)
+	withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		require.Equal(t, "pi", opts.Harness)
+		require.Equal(t, []string{repoDir}, opts.ExecutionDirs)
+		if opts.StartedAt.Equal(start.Add(20 * time.Minute)) {
+			return measuredFirst
+		}
+		require.Equal(t, start.Add(25*time.Minute), opts.StartedAt)
+		return measuredSecond
+	})
 	fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
 	updated, err := store.Load("alpha", taskID)
 	require.NoError(t, err)
-	resolver := updated.Work.Workflows[0].Phases[3].(*workmodel.PublicationPhase).DirectSync.Execution
-	assert.Equal(t, int64(180), resolver.Usage.TotalTokens)
-	assert.Equal(t, int64(1240), resolver.Cost.AmountMicroUSD)
-	assert.Equal(t, "direct", resolver.Session.ID)
+	pub := updated.Work.Workflows[0].Phases[3].(*workmodel.PublicationPhase)
+	require.Len(t, pub.DirectSyncs, 2)
+	assert.Equal(t, int64(180), pub.DirectSyncs[0].Execution.Usage.TotalTokens)
+	assert.Equal(t, int64(1240), pub.DirectSyncs[0].Execution.Cost.AmountMicroUSD)
+	assert.Equal(t, "direct-1", pub.DirectSyncs[0].Execution.Session.ID)
+	assert.Equal(t, int64(240), pub.DirectSyncs[1].Execution.Usage.TotalTokens)
+	assert.Equal(t, "direct-2", pub.DirectSyncs[1].Execution.Session.ID)
 
 	fixture.options.Dependencies.DoctorEffects.SameSession = func(left, right *taskstate.AgentSession) (bool, error) {
 		return *left == *right, nil
@@ -1282,10 +1297,15 @@ func TestIntegrationWorkflowDoctorRecalculatesHistoricalDirectSyncOnlyWithMatchi
 	for reason, observation := range map[string]taskstate.RecordRunUsageOptions{
 		"multiple_matching_pi_sessions":                    {UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureAmbiguous, Reason: "multiple_matching_pi_sessions", CandidateCount: 2}},
 		"read_pi_session_failed":                           {UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "read_pi_session_failed"}},
-		"missing_total":                                    {Session: measured.Session, UsageCost: piReportedCost(777), UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "missing_total"}},
+		"missing_total":                                    {Session: measuredFirst.Session, UsageCost: piReportedCost(777), UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "missing_total"}},
 		"session_recovery_conflicts_with_recorded_session": doctorCapturedUsage("pi", "other", 999),
 	} {
-		supplyDoctorUsage(t, fixture, "pi", repoDir, observation)
+		withDoctorCapture(t, fixture, func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			if reason == "missing_total" && opts.StartedAt.Equal(start.Add(25*time.Minute)) {
+				return taskstate.RecordRunUsageOptions{Session: measuredSecond.Session, UsageCost: piReportedCost(777), UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "missing_total"}}
+			}
+			return observation
+		})
 		output, _ := fixture.mustExecute("doctor", "--recalculate-usage", "--fix")
 		assert.Contains(t, output, reason)
 		unchanged, err := store.Load("alpha", taskID)

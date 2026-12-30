@@ -58,8 +58,6 @@ type worktreePublicationGit struct {
 	observeError         error
 	observeRemoteFunc    func(branch string) error
 	trackError           error
-	diffError            error
-	diffCalls            int
 	losePush             bool
 	releaseError         error
 }
@@ -69,14 +67,6 @@ func (g *worktreePublicationGit) WorktreeRoot(ctx context.Context, dir string) (
 		return g.worktreeRootOverride, nil
 	}
 	return g.memoryWorktreeRepo.WorktreeRoot(ctx, dir)
-}
-
-func (g *worktreePublicationGit) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
-	g.diffCalls++
-	if g.diffError != nil {
-		return "", g.diffError
-	}
-	return g.memoryWorktreeRepo.PublicationDiff(ctx, dir, from, to)
 }
 
 func (g *worktreePublicationGit) ResetHard(ctx context.Context, dir, commit string) error {

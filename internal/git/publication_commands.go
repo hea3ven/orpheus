@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-func (Commands) PublicationDiff(ctx context.Context, dir, from, to string) (string, error) {
-	return runGitContext(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", from, to, "--")
-}
-
 func (Commands) ResetSoft(ctx context.Context, dir string, before CheckoutIdentity, parent string) error {
 	_, err := runGitContext(ctx, dir, "reset", "--soft", parent)
 	if err == nil && before.Commit != parent {

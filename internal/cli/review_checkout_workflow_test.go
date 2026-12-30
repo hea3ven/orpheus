@@ -155,7 +155,7 @@ func assertFreshManualReviewAfterRollback(t *testing.T, f *taskWorkflowFixture, 
 	assert.Equal(t, restored, retried.Work.ActiveWorkflow().Phases[retried.Reviews[0].Address.Phase])
 	assert.Equal(t, taskstate.ReviewStatusPassed, retried.Reviews[1].Status)
 	assert.Len(t, f.agent.launches, 2)
-	assert.Equal(t, selected, assertPRDelivered(t, retried).Input.Code.Commit)
+	assert.Equal(t, selected, assertPRDelivered(t, retried).Input.Commit)
 }
 
 func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {

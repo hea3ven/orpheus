@@ -15,25 +15,44 @@ import (
 )
 
 // Only a conflict started by this invocation can reach the resolver.
-func (s *Service) nextResolver(owner work.AttemptRef) phaseexec.Operation {
+func (s *Service) nextResolver(owner work.AttemptRef, syncIndex int) phaseexec.Operation {
 	if s.resolverObserved {
-		return s.completeConflictMerge(owner)
+		return s.completeConflictMerge(owner, syncIndex)
 	}
 	if s.resolverLaunch != nil {
-		return s.runResolver(owner)
+		return s.runResolver(owner, syncIndex)
 	}
-	return s.prepareResolver(owner)
+	return s.prepareResolver(owner, syncIndex)
 }
 
-func (s *Service) prepareResolver(owner work.AttemptRef) phaseexec.Operation {
+func syncAttemptRef(owner work.AttemptRef, syncIndex int) work.AttemptRef {
+	ref := owner
+	index := syncIndex
+	ref.BranchSync = &index
+	return ref
+}
+
+func (s *Service) prepareResolver(owner work.AttemptRef, syncIndex int) phaseexec.Operation {
 	return operation("prepare direct conflict resolver", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		opts := branchsync.ConflictResolutionOptions{Address: owner, Repository: s.Source.Repository, Task: s.Task, Branch: w.Context().TaskBranch, Worktree: w.Context().Directory, DefaultBranch: p.DirectSync.Destination.Branch, ConflictFiles: append([]string(nil), p.DirectSync.ConflictFiles...)}
+		if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+		}
+		sync := &p.DirectSyncs[syncIndex]
+		opts := branchsync.ConflictResolutionOptions{
+			Address:       syncAttemptRef(owner, syncIndex),
+			Repository:    s.Source.Repository,
+			Task:          s.Task,
+			Branch:        w.Context().TaskBranch,
+			Worktree:      w.Context().Directory,
+			DefaultBranch: sync.Destination.Branch,
+			ConflictFiles: append([]string(nil), sync.ConflictFiles...),
+		}
 		opts.RecordChildPID = func(pid int) error {
 			_, err := s.Commit(context.Background(), change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				if p.DirectSync == nil || p.DirectSync.Execution == nil || pid <= 0 || p.DirectSync.Execution.ChildPID != 0 {
+				if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) || p.DirectSyncs[syncIndex].Execution == nil || pid <= 0 || p.DirectSyncs[syncIndex].Execution.ChildPID != 0 {
 					return false, errors.New("direct resolver child identity changed")
 				}
-				p.DirectSync.Execution.ChildPID = pid
+				p.DirectSyncs[syncIndex].Execution.ChildPID = pid
 				return true, nil
 			}))
 			return err
@@ -48,18 +67,21 @@ func (s *Service) prepareResolver(owner work.AttemptRef) phaseexec.Operation {
 	})
 }
 
-func (s *Service) runResolver(owner work.AttemptRef) phaseexec.Operation {
+func (s *Service) runResolver(owner work.AttemptRef, syncIndex int) phaseexec.Operation {
 	return operation("run direct conflict resolver", owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+		if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+		}
 		launch := *s.resolverLaunch
 		execution := launch.Execution
-		execution.StartedAt, execution.SupervisorPID, execution.Address = time.Now().UTC(), os.Getpid(), owner
+		execution.StartedAt, execution.SupervisorPID, execution.Address = time.Now().UTC(), os.Getpid(), syncAttemptRef(owner, syncIndex)
 		observed, err := taskstate.ObservedExecution(execution)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		p.DirectSync.Execution = &observed
+		p.DirectSyncs[syncIndex].Execution = &observed
 		return phaseexec.Prepared{Changed: true, ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			return s.executeDirectResolver(ctx, owner, launch, execution)
+			return s.executeDirectResolver(ctx, owner, syncIndex, launch, execution)
 		}}, nil
 	})
 }
@@ -67,6 +89,7 @@ func (s *Service) runResolver(owner work.AttemptRef) phaseexec.Operation {
 func (s *Service) executeDirectResolver(
 	ctx context.Context,
 	owner work.AttemptRef,
+	syncIndex int,
 	launch branchsync.PreparedConflictResolution,
 	execution taskstate.AgentExecution,
 ) phaseexec.Result {
@@ -91,10 +114,10 @@ func (s *Service) executeDirectResolver(
 		s.resolverObserved = true
 	}
 	return phaseexec.Result{Err: effectErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-		if p.DirectSync == nil || p.DirectSync.Execution == nil {
+		if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) || p.DirectSyncs[syncIndex].Execution == nil {
 			return false, phaseexec.ErrStaleInput
 		}
-		err := observeDirectResolverResult(p.DirectSync.Execution, result)
+		err := observeDirectResolverResult(p.DirectSyncs[syncIndex].Execution, result)
 		if err == nil {
 			updateApplied = true
 		}
@@ -140,10 +163,14 @@ func observeDirectResolverResult(e *work.AgentExecution, result agent.ExecutionR
 	return nil
 }
 
-func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operation {
+func (s *Service) completeConflictMerge(owner work.AttemptRef, syncIndex int) phaseexec.Operation {
 	return operation("complete direct conflict merge", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		opts := directSyncOptions(s.Source.Repository, committedPublication{prepared: w.Context(), destination: &p.Destination})
-		files := append([]string(nil), p.DirectSync.ConflictFiles...)
+		if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
+		}
+		sync := &p.DirectSyncs[syncIndex]
+		opts := directSyncOptions(s.Source.Repository, w.Context(), sync.Destination.Branch)
+		files := append([]string(nil), sync.ConflictFiles...)
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			resolved, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.DirectGit, opts, files)
 			if err != nil {
@@ -156,6 +183,9 @@ func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operati
 				return phaseexec.Result{Err: err}
 			}
 			s.pendingResolver.CompleteVerified()
+			s.freshConflict = false
+			s.resolverLaunch = nil
+			s.resolverObserved = false
 			observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
 			s.afterExecute = func(err error) {
 				if err != nil {
@@ -165,7 +195,10 @@ func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operati
 				s.reportDirectConflictResolved(observed.Commit)
 			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				p.DirectSync.Result = &observed
+				if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+					return false, phaseexec.ErrStaleInput
+				}
+				p.DirectSyncs[syncIndex].Result = &observed
 				return true, nil
 			})}
 		}}, nil
