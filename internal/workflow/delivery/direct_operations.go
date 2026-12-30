@@ -25,10 +25,7 @@ func (s *Service) nextDirect(ctx context.Context, current work.State, selected c
 	}
 	sync := w.PublicSync(p)
 	if sync == nil {
-		if s.syncInput != nil {
-			return run(s.mergeDirectSync(owner)), nil
-		}
-		return run(s.beginDirectSync(owner)), nil
+		return run(s.mergeDirectSync(ctx, owner)), nil
 	}
 	if sync.Result == nil {
 		return run(s.nextResolver(owner)), nil
@@ -45,66 +42,76 @@ func (s *Service) nextDirect(ctx context.Context, current work.State, selected c
 	return run(s.pushIntegration(owner)), nil
 }
 
-func (s *Service) beginDirectSync(owner work.AttemptRef) phaseexec.Operation {
-	// Observe the checkout before reserving the destructive merge intent.
-	return operation("inspect direct sync input", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			s.syncInput = &work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
-			return phaseexec.Result{}
+func (s *Service) mergeDirectSync(ctx context.Context, owner work.AttemptRef) phaseexec.Operation {
+	return sharedOperation("synchronize direct publication", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
+		dest := p.Destination
+		selected := committedPublication{prepared: w.Context(), destination: &p.Destination}
+		opts := directSyncOptions(s.Source.Repository, selected)
+		preparedSync, err := branchsync.PrepareLocalTaskBranchSync(ctx, s.DirectGit, opts, dest.Commit)
+		if err != nil {
+			return phaseexec.Prepared{}, s.reportDirectSyncPreconditionFailure(err, opts)
+		}
+		head := preparedSync.PreviousHead()
+		tree, err := s.DirectGit.CommitTree(ctx, opts.Worktree, head)
+		if err != nil {
+			return phaseexec.Prepared{}, s.reportDirectSyncPreconditionFailure(err, opts)
+		}
+		input := work.CodeIdentity{Commit: head, Tree: tree}
+		if preparedSync.AlreadyCurrent() {
+			observed := input
+			p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: dest, Result: &observed}
+			return phaseexec.Prepared{Changed: true}, nil
+		}
+		p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: dest}
+		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
+			return s.executeDirectSyncMerge(ctx, owner, opts, dest, preparedSync)
 		}}, nil
 	})
 }
 
-func (s *Service) mergeDirectSync(owner work.AttemptRef) phaseexec.Operation {
-	return sharedOperation("synchronize direct publication", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		input := *s.syncInput
-		dest := p.Destination
-		p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: dest}
-		selected := committedPublication{prepared: w.Context(), destination: &p.Destination}
-		opts := directSyncOptions(s.Source.Repository, selected)
-		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			synced, err := branchsync.BeginLocalTaskBranchSync(ctx, s.DirectGit, opts, dest.Commit)
+func (s *Service) executeDirectSyncMerge(
+	ctx context.Context,
+	owner work.AttemptRef,
+	opts branchsync.TaskBranchSyncOptions,
+	dest work.Destination,
+	preparedSync branchsync.PreparedLocalTaskBranchSync,
+) phaseexec.Result {
+	synced, err := branchsync.ExecuteLocalTaskBranchSync(ctx, s.DirectGit, preparedSync)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	if synced.Status == branchsync.TaskBranchSyncConflicted {
+		files := append([]string(nil), synced.ConflictFiles...)
+		var resolverErr error
+		if s.ConflictResolver == nil {
+			resolverErr = errors.New("direct sync conflicts require a configured resolver; continue task run for restoration or manual repair")
+		} else {
+			s.freshConflict = true
+		}
+		s.reportDirectSyncConflicts(files)
+		return phaseexec.Result{Err: resolverErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+			p.DirectSync.ConflictFiles = files
+			return true, nil
+		})}
+	}
+	current, err := InspectPublicationCheckout(ctx, s.Git, opts.Worktree, opts.Branch)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
+	if synced.Status == branchsync.TaskBranchSyncUpdated {
+		s.afterExecute = func(err error) {
 			if err != nil {
-				return phaseexec.Result{Err: err}
+				s.reportDirectSyncSaveFailure(observed.Commit)
+				return
 			}
-			if synced.Status == branchsync.TaskBranchSyncConflicted {
-				files := append([]string(nil), synced.ConflictFiles...)
-				var resolverErr error
-				if s.ConflictResolver == nil {
-					resolverErr = errors.New("direct sync conflicts require a configured resolver; continue task run for restoration or manual repair")
-				} else {
-					s.freshConflict = true
-				}
-				s.reportDirectSyncConflicts(files)
-				return phaseexec.Result{Err: resolverErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-					p.DirectSync.ConflictFiles = files
-					return true, nil
-				})}
-			}
-			current, err := InspectPublicationCheckout(ctx, s.Git, opts.Worktree, opts.Branch)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
-			if synced.Status == branchsync.TaskBranchSyncUpdated {
-				s.afterExecute = func(err error) {
-					if err != nil {
-						s.reportDirectSyncSaveFailure(observed.Commit)
-						return
-					}
-					s.reportDirectSyncCompleted(dest, observed.Commit)
-				}
-			}
-			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				p.DirectSync.Result = &observed
-				return true, nil
-			})}
-		}}, nil
-	})
+			s.reportDirectSyncCompleted(dest, observed.Commit)
+		}
+	}
+	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		p.DirectSync.Result = &observed
+		return true, nil
+	})}
 }
 
 func (s *Service) renewSynchronizedInput(owner work.AttemptRef, input work.CodeIdentity, destination work.Destination) phaseexec.Operation {
