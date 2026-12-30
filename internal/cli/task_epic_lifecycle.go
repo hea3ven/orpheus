@@ -27,8 +27,12 @@ func newTaskStartCommand(opts *rootOptions) *cobra.Command {
 			"For tasks, task start validates eligibility and configured overrides, captures experiment selections, and persists an intent-only workflow without running Git commands or changing task-source status from open. Run `task run <task-id>` to prepare the checkout and advance work, or `task config <task-id>` to edit workflow configuration.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			var repoRootOverride *bool
+			if command.Flags().Changed("repo-root") {
+				repoRootOverride = &repoRoot
+			}
 			return runTaskStart(command, opts, args[0], taskStartFlags{
-				repoRoot:     repoRoot,
+				repoRoot:     repoRootOverride,
 				interactive:  interactive,
 				agentName:    agentName,
 				pipelineName: pipelineName,
@@ -38,7 +42,7 @@ func newTaskStartCommand(opts *rootOptions) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "run task work from the registered repository root instead of a dedicated worktree")
+	cmd.Flags().BoolVar(&repoRoot, "repo-root", false, "override default work directory: use the registered repository root (use --repo-root=false for a dedicated worktree)")
 	cmd.Flags().BoolVar(&interactive, "interactive", false, "run implementation and repair agents interactively (default: non-interactive)")
 	cmd.Flags().StringVar(&agentName, "agent", "", "agent profile name to use instead of agents.defaults.implementer")
 	cmd.Flags().StringVar(&pipelineName, "pipeline", "", "review pipeline name or repo alias to use instead of repo/global defaults")
@@ -47,7 +51,7 @@ func newTaskStartCommand(opts *rootOptions) *cobra.Command {
 }
 
 type taskStartFlags struct {
-	repoRoot      bool
+	repoRoot      *bool
 	interactive   bool
 	agentName     string
 	pipelineName  string

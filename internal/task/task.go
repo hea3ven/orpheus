@@ -754,6 +754,7 @@ type Repository struct {
 	DefaultBranch          string
 	TitleTemplate          string
 	BranchTemplate         string
+	WorkDirectory          string
 	IntegrationFlow        string
 	PRDraft                *bool
 	IncludePRReviewProcess *bool

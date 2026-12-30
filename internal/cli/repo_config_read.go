@@ -76,6 +76,9 @@ func repoConfigBaseSettings(repo registry.Repo, reviews review.Config, global pu
 		repoConfigString(repoConfigBranchTemplate,
 			"Names task branches. Supports {{task_id}}, {{task_title}}, and {{external_ref}}.",
 			repo.BranchTemplate, branches.Template, taskbranch.ResolveTemplate(repo.BranchTemplate, branches.Template)),
+		repoConfigString(repoConfigWorkDirectory,
+			"Selects where new task workflows check out work by default: worktree or repo-root.",
+			string(repo.WorkDirectory), string(branches.WorkDirectory), taskbranch.ResolveWorkDirectory("", repo.WorkDirectory, branches.WorkDirectory)),
 		repoConfigString(repoConfigIntegrationFlow,
 			"Selects how reviewed work is delivered by default: pull-request or direct-merge.",
 			string(repo.IntegrationFlow), string(global.IntegrationFlow), publication.ResolveIntegrationFlow("", repo.IntegrationFlow, global.IntegrationFlow)),
@@ -155,5 +158,5 @@ func renderRepoConfigJSON(output io.Writer, name string, settings []repoConfigSe
 
 const repoConfigNamesHelp = "Supported config names: " +
 	repoConfigSummaryGuidance + ", " + repoConfigSummaryStyle + ", " + repoConfigTitleTemplate + ", " +
-	repoConfigBranchTemplate + ", " + repoConfigIntegrationFlow + ", " + repoConfigPRDraft + ", " +
+	repoConfigBranchTemplate + ", " + repoConfigWorkDirectory + ", " + repoConfigIntegrationFlow + ", " + repoConfigPRDraft + ", " +
 	repoConfigIncludePRReviewProcess + ", " + repoConfigReviewPipeline + ", and " + repoConfigReviewPipelineAliasPrefix + "<alias>."

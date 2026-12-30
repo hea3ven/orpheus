@@ -10,6 +10,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/registry"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskbranch"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -163,6 +164,7 @@ func repoConfigNames(reg registry.Registry, repository string) []string {
 		repoConfigSummaryStyle,
 		repoConfigTitleTemplate,
 		repoConfigBranchTemplate,
+		repoConfigWorkDirectory,
 		repoConfigIntegrationFlow,
 		repoConfigPRDraft,
 		repoConfigIncludePRReviewProcess,
@@ -181,6 +183,8 @@ func (p completionProvider) repoConfigValues(command *cobra.Command, name string
 	switch name {
 	case repoConfigSummaryStyle:
 		values = []string{registry.SummaryGuidanceStyleTyped, registry.SummaryGuidanceStyleCapitalized}
+	case repoConfigWorkDirectory:
+		values = []string{string(taskbranch.WorkDirectoryWorktree), string(taskbranch.WorkDirectoryRepoRoot)}
 	case repoConfigIntegrationFlow:
 		values = []string{string(publication.IntegrationFlowPullRequest), string(publication.IntegrationFlowDirectMerge)}
 	case repoConfigIncludePRReviewProcess, repoConfigPRDraft:

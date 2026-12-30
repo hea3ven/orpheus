@@ -91,7 +91,13 @@ func TestIntegrationWorkflowCompletionProtocolSuggestsContextAwareValues(t *test
 	assertCompletionChoices(t, fixture, []string{"task", "config", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
 	assertCompletionChoices(t, fixture, []string{"task", "reset", "ar-open", "--agent", ""}, []string{"builder", "fast"})
 	assertCompletionChoices(t, fixture, []string{"task", "reset", "ar-open", "--pipeline", ""}, []string{"local", "standard"})
+	assertCompletionChoices(t, fixture, []string{"repo", "config", "get", "alpha", ""}, []string{
+		"branch-template", "include-pr-review-process", "integration-flow", "pr-draft",
+		"review-pipeline", "review-pipeline-alias.local", "summary-guidance", "summary-style",
+		"title-template", "work-directory",
+	})
 	assertCompletionChoices(t, fixture, []string{"repo", "config", "set", "alpha", "integration-flow", ""}, []string{"direct-merge", "pull-request"})
+	assertCompletionChoices(t, fixture, []string{"repo", "config", "set", "alpha", "work-directory", ""}, []string{"repo-root", "worktree"})
 }
 
 func TestIntegrationWorkflowCompletionProtocolExcludesEditedEpicFromParentCandidates(t *testing.T) {

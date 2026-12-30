@@ -48,6 +48,7 @@ type Repo struct {
 	SummaryGuidanceStyle   string                      `yaml:"summary_guidance_style,omitempty"`
 	TitleTemplate          string                      `yaml:"title_template,omitempty"`
 	BranchTemplate         string                      `yaml:"branch_template,omitempty"`
+	WorkDirectory          taskbranch.WorkDirectory    `yaml:"work_directory,omitempty"`
 	IntegrationFlow        publication.IntegrationFlow `yaml:"integration_flow,omitempty"`
 	PRDraft                *bool                       `yaml:"pr_draft,omitempty"`
 	IncludePRReviewProcess *bool                       `yaml:"include_pr_review_process,omitempty"`
@@ -432,6 +433,10 @@ func normalizeRepoConfiguration(repo *Repo) error {
 		return err
 	}
 	repo.BranchTemplate = branchTemplate
+	repo.WorkDirectory = taskbranch.WorkDirectory(strings.TrimSpace(string(repo.WorkDirectory)))
+	if err := taskbranch.ValidateWorkDirectory(repo.WorkDirectory); err != nil {
+		return fmt.Errorf("repo work_directory is invalid: %w", err)
+	}
 	repo.IntegrationFlow = publication.IntegrationFlow(strings.TrimSpace(string(repo.IntegrationFlow)))
 	if err := publication.ValidateIntegrationFlow(repo.IntegrationFlow); err != nil {
 		return fmt.Errorf("repo integration_flow is invalid: %w", err)

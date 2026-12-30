@@ -36,10 +36,11 @@ completed work. PR delivery stops for external review; direct delivery closes
 the task and attempts safe worktree cleanup in the same run.
 
 The work directory and integration flow are independent. Both worktree and
-repository-root tasks publish the task branch after review passes. Choosing `--repo-root`
-with `task start` or `task config` does not select direct merge. Preparation
-selects the task branch before the agent starts; publication uses that recorded
-branch without moving changes from the default branch.
+repository-root tasks publish the task branch after review passes. Choosing
+`--repo-root` or configuring `work-directory` as `repo-root` does not select
+`direct-merge`, and selecting `direct-merge` does not select `repo-root`.
+Preparation selects the task branch before the agent starts; publication uses
+that recorded branch without moving changes from the default branch.
 
 ## Integration flow and destination
 

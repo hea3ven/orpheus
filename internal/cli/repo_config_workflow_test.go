@@ -4,6 +4,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,11 +19,12 @@ func TestIntegrationWorkflowRepoConfigExplainsPublicationPolicyPrecedence(t *tes
 	const custom = "Write a concise global release note.\n\nExplain the operator-visible outcome."
 
 	settings := fixture.readRepoConfigJSON()
-	require.Len(t, settings, 8)
+	require.Len(t, settings, 9)
 	assertRepoConfigSetting(t, settings, "summary-guidance", nil, summaryInstructions("typed", typed), "built-in")
 	assertRepoConfigSetting(t, settings, "summary-style", nil, "typed", "built-in")
 	assertRepoConfigSetting(t, settings, "title-template", nil, "{{summary}}", "built-in")
 	assertRepoConfigSetting(t, settings, "branch-template", nil, "orpheus/{{task_id}}", "built-in")
+	assertRepoConfigSetting(t, settings, "work-directory", nil, "worktree", "built-in")
 	assertRepoConfigSetting(t, settings, "integration-flow", nil, "pull-request", "built-in")
 	assertRepoConfigSetting(t, settings, "pr-draft", nil, false, "built-in")
 	assertRepoConfigSetting(t, settings, "include-pr-review-process", nil, true, "built-in")
@@ -144,6 +146,100 @@ func TestIntegrationWorkflowRepoConfigSetsAndClearsBranchTemplateWithGlobalFallb
 	is.Contains(stdout, "global/{{task_title}}")
 	reg = fixture.loadFinalRegistry()
 	is.Empty(reg.Repos[0].BranchTemplate)
+}
+
+func TestIntegrationWorkflowRepoConfigWorkDirectoryPrecedenceClearingAndValidation(t *testing.T) {
+	f := newCommandWorkflow(t)
+	f.withRegisteredGigRepos("/fixture/repos/alpha")
+
+	stdout, stderr := f.mustExecute("repo", "config", "get", "alpha", "work-directory")
+	assert.Empty(t, stderr)
+	assertRepoConfigDetailText(t, stdout, "work-directory", "(not set)", "worktree", "built-in")
+	allText, stderr := f.mustExecute("repo", "config", "get", "alpha")
+	assert.Empty(t, stderr)
+	assertRepoConfigTableRow(t, allText, "work-directory", "(not set)", "worktree", "built-in")
+	assertRepoConfigSetting(t, f.readRepoConfigJSON("work-directory"), "work-directory", nil, "worktree", "built-in")
+	assertRepoConfigSetting(t, f.readRepoConfigJSON(), "work-directory", nil, "worktree", "built-in")
+
+	f.setConfig("tasks", map[string]any{"work_directory": "repo-root"})
+	stdout, stderr = f.mustExecute("repo", "config", "get", "alpha", "work-directory")
+	assert.Empty(t, stderr)
+	assertRepoConfigDetailText(t, stdout, "work-directory", "(not set)", "repo-root", "global")
+	allText, stderr = f.mustExecute("repo", "config", "get", "alpha")
+	assert.Empty(t, stderr)
+	assertRepoConfigTableRow(t, allText, "work-directory", "(not set)", "repo-root", "global")
+	assertRepoConfigSetting(t, f.readRepoConfigJSON("work-directory"), "work-directory", nil, "repo-root", "global")
+	assertRepoConfigSetting(t, f.readRepoConfigJSON(), "work-directory", nil, "repo-root", "global")
+
+	for _, choice := range []struct {
+		value     string
+		stored    any
+		effective string
+		origin    string
+	}{
+		{"worktree", "worktree", "worktree", "repository"},
+		{"repo-root", "repo-root", "repo-root", "repository"},
+	} {
+		stdout, stderr = f.mustExecute("repo", "config", "set", "alpha", "work-directory", choice.value)
+		assert.Empty(t, stderr)
+		assertRepoConfigDetailText(t, stdout, "work-directory", choice.value, choice.effective, choice.origin)
+		assertRepoConfigSetting(t, f.readRepoConfigJSON("work-directory"), "work-directory", choice.stored, choice.effective, choice.origin)
+		assertRepoConfigSetting(t, f.readRepoConfigJSON(), "work-directory", choice.stored, choice.effective, choice.origin)
+		reg := f.loadFinalRegistry()
+		require.Len(t, reg.Repos, 1)
+		assert.Equal(t, choice.value, string(reg.Repos[0].WorkDirectory))
+	}
+
+	// Reject invalid values without replacing the existing valid setting.
+	before := f.loadFinalRegistry()
+	for _, invalid := range []string{"repo_root", "invalid"} {
+		stdout, _, err := f.execute("repo", "config", "set", "alpha", "work-directory", invalid)
+		require.ErrorContains(t, err, "work_directory")
+		assert.Empty(t, stdout)
+		assert.Equal(t, before, f.loadFinalRegistry())
+	}
+	assertRepoConfigSetting(t, f.readRepoConfigJSON("work-directory"), "work-directory", "repo-root", "repo-root", "repository")
+
+	// Clearing restores global inheritance.
+	stdout, stderr = f.mustExecute("repo", "config", "set", "alpha", "work-directory", "")
+	assert.Empty(t, stderr)
+	assertRepoConfigDetailText(t, stdout, "work-directory", "(not set)", "repo-root", "global")
+	assert.Empty(t, f.loadFinalRegistry().Repos[0].WorkDirectory)
+	assertRepoConfigSetting(t, f.readRepoConfigJSON("work-directory"), "work-directory", nil, "repo-root", "global")
+
+	// Invalid global tasks.work_directory blocks reads and writes without mutating the registry.
+	beforeInvalidGlobal := f.loadFinalRegistry()
+	f.setConfig("tasks", map[string]any{"work_directory": "repo_root"})
+	stdout, _, err := f.execute("repo", "config", "set", "alpha", "work-directory", "worktree")
+	require.ErrorContains(t, err, "work_directory")
+	assert.Empty(t, stdout)
+	assert.Equal(t, beforeInvalidGlobal, f.loadFinalRegistry())
+	stdout, _, err = f.execute("repo", "config", "get", "alpha", "--json")
+	require.ErrorContains(t, err, "work_directory")
+	assert.Empty(t, stdout)
+}
+
+func assertRepoConfigDetailText(t *testing.T, stdout, name, stored, effective, origin string) {
+	t.Helper()
+	assert.Contains(t, stdout, name+"\n")
+	assert.Contains(t, stdout, "Stored: "+stored+"\n")
+	assert.Contains(t, stdout, "Effective: "+effective+"\n")
+	assert.Contains(t, stdout, "Origin: "+origin+"\n")
+}
+
+func assertRepoConfigTableRow(t *testing.T, stdout, name, stored, effective, origin string) {
+	t.Helper()
+	want := append([]string{name}, strings.Fields(stored+" "+effective+" "+origin)...)
+	for _, line := range strings.Split(stdout, "\n") {
+		if !strings.HasPrefix(line, name+" ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		require.GreaterOrEqual(t, len(fields), len(want), "row: %q", line)
+		assert.Equal(t, want, fields[:len(want)])
+		return
+	}
+	t.Fatalf("missing table row for %q in:\n%s", name, stdout)
 }
 
 func TestIntegrationWorkflowRepoConfigPRDraftOverridesAndRestoresInheritance(t *testing.T) {
@@ -407,13 +503,17 @@ func TestIntegrationWorkflowRepoConfigRejectsInvalidPublicationSettingWithoutMut
 	require.NoError(t, err)
 	before := fixture.loadFinalRegistry()
 	help, _ := fixture.mustExecute("repo", "config", "get", "--help")
-	for _, name := range []string{"summary-guidance", "summary-style", "title-template", "branch-template", "integration-flow", "pr-draft", "include-pr-review-process", "review-pipeline", "review-pipeline-alias.<alias>", "--json"} {
+	for _, name := range []string{"summary-guidance", "summary-style", "title-template", "branch-template", "work-directory", "integration-flow", "pr-draft", "include-pr-review-process", "review-pipeline", "review-pipeline-alias.<alias>", "--json"} {
 		assert.Contains(t, help, name)
 	}
+	setHelp, _ := fixture.mustExecute("repo", "config", "set", "--help")
+	assert.Contains(t, setHelp, "work-directory")
+	assert.Contains(t, setHelp, "repo-root")
 	for _, test := range []struct{ key, value, want string }{
 		{"summary-style", "informal", "invalid"},
 		{"title-template", "{{task_id}}: {{summary}}", "unsupported placeholder"},
 		{"branch-template", "{{summary}}", "unsupported placeholder"},
+		{"work-directory", "repo_root", "invalid"},
 		{"unknown", "value", "unknown"},
 	} {
 		t.Run(test.key, func(t *testing.T) {

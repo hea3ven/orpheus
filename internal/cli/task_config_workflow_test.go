@@ -266,3 +266,281 @@ func TestIntegrationWorkflowLegacyFormat3StateWithoutConfigAdvancesWithDefaults(
 		"integration_flow": nil, "pr_draft": nil,
 	}, wfJSON["config"])
 }
+
+func TestIntegrationWorkflowDefaultWorkDirectoryPrecedenceAndActualCheckout(t *testing.T) {
+	tests := []struct {
+		name          string
+		global        string
+		repo          string
+		clearRepo     bool
+		startArgs     []string
+		wantMode      work.WorkDirectoryMode
+		wantRepoRoot  bool
+		wantWorktrees int
+	}{
+		{
+			name:          "built-in default selects worktree on plain task run",
+			wantMode:      work.WorkDirectoryWorktree,
+			wantRepoRoot:  false,
+			wantWorktrees: 2,
+		},
+		{
+			name:          "global repo-root applies to plain task run",
+			global:        "repo-root",
+			wantMode:      work.WorkDirectoryRepoRoot,
+			wantRepoRoot:  true,
+			wantWorktrees: 1,
+		},
+		{
+			name:          "global repo-root applies to plain task start",
+			global:        "repo-root",
+			startArgs:     []string{},
+			wantMode:      work.WorkDirectoryRepoRoot,
+			wantRepoRoot:  true,
+			wantWorktrees: 1,
+		},
+		{
+			name:          "repository worktree overrides global repo-root on plain task run",
+			global:        "repo-root",
+			repo:          "worktree",
+			wantMode:      work.WorkDirectoryWorktree,
+			wantRepoRoot:  false,
+			wantWorktrees: 2,
+		},
+		{
+			name:          "clearing repository override restores global repo-root",
+			global:        "repo-root",
+			repo:          "worktree",
+			clearRepo:     true,
+			wantMode:      work.WorkDirectoryRepoRoot,
+			wantRepoRoot:  true,
+			wantWorktrees: 1,
+		},
+		{
+			name:          "repository repo-root overrides global worktree on plain task run",
+			global:        "worktree",
+			repo:          "repo-root",
+			wantMode:      work.WorkDirectoryRepoRoot,
+			wantRepoRoot:  true,
+			wantWorktrees: 1,
+		},
+		{
+			name:          "explicit --repo-root=false overrides repository and global repo-root",
+			global:        "repo-root",
+			repo:          "repo-root",
+			startArgs:     []string{"--repo-root=false"},
+			wantMode:      work.WorkDirectoryWorktree,
+			wantRepoRoot:  false,
+			wantWorktrees: 2,
+		},
+		{
+			name:          "explicit --repo-root overrides repository worktree",
+			global:        "worktree",
+			repo:          "worktree",
+			startArgs:     []string{"--repo-root"},
+			wantMode:      work.WorkDirectoryRepoRoot,
+			wantRepoRoot:  true,
+			wantWorktrees: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+			_, expectedWorktreeDir := f.expectedTarget(taskID)
+			if tc.global != "" {
+				f.setConfig("tasks", map[string]any{"work_directory": tc.global})
+			}
+			if tc.repo != "" {
+				f.mustExecute("repo", "config", "set", "alpha", "work-directory", tc.repo)
+			}
+			if tc.clearRepo {
+				f.mustExecute("repo", "config", "set", "alpha", "work-directory", "")
+			}
+			if tc.startArgs != nil {
+				args := append([]string{"task", "start", taskID}, tc.startArgs...)
+				stdout, stderr := f.mustExecute(args...)
+				assert.Empty(t, stderr)
+				assert.Contains(t, stdout, "work directory: "+string(tc.wantMode))
+			}
+
+			f.withAgentExitingWithoutCompletion(1)
+			_, _ = f.mustExecute("task", "run", taskID)
+
+			expectedDir := expectedWorktreeDir
+			if tc.wantRepoRoot {
+				expectedDir = taskWorkflowRepoRoot
+			}
+			launch := f.onlyAgentLaunch()
+			assert.Equal(t, expectedDir, launch.dir)
+			assert.Equal(t, expectedDir, launch.environment["ORPHEUS_WORKTREE"])
+			assert.Len(t, repo.worktrees, tc.wantWorktrees)
+
+			final, item := f.loadFinalTask(taskID)
+			require.NotNil(t, final.Work)
+			require.NotNil(t, final.Work.ActiveWorkflow())
+			assert.Equal(t, tc.wantMode, final.Work.ActiveWorkflow().Config.WorkDirectory)
+			assert.Equal(t, expectedDir, final.Work.ActiveWorkflow().Context().Directory)
+			assert.Equal(t, expectedDir, item.OrpheusMetadata().Worktree)
+
+			wfJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
+			configJSON := workflowJSONObject(t, wfJSON["config"])
+			assert.Equal(t, string(tc.wantMode), configJSON["work_directory"])
+			wfText, _ := f.mustExecute("task", "show", "workflow", taskID)
+			assert.Contains(t, wfText, "Work directory: "+string(tc.wantMode))
+		})
+	}
+}
+
+func TestIntegrationWorkflowDefaultWorkDirectoryAndIntegrationFlowAreIndependent(t *testing.T) {
+	tests := []struct {
+		name         string
+		workDir      string
+		flow         string
+		wantRepoRoot bool
+		wantDirect   bool
+	}{
+		{
+			name:         "plain task run with repo-root and direct-merge defaults",
+			workDir:      "repo-root",
+			flow:         "direct-merge",
+			wantRepoRoot: true,
+			wantDirect:   true,
+		},
+		{
+			name:         "repo-root default alone keeps pull-request delivery",
+			workDir:      "repo-root",
+			wantRepoRoot: true,
+			wantDirect:   false,
+		},
+		{
+			name:         "direct-merge default alone keeps dedicated worktree",
+			flow:         "direct-merge",
+			wantRepoRoot: false,
+			wantDirect:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			taskID := f.withOpenTask()
+			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+			_, expectedWorktreeDir := f.expectedTarget(taskID)
+			if tc.workDir != "" {
+				f.mustExecute("repo", "config", "set", "alpha", "work-directory", tc.workDir)
+			}
+			if tc.flow != "" {
+				f.mustExecute("repo", "config", "set", "alpha", "integration-flow", tc.flow)
+			}
+			pr := f.withPRDelivery(repo)
+			direct := &memoryDirectGit{memoryWorktreeRepo: repo}
+			f.options.Dependencies.DirectPublicationGit = direct
+			f.withWorktreeCleanup(repo)
+			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "updated\n") })
+			initialMain := repo.originHeads["main"]
+
+			// Plain flag-free task run auto-starts, implements, and pauses at manual review.
+			stdout, stderr := f.run("", "task", "run", taskID)
+			assert.Contains(t, stdout, "Recorded completion for "+taskID)
+			assert.Contains(t, stderr, "Review paused")
+
+			expectedDir := expectedWorktreeDir
+			if tc.wantRepoRoot {
+				expectedDir = taskWorkflowRepoRoot
+				assert.Len(t, repo.worktrees, 1, "repo-root mode creates no dedicated worktree")
+			} else {
+				assert.Len(t, repo.worktrees, 2, "worktree mode creates a dedicated worktree")
+			}
+			launch := f.onlyAgentLaunch()
+			assert.Equal(t, expectedDir, launch.dir)
+
+			// Approving manual review delivers according to integration-flow independently of work-directory.
+			_, stderr = f.run("a\n", "task", "run", taskID)
+			state, item := f.loadFinalTask(taskID)
+			if tc.wantDirect {
+				assert.Nil(t, pr.request, "direct-merge must not create a PR")
+				assert.NotEqual(t, initialMain, repo.originHeads["main"], "direct-merge advances destination branch")
+				assert.Equal(t, taskmodel.StatusClosed, item.Status)
+				assert.Contains(t, stderr, "◆ FINALIZATION")
+			} else {
+				require.NotNil(t, pr.request, "pull-request flow must create a PR")
+				assert.Equal(t, initialMain, repo.originHeads["main"], "pull-request flow leaves destination branch untouched")
+				assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+				assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
+				assert.Contains(t, stderr, "◆ EXTERNAL REVIEW")
+			}
+			wantWorkDir := work.WorkDirectoryWorktree
+			if tc.wantRepoRoot {
+				wantWorkDir = work.WorkDirectoryRepoRoot
+			}
+			assert.Equal(t, wantWorkDir, state.Work.Workflows[0].Config.WorkDirectory)
+		})
+	}
+}
+
+func TestIntegrationWorkflowLaterWorkDirectoryDefaultChangesPreserveStartedRecoveredAndResetWork(t *testing.T) {
+	t.Run("later default change does not redirect started workflow and pre-prep task config still works", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
+		startedID := f.createOpenTask("Started under repo-root")
+		editedID := f.createOpenTask("Edited before prep")
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+		_, editedWorktreeDir := f.expectedTarget(editedID)
+
+		f.mustExecute("repo", "config", "set", "alpha", "work-directory", "repo-root")
+		f.mustExecute("task", "start", startedID)
+		f.mustExecute("task", "start", editedID)
+
+		// Pre-preparation task config can still switch editedID back to worktree.
+		f.mustExecute("task", "config", editedID, "--repo-root=false")
+
+		// Changing repository and global defaults to worktree does not redirect startedID.
+		f.mustExecute("repo", "config", "set", "alpha", "work-directory", "worktree")
+		f.setConfig("tasks", map[string]any{"work_directory": "worktree"})
+
+		f.withAgentExitingWithoutCompletion(2)
+		f.mustExecute("task", "run", startedID)
+		f.mustExecute("task", "run", editedID)
+
+		require.Len(t, f.agent.launches, 2)
+		assert.Equal(t, taskWorkflowRepoRoot, f.agent.launches[0].dir)
+		assert.Equal(t, editedWorktreeDir, f.agent.launches[1].dir)
+		startedState, _ := f.loadFinalTask(startedID)
+		editedState, _ := f.loadFinalTask(editedID)
+		assert.Equal(t, work.WorkDirectoryRepoRoot, startedState.Work.ActiveWorkflow().Config.WorkDirectory)
+		assert.Equal(t, work.WorkDirectoryWorktree, editedState.Work.ActiveWorkflow().Config.WorkDirectory)
+
+		// Reset without --repo-root retains startedID's repo_root mode despite default now being worktree.
+		stdout, stderr, err := f.executeWithInput("y\n", "task", "reset", startedID)
+		require.NoError(t, err, stderr)
+		assert.Contains(t, stdout, "Restart scheduled")
+		afterReset, _ := f.loadFinalTask(startedID)
+		require.Len(t, afterReset.Work.Workflows, 2)
+		assert.Equal(t, work.WorkDirectoryRepoRoot, afterReset.Work.Workflows[1].Config.WorkDirectory)
+		assert.Len(t, repo.worktrees, 2)
+	})
+
+	t.Run("later default change does not redirect recovered in_progress task metadata", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID := f.withOpenTask()
+		repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
+		branch, worktreeDir := f.expectedTarget(taskID)
+		require.NoError(t, repo.CreateBranch(t.Context(), repo.root, branch, "refs/heads/main"))
+		require.NoError(t, repo.AddWorktree(t.Context(), repo.root, worktreeDir, branch))
+		require.NoError(t, f.backend.MarkInProgress(t.Context(), taskID, branch, worktreeDir))
+
+		// Even when default is now repo-root, recovering recorded worktree metadata stays in worktree.
+		f.mustExecute("repo", "config", "set", "alpha", "work-directory", "repo-root")
+		f.withAgentExitingWithoutCompletion(1)
+		f.mustExecute("task", "run", taskID)
+
+		launch := f.onlyAgentLaunch()
+		assert.Equal(t, worktreeDir, launch.dir)
+		recovered, _ := f.loadFinalTask(taskID)
+		assert.Equal(t, work.WorkDirectoryWorktree, recovered.Work.ActiveWorkflow().Config.WorkDirectory)
+		assert.Equal(t, worktreeDir, recovered.Work.ActiveWorkflow().Context().Directory)
+	})
+}

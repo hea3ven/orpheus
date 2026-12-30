@@ -56,6 +56,7 @@ func (s Store) TaskRepositorySource(repo Repo) (task.RepositorySource, error) {
 			DefaultBranch:          normalizedRepo.DefaultBranch,
 			TitleTemplate:          publicationPolicy.TitleTemplate,
 			BranchTemplate:         taskbranch.ResolveTemplate(normalizedRepo.BranchTemplate, branchConfig.Template),
+			WorkDirectory:          string(normalizedRepo.WorkDirectory),
 			IntegrationFlow:        string(normalizedRepo.IntegrationFlow),
 			PRDraft:                cloneBoolPtr(normalizedRepo.PRDraft),
 			IncludePRReviewProcess: cloneBoolPtr(normalizedRepo.IncludePRReviewProcess),

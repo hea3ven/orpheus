@@ -10,6 +10,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/publication"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
+	"github.com/hea3ven/orpheus/internal/taskbranch"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -47,7 +48,7 @@ func (opts DeliveryOverrides) apply(cfg *work.WorkflowConfig) error {
 // StartTaskOptions specifies initial workflow configuration for an open task.
 type StartTaskOptions struct {
 	TaskID       string
-	RepoRoot     bool
+	RepoRoot     *bool
 	AgentName    string
 	Interactive  bool
 	PipelineName string
@@ -151,15 +152,34 @@ func (s Controller) validateStartConfig(repo task.Repository, taskID string, opt
 			return work.WorkflowConfig{}, fmt.Errorf("task start %s: %w", taskID, err)
 		}
 	}
-	workDir := work.WorkDirectoryWorktree
-	if opts.RepoRoot {
-		workDir = work.WorkDirectoryRepoRoot
+	workDir, err := s.resolveWorkDirectoryMode(repo, opts.RepoRoot)
+	if err != nil {
+		return work.WorkflowConfig{}, fmt.Errorf("task start %s: %w", taskID, err)
 	}
 	cfg := work.WorkflowConfig{WorkDirectory: workDir, Implementer: agentName, Interactive: opts.Interactive, ReviewPipeline: pipelineName}
 	if err := opts.Delivery.apply(&cfg); err != nil {
 		return work.WorkflowConfig{}, fmt.Errorf("task start %s: %w", taskID, err)
 	}
 	return cfg, nil
+}
+
+func (s Controller) resolveWorkDirectoryMode(repo task.Repository, override *bool) (work.WorkDirectoryMode, error) {
+	taskConfig, err := taskbranch.LoadConfig(s.Paths)
+	if err != nil {
+		return "", err
+	}
+	var explicit taskbranch.WorkDirectory
+	if override != nil {
+		if *override {
+			explicit = taskbranch.WorkDirectoryRepoRoot
+		} else {
+			explicit = taskbranch.WorkDirectoryWorktree
+		}
+	}
+	if taskbranch.ResolveWorkDirectory(explicit, taskbranch.WorkDirectory(repo.WorkDirectory), taskConfig.WorkDirectory) == taskbranch.WorkDirectoryRepoRoot {
+		return work.WorkDirectoryRepoRoot, nil
+	}
+	return work.WorkDirectoryWorktree, nil
 }
 
 func (s Controller) validateStartTaskStatus(ctx context.Context, base resolvedTask) error {
