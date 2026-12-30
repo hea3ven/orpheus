@@ -65,7 +65,7 @@ func (s Controller) Reset(ctx context.Context, opts ResetOptions, confirm func(R
 }
 
 func (s Controller) inspectResetDisclosure(ctx context.Context, base resolvedTask, opts ResetOptions) (ResetDisclosure, error) {
-	snapshot, err := s.RunStore.Load(base.RepoID(), base.TaskID())
+	snapshot, err := s.Store.Load(base.RepoID(), base.TaskID())
 	if err != nil {
 		return ResetDisclosure{}, err
 	}
@@ -209,16 +209,10 @@ func (s Controller) scheduleReset(ctx context.Context, base resolvedTask, config
 	if err := s.checkResetResolver(prepared.State); err != nil {
 		return false, err
 	}
-	store, ok := s.RunStore.(interface {
-		ScheduleReset(string, string, work.WorkflowConfig, map[string]string) error
-	})
-	if !ok {
-		return false, errors.New("state adapter does not support workflow reset")
-	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	err = store.ScheduleReset(base.RepoID(), base.TaskID(), config, selections)
+	err = s.Store.ScheduleReset(base.RepoID(), base.TaskID(), config, selections)
 	return err == nil, err
 }
 

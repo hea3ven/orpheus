@@ -51,7 +51,7 @@ func (s Controller) resolveTask(ctx context.Context, taskID, operation string, r
 }
 
 func (s Controller) runner(repoID, taskID string) phaseexec.Runner {
-	return phaseexec.Runner{Paths: s.Paths, Store: s.WorkStore, RepositoryID: repoID, TaskID: taskID, Logger: s.Logger}
+	return phaseexec.Runner{Paths: s.Paths, Store: s.Store.Workflows, RepositoryID: repoID, TaskID: taskID, Logger: s.Logger}
 }
 
 func fetchTask(

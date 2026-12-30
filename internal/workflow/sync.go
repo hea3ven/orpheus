@@ -76,7 +76,7 @@ func (s Controller) syncCandidatesForTasks(
 		if !isSyncRunnableTask(taskItem) {
 			continue
 		}
-		snapshot, err := s.RunStore.LoadForInspection(source.Repository.ID, taskItem.ID, taskItem.Status.Terminal())
+		snapshot, err := s.Store.LoadForInspection(source.Repository.ID, taskItem.ID, taskItem.Status.Terminal())
 		if err != nil {
 			failures = append(failures, SyncFailure{
 				Repository: source.Repository,
