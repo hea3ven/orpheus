@@ -215,6 +215,7 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		require.Len(t, loaded.Reviews[0].Steps, 1)
 		require.NotNil(t, loaded.Reviews[0].Steps[0].Execution)
 		assert.Equal(t, taskstate.RunStatusRunning, loaded.Reviews[0].Steps[0].Execution.Status)
+		assert.Equal(t, 5555, loaded.Reviews[0].Steps[0].Execution.ChildPID)
 		assert.Nil(t, loaded.Reviews[0].Steps[0].Execution.Usage)
 		assertTaskNotPublished(t, loaded, item)
 	})

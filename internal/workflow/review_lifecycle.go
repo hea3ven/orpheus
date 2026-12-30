@@ -7,9 +7,7 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
 // resolvedTask carries the resolved task and repository source shared across
@@ -50,11 +48,6 @@ func (s Controller) resolveTask(ctx context.Context, taskID, operation string, r
 		Source: resolved.Source,
 		Task:   taskItem,
 	}, nil
-}
-
-// RecordReviewChildPID persists the reviewer's PID before yielding task ownership.
-func (s Controller) RecordReviewChildPID(ref work.AttemptRef, pid int) error {
-	return review.RecordChildPID(s.runner(ref.RepositoryID, ref.TaskID), ref, pid)
 }
 
 func (s Controller) runner(repoID, taskID string) phaseexec.Runner {

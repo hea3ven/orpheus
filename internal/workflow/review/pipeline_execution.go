@@ -290,9 +290,6 @@ func (s *pipelineExecution) nextReviewer(current work.State) (phaseexec.Selectio
 		if err != nil {
 			return phaseexec.Selection[pipelineRequest, pipelineOutcome]{}, fmt.Errorf("task run %s: resolve agent_review step %q: %w", s.opts.TaskID, a.step.Name, err)
 		}
-		if s.opts.AgentResults.Commit == nil {
-			return phaseexec.Selection[pipelineRequest, pipelineOutcome]{}, errors.New("review agent result recorder is required")
-		}
 		a.automated = newAutomatedStepCompletion(s.opts, &a.verification)
 		op := reviewerOperation(s.opts, a.step, prepared, a.check, a.automated)
 		return pipelineOperation(afterEffect(op, func() { a.ran = true })), nil

@@ -31,7 +31,6 @@ func (s Controller) reviewPhase(inv *advanceInvocation, entry *work.AttemptRef) 
 		AgentLauncher:   s.AgentLauncher,
 		Environment:     s.Environment,
 		UsageCaptureEnv: s.UsageCaptureEnv,
-		RecordChildPID:  s.RecordReviewChildPID,
 		ValidateAnswer: func(responseCtx context.Context, id phaseexec.InputID) error {
 			return s.inspectReviewResponse(responseCtx, InteractionID{Owner: id.Owner, Version: id.Version, Kind: InteractionKind(id.Kind)})
 		},

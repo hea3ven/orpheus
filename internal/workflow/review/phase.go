@@ -30,7 +30,6 @@ type PhaseOptions struct {
 	AgentLauncher   agentexec.Launcher
 	Environment     []string
 	UsageCaptureEnv map[string]string
-	RecordChildPID  func(work.AttemptRef, int) error
 	ValidateAnswer  func(context.Context, phaseexec.InputID) error
 	Presentation    Presentation
 }
@@ -370,8 +369,6 @@ func (s *Phase) pipelineRunOptions(runCtx context.Context, attempt admittedRevie
 		AgentLauncher:   s.opts.AgentLauncher,
 		Environment:     s.opts.Environment,
 		UsageCaptureEnv: s.opts.UsageCaptureEnv,
-		RecordChildPID:  s.opts.RecordChildPID,
-		AgentResults:    phaseexec.AgentResults{Commit: s.opts.Runner.Commit},
 		Execution:       attempt.Execution,
 	}
 }
