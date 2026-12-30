@@ -19,6 +19,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
+	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1211,60 +1212,340 @@ func TestIntegrationWorkflowDirectSyncAndIntegrationRejectDirtyDestinationAndRem
 		assert.Empty(t, finalization.MergeCommit)
 	}
 
-	t.Run("local sync rejects dirty repo root and advanced destination", func(t *testing.T) {
-		f := newCommandWorkflow(t).withTaskRunner()
-		id, _, direct := f.withCapturedDirectInput()
-		root := direct.worktrees[taskWorkflowRepoRoot]
-		require.NotNil(t, root)
-		headBefore := root.head
-		originBefore := direct.originHeads["main"]
-		root.write("scratch.txt", "dirty root\n")
-
-		_, _, err := f.runError("a\n", "task", "run", id)
-		require.ErrorContains(t, err, "uncommitted")
-		assert.Zero(t, direct.pushCalls)
-		assert.Equal(t, "dirty root\n", root.files["scratch.txt"])
-		assert.Equal(t, headBefore, root.head)
-		assert.Equal(t, originBefore, direct.originHeads["main"])
-		stateAfter, itemAfter := f.loadFinalTask(id)
-		assertDirectNotDelivered(t, stateAfter, itemAfter)
-		if pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase); ok {
-			if pub.DirectSync != nil {
-				assert.Nil(t, pub.DirectSync.Result)
+	t.Run("dirty repo checkout retries cleanly after stash or pushing to destination", func(t *testing.T) {
+		for _, pushOperatorChange := range []bool{false, true} {
+			name := "cleaned locally"
+			if pushOperatorChange {
+				name = "committed and pushed to destination"
 			}
+			t.Run(name, func(t *testing.T) {
+				f := newCommandWorkflow(t).withTaskRunner()
+				id, checkout, direct := f.withCapturedDirectInput()
+				git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+				packages := 0
+				git.beforePackage = func() { packages++ }
+				root := direct.worktrees[taskWorkflowRepoRoot]
+				require.NotNil(t, root)
+				headBefore := root.head
+				originBefore := direct.originHeads["main"]
+				root.write("scratch.txt", "dirty root\n")
+
+				_, firstStderr, err := f.runError("a\n", "task", "run", id)
+				require.ErrorIs(t, err, revisions.ErrCheckoutDirty)
+				require.ErrorContains(t, err, taskWorkflowRepoRoot)
+				require.ErrorContains(t, err, "orpheus task run "+id)
+				assert.Zero(t, direct.pushCalls)
+				assert.Equal(t, 1, packages)
+				assert.Equal(t, "dirty root\n", root.files["scratch.txt"])
+				assert.Equal(t, headBefore, root.head)
+				assert.Equal(t, originBefore, direct.originHeads["main"])
+				public := checkout.head
+				assert.Contains(t, firstStderr, "  ✓ Squashed changes into public commit "+public[:7]+"\n")
+				assert.Contains(t, firstStderr, strings.Join([]string{
+					"  ✗ Cannot synchronize: repository checkout has uncommitted changes",
+					"    Directory: " + taskWorkflowRepoRoot,
+					"    Commit, stash, or otherwise resolve your local changes.",
+					"    Resume with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, firstStderr, "PUBLICATION RECOVERY")
+
+				stateAfter, itemAfter := f.loadFinalTask(id)
+				assertDirectNotDelivered(t, stateAfter, itemAfter)
+				pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+				require.True(t, ok)
+				require.NotNil(t, pub.Operation)
+				require.NotNil(t, pub.Operation.Public)
+				assert.NotNil(t, pub.PrivateRefsReleasedAt)
+				assert.Nil(t, pub.DirectSync, "failed direct-sync precondition must not record recovery intent")
+				assert.Nil(t, pub.Integration)
+				assert.Nil(t, pub.Delivery)
+
+				pending := inspectTaskRunWorkflow(t, f, id)
+				assert.Nil(t, pending.Pending)
+				assert.Equal(t, "publish", pending.Next.Action)
+				workflowView := readWorkflowInspection(t, f.workflowFixture, id)
+				assert.Equal(t, "deliver-plan", workflowJSONObject(t, workflowView["step"])["name"])
+				assert.Nil(t, workflowView["pending"])
+				statusOut, statusErr := f.run("", "status")
+				assert.Empty(t, statusErr)
+				assert.Contains(t, statusOut, "publication authorized")
+				assert.NotContains(t, statusOut, "publication recovery")
+
+				// Retrying while still dirty reports the same actionable error without recovery or re-squashing,
+				// even in a non-interactive environment.
+				f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+				_, stillDirtyStderr, err := f.runError("", "task", "run", id)
+				require.ErrorIs(t, err, revisions.ErrCheckoutDirty)
+				require.ErrorContains(t, err, taskWorkflowRepoRoot)
+				require.ErrorContains(t, err, "orpheus task run "+id)
+				assert.Equal(t, 1, packages, "retrying must not repeat initial squash")
+				assert.Equal(t, "dirty root\n", root.files["scratch.txt"])
+				assert.Contains(t, stillDirtyStderr, "  Public commit: "+public[:7]+"\n")
+				assert.Contains(t, stillDirtyStderr, strings.Join([]string{
+					"  ✗ Cannot synchronize: repository checkout has uncommitted changes",
+					"    Directory: " + taskWorkflowRepoRoot,
+					"    Commit, stash, or otherwise resolve your local changes.",
+					"    Resume with: orpheus task run " + id,
+				}, "\n")+"\n")
+				assert.NotContains(t, stillDirtyStderr, "PUBLICATION RECOVERY")
+				assert.NotContains(t, stillDirtyStderr, "Recovery [")
+				assert.NotContains(t, stillDirtyStderr, "Squashed changes into public commit")
+
+				var operatorCommit string
+				if pushOperatorChange {
+					operatorCommit = f.commitOperatorChanges(root, "Operator resolves local change on main")
+					direct.originHeads["main"] = operatorCommit
+					direct.syncEdit = func(w *memoryWorktree) {
+						w.write("scratch.txt", "dirty root\n")
+					}
+				} else {
+					delete(root.files, "scratch.txt")
+				}
+
+				// Resolving the problem resumes publication non-interactively without recovery.
+				_, resumedStderr := f.run("", "task", "run", id)
+				assert.NotContains(t, resumedStderr, "PUBLICATION RECOVERY")
+				assert.NotContains(t, resumedStderr, "Recovery [")
+				assert.NotContains(t, resumedStderr, "Squashed changes into public commit")
+				assert.Contains(t, resumedStderr, "◆ PUBLICATION · resumed\n")
+				assert.Contains(t, resumedStderr, strings.Join([]string{
+					"  ✓ Integrated into local main",
+					"  ✓ Pushed main to origin",
+				}, "\n")+"\n")
+				if pushOperatorChange {
+					assert.Contains(t, resumedStderr, "  Input: "+public[:7]+"\n")
+					assert.Contains(t, resumedStderr, "  ! Destination changed since review: "+originBefore[:7]+" → "+operatorCommit[:7]+"\n")
+					assert.Contains(t, resumedStderr, "  ✓ Synchronized locally with origin/main at "+checkout.head[:7]+"\n")
+					assert.Equal(t, operatorCommit, direct.mergedAncestors[checkout.head], "sync must incorporate operator's pushed destination commit")
+					assert.Equal(t, map[string]string{"filters.conf": "alpha\n", "scratch.txt": "dirty root\n"}, root.filesAt(direct.originHeads["main"]))
+				} else {
+					assert.Contains(t, resumedStderr, "  Public commit: "+public[:7]+"\n")
+					assert.Equal(t, public, direct.originHeads["main"])
+				}
+
+				final, itemFinal := f.loadFinalTask(id)
+				assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+				assert.Equal(t, 1, packages, "completed public preparation must not be repeated")
+				assert.Equal(t, stateAfter.Runs, final.Runs, "completed implementation must not be repeated")
+				assert.Equal(t, stateAfter.Reviews, final.Reviews, "completed review must not be repeated")
+			})
+		}
+	})
+
+	t.Run("other direct-sync precondition failures allow ordinary retry without recovery", func(t *testing.T) {
+		t.Run("destination advanced before merge", func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout, direct := f.withCapturedDirectInput()
+			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+			packages := 0
+			git.beforePackage = func() { packages++ }
+			root := direct.worktrees[taskWorkflowRepoRoot]
+			require.NotNil(t, root)
+			headBefore := root.head
+			var advancedOrigin string
+			direct.beforeSync = func(string, string) {
+				if advancedOrigin == "" {
+					direct.advanceOriginMain("advanced before sync")
+					advancedOrigin = direct.originHeads["main"]
+				}
+			}
+
+			_, firstStderr, err := f.runError("a\n", "task", "run", id)
+			require.ErrorContains(t, err, "destination advanced")
+			require.ErrorContains(t, err, "orpheus task run "+id)
+			assert.Zero(t, direct.pushCalls)
+			require.NotEmpty(t, advancedOrigin)
+			assert.Equal(t, advancedOrigin, direct.originHeads["main"])
+			assert.Equal(t, headBefore, root.head)
+			assert.Contains(t, firstStderr, strings.Join([]string{
+				"  ✗ Cannot synchronize: destination advanced (origin/main)",
+				"    Directory: " + taskWorkflowRepoRoot,
+				"    Retry to synchronize against the updated destination.",
+				"    Resume with: orpheus task run " + id,
+			}, "\n")+"\n")
+
+			stateAfter, itemAfter := f.loadFinalTask(id)
+			assertDirectNotDelivered(t, stateAfter, itemAfter)
+			pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+			require.True(t, ok)
+			assert.Nil(t, pub.DirectSync)
 			assert.Nil(t, pub.Integration)
 			assert.Nil(t, pub.Delivery)
-		}
+			pending := inspectTaskRunWorkflow(t, f, id)
+			assert.Nil(t, pending.Pending)
+			assert.Equal(t, "publish", pending.Next.Action)
 
-		// Fresh fixture: simulate origin/main advancing between publication consent and local sync merge.
-		f2 := newCommandWorkflow(t).withTaskRunner()
-		id2, _, direct2 := f2.withCapturedDirectInput()
-		root2 := direct2.worktrees[taskWorkflowRepoRoot]
-		require.NotNil(t, root2)
-		headBefore2 := root2.head
-		var advancedOrigin string
-		f2.rejectWorkWrite(id2, nil, func(w *work.Workflow) bool {
-			p, ok := w.LastPhase().(*work.PublicationPhase)
-			if ok && p.DirectSync != nil && p.DirectSync.Result == nil {
-				direct2.advanceOriginMain("advanced before sync")
-				advancedOrigin = direct2.originHeads["main"]
-			}
-			return false
+			f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+			direct.syncEdit = func(w *memoryWorktree) { w.write("upstream.txt", "advanced destination\n") }
+			_, retryStderr := f.run("", "task", "run", id)
+			assert.NotContains(t, retryStderr, "PUBLICATION RECOVERY")
+			assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+			assert.Contains(t, retryStderr, "  ✓ Synchronized locally with origin/main at "+checkout.head[:7]+"\n")
+			assert.Equal(t, checkout.head, direct.originHeads["main"])
+			assert.Equal(t, advancedOrigin, direct.mergedAncestors[checkout.head])
+			final, itemFinal := f.loadFinalTask(id)
+			assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+			assert.Equal(t, 1, packages)
+			assert.Equal(t, stateAfter.Runs, final.Runs)
+			assert.Equal(t, stateAfter.Reviews, final.Reviews)
 		})
-		_, _, err = f2.runError("a\n", "task", "run", id2)
-		require.ErrorContains(t, err, "destination advanced")
-		assert.Zero(t, direct2.pushCalls)
-		require.NotEmpty(t, advancedOrigin)
-		assert.Equal(t, advancedOrigin, direct2.originHeads["main"])
-		assert.Equal(t, headBefore2, root2.head)
-		state2, item2 := f2.loadFinalTask(id2)
-		assertDirectNotDelivered(t, state2, item2)
-		pub2, ok := state2.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+
+		t.Run("fetch failed before merge", func(t *testing.T) {
+			f := newCommandWorkflow(t).withTaskRunner()
+			id, checkout, direct := f.withCapturedDirectInput()
+			git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+			packages := 0
+			git.beforePackage = func() { packages++ }
+			fetchErr := errors.New("origin network unreachable")
+			direct.fetchError = fetchErr
+
+			_, firstStderr, err := f.runError("a\n", "task", "run", id)
+			require.ErrorIs(t, err, fetchErr)
+			require.ErrorContains(t, err, "orpheus task run "+id)
+			assert.Zero(t, direct.pushCalls)
+			assert.Contains(t, firstStderr, strings.Join([]string{
+				"  ✗ Cannot synchronize: failed to fetch origin/main",
+				"    Directory: " + checkout.dir,
+				"    Check remote access and retry.",
+				"    Resume with: orpheus task run " + id,
+			}, "\n")+"\n")
+
+			stateAfter, itemAfter := f.loadFinalTask(id)
+			assertDirectNotDelivered(t, stateAfter, itemAfter)
+			pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+			require.True(t, ok)
+			assert.Nil(t, pub.DirectSync)
+			pending := inspectTaskRunWorkflow(t, f, id)
+			assert.Nil(t, pending.Pending)
+			assert.Equal(t, "publish", pending.Next.Action)
+
+			f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+			direct.fetchError = nil
+			_, retryStderr := f.run("", "task", "run", id)
+			assert.NotContains(t, retryStderr, "PUBLICATION RECOVERY")
+			assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+			final, itemFinal := f.loadFinalTask(id)
+			assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+			assert.Equal(t, 1, packages)
+			assert.Equal(t, stateAfter.Runs, final.Runs)
+			assert.Equal(t, stateAfter.Reviews, final.Reviews)
+		})
+
+		t.Run("dirty task checkout before merge", func(t *testing.T) {
+			for _, repoRoot := range []bool{false, true} {
+				name := "dedicated worktree"
+				wantLabel := "task checkout"
+				var options []string
+				if repoRoot {
+					name = "repository root"
+					wantLabel = "repository checkout"
+					options = []string{"--repo-root"}
+				}
+				t.Run(name, func(t *testing.T) {
+					f := newCommandWorkflow(t).withTaskRunner()
+					id, checkout, _ := f.withCapturedDirectInput(options...)
+					git := f.options.Dependencies.FinalizationGit.(*worktreePublicationGit)
+					packages := 0
+					git.beforePackage = func() { packages++ }
+					git.beforeRelease = func() {
+						checkout.write("wip.txt", "uncommitted task edit\n")
+					}
+
+					wantFailure := strings.Join([]string{
+						"  ✗ Cannot synchronize: " + wantLabel + " has uncommitted changes",
+						"    Directory: " + checkout.dir,
+						"    Commit, stash, or otherwise resolve your local changes.",
+						"    Resume with: orpheus task run " + id,
+					}, "\n") + "\n"
+
+					_, firstStderr, err := f.runError("a\n", "task", "run", id)
+					require.ErrorIs(t, err, revisions.ErrCheckoutDirty)
+					require.ErrorContains(t, err, checkout.dir)
+					require.ErrorContains(t, err, "orpheus task run "+id)
+					assert.Equal(t, "uncommitted task edit\n", checkout.files["wip.txt"])
+					public := checkout.head
+					assert.Contains(t, firstStderr, wantFailure)
+					assert.NotContains(t, firstStderr, "PUBLICATION RECOVERY")
+
+					stateAfter, itemAfter := f.loadFinalTask(id)
+					assertDirectNotDelivered(t, stateAfter, itemAfter)
+					pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+					require.True(t, ok)
+					assert.Nil(t, pub.DirectSync)
+					pending := inspectTaskRunWorkflow(t, f, id)
+					assert.Nil(t, pending.Pending)
+
+					// Retrying while still dirty reports the same actionable failure and preserves files.
+					git.beforeRelease = nil
+					f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+					_, stillDirtyStderr, err := f.runError("", "task", "run", id)
+					require.ErrorIs(t, err, revisions.ErrCheckoutDirty)
+					require.ErrorContains(t, err, checkout.dir)
+					require.ErrorContains(t, err, "orpheus task run "+id)
+					assert.Equal(t, 1, packages, "retrying while dirty must not repeat initial squash")
+					assert.Equal(t, "uncommitted task edit\n", checkout.files["wip.txt"])
+					assert.Contains(t, stillDirtyStderr, "◆ PUBLICATION · resumed\n")
+					assert.Contains(t, stillDirtyStderr, "  Public commit: "+public[:7]+"\n")
+					assert.Contains(t, stillDirtyStderr, wantFailure)
+					assert.NotContains(t, stillDirtyStderr, "PUBLICATION RECOVERY")
+					assert.NotContains(t, stillDirtyStderr, "Squashed changes into public commit")
+
+					delete(checkout.files, "wip.txt")
+					_, retryStderr := f.run("", "task", "run", id)
+					assert.NotContains(t, retryStderr, "PUBLICATION RECOVERY")
+					assert.NotContains(t, retryStderr, "Squashed changes into public commit")
+					final, itemFinal := f.loadFinalTask(id)
+					assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+					assert.Equal(t, 1, packages)
+					assert.Equal(t, stateAfter.Runs, final.Runs)
+					assert.Equal(t, stateAfter.Reviews, final.Reviews)
+				})
+			}
+		})
+	})
+
+	t.Run("interruption during sync merge still requires explicit recovery even when checkout stays clean", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		mergeErr := errors.New("merge process interrupted")
+		direct.syncEdit = func(w *memoryWorktree) { w.write("merged.txt", "synced\n") }
+		direct.mergeError = mergeErr
+
+		_, _, err := f.runError("a\n", "task", "run", id)
+		require.ErrorIs(t, err, mergeErr)
+		dirty, dirtyErr := direct.HasWorkingTreeChanges(t.Context(), checkout.dir)
+		require.NoError(t, dirtyErr)
+		assert.False(t, dirty, "checkout happens to appear clean after interrupted merge")
+
+		stateAfter, itemAfter := f.loadFinalTask(id)
+		assertDirectNotDelivered(t, stateAfter, itemAfter)
+		pub, ok := stateAfter.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 		require.True(t, ok)
-		require.NotNil(t, pub2.DirectSync)
-		assert.Nil(t, pub2.DirectSync.Result)
-		assert.Nil(t, pub2.Integration)
-		assert.Nil(t, pub2.Delivery)
+		require.NotNil(t, pub.DirectSync, "attempted checkout mutation must persist recovery intent")
+		assert.Nil(t, pub.DirectSync.Result)
+
+		pending := inspectTaskRunWorkflow(t, f, id)
+		require.NotNil(t, pending.Pending)
+		assert.Equal(t, "publication_recovery", pending.Pending.Kind)
+		statusOut, statusErr := f.run("", "status")
+		assert.Empty(t, statusErr)
+		assert.Contains(t, statusOut, "publication recovery pending")
+
+		// Non-interactive retry cannot bypass explicit recovery.
+		f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return false }
+		_, recoveryNotice, err := f.runError("", "task", "run", id)
+		require.ErrorContains(t, err, "interactive terminal")
+		assert.Contains(t, recoveryNotice, "PUBLICATION RECOVERY")
+
+		// Explicit interactive recovery restores the saved checkpoint and completes publication.
+		f.options.Dependencies.Terminal.InputIsTerminal = func(io.Reader) bool { return true }
+		direct.mergeError = nil
+		direct.syncEdit = nil
+		f.run("r\n", "task", "run", id)
+		final, itemFinal := f.loadFinalTask(id)
+		assert.Equal(t, taskmodel.StatusClosed, itemFinal.Status)
+		assert.Equal(t, stateAfter.Reviews, final.Reviews)
+		assert.Equal(t, stateAfter.Runs, final.Runs)
 	})
 
 	t.Run("integration rejects unrecorded local destination commits", func(t *testing.T) {

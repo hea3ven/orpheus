@@ -47,7 +47,6 @@ type Service struct {
 	entry                    *work.AttemptRef
 
 	refreshed        bool
-	syncInput        *work.CodeIdentity
 	freshConflict    bool
 	preflight        *publicPreflight
 	prObservation    *prObservation

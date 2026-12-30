@@ -156,6 +156,21 @@ The prompt identifies the directory, branch, reset target, and discarded changes
 manual repair has the same explicit `c` continuation. Cleanup retries neither
 re-squash nor depend on successful remote delivery.
 
+Ordinary retries and explicit recovery are distinct. Before starting a direct
+synchronization merge, Orpheus completes non-mutating precondition checks—such as
+verifying that the task worktree and registered repository checkout are clean,
+fetching the destination ref, and checking whether the destination advanced. If
+any precondition fails before a checkout mutation is attempted, Orpheus stops
+without modifying operator files or recording recovery state; resolve the reported
+issue and rerun `orpheus task run <task-id>` directly (including non-interactively)
+without repeating implementation, review, or initial squashing. If you committed
+and pushed changes to the destination while resolving the issue, the next run
+synchronizes against the updated destination without overwriting them. Explicit
+interactive recovery is required whenever Orpheus may have mutated a checkout
+without durably recording the result—such as an interruption during packaging,
+a sync merge, conflict resolution, or local integration, or a failure to save its
+result—even when the checkout appears clean afterward.
+
 Before verified delivery, changing the committed task input or local destination
 invalidates a recorded integration. `task run` offers explicit recovery and keeps
 the old result as history. For manual repair, restore the local destination to

@@ -1,9 +1,12 @@
 package delivery
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
@@ -324,6 +327,69 @@ func destinationRemote(dest work.Destination) string {
 		return dest.Remote
 	}
 	return "origin"
+}
+
+type directSyncPreconditionFailure struct {
+	message string
+	cause   error
+}
+
+func (e *directSyncPreconditionFailure) Error() string { return e.message }
+func (e *directSyncPreconditionFailure) Unwrap() error { return e.cause }
+
+func (s *Service) reportDirectSyncPreconditionFailure(err error, opts branchsync.TaskBranchSyncOptions) error {
+	resume := progress.Fieldf("Resume with", "orpheus task run %s", s.Task.ID)
+
+	var pre *branchsync.LocalSyncPreconditionError
+	if errors.As(err, &pre) {
+		switch pre.Kind {
+		case branchsync.LocalSyncDirtyRepoCheckout:
+			return s.reportDirtyDirectSyncCheckout("repository checkout", pre.Directory, err, resume)
+		case branchsync.LocalSyncDirtyWorktree:
+			return s.reportDirtyDirectSyncCheckout("task checkout", pre.Directory, err, resume)
+		case branchsync.LocalSyncDestinationAdvanced:
+			s.reporter().Outcome(progress.Failure("Cannot synchronize: destination advanced (%s)", pre.Destination).WithDetails(
+				progress.Fieldf("Directory", "%s", pre.Directory),
+				progress.Fieldf("", "Retry to synchronize against the updated destination."),
+				resume,
+			))
+			return &directSyncPreconditionFailure{
+				message: fmt.Sprintf("cannot synchronize: destination advanced (%s, directory: %s); resume with: orpheus task run %s", pre.Destination, pre.Directory, s.Task.ID),
+				cause:   err,
+			}
+		case branchsync.LocalSyncFetchFailed:
+			s.reporter().Outcome(progress.Failure("Cannot synchronize: failed to fetch %s", pre.Destination).WithDetails(
+				progress.Fieldf("Directory", "%s", pre.Directory),
+				progress.Fieldf("", "Check remote access and retry."),
+				resume,
+			))
+			return &directSyncPreconditionFailure{
+				message: fmt.Sprintf("cannot synchronize: failed to fetch %s (directory: %s): %v; resume with: orpheus task run %s", pre.Destination, pre.Directory, pre.Err, s.Task.ID),
+				cause:   err,
+			}
+		}
+	}
+
+	s.reporter().Outcome(progress.Failure("Cannot synchronize: preconditions failed").WithDetails(
+		progress.Fieldf("Directory", "%s", opts.Worktree),
+		resume,
+	))
+	return &directSyncPreconditionFailure{
+		message: fmt.Sprintf("cannot synchronize (directory: %s): %v; resume with: orpheus task run %s", opts.Worktree, err, s.Task.ID),
+		cause:   err,
+	}
+}
+
+func (s *Service) reportDirtyDirectSyncCheckout(label, dir string, err error, resume progress.Field) error {
+	s.reporter().Outcome(progress.Failure("Cannot synchronize: "+label+" has uncommitted changes").WithDetails(
+		progress.Fieldf("Directory", "%s", dir),
+		progress.Fieldf("", "Commit, stash, or otherwise resolve your local changes."),
+		resume,
+	))
+	return &directSyncPreconditionFailure{
+		message: fmt.Sprintf("cannot synchronize: %s has uncommitted changes (directory: %s); commit, stash, or otherwise resolve your local changes, then resume with: orpheus task run %s", label, dir, s.Task.ID),
+		cause:   err,
+	}
 }
 
 func (s *Service) reportDirectSyncCompleted(dest work.Destination, commit string) {

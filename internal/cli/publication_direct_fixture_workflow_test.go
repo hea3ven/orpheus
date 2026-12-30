@@ -21,6 +21,7 @@ func (f *taskWorkflowFixture) withCapturedDirectInput(options ...string) (string
 
 type memoryDirectGit struct {
 	*memoryWorktreeRepo
+	fetchError, mergeError                       error
 	pushError, lostPushError, ambiguousPushError error
 	pushCalls                                    int
 	beforeSync                                   func(dir, branch string)
@@ -34,6 +35,9 @@ type memoryDirectGit struct {
 func (g *memoryDirectGit) FetchBranch(ctx context.Context, dir, branch string) error {
 	if g.beforeSync != nil {
 		g.beforeSync(dir, branch)
+	}
+	if g.fetchError != nil {
+		return g.fetchError
 	}
 	return g.memoryWorktreeRepo.FetchBranch(ctx, dir, branch)
 }
@@ -57,6 +61,9 @@ func (g *memoryDirectGit) CheckMerge(context.Context, string, string) error {
 }
 
 func (g *memoryDirectGit) Merge(_ context.Context, dir, defaultBranch string, _ gitmeta.CheckoutIdentity) (string, error) {
+	if g.mergeError != nil {
+		return "", g.mergeError
+	}
 	if g.conflictFile != "" {
 		return "", gitmeta.ErrMergeConflict
 	}

@@ -345,7 +345,14 @@ func beginFetchedTaskBranchConflictResolution(ctx context.Context, git MergeGit,
 			return TaskBranchSyncResult{}, err
 		}
 	}
-	before := gitmeta.CheckoutIdentity{Ref: "refs/heads/" + plan.Branch, Commit: previousHead}
+	return mergeTaskBranchFromDefault(ctx, git, plan, result)
+}
+
+func mergeTaskBranchFromDefault(ctx context.Context, git MergeGit,
+	plan taskBranchSyncPlan,
+	result TaskBranchSyncResult,
+) (TaskBranchSyncResult, error) {
+	before := gitmeta.CheckoutIdentity{Ref: "refs/heads/" + plan.Branch, Commit: result.PreviousHead}
 	head, err := git.Merge(ctx, plan.Worktree, plan.DefaultBranch, before)
 	if err != nil {
 		if errors.Is(err, gitmeta.ErrMergeConflict) {
@@ -354,7 +361,7 @@ func beginFetchedTaskBranchConflictResolution(ctx context.Context, git MergeGit,
 				return TaskBranchSyncResult{}, filesErr
 			}
 			result.Status = TaskBranchSyncConflicted
-			result.Head = previousHead
+			result.Head = result.PreviousHead
 			result.ConflictFiles = conflictFiles
 			return result, nil
 		}
@@ -468,31 +475,136 @@ func validateTaskBranchSyncWorktree(ctx context.Context, git CheckoutGit, plan t
 	return nil
 }
 
-// BeginLocalTaskBranchSync uses the ordinary merge machinery without fetching,
-// fast-forwarding or pushing a remote task branch. Only the destination is fetched.
-func BeginLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBranchSyncOptions, destinationCommit string) (TaskBranchSyncResult, error) {
+// LocalSyncPreconditionKind classifies a direct-sync failure detected before
+// any checkout mutation is attempted.
+type LocalSyncPreconditionKind uint8
+
+const (
+	LocalSyncDirtyRepoCheckout LocalSyncPreconditionKind = iota + 1
+	LocalSyncDirtyWorktree
+	LocalSyncFetchFailed
+	LocalSyncDestinationAdvanced
+)
+
+// LocalSyncPreconditionError identifies a direct-sync failure that occurred
+// before checkout mutation so callers can report actionable retry guidance
+// without entering publication recovery.
+type LocalSyncPreconditionError struct {
+	Kind        LocalSyncPreconditionKind
+	Directory   string
+	Destination string
+	Err         error
+}
+
+func (e *LocalSyncPreconditionError) Error() string { return e.Err.Error() }
+
+func (e *LocalSyncPreconditionError) Unwrap() error { return e.Err }
+
+// PreparedLocalTaskBranchSync carries validated, non-mutating direct-sync
+// preconditions so callers can record recovery intent only before a checkout
+// mutation is actually attempted.
+type PreparedLocalTaskBranchSync struct {
+	plan           taskBranchSyncPlan
+	previousHead   string
+	alreadyCurrent bool
+}
+
+// AlreadyCurrent reports whether the task branch already contains origin/default,
+// meaning no merge or checkout mutation is needed.
+func (p PreparedLocalTaskBranchSync) AlreadyCurrent() bool {
+	return p.alreadyCurrent
+}
+
+// PreviousHead returns the task branch HEAD observed before any merge.
+func (p PreparedLocalTaskBranchSync) PreviousHead() string {
+	return p.previousHead
+}
+
+// PrepareLocalTaskBranchSync validates all non-mutating direct-sync
+// preconditions without modifying any checkout. Only the destination ref is
+// fetched; the remote task branch is never fetched, fast-forwarded, or pushed.
+func PrepareLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBranchSyncOptions, destinationCommit string) (PreparedLocalTaskBranchSync, error) {
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
-		return TaskBranchSyncResult{}, err
+		return PreparedLocalTaskBranchSync{}, err
 	}
 	if err := validateTaskBranchSyncCheckout(ctx, git, plan); err != nil {
-		return TaskBranchSyncResult{}, err
+		return PreparedLocalTaskBranchSync{}, err
 	}
-	if err := revision.RequireClean(ctx, git, plan.Worktree, "direct publication sync"); err != nil {
-		return TaskBranchSyncResult{}, err
+	if err := requireCleanForLocalSync(ctx, git, plan.Worktree, plan.Worktree == plan.RepoPath); err != nil {
+		return PreparedLocalTaskBranchSync{}, err
 	}
-	if err := revision.RequireClean(ctx, git, plan.RepoPath, "direct publication sync"); err != nil {
-		return TaskBranchSyncResult{}, err
+	if plan.RepoPath != plan.Worktree {
+		if err := requireCleanForLocalSync(ctx, git, plan.RepoPath, true); err != nil {
+			return PreparedLocalTaskBranchSync{}, err
+		}
 	}
+	destination := "origin/" + plan.DefaultBranch
 	if _, err := tasktarget.FetchDefaultBranchRef(ctx, git, plan.Worktree, plan.DefaultBranch); err != nil {
-		return TaskBranchSyncResult{}, err
+		return PreparedLocalTaskBranchSync{}, &LocalSyncPreconditionError{
+			Kind:        LocalSyncFetchFailed,
+			Directory:   plan.Worktree,
+			Destination: destination,
+			Err:         err,
+		}
 	}
 	actual, err := git.Resolve(ctx, plan.Worktree, "refs/remotes/origin/"+plan.DefaultBranch)
 	if err != nil {
-		return TaskBranchSyncResult{}, err
+		return PreparedLocalTaskBranchSync{}, err
 	}
 	if actual != destinationCommit {
-		return TaskBranchSyncResult{}, errors.New("destination advanced; retry task run to synchronize before delivery")
+		return PreparedLocalTaskBranchSync{}, &LocalSyncPreconditionError{
+			Kind:        LocalSyncDestinationAdvanced,
+			Directory:   plan.RepoPath,
+			Destination: destination,
+			Err:         errors.New("destination advanced; retry task run to synchronize before delivery"),
+		}
 	}
-	return beginFetchedTaskBranchConflictResolution(ctx, git, plan, newTaskBranchSyncResult(plan))
+	previousHead, err := git.HeadCommit(ctx, plan.Worktree)
+	if err != nil {
+		return PreparedLocalTaskBranchSync{}, err
+	}
+	remoteRef := "refs/remotes/origin/" + plan.DefaultBranch
+	containsDefault, err := git.Contains(ctx, plan.Worktree, "HEAD", remoteRef)
+	if err != nil {
+		return PreparedLocalTaskBranchSync{}, err
+	}
+	return PreparedLocalTaskBranchSync{
+		plan:           plan,
+		previousHead:   previousHead,
+		alreadyCurrent: containsDefault,
+	}, nil
+}
+
+func requireCleanForLocalSync(ctx context.Context, git revision.Changes, dir string, isRepoCheckout bool) error {
+	err := revision.RequireClean(ctx, git, dir, "direct publication sync")
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, revision.ErrCheckoutDirty) {
+		return err
+	}
+	kind := LocalSyncDirtyWorktree
+	if isRepoCheckout {
+		kind = LocalSyncDirtyRepoCheckout
+	}
+	return &LocalSyncPreconditionError{
+		Kind:      kind,
+		Directory: dir,
+		Err:       err,
+	}
+}
+
+// ExecuteLocalTaskBranchSync performs the local merge for a prepared direct
+// sync. Callers must persist recovery intent before invoking this function
+// when !prepared.AlreadyCurrent().
+func ExecuteLocalTaskBranchSync(ctx context.Context, git MergeGit, prepared PreparedLocalTaskBranchSync) (TaskBranchSyncResult, error) {
+	result := newTaskBranchSyncResult(prepared.plan)
+	result.PreviousHead = prepared.previousHead
+	if prepared.alreadyCurrent {
+		result.Status = TaskBranchSyncAlreadyCurrent
+		result.Head = prepared.previousHead
+		return result, nil
+	}
+	return mergeTaskBranchFromDefault(ctx, git, prepared.plan, result)
 }

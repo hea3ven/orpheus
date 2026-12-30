@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/task"
@@ -92,6 +93,9 @@ func (s *Service) refreshDirectPublication(ctx context.Context, owner work.Attem
 	}
 	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
 	if err != nil {
+		if w.PublicSync(p) == nil && p.Consent != nil && errors.Is(err, revisions.ErrCheckoutDirty) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	expected := *prepared.Operation.Public
