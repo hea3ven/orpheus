@@ -103,8 +103,8 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 		execute: func(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
 			return phase.Execute(ctx, current, op, runner.Execute)
 		},
-		next: func(_ context.Context, current work.State) (phaseSelection, error) {
-			selected, err := phase.Next(current, intent)
+		next: func(ctx context.Context, current work.State) (phaseSelection, error) {
+			selected, err := phase.Next(ctx, current, intent)
 			if err != nil {
 				return phaseSelection{}, err
 			}

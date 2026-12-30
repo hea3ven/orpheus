@@ -14,16 +14,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Service) takePendingResolver() *branchsync.PendingConflictResolution {
-	pending := s.pendingResolver
-	s.pendingResolver = nil
-	return pending
-}
-
-func (s *Service) finishUnverifiedResolver(ctx context.Context, cause error) {
-	s.takePendingResolver().ReportVerificationFailure(ctx, s.reporter(), false, cause, s.resolverRetryAdvice())
-}
-
 // Only a conflict started by this invocation can reach the resolver.
 func (s *Service) nextResolver(owner work.AttemptRef) phaseexec.Operation {
 	if s.resolverObserved {
@@ -82,11 +72,16 @@ func (s *Service) executeDirectResolver(
 ) phaseexec.Result {
 	exec := launch.Execute(ctx, execution)
 	result := exec.Result
-	pending := branchsync.NewPendingConflictResolution(ctx, execution.StartedAt, exec)
-	s.pendingResolver = pending
+	s.pendingResolver.Retain(ctx, branchsync.PendingConflictResolutionOptions{
+		TaskID:        s.Task.ID,
+		StartedAt:     execution.StartedAt,
+		Execution:     exec,
+		Reporter:      s.reporter(),
+		DefaultAdvice: s.resolverRetryAdvice(),
+	})
 	updateApplied := false
 	s.afterResolverRun = func(saved work.State, err error) {
-		s.settleDirectResolverRun(pending, updateApplied, saved, err)
+		s.settleDirectResolverRun(updateApplied, saved, err)
 	}
 	if result.Started && result.Exit == nil {
 		return phaseexec.Result{Err: errors.Join(result.Err, errors.New("direct resolver has no safe observed exit; publication remains unresolved"))}
@@ -107,12 +102,14 @@ func (s *Service) executeDirectResolver(
 	})}
 }
 
-func (s *Service) settleDirectResolverRun(pending *branchsync.PendingConflictResolution, updateApplied bool, saved work.State, err error) {
+func (s *Service) settleDirectResolverRun(updateApplied bool, saved work.State, err error) {
 	resultSaved := updateApplied && saved.RepositoryID != ""
-	pending.RecordPersistence(resultSaved, resultSaved)
+	s.pendingResolver.RecordPersistence(branchsync.ConflictResolutionPersistence{
+		ProcessSaved: resultSaved,
+		UsageSaved:   resultSaved,
+	})
 	if err != nil {
-		s.pendingResolver = nil
-		pending.ReportExecutionFailure(s.reporter(), s.Task.ID, s.resolverRetryAdvice())
+		s.pendingResolver.CompleteExecutionFailure(s.resolverRetryAdvice())
 	}
 }
 
@@ -150,15 +147,15 @@ func (s *Service) completeConflictMerge(owner work.AttemptRef) phaseexec.Operati
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			resolved, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.DirectGit, opts, files)
 			if err != nil {
-				s.takePendingResolver().ReportVerificationFailure(ctx, s.reporter(), resolved.HasUnresolvedConflicts(), err, s.resolverRetryAdvice())
+				s.pendingResolver.CompleteVerificationFailure(ctx, resolved.HasUnresolvedConflicts(), err, s.resolverRetryAdvice())
 				return phaseexec.Result{Err: err}
 			}
 			current, err := InspectPublicationCheckout(ctx, s.Git, opts.Worktree, opts.Branch)
 			if err != nil {
-				s.takePendingResolver().ReportVerificationFailure(ctx, s.reporter(), false, err, s.resolverRetryAdvice())
+				s.pendingResolver.CompleteVerificationFailure(ctx, false, err, s.resolverRetryAdvice())
 				return phaseexec.Result{Err: err}
 			}
-			s.takePendingResolver().ReportVerified(s.reporter())
+			s.pendingResolver.CompleteVerified()
 			observed := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
 			s.afterExecute = func(err error) {
 				if err != nil {

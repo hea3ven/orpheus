@@ -14,16 +14,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-func (s *Service) takePendingResolver() *branchsync.PendingConflictResolution {
-	pending := s.pendingResolver
-	s.pendingResolver = nil
-	return pending
-}
-
-func (s *Service) finishUnverifiedResolver(ctx context.Context, cause error) {
-	s.takePendingResolver().ReportVerificationFailure(ctx, s.reporter(), false, cause, s.resolverRecoveryAdvice(nil))
-}
-
 func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsync.TaskBranchSyncOptions, url string) phaseexec.Operation {
 	return phaseexec.Operation{Name: "select branch conflict resolver", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		sync, err := syncAt(current, ref)
@@ -92,23 +82,31 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 			}
 			exec := s.resolver.Execute(ctx, s.resolver.Execution)
 			result := exec.Result
-			pending := branchsync.NewPendingConflictResolution(ctx, s.resolver.Execution.StartedAt, exec)
+			s.pendingResolver.Retain(ctx, branchsync.PendingConflictResolutionOptions{
+				TaskID:        s.Task.ID,
+				StartedAt:     s.resolver.Execution.StartedAt,
+				Execution:     exec,
+				Reporter:      s.reporter(),
+				DefaultAdvice: s.resolverRecoveryAdvice(nil),
+			})
 			usageRecorded, processErr, usageErr := s.recordResolverResult(ctx, ref, result)
-			pending.RecordPersistence(processErr == nil, usageRecorded)
+			s.pendingResolver.RecordPersistence(branchsync.ConflictResolutionPersistence{
+				ProcessSaved: processErr == nil,
+				UsageSaved:   usageRecorded,
+			})
 			cause := errors.Join(result.Err, processErr, usageErr)
 			if result.Exit != nil && result.Exit.Code != 0 && cause == nil {
 				cause = fmt.Errorf("resolver exited with code %d", result.Exit.Code)
 			}
 			if cause != nil {
-				pending.ExpandOutput()
+				s.pendingResolver.ExpandOutput()
 				// Checkpoint recording is independent of this result update. Reconciliation
 				// records only the verified native rollback/push and preserves those writes.
 				recovery.resolver = true
 				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("resolve merge conflicts for task %s with agent: %w", s.Task.ID, cause))
-				pending.ReportExecutionFailure(s.reporter(), s.Task.ID, s.resolverRecoveryAdvice(rollbackErr))
+				s.pendingResolver.CompleteExecutionFailure(s.resolverRecoveryAdvice(rollbackErr))
 				return res
 			}
-			s.pendingResolver = pending
 			return phaseexec.Result{}
 		}}, nil
 	}}

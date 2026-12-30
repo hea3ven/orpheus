@@ -1240,6 +1240,78 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsAndOmitsUsageWhe
 		assert.IsType(t, &work.ExitedProcess{}, sync.ConflictResolution.Execution.Process)
 		assert.Nil(t, sync.ConflictResolution.Execution.Usage, "rejected usage write must remain absent in persisted state")
 	})
+
+	t.Run("unsaved external resolver process outcome expands before recovery and still confirms saved usage", func(t *testing.T) {
+		f := newDeliveredSyncFixture(t)
+		initialHead := f.checkout.head
+		initialRemote := f.remoteHead()
+		f.resolvingAgent(nil)
+		f.agent.outcomes[len(f.agent.outcomes)-1].stdout = numberedLines("partial save line", 10)
+		f.agent.outcomes[len(f.agent.outcomes)-1].stderr = "partial save partial 11"
+		f.forceInteractiveReviewOutput(160)
+		f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
+		f.options.Dependencies.ProcessProbe = func(int) (agentexec.ProcessLiveness, error) {
+			return agentexec.ProcessLive, nil
+		}
+
+		saveErr := errors.New("resolver process save failed")
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
+			snapshot, err := workstate.Decode(data)
+			if err != nil {
+				return nil
+			}
+			ext, ok := snapshot.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase)
+			if !ok || len(ext.BranchSyncs) == 0 {
+				return nil
+			}
+			sync := ext.BranchSyncs[len(ext.BranchSyncs)-1]
+			if sync.ConflictResolution != nil {
+				if _, exited := sync.ConflictResolution.Execution.Process.(*work.ExitedProcess); exited {
+					return saveErr
+				}
+			}
+			return nil
+		}))
+
+		var stdout bytes.Buffer
+		stderr := newCLIVisualTerminal(160)
+		err := f.runWithWriters("", &stdout, stderr, "task", "run", f.taskID)
+		require.ErrorIs(t, err, saveErr)
+		require.ErrorContains(t, err, "still live")
+		require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
+
+		visible := stderr.Visible()
+		tailIdx := strings.Index(visible, "partial save partial 11")
+		liveIdx := strings.Index(visible, "  ! Conflict resolver is still live (")
+		outcomeIdx := strings.Index(visible, "  ! Conflict resolver exited successfully; result not saved (")
+		usageIdx := strings.Index(visible, "  ✓ Captured agent usage and costs")
+		require.NotEqual(t, -1, tailIdx)
+		require.NotEqual(t, -1, liveIdx)
+		require.NotEqual(t, -1, outcomeIdx)
+		require.NotEqual(t, -1, usageIdx)
+		assert.Contains(t, visible, "partial save line 01")
+		assert.Less(t, tailIdx, liveIdx, "expanded diagnostics must precede permanent recovery output")
+		assert.Less(t, liveIdx, outcomeIdx)
+		assert.Less(t, outcomeIdx, usageIdx)
+		assert.Equal(t, 1, strings.Count(visible, "Conflict resolver exited successfully; result not saved"))
+		assert.Equal(t, 1, strings.Count(visible, "Captured agent usage"))
+		assert.Contains(t, visible, "    Next: inspect `orpheus task show workflow "+f.taskID+"` before retrying `orpheus task run "+f.taskID+"`")
+
+		assert.Zero(t, f.syncGit.rollbacks, "live unresolved resolver must not be rolled back")
+		assert.True(t, f.syncGit.mergeActive)
+		assert.Equal(t, initialHead, f.checkout.head)
+		assert.Equal(t, initialRemote, f.remoteHead())
+		saved, item := f.loadFinalTask(f.taskID)
+		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+		require.NotNil(t, saved.ActiveSyncConflict)
+		sync := latestExternalBranchSync(t, saved)
+		assert.Nil(t, sync.Rollback)
+		assert.Nil(t, sync.LocalCommit)
+		assert.Nil(t, sync.Push)
+		require.NotNil(t, sync.ConflictResolution)
+		assert.IsType(t, &work.RunningProcess{}, sync.ConflictResolution.Execution.Process, "rejected process save must keep process running")
+		assert.NotNil(t, sync.ConflictResolution.Execution.Usage, "independent usage save must persist despite process save failure")
+	})
 }
 
 type dispatchingSyncGit struct {
