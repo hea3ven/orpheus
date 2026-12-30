@@ -8,7 +8,6 @@ import (
 	"io"
 	"path/filepath"
 
-	"github.com/hea3ven/orpheus/internal/cli"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 )
@@ -19,6 +18,7 @@ type virtualGitCheckout struct {
 	currentBranch      string
 	originHEADBranch   string
 	rootError          error
+	remotesError       error
 	originHEADError    error
 	currentBranchError error
 }
@@ -32,42 +32,71 @@ func virtualCheckoutAt(root string) virtualGitCheckout {
 	}
 }
 
-func (c virtualGitCheckout) RepositoryRoot(_ context.Context, path string) (string, error) {
-	if !c.contains(path) {
-		return "", fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
-	}
-	if c.rootError != nil {
-		return "", c.rootError
-	}
-	return c.root, nil
-}
-
 func (c virtualGitCheckout) contains(path string) bool {
+	if c.root == "" {
+		return false
+	}
 	rel, err := filepath.Rel(c.root, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func (c virtualGitCheckout) Remotes(context.Context, string) ([]gitmeta.Remote, error) {
-	return c.remotes, nil
+type virtualGitRepositories []virtualGitCheckout
+
+func (r virtualGitRepositories) find(path string) (virtualGitCheckout, bool) {
+	var matched virtualGitCheckout
+	matchedLen := -1
+	for _, checkout := range r {
+		if !checkout.contains(path) {
+			continue
+		}
+		if rootLen := len(filepath.Clean(checkout.root)); rootLen > matchedLen {
+			matched = checkout
+			matchedLen = rootLen
+		}
+	}
+	return matched, matchedLen >= 0
 }
 
-func (c virtualGitCheckout) CurrentBranch(context.Context, string) (string, error) {
-	return c.currentBranch, c.currentBranchError
+func (r virtualGitRepositories) RepositoryRoot(_ context.Context, path string) (string, error) {
+	checkout, ok := r.find(path)
+	if !ok {
+		return "", fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
+	}
+	if checkout.rootError != nil {
+		return "", checkout.rootError
+	}
+	return checkout.root, nil
 }
 
-func (c virtualGitCheckout) OriginHEADBranch(context.Context, string) (string, error) {
-	return c.originHEADBranch, c.originHEADError
+func (r virtualGitRepositories) Remotes(_ context.Context, root string) ([]gitmeta.Remote, error) {
+	checkout, ok := r.find(root)
+	if !ok {
+		return nil, fmt.Errorf("%q: %w", root, gitmeta.ErrNotRepository)
+	}
+	if checkout.remotesError != nil {
+		return nil, checkout.remotesError
+	}
+	return checkout.remotes, nil
+}
+
+func (r virtualGitRepositories) CurrentBranch(_ context.Context, root string) (string, error) {
+	checkout, ok := r.find(root)
+	if !ok {
+		return "", fmt.Errorf("%q: %w", root, gitmeta.ErrNotRepository)
+	}
+	return checkout.currentBranch, checkout.currentBranchError
+}
+
+func (r virtualGitRepositories) OriginHEADBranch(_ context.Context, root string) (string, error) {
+	checkout, ok := r.find(root)
+	if !ok {
+		return "", fmt.Errorf("%q: %w", root, gitmeta.ErrNotRepository)
+	}
+	return checkout.originHEADBranch, checkout.originHEADError
 }
 
 func (f *workflowFixture) withVirtualCheckouts(checkouts ...virtualGitCheckout) {
-	f.options.Dependencies.InspectGit = func(ctx context.Context, path string) (cli.Inspection, error) {
-		for _, checkout := range checkouts {
-			if checkout.contains(path) {
-				return cli.InspectWithCommands(ctx, path, checkout)
-			}
-		}
-		return cli.Inspection{}, fmt.Errorf("%q: %w", path, gitmeta.ErrNotRepository)
-	}
+	f.options.Dependencies.RepositoryRegistrationGit = virtualGitRepositories(checkouts)
 	f.options.Dependencies.InitializeGig = func(string, string) error { return nil }
 }
 
