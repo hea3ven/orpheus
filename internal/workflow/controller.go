@@ -41,12 +41,6 @@ type ControllerBackend interface {
 // ControllerBackendFactory creates a workflow-capable backend for one repository.
 type ControllerBackendFactory func(task.RepositorySource) (ControllerBackend, error)
 
-// ControllerStore reads projected workflow history for controller views and batch discovery.
-type ControllerStore interface {
-	Load(repoID, taskID string) (taskstate.TaskState, error)
-	LoadForInspection(repoID, taskID string, sourceTerminal bool) (taskstate.TaskState, error)
-}
-
 // Controller drives persisted workflow phases and applies their typed transitions.
 // Each driver owns its sequence of operations; inspection does not select work.
 type Controller struct {
@@ -54,8 +48,7 @@ type Controller struct {
 	Sources        []task.RepositorySource
 	BackendFactory ControllerBackendFactory
 	ScanFactory    task.BackendFactory
-	RunStore       ControllerStore
-	WorkStore      phaseexec.Store
+	Store          taskstate.Store
 	Reporter       progress.Reporter
 	Logger         *slog.Logger
 	ProcessProbe   phaseexec.ProcessProbe

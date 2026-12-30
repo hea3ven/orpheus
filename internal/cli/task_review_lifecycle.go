@@ -125,8 +125,7 @@ func newTaskWorkflowController(
 			return invocationTaskBackend[workflow.ControllerBackend](deps, source)
 		},
 		ScanFactory:  deps.taskBackendFactory,
-		RunStore:     deps.taskStateStore,
-		WorkStore:    deps.taskStateStore.Workflows,
+		Store:        deps.taskStateStore,
 		Reporter:     newProgressRenderer(command, deps.terminal, deps.noColor(), logger),
 		Logger:       logger,
 		ProcessProbe: deps.processProbe,
