@@ -43,9 +43,23 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	}})
 	fixture.run("q\n", "task", "run", taskID)
 
+	var startedPID int
+	var startedStatus taskstate.RunStatus
+	fixture.agent.afterStart = func() error {
+		running, _ := fixture.loadFinalTask(taskID)
+		latest, ok := taskstate.LatestReview(running)
+		must.True(ok)
+		must.Len(latest.Steps, 2)
+		must.NotNil(latest.Steps[1].Execution)
+		startedPID = latest.Steps[1].Execution.ChildPID
+		startedStatus = latest.Steps[1].Execution.Status
+		return nil
+	}
 	stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
 	is.Empty(stdout)
+	is.Equal(4243, startedPID, "reviewer child PID must be persisted before task ownership is yielded")
+	is.Equal(taskstate.RunStatusRunning, startedStatus)
 	is.Contains(stderr, "◆ PUBLICATION\n")
 	approvedIdx := strings.Index(stderr, "    ✓ Approved (")
 	usageIdx := strings.Index(stderr, "    ✓ Captured agent usage\n")

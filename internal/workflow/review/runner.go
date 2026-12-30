@@ -51,8 +51,6 @@ type pipelineRunOptions struct {
 	AgentLauncher   agentexec.Launcher
 	Environment     []string
 	UsageCaptureEnv map[string]string
-	RecordChildPID  func(work.AttemptRef, int) error
-	AgentResults    phaseexec.AgentResults
 
 	Execution executionRequest
 }
@@ -297,7 +295,14 @@ func launchAgentReview(
 		slog.String("harness", execution.Harness),
 	)
 	span := logging.Start(opts.Context, opts.Logger, "review command", attrs...)
-	attached := phaseexec.AttachedAgents{Launcher: opts.AgentLauncher, RecordPID: opts.RecordChildPID}
+	attached := phaseexec.AttachedAgents{
+		Launcher: opts.AgentLauncher,
+		RecordPID: func(owner work.AttemptRef, pid int) error {
+			// Persist the child PID synchronously before yielding task ownership.
+			_, err := opts.Runner.Commit(context.Background(), ChildPIDChange(owner, pid))
+			return err
+		},
+	}
 	result := attached.Run(opts.Context, execution.Address, phaseexec.AgentRun{
 		Prepared: prepared, Execution: execution, Workdir: opts.Workdir, Branch: opts.Branch,
 		Stdout: output.Stdout, Stderr: output.Stderr,
@@ -379,7 +384,7 @@ func recordAgentReviewExecution(opts pipelineRunOptions, step Step, address work
 	if result.Err != nil && result.Exit != nil && result.Exit.Code == 0 {
 		observation.ExecutionFailure = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: result.Err.Error()}
 	}
-	committed, terminalErr, usageErr := opts.AgentResults.ProcessThenUsage(opts.Context,
+	committed, terminalErr, usageErr := (phaseexec.AgentResults{Commit: opts.Runner.Commit}).ProcessThenUsage(opts.Context,
 		ProcessChange(observation), UsageChange(address, result.Usage))
 	rec := reviewerExecutionRecord{committed: committed}
 	if terminalErr != nil {
