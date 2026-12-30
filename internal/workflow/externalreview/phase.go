@@ -41,7 +41,7 @@ type Service struct {
 	checkpointed    bool
 	branchResult    *branchsync.TaskBranchSyncResult
 	resolver        *branchsync.PreparedConflictResolution
-	pendingResolver *branchsync.PendingConflictResolution
+	pendingResolver branchsync.PendingConflictResolution
 	done            bool
 }
 
@@ -96,9 +96,7 @@ func (s *Service) Execute(
 ) (work.State, error) {
 	s.afterExecute = nil
 	saved, err := execute(ctx, current, op)
-	if err != nil && s.pendingResolver != nil {
-		s.finishUnverifiedResolver(ctx, err)
-	}
+	s.pendingResolver.CompleteOnError(ctx, err)
 	afterExecute := s.afterExecute
 	s.afterExecute = nil
 	if afterExecute != nil {
@@ -108,11 +106,9 @@ func (s *Service) Execute(
 }
 
 // Next never enters Finalization or selects a new publication or task review.
-func (s *Service) Next(current work.State, intent Intent) (selection phaseexec.Selection[Request, Outcome], err error) {
+func (s *Service) Next(ctx context.Context, current work.State, intent Intent) (selection phaseexec.Selection[Request, Outcome], err error) {
 	defer func() {
-		if err != nil && s.pendingResolver != nil {
-			s.finishUnverifiedResolver(context.Background(), err)
-		}
+		s.pendingResolver.CompleteOnError(ctx, err)
 	}()
 	if current.RepositoryID != s.Repository.ID || current.TaskID != s.Task.ID {
 		return phaseexec.Selection[Request, Outcome]{}, errors.New("external review state belongs to a different task")
@@ -429,9 +425,8 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 		recovery := syncRecovery{ref: ref, opts: opts, checkpoint: sync.Checkpoint, resolver: true}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			observed, err := branchsync.CommitTaskBranchConflictResolution(ctx, s.Git, opts, s.branchResult.ConflictFiles)
-			pending := s.takePendingResolver()
 			if err != nil {
-				pending.ExpandOutput()
+				s.pendingResolver.ExpandOutput()
 				unresolved := observed.HasUnresolvedConflicts()
 				if unresolved {
 					s.reportUnresolvedConflicts(observed.ConflictFiles)
@@ -439,10 +434,10 @@ func (s *Service) commitOperation(ref work.AttemptRef, opts branchsync.TaskBranc
 					s.reportCommitResolutionFailed()
 				}
 				res, rollbackErr := s.recoverFailureWithStatus(ctx, recovery, fmt.Errorf("complete resolved merge for task %s: %w", s.Task.ID, err))
-				pending.ReportVerificationFailure(ctx, s.reporter(), unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
+				s.pendingResolver.CompleteVerificationFailure(ctx, unresolved, err, s.resolverRecoveryAdvice(rollbackErr))
 				return res
 			}
-			pending.ReportVerified(s.reporter())
+			s.pendingResolver.CompleteVerified()
 			head := observed.Head
 			s.afterExecute = func(_ work.State, err error) {
 				if err != nil {

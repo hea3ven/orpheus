@@ -54,7 +54,7 @@ type Service struct {
 	metadataObserved bool
 	resolverLaunch   *branchsync.PreparedConflictResolution
 	resolverObserved bool
-	pendingResolver  *branchsync.PendingConflictResolution
+	pendingResolver  branchsync.PendingConflictResolution
 }
 
 // Request is a decision about recovery of an interrupted local operation.
@@ -86,9 +86,7 @@ func (s *Service) StartAfter(review work.AttemptRef) { s.entry = &review }
 // Next selects one operation or returns a stop or recorded delivery.
 func (s *Service) Next(ctx context.Context, current work.State) (selection PhaseSelection, err error) {
 	defer func() {
-		if err != nil && s.pendingResolver != nil {
-			s.finishUnverifiedResolver(ctx, err)
-		}
+		s.pendingResolver.CompleteOnError(ctx, err)
 	}()
 	w := lastWorkflow(&current)
 	if s.entry != nil && !s.entered(current, w) {
@@ -147,9 +145,7 @@ func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.
 	if afterExecute != nil {
 		afterExecute(err)
 	}
-	if err != nil && s.pendingResolver != nil {
-		s.finishUnverifiedResolver(ctx, err)
-	}
+	s.pendingResolver.CompleteOnError(ctx, err)
 	if err == nil && !delivered && s.Logger != nil {
 		s.logDelivery(ctx, saved)
 	}
