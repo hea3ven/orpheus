@@ -51,15 +51,19 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	assert.Equal(t, map[string]any{"review_scope": "incremental"}, readWorkflowInspection(t, f.workflowFixture, taskID)["experiments"])
 	checkout := f.requireTaskWorktree(repo, taskID)
 
-	// Retrying an existing workflow preserves its recorded selection regardless of env and never re-randomizes.
+	// Retrying or reconfiguring an existing workflow preserves its recorded selection regardless of env and never re-randomizes.
 	f.options.Dependencies.RandIntN = failIfRandomized
-	for _, envVal := range []string{"invalid", "full"} {
-		f.options.Environment[env] = envVal
+	for _, tc := range []struct {
+		envVal, prDraft string
+	}{{"invalid", "true"}, {"full", "false"}} {
+		f.options.Environment[env] = tc.envVal
+		f.mustExecute("task", "config", taskID, "--pr-draft", tc.prDraft)
 		f.mustExecute("task", "run", taskID)
 	}
 	assert.Len(t, f.agent.launches, 3, "retries still launch with the captured selection")
 	original, originalTask := f.loadFinalTask(taskID)
 	require.Len(t, original.Work.Workflows, 1)
+	assert.Equal(t, new(false), original.Work.Workflows[0].Config.PRDraft)
 	assert.Equal(t, map[string]string{"review_scope": "incremental"}, original.Work.Workflows[0].Experiments)
 
 	// Invalid explicit selection on task reset fails without modifying state or checkout.
@@ -101,6 +105,9 @@ func TestIntegrationWorkflowCapturesRegisteredExperimentsOnlyForNewWork(t *testi
 	f.options.Environment[env] = "incremental"
 	f.options.Dependencies.RandIntN = failIfRandomized
 	f.mustExecute("task", "start", overrideTaskID)
+	assert.Equal(t, map[string]any{"review_scope": "incremental"}, readWorkflowInspection(t, f.workflowFixture, overrideTaskID)["experiments"])
+	f.options.Environment[env] = "invalid"
+	f.mustExecute("task", "config", overrideTaskID, "--repo-root")
 	assert.Equal(t, map[string]any{"review_scope": "incremental"}, readWorkflowInspection(t, f.workflowFixture, overrideTaskID)["experiments"])
 
 	// Another fresh workflow with unset env draws independently from RandIntN.

@@ -79,8 +79,6 @@ type Dependencies struct {
 	CaptureUsage func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 	// InspectResumeSession observes a prior session before preparing an implementation repair.
 	InspectResumeSession agent.ResumeSessionInspector
-	// CaptureExperiments resolves registered selections from the invocation's environment.
-	CaptureExperiments func(lookup func(string) string) (map[string]string, error)
 	// RandIntN overrides uniform random integer selection in [0, n) for default experiment assignment.
 	RandIntN func(int) int
 	// Now overrides the current UTC clock for time-windowed read commands.

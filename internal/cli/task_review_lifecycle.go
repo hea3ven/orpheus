@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/hea3ven/orpheus/internal/experimentcatalog"
 	"github.com/hea3ven/orpheus/internal/logging"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -134,15 +133,15 @@ func newTaskWorkflowController(
 		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
 			return deps.taskBackendFactory(source)
 		}},
-		CaptureExperiments: workflowExperimentCapture(deps, root.commandOptions.Dependencies),
-		DispatchGit:        deps.dispatchGit,
-		OutputGit:          deps.outputGit,
-		CandidateGit:       deps.reviewCandidateGit,
-		ReviewEffects:      effects,
+		DispatchGit:   deps.dispatchGit,
+		OutputGit:     deps.outputGit,
+		CandidateGit:  deps.reviewCandidateGit,
+		ReviewEffects: effects,
 
 		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger, diagnostics: root.diagnostics},
 		AgentLauncher:        deps.agentLauncher,
-		Environment:          environmentEntries(deps.environment),
+		Environment:          deps.environment,
+		RandIntN:             deps.randIntN,
 		UsageCaptureEnv:      deps.usageCaptureEnvironment(),
 		InspectResumeSession: deps.inspectResumeSession,
 		ReviewPresentation: taskReviewPresentation{
@@ -177,17 +176,5 @@ func newSyncConflictAgentResolver(
 		usageEnvironment: deps.usageCaptureEnvironment(),
 		captureUsage:     deps.captureUsage,
 		logger:           logger,
-	}
-}
-
-func workflowExperimentCapture(deps *invocationDependencies, overrides Dependencies) func() (map[string]string, error) {
-	capture := overrides.CaptureExperiments
-	if capture == nil {
-		capture = func(lookup func(string) string) (map[string]string, error) {
-			return experimentcatalog.Capture(lookup, overrides.RandIntN)
-		}
-	}
-	return func() (map[string]string, error) {
-		return capture(deps.environmentValue)
 	}
 }

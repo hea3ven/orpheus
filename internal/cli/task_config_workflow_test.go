@@ -77,9 +77,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	}
 
 	// task start persists intent-only workflow without Git or task-source mutation.
-	f.options.Dependencies.CaptureExperiments = func(func(string) string) (map[string]string, error) {
-		return map[string]string{"mode": "v2"}, nil
-	}
+	f.options.Environment["ORPHEUS_EXPERIMENT_REVIEW_SCOPE"] = "incremental"
 	stdout, stderr := f.mustExecute("task", "start", taskID, "--repo-root", "--interactive", "--agent", "custom-impl", "--pipeline", "fast", "--integration-flow", "direct-merge", "--pr-draft=false")
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "Task "+taskID+" started")
@@ -98,7 +96,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 		ReviewPipeline:  "fast",
 		IntegrationFlow: "direct-merge", PRDraft: new(false),
 	}, startedState.Work.Workflows[0].Config)
-	assert.Equal(t, map[string]string{"mode": "v2"}, startedState.Work.Workflows[0].Experiments)
+	assert.Equal(t, map[string]string{"review_scope": "incremental"}, startedState.Work.Workflows[0].Experiments)
 
 	// Re-starting an already started task is refused.
 	_, _, err = f.execute("task", "start", taskID)
@@ -112,8 +110,9 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Contains(t, wfText, "Review pipeline: fast")
 	assert.Contains(t, wfText, "Integration flow: direct-merge")
 	assert.Contains(t, wfText, "PR draft: false")
-	assert.Contains(t, wfText, "Experiment: mode=v2")
+	assert.Contains(t, wfText, "Experiment: review_scope=incremental")
 	wfJSON := readWorkflowInspection(t, f.workflowFixture, taskID)
+	assert.Equal(t, map[string]any{"review_scope": "incremental"}, wfJSON["experiments"])
 	assert.Equal(t, map[string]any{
 		"work_directory":   "repo_root",
 		"implementer":      "custom-impl",
@@ -131,6 +130,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.NotContains(t, listAttention, taskID)
 
 	// Before preparation, task config can toggle --repo-root and update/clear --agent and --pipeline.
+	f.options.Environment["ORPHEUS_EXPERIMENT_REVIEW_SCOPE"] = "invalid"
 	_, _, err = f.execute("task", "config", taskID, "--integration-flow=pull-request", "--pr-draft=maybe")
 	require.ErrorContains(t, err, "--pr-draft")
 	preserved, _ := f.loadFinalTask(taskID)
@@ -145,6 +145,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 		ReviewPipeline:  "strict",
 		IntegrationFlow: "pull-request", PRDraft: new(true),
 	}, cfgAfterPrePrep.Work.ActiveWorkflow().Config)
+	assert.Equal(t, map[string]string{"review_scope": "incremental"}, cfgAfterPrePrep.Work.ActiveWorkflow().Experiments)
 
 	// task run prepares repo-root, activates task source, runs custom-impl, and enters strict review (pauses on failing check).
 	f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("filters.conf", "v1\n") })
@@ -227,6 +228,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	require.Len(t, afterCleared.Reviews[2].Steps, 1)
 	assert.Equal(t, "standard-approval", afterCleared.Reviews[2].Steps[0].Name)
 	assert.Equal(t, taskstate.ReviewStatusPassed, afterCleared.Reviews[2].Status)
+	assert.Equal(t, map[string]string{"review_scope": "incremental"}, afterCleared.Work.ActiveWorkflow().Experiments)
 }
 
 func TestIntegrationWorkflowLegacyFormat3StateWithoutConfigAdvancesWithDefaults(t *testing.T) {
