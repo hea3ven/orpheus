@@ -100,13 +100,11 @@ type workflowReadPublication struct {
 	ReviewOutcome       string                 `json:"review_outcome"`
 	ReviewedDestination reviewReadDestination  `json:"reviewed_destination"`
 	Input               workflowReadInput      `json:"input"`
-	Comparison          workflowReadComparison `json:"comparison"`
 	Flow                string                 `json:"flow"`
 	PRDraft             *bool                  `json:"pr_draft"`
 	Destination         reviewReadDestination  `json:"destination"`
 	Operation           string                 `json:"operation"`
 	Effects             []string               `json:"effects"`
-	Consented           bool                   `json:"consented"`
 	DeliveryObservedAt  *time.Time             `json:"delivery_observed_at"`
 	PublicCommit        *string                `json:"public_commit"`
 	PublicTree          *string                `json:"public_tree"`
@@ -119,11 +117,6 @@ type workflowReadInput struct {
 	Code        workflowReadCode `json:"code"`
 	RetainedRef string           `json:"retained_ref"`
 	Provenance  string           `json:"provenance"`
-}
-
-type workflowReadComparison struct {
-	Relationship string `json:"relationship"`
-	Changes      string `json:"changes"`
 }
 
 type workflowReadPROutcome struct {
@@ -252,9 +245,8 @@ func readWorkflowPublication(number int, p *workflow.PublicationView) *workflowR
 	r := &workflowReadPublication{
 		PhaseNumber: p.Phase.Phase + 1, Review: reviewReadAttemptRef{Workflow: number, Attempt: p.ReviewAttempt}, ReviewOutcome: string(p.ReviewOutcome),
 		ReviewedDestination: readWorkflowDestination(p.ReviewedDestination), Destination: readWorkflowDestination(p.Destination),
-		Input:      workflowReadInput{Code: readWorkflowCode(p.Input.Code.CodeIdentity), RetainedRef: p.Input.Code.RetainedRef, Provenance: string(p.Input.Provenance)},
-		Comparison: workflowReadComparison{Relationship: p.Comparison.Relationship, Changes: p.Comparison.Changes},
-		Flow:       p.Flow, Operation: p.Operation, Effects: append([]string{}, p.Effects...), Consented: p.Consented,
+		Input: workflowReadInput{Code: readWorkflowCode(p.Input.Code.CodeIdentity), RetainedRef: p.Input.Code.RetainedRef, Provenance: p.Input.Provenance},
+		Flow:  p.Flow, Operation: p.Operation, Effects: append([]string{}, p.Effects...),
 		DeliveryObservedAt: reviewReadTime(p.DeliveryObservedAt), PublicCommit: optionalTaskShowString(p.PublicCommit), PublicTree: optionalTaskShowString(p.PublicTree), PRURL: optionalTaskShowString(p.PRURL),
 	}
 	if p.Delivered != nil {

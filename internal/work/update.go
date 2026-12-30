@@ -71,7 +71,7 @@ func (g *changeGuard) workflow(before, after *Workflow, active bool) {
 		g.same(before.ResetRequestedAt, after.ResetRequestedAt, "pending reset authorization")
 	}
 	if !active || before.PublicationLocked() {
-		g.same(before.Publication, after.Publication, "publication content after consent")
+		g.same(before.Publication, after.Publication, "publication content after publication starts")
 	}
 	g.prefix(before.ReviewContracts, after.ReviewContracts, "review contracts")
 	g.threads(before.Threads, after.Threads, active)
@@ -425,93 +425,117 @@ func (g *changeGuard) reviewContract(before, after *Workflow, old, next *ReviewP
 	}
 }
 
-// historicalPublication permits only telemetry supplementation on an existing resolver.
+// historicalPublication permits only telemetry supplementation on existing direct-sync resolvers.
 func (g *changeGuard) historicalPublication(before, after *PublicationPhase) {
-	if before.DirectSync == nil || after.DirectSync == nil || before.DirectSync.Execution == nil || after.DirectSync.Execution == nil {
-		g.same(before, after, "historical phase")
+	old, next := *before, *after
+	old.DirectSyncs, next.DirectSyncs = nil, nil
+	g.same(old, next, "historical phase")
+	if !g.same(len(before.DirectSyncs), len(after.DirectSyncs), "historical direct syncs") {
 		return
 	}
-	old, next := *before, *after
-	oldSync, nextSync := *old.DirectSync, *next.DirectSync
-	oldSync.Execution, nextSync.Execution = nil, nil
-	old.DirectSync, next.DirectSync = &oldSync, &nextSync
-	g.same(old, next, "historical phase")
-	prior, current := before.DirectSync.Execution, after.DirectSync.Execution
-	g.same(prior.Process, current.Process, "historical resolver process")
-	g.same(prior.SupervisorPID, current.SupervisorPID, "historical resolver supervisor PID")
-	g.same(prior.ChildPID, current.ChildPID, "historical resolver child PID")
-	g.execution(*prior, *current)
-}
-
-func (g *changeGuard) directPublication(before, next *PublicationPhase) {
-	g.directSync(before.DirectSync, next.DirectSync)
-	if before.Integration != nil {
-		if next.Integration == nil {
-			g.same(before.Integration, next.Integration, "integration")
-			return
-		}
-		old, current := *before.Integration, *next.Integration
-		old.Result, current.Result = nil, nil
-		old.InvalidatedAt, current.InvalidatedAt = nil, nil
-		g.assigned(before.Integration.InvalidatedAt, next.Integration.InvalidatedAt, "integration invalidation")
-		g.same(old, current, "integration intent")
-		g.assigned(before.Integration.Result, next.Integration.Result, "integration result")
+	for i := range before.DirectSyncs {
+		g.directSync(&before.DirectSyncs[i], &after.DirectSyncs[i], false)
 	}
 }
 
 func (g *changeGuard) publication(before, next *PublicationPhase) {
-	g.same(before.Review, next.Review, "publication review")
-	g.same(before.Input, next.Input, "publication input")
-	g.same(before.Destination, next.Destination, "publication destination")
-	g.same(before.Comparison, next.Comparison, "publication comparison")
 	g.same(before.Target, next.Target, "publication target")
-	g.assigned(before.Consent, next.Consent, "publication authorization")
-	g.assigned(before.Delivery, next.Delivery, "observed delivery")
+	if before.Delivery != nil {
+		g.deliveredPublication(before, next)
+		return
+	}
+	if before.Packaging != nil && before.Packaging.Public != nil {
+		g.same(before.Input, next.Input, "publication input after packaging")
+		g.same(before.Packaging, next.Packaging, "packaged public commit")
+	}
 	g.assigned(before.PrivateRefsReleasedAt, next.PrivateRefsReleasedAt, "private history release")
-	g.same(before.PreparedFrom, next.PreparedFrom, "public preparation owner")
-	g.same(before.SyncFrom, next.SyncFrom, "public sync owner")
-	g.directPublication(before, next)
-	if before.Operation != nil {
-		if next.Operation == nil {
-			g.same(before.Operation, next.Operation, "publication operation")
-			return
-		}
-		old, current := *before.Operation, *next.Operation
-		old.Public, current.Public = nil, nil
-		old.InputChanges, current.InputChanges = "", ""
-		if before.Operation.InputChanges != "" {
-			g.same(before.Operation.InputChanges, next.Operation.InputChanges, "packaging input changes")
-		}
-		old.PRCreationStartedAt, current.PRCreationStartedAt = nil, nil
-		g.same(old, current, "publication operation intent")
-		g.assigned(before.Operation.Public, next.Operation.Public, "packaged public commit")
-		g.assigned(before.Operation.PRCreationStartedAt, next.Operation.PRCreationStartedAt, "PR creation intent")
+	g.assigned(before.PRCreationStartedAt, next.PRCreationStartedAt, "PR creation intent")
+	g.assigned(before.Delivery, next.Delivery, "observed delivery")
+	g.directSyncs(before.DirectSyncs, next.DirectSyncs)
+	g.directIntegrations(before.Integrations, next.Integrations)
+}
+
+func (g *changeGuard) deliveredPublication(before, next *PublicationPhase) {
+	g.same(before.Input, next.Input, "delivered publication input")
+	g.same(before.Packaging, next.Packaging, "delivered publication packaging")
+	g.assigned(before.PrivateRefsReleasedAt, next.PrivateRefsReleasedAt, "private history release")
+	g.same(before.PRCreationStartedAt, next.PRCreationStartedAt, "delivered PR creation intent")
+	g.same(before.Delivery, next.Delivery, "observed delivery")
+	g.same(before.Integrations, next.Integrations, "delivered direct integrations")
+	if !g.same(len(before.DirectSyncs), len(next.DirectSyncs), "delivered direct syncs") {
+		return
+	}
+	for i := range before.DirectSyncs {
+		g.directSync(&before.DirectSyncs[i], &next.DirectSyncs[i], false)
 	}
 }
 
-func (g *changeGuard) directSync(before, next *DirectPublicationSync) {
-	if before == nil {
+func (g *changeGuard) directSyncs(before, next []DirectPublicationSync) {
+	if len(next) < len(before) {
+		g.errors = append(g.errors, fmt.Errorf("direct syncs are append-only"))
 		return
 	}
-	if next == nil {
-		g.same(before, next, "direct sync")
+	for i := range before {
+		active := i == len(before)-1 && !before[i].Settled()
+		g.directSync(&before[i], &next[i], active)
+	}
+}
+
+func (g *changeGuard) directSync(before, next *DirectPublicationSync, active bool) {
+	g.same(before.StartedAt, next.StartedAt, "direct sync start")
+	g.same(before.Source, next.Source, "direct sync source")
+	g.same(before.Destination, next.Destination, "direct sync destination")
+	if active {
+		g.activeDirectSync(before, next)
 		return
 	}
-	old, current := *before, *next
-	old.Result, current.Result = nil, nil
-	old.Execution, current.Execution = nil, nil
-	old.ConflictFiles, current.ConflictFiles = nil, nil
-	g.same(old, current, "direct sync intent")
+	g.settledDirectSync(before, next)
+}
+
+func (g *changeGuard) activeDirectSync(before, next *DirectPublicationSync) {
 	g.assigned(before.Result, next.Result, "synced public commit")
+	g.assigned(before.Recovery, next.Recovery, "direct sync recovery")
 	if before.ConflictFiles != nil {
 		g.same(before.ConflictFiles, next.ConflictFiles, "sync conflict files")
 	}
-	if before.Execution != nil {
-		if next.Execution == nil {
-			g.same(before.Execution, next.Execution, "sync execution")
-		} else {
-			g.execution(*before.Execution, *next.Execution)
-		}
+	if before.Execution == nil {
+		return
 	}
+	if next.Execution == nil {
+		g.same(before.Execution, next.Execution, "sync execution")
+		return
+	}
+	g.execution(*before.Execution, *next.Execution)
+}
 
+func (g *changeGuard) settledDirectSync(before, next *DirectPublicationSync) {
+	g.same(before.Result, next.Result, "settled direct sync result")
+	g.same(before.Recovery, next.Recovery, "settled direct sync recovery")
+	g.same(before.ConflictFiles, next.ConflictFiles, "settled direct sync conflict files")
+	if before.Execution == nil || next.Execution == nil {
+		g.same(before.Execution, next.Execution, "settled direct sync execution")
+		return
+	}
+	g.same(before.Execution.Process, next.Execution.Process, "historical resolver process")
+	g.same(before.Execution.SupervisorPID, next.Execution.SupervisorPID, "historical resolver supervisor PID")
+	g.same(before.Execution.ChildPID, next.Execution.ChildPID, "historical resolver child PID")
+	g.execution(*before.Execution, *next.Execution)
+}
+
+func (g *changeGuard) directIntegrations(before, next []DirectIntegration) {
+	if len(next) < len(before) {
+		g.errors = append(g.errors, fmt.Errorf("direct integrations are append-only"))
+		return
+	}
+	for i := range before {
+		if before[i].Recovery != nil {
+			g.same(before[i], next[i], "recovered direct integration")
+			continue
+		}
+		g.same(before[i].Sync, next[i].Sync, "integration sync")
+		g.same(before[i].StartedAt, next[i].StartedAt, "integration start")
+		g.assigned(before[i].Result, next[i].Result, "integration result")
+		g.assigned(before[i].InvalidatedAt, next[i].InvalidatedAt, "integration invalidation")
+		g.assigned(before[i].Recovery, next[i].Recovery, "integration recovery")
+	}
 }

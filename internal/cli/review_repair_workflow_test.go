@@ -75,7 +75,7 @@ func TestIntegrationWorkflowTaskRunAutonomousReviewFollowUpRepairsCheckAndRetain
 	is.Equal("fix: repair discovered issue", repairPhase.Completion.CommitSubject)
 	is.Equal(&work.OutputRef{Phase: 1}, repairPhase.Input)
 	is.Equal([]work.FindingRef{{Phase: 2, Step: 0, Finding: 0}}, repairPhase.TargetFindings)
-	reviewed := w.Phases[5].(*work.PublicationPhase).Input.Code.Commit
+	reviewed := w.Phases[5].(*work.PublicationPhase).Input.Commit
 	is.Equal(state.Runs[0].Completion.Commit, checkout.commits[reviewed].parent)
 	is.Equal(reviewed, state.Runs[1].Completion.Commit)
 	scope := w.Phases[4].(*work.ReviewPhase).Scope
@@ -148,7 +148,7 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *
 		"  Destination: origin/main",
 		"  Input: R2 (" + r2Short + ")",
 	}, "\n")+"\n")
-	is.Equal(1, strings.Count(stderr, "  ✓ Squashed changes into public commit "+pubPhase.Operation.Public.Commit[:7]+"\n"))
+	is.Equal(1, strings.Count(stderr, "  ✓ Squashed changes into public commit "+pubPhase.Packaging.Public.Commit[:7]+"\n"))
 	is.NotContains(stderr, "  Reviewed: ")
 	is.NotContains(stderr, "  Public commit: ")
 	is.NotContains(stderr, "Destination changed since review")
@@ -157,7 +157,7 @@ func TestIntegrationWorkflowTaskRunManualSendBackAndApprovalPublishTheRepair(t *
 	is.NotContains(stderr, "requires changes")
 	is.True(strings.HasSuffix(stderr, "◆ EXTERNAL REVIEW\n  Awaiting external review\n"), "transcript must end at the last meaningful outcome without a completion footer; got:\n%s", stderr)
 	is.Contains(stderr, strings.Join([]string{
-		"  ✓ Squashed changes into public commit " + pubPhase.Operation.Public.Commit[:7],
+		"  ✓ Squashed changes into public commit " + pubPhase.Packaging.Public.Commit[:7],
 		"  ✓ Pushed " + checkout.branch,
 		"  ✓ Created PR " + fixturePRURL,
 		"  ✓ Linked PR to task",
@@ -405,7 +405,6 @@ func assertPRDelivered(t *testing.T, state taskstate.TaskState) *work.Publicatio
 	external, ok := w.LastPhase().(*work.ExternalReviewPhase)
 	require.True(t, ok, "passed review continues to external PR review")
 	plan := w.Phases[external.Publication.Phase].(*work.PublicationPhase)
-	require.NotNil(t, plan.Consent)
 	require.IsType(t, &work.PullRequestDelivery{}, plan.Delivery)
 	assert.Equal(t, fixturePRURL, plan.Delivery.(*work.PullRequestDelivery).PullRequest.URL)
 	return plan

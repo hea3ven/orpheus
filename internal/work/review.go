@@ -359,3 +359,69 @@ func (w *Workflow) FixedDestination() *Destination {
 	}
 	return nil
 }
+
+func stepTime(step ReviewStep) time.Time {
+	at := stepResultTime(step)
+	for _, failure := range readOnlyFailures(step) {
+		if failure.At.After(at) {
+			at = failure.At
+		}
+	}
+	return at
+}
+
+func stepResultTime(step ReviewStep) time.Time {
+	var at time.Time
+	switch step := step.(type) {
+	case *CheckStep:
+		if step != nil && step.Result != nil {
+			at = step.Result.FinishedAt
+		}
+		if step != nil && step.StartFailure != nil {
+			at = step.StartFailure.At
+		}
+		if step != nil && step.Interruption != nil {
+			at = step.Interruption.At
+		}
+	case *AgentReviewStep:
+		if step != nil {
+			at = executionFinishTime(&step.Execution)
+			if step.ExecutionFailure != nil && step.ExecutionFailure.At.After(at) {
+				at = step.ExecutionFailure.At
+			}
+		}
+	case *ManualReviewStep:
+		at = manualStepTime(step)
+	}
+	return at
+}
+
+func dispositionTime(disposition FindingDisposition) time.Time {
+	switch disposition := disposition.(type) {
+	case *RepairRequired:
+		if disposition != nil {
+			return disposition.At
+		}
+	case *PromotedFinding:
+		if disposition != nil {
+			return disposition.At
+		}
+	case *WaivedFinding:
+		if disposition != nil {
+			return disposition.At
+		}
+	case *DismissedFinding:
+		if disposition != nil {
+			return disposition.At
+		}
+	case *DowngradedFinding:
+		if disposition != nil {
+			return disposition.At
+		}
+	case *AddressedFinding:
+		if disposition != nil {
+			return disposition.At
+		}
+	}
+	return time.Time{}
+}

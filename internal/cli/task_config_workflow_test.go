@@ -231,7 +231,7 @@ func TestIntegrationWorkflowTaskStartConfigAndPersistedOverridesAcrossPausesAndR
 	assert.Equal(t, map[string]string{"review_scope": "incremental"}, afterCleared.Work.ActiveWorkflow().Experiments)
 }
 
-func TestIntegrationWorkflowLegacyFormat3StateWithoutConfigAdvancesWithDefaults(t *testing.T) {
+func TestIntegrationWorkflowStateWithoutConfigAdvancesWithDefaults(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID := f.withOpenTask()
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
@@ -244,7 +244,7 @@ func TestIntegrationWorkflowLegacyFormat3StateWithoutConfigAdvancesWithDefaults(
 	repo.refs[baselineRef] = baseline
 	require.NoError(t, f.backend.MarkInProgress(t.Context(), taskID, branch, dir))
 
-	legacyYAML := "format_version: 3\nstate:\n  version: 1\n  repository_id: alpha\n  task_id: " + taskID + "\n  workflows:\n    - reset_requested_at: null\n      experiments: null\n      publication: null\n      review_contracts: null\n      threads: null\n      phases:\n        - kind: preparation\n          value:\n            reset_target: null\n            context:\n              directory: " + dir + "\n              task_branch: " + branch + "\n              checkpoint_ref: " + baselineRef + "\n              baseline:\n                commit: " + baseline + "\n                tree: " + memoryTreeID(map[string]string{"filters.conf": "all\n"}) + "\n            established_at: 2026-01-01T12:00:00Z\n"
+	legacyYAML := "format_version: 4\nstate:\n  version: 1\n  repository_id: alpha\n  task_id: " + taskID + "\n  workflows:\n    - reset_requested_at: null\n      experiments: null\n      publication: null\n      review_contracts: null\n      threads: null\n      phases:\n        - kind: preparation\n          value:\n            reset_target: null\n            context:\n              directory: " + dir + "\n              task_branch: " + branch + "\n              checkpoint_ref: " + baselineRef + "\n              baseline:\n                commit: " + baseline + "\n                tree: " + memoryTreeID(map[string]string{"filters.conf": "all\n"}) + "\n            established_at: 2026-01-01T12:00:00Z\n"
 	decoded, err := workstate.Decode([]byte(legacyYAML))
 	require.NoError(t, err)
 	decoded.Version = 0

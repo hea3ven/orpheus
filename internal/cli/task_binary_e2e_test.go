@@ -98,7 +98,8 @@ exit 9
 	threads := state.Work.ActiveWorkflow().Threads
 	must.Len(threads, 1)
 	is.Equal("Consider extracting the helper.\n\nKeep existing callers.", threads[0].Comments[0].Body)
-	is.NotNil(state.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase).Consent)
+	is.IsType(&work.PublicationPhase{}, state.Work.ActiveWorkflow().LastPhase())
+	is.True(state.Work.ActiveWorkflow().PublicationLocked())
 }
 func buildOrpheusTestBinary(t *testing.T, sourceRoot string) string {
 	t.Helper()

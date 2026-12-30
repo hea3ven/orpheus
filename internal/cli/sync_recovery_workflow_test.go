@@ -883,8 +883,8 @@ func TestIntegrationWorkflowPublicationRetriesPRLookupWithoutRepublishing(t *tes
 	pending, item := f.loadFinalTask(taskID)
 	assert.Empty(t, item.OrpheusMetadata().PRURL)
 	phase := pending.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	require.NotNil(t, phase.Operation.Public)
-	public := phase.Operation.Public.Commit
+	require.NotNil(t, phase.Packaging.Public)
+	public := phase.Packaging.Public.Commit
 	assert.Equal(t, public, pr.repo.originHeads[checkout.branch])
 	pr.findError = nil
 	f.run("", "task", "run", taskID)

@@ -80,7 +80,7 @@ checkpoint order; one failed write must not suppress the next attempt.
 The first access reads and validates the document, or records absence as
 version zero. Loads return independent copies of the committed tree. Saves
 check identity, version and successor rules against that tree, normalize
-times to UTC, and encode one format-3 document. Only successful atomic
+times to UTC, and encode one format-4 document. Only successful atomic
 replacement advances the committed snapshot. Closing discards it; edits
 and failed saves cannot leak through later projections or retries.
 

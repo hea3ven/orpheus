@@ -90,9 +90,10 @@ for a workflow. For available settings, run `orpheus repo config get --help`.
 
 ## Local workflow state
 
-Before switching to format 3, follow the
-[threaded review upgrade instructions](reviews.md#upgrade-to-threaded-review).
-Finish active workflows and stop older Orpheus processes before upgrading.
+Before switching to format 4, finish active workflows (including any pending
+publication or finalization) and stop older Orpheus processes before upgrading.
+Existing format-3 and format-2 workflow files remain readable read-only for
+inspection and statistics, without automatic migration or active continuation.
 Leave historical workflow files in place for inspection. This upgrade does not
 change task-source data, checkouts, or Git branches.
 
@@ -519,7 +520,7 @@ migrations or metadata updates—retry idempotently against that recorded commit
 rather than selecting a newer remote tip. Successful Preparation consumes the
 authorization; later runs preserve normal unfinished work. Earlier executions,
 revisions, threads, and publication records remain history, but the new workflow
-inherits no completion, approval, or publication consent. Reset never rewrites
+inherits no completion, approval, or publication state. Reset never rewrites
 remote branches or closes PRs. Live or unverifiable Orpheus executions prevent
 reset. Workflow numbers appear in headers only after a restart.
 

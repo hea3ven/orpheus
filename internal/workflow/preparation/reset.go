@@ -182,32 +182,9 @@ func pendingReset(snapshot *work.State, owner int) error {
 
 func resetPublicHistory(snapshot *work.State) []string {
 	commits := map[string]bool{}
-	keep := func(code *work.CodeIdentity) {
-		if code != nil {
-			commits[code.Commit] = true
-		}
-	}
 	for _, w := range snapshot.Workflows {
 		for _, phase := range w.Phases {
-			switch p := phase.(type) {
-			case *work.PublicationPhase:
-				if p.Operation != nil {
-					keep(p.Operation.Public)
-				}
-				if p.DirectSync != nil {
-					keep(p.DirectSync.Result)
-				}
-				if p.Integration != nil {
-					keep(p.Integration.Result)
-				}
-			case *work.ExternalReviewPhase:
-				for _, sync := range p.BranchSyncs {
-					if sync.LocalCommit != nil {
-						commits[sync.LocalCommit.Head] = true
-					}
-					commits[sync.Checkpoint.LocalHead] = true
-				}
-			}
+			collectPhasePublicCommits(commits, phase)
 		}
 	}
 	result := make([]string, 0, len(commits))
@@ -216,4 +193,37 @@ func resetPublicHistory(snapshot *work.State) []string {
 	}
 	slices.Sort(result)
 	return result
+}
+
+func collectPhasePublicCommits(commits map[string]bool, phase work.Phase) {
+	keep := func(code *work.CodeIdentity) {
+		if code != nil {
+			commits[code.Commit] = true
+		}
+	}
+	switch p := phase.(type) {
+	case *work.PublicationPhase:
+		if p.Packaging != nil {
+			keep(p.Packaging.Public)
+		}
+		for i := range p.DirectSyncs {
+			keep(p.DirectSyncs[i].Result)
+			if p.DirectSyncs[i].Recovery != nil {
+				keep(&p.DirectSyncs[i].Recovery.Result)
+			}
+		}
+		for i := range p.Integrations {
+			keep(p.Integrations[i].Result)
+			if p.Integrations[i].Recovery != nil {
+				keep(&p.Integrations[i].Recovery.Result)
+			}
+		}
+	case *work.ExternalReviewPhase:
+		for _, sync := range p.BranchSyncs {
+			if sync.LocalCommit != nil {
+				commits[sync.LocalCommit.Head] = true
+			}
+			commits[sync.Checkpoint.LocalHead] = true
+		}
+	}
 }

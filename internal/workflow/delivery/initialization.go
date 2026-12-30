@@ -22,7 +22,7 @@ func (s *Service) reserve(review work.AttemptRef) phaseexec.Operation {
 		w := snapshot.ActiveWorkflow()
 		owner := work.AttemptRef{RepositoryID: snapshot.RepositoryID, TaskID: snapshot.TaskID, Workflow: wi, Phase: pi + 1}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			plan, err := s.initialPublication(ctx, w, owner, view)
+			plan, err := s.initialPublication(ctx, w, owner, work.ReviewRef{Phase: pi}, view)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -35,7 +35,7 @@ func (s *Service) reserve(review work.AttemptRef) phaseexec.Operation {
 	}}
 }
 
-func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owner work.AttemptRef, view taskstate.TaskState) (*work.PublicationPhase, error) {
+func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owner work.AttemptRef, reviewRef work.ReviewRef, view taskstate.TaskState) (*work.PublicationPhase, error) {
 	config, err := publication.LoadConfig(s.Paths)
 	if err != nil {
 		return nil, err
@@ -48,11 +48,11 @@ func (s *Service) initialPublication(ctx context.Context, w *work.Workflow, owne
 	if flow == publication.IntegrationFlowPullRequest {
 		target = &work.PullRequestTarget{Draft: publication.ResolvePRDraft(w.Config.PRDraft, s.Source.Repository.PRDraft, config.PRDraft)}
 	}
-	plan := &work.PublicationPhase{Review: work.ReviewRef{Phase: owner.Phase - 1}, Target: target}
-	if err := s.observePublicationInput(ctx, w, owner, plan); err != nil {
+	input, err := s.observePublicationInput(ctx, w, owner, reviewRef, work.CodeOutput{})
+	if err != nil {
 		return nil, err
 	}
-	return plan, nil
+	return &work.PublicationPhase{Target: target, Input: input}, nil
 }
 
 func (s *Service) refresh(owner work.AttemptRef) phaseexec.Operation {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -12,75 +11,89 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// continuation retains selection facts, not consent or delivery operations.
-func publicationContinuation(p *work.PublicationPhase) work.PublicationPhase {
-	return work.PublicationPhase{Review: p.Review, Input: p.Input, Destination: p.Destination, Comparison: p.Comparison, Target: p.Target}
-}
-
-func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow, owner work.AttemptRef, plan *work.PublicationPhase) error {
-	r := w.Phases[plan.Review.Phase].(*work.ReviewPhase)
-	reviewedRef := r.Scope.RevisionRef(plan.Review.Phase)
+func (s *Service) observePublicationInput(ctx context.Context, w *work.Workflow, owner work.AttemptRef, reviewRef work.ReviewRef, existing work.CodeOutput) (work.CodeOutput, error) {
+	r := w.Phases[reviewRef.Phase].(*work.ReviewPhase)
+	reviewedRef := r.Scope.RevisionRef(reviewRef.Phase)
 	latest, ok := w.LatestOutput()
 	if !ok || latest != reviewedRef {
-		return errors.New("controller-produced output requires its own review before publication")
+		return work.CodeOutput{}, errors.New("controller-produced output requires its own review before publication")
 	}
 	reviewed, err := w.Output(reviewedRef)
 	if err != nil {
-		return err
+		return work.CodeOutput{}, err
 	}
 	prepared := w.Context()
-	req := PublicationInputRequest{Directory: prepared.Directory, Branch: prepared.TaskBranch, Ref: phaseexec.PublicationInputNamespace(owner), Reviewed: revisions.Record{Commit: reviewed.Commit, Tree: reviewed.Tree, RetainedRef: reviewed.RetainedRef}}
+	req := PublicationInputRequest{
+		Directory: prepared.Directory,
+		Branch:    prepared.TaskBranch,
+		Ref:       phaseexec.PublicationInputNamespace(owner),
+		Reviewed:  revisions.Record{Commit: reviewed.Commit, Tree: reviewed.Tree, RetainedRef: reviewed.RetainedRef},
+	}
 	observed, err := ObservePublicationInput(ctx, s.Git, req)
 	if err != nil {
-		return err
+		return work.CodeOutput{}, err
 	}
-	code := work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: observed.Revision.Commit, Tree: observed.Revision.Tree}, RetainedRef: observed.Revision.RetainedRef}
-	unchanged := code.CodeIdentity == plan.Input.Code.CodeIdentity
-	if unchanged {
-		code.RetainedRef = plan.Input.Code.RetainedRef
+	code := work.CodeOutput{
+		CodeIdentity: work.CodeIdentity{Commit: observed.Commit, Tree: observed.Tree},
+		RetainedRef:  observed.RetainedRef,
 	}
-	provenance := work.InputOperator
-	if code.CodeIdentity == reviewed.CodeIdentity {
-		provenance = work.InputReviewed
+	if code.CodeIdentity == existing.CodeIdentity && existing.RetainedRef != "" {
+		code.RetainedRef = existing.RetainedRef
 	}
-	plan.Input = work.PublicationInput{Code: code, Provenance: provenance}
-	plan.Comparison = work.PublicationComparison{Relationship: observed.Relationship, Changes: observed.Changes}
-	plan.Destination, err = revisions.ObserveDestination(ctx, s.Git, prepared.Directory, w.FixedDestination().Branch)
-	return err
+	return code, nil
 }
 
-// refreshPublicationChange proposes an update without editing the selected publication.
+// refreshPublicationChange updates pre-packaging input in place on retry, or
+// verifies recorded public history once Packaging.Public has been established.
 func (s *Service) refreshPublicationChange(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Change, error) {
 	if p.Delivery != nil {
 		return nil, nil
 	}
-	if err := s.verifyPublicationOwnership(ctx, w); err != nil {
+	_, direct := p.Target.(*work.DirectMergeTarget)
+	if err := s.verifyPublicationOwnership(ctx, w, direct); err != nil {
 		return nil, err
 	}
-
-	if _, direct := p.Target.(*work.DirectMergeTarget); direct {
-		if prepared := w.PublicPreparation(p); prepared != nil && prepared.Operation != nil && prepared.Operation.Public != nil {
-			return s.refreshDirectPublication(ctx, owner, w, p)
-		}
-	}
-	if unchanged, err := s.recordedPublicationUnchanged(ctx, w, p); err != nil || unchanged {
-		return nil, err
-	}
-
-	plan := publicationContinuation(p)
-	if err := s.observePublicationInput(ctx, w, owner, &plan); err != nil {
-		return nil, err
-	}
-	if p.Operation != nil && plan.Input == p.Input {
-		plan.Destination = p.Destination
-	}
-	if reflect.DeepEqual(plan, publicationContinuation(p)) {
+	if p.NeedsPublicationRecovery() {
 		return nil, nil
 	}
-	return appendPublication(owner, &plan), nil
+	if p.Packaging == nil {
+		reviewRef, _, err := w.PublicationReview(owner.Phase)
+		if err != nil {
+			return nil, err
+		}
+		code, err := s.observePublicationInput(ctx, w, owner, reviewRef, p.Input)
+		if err != nil {
+			return nil, err
+		}
+		if code == p.Input {
+			return nil, nil
+		}
+		return change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+			p.Input = code
+			return true, nil
+		}), nil
+	}
+	if direct {
+		return s.refreshDirectPublication(ctx, owner, w, p)
+	}
+	return nil, s.verifyPackagedCheckout(ctx, w, *p.Packaging.Public)
 }
 
-func (s *Service) verifyPublicationOwnership(ctx context.Context, w *work.Workflow) error {
+func (s *Service) verifyPackagedCheckout(ctx context.Context, w *work.Workflow, expected work.CodeIdentity) error {
+	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
+	if err != nil {
+		return err
+	}
+	if current.Commit != expected.Commit || current.Tree != expected.Tree {
+		return fmt.Errorf(
+			"task branch changed after public commit %.7s was packaged; restore checkout to %s or reset the workflow with `orpheus task reset %s`",
+			expected.Commit, expected.Commit, s.Task.ID,
+		)
+	}
+	return nil
+}
+
+func (s *Service) verifyPublicationOwnership(ctx context.Context, w *work.Workflow, direct bool) error {
 	prepared := w.Context()
 	metadata := s.Task.OrpheusMetadata()
 	if !metadata.HasBranch || !metadata.HasWorktree || metadata.Branch != prepared.TaskBranch || metadata.Worktree != prepared.Directory {
@@ -88,11 +101,6 @@ func (s *Service) verifyPublicationOwnership(ctx context.Context, w *work.Workfl
 	}
 	if err := tasktarget.CheckBranchOwnership(ctx, s.Backend, s.Task.ID, prepared.TaskBranch); err != nil {
 		return err
-	}
-	p, publishing := w.LastPhase().(*work.PublicationPhase)
-	direct := false
-	if publishing {
-		_, direct = p.Target.(*work.DirectMergeTarget)
 	}
 	if direct || prepared.Directory == s.Source.Repository.Path {
 		return s.checkRootAvailable(ctx, prepared.TaskBranch)
@@ -105,63 +113,9 @@ func (s *Service) checkRootAvailable(ctx context.Context, branch string) error {
 	return tasktarget.CheckRepoRootAvailable(ctx, s.Paths, s.Backend, repo, s.Task.ID, tasktarget.Target{Branch: branch, Worktree: repo.Path})
 }
 
-func (s *Service) verifyPublicationInput(ctx context.Context, snapshot work.State, owner work.AttemptRef) error {
-	w := &snapshot.Workflows[owner.Workflow]
-	p := w.Phases[owner.Phase].(*work.PublicationPhase)
-	if err := s.verifyPublicationOwnership(ctx, w); err != nil {
-		return err
-	}
-	if p.PreparedFrom != nil {
-		current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
-		if err != nil {
-			return err
-		}
-		destination, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, w.FixedDestination().Branch)
-		if err != nil {
-			return err
-		}
-		if current.Commit != p.Input.Code.Commit || current.Tree != p.Input.Code.Tree || destination != p.Destination {
-			return phaseexec.ErrStaleInput
-		}
-		return nil
-	}
-	observed := publicationContinuation(p)
-	if err := s.observePublicationInput(ctx, w, owner, &observed); err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(observed, publicationContinuation(p)) {
-		return fmt.Errorf("%w: publication input or destination context changed; retry task run", phaseexec.ErrStaleInput)
-	}
-	return nil
-}
-
-func publicationReviewGap(input work.PublicationInput, reviewed string) string {
-	if input.Provenance == work.InputReviewed {
+func publicationReviewGap(input work.CodeOutput, reviewed work.CodeIdentity) string {
+	if input.CodeIdentity == reviewed {
 		return ""
 	}
-	return fmt.Sprintf("\n\n## Publication review gap\n\nPublication input %s (tree %s) differs from reviewed commit %s. These differences were not reviewed.", input.Code.Commit, input.Code.Tree, reviewed)
-}
-
-func (s *Service) recordedPublicationUnchanged(ctx context.Context, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
-	if p.Operation == nil {
-		return false, nil
-	}
-	if p.Operation.Public == nil {
-		return true, nil
-	}
-	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
-	if err != nil {
-		return false, err
-	}
-	if current.Commit == p.Operation.Public.Commit && current.Tree == p.Operation.Public.Tree {
-		return true, nil
-	}
-	remote, err := s.Git.ObservePublicHead(ctx, w.Context().Directory, w.Context().TaskBranch)
-	if err != nil {
-		return false, err
-	}
-	if remote != "" {
-		return false, errors.New("recorded publication checkout changed after remote delivery; reconcile public history without another initial squash")
-	}
-	return false, nil
+	return fmt.Sprintf("\n\n## Publication review gap\n\nPublication input %s (tree %s) differs from reviewed commit %s. These differences were not reviewed.", input.Commit, input.Tree, reviewed.Commit)
 }

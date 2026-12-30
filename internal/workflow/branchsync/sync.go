@@ -483,7 +483,6 @@ const (
 	LocalSyncDirtyRepoCheckout LocalSyncPreconditionKind = iota + 1
 	LocalSyncDirtyWorktree
 	LocalSyncFetchFailed
-	LocalSyncDestinationAdvanced
 )
 
 // LocalSyncPreconditionError identifies a direct-sync failure that occurred
@@ -504,9 +503,10 @@ func (e *LocalSyncPreconditionError) Unwrap() error { return e.Err }
 // preconditions so callers can record recovery intent only before a checkout
 // mutation is actually attempted.
 type PreparedLocalTaskBranchSync struct {
-	plan           taskBranchSyncPlan
-	previousHead   string
-	alreadyCurrent bool
+	plan              taskBranchSyncPlan
+	previousHead      string
+	destinationCommit string
+	alreadyCurrent    bool
 }
 
 // AlreadyCurrent reports whether the task branch already contains origin/default,
@@ -520,10 +520,15 @@ func (p PreparedLocalTaskBranchSync) PreviousHead() string {
 	return p.previousHead
 }
 
+// DestinationCommit returns the fetched origin/<default> commit observed during preparation.
+func (p PreparedLocalTaskBranchSync) DestinationCommit() string {
+	return p.destinationCommit
+}
+
 // PrepareLocalTaskBranchSync validates all non-mutating direct-sync
 // preconditions without modifying any checkout. Only the destination ref is
 // fetched; the remote task branch is never fetched, fast-forwarded, or pushed.
-func PrepareLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBranchSyncOptions, destinationCommit string) (PreparedLocalTaskBranchSync, error) {
+func PrepareLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBranchSyncOptions) (PreparedLocalTaskBranchSync, error) {
 	plan, err := newTaskBranchSyncPlan(git, opts)
 	if err != nil {
 		return PreparedLocalTaskBranchSync{}, err
@@ -552,14 +557,6 @@ func PrepareLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBran
 	if err != nil {
 		return PreparedLocalTaskBranchSync{}, err
 	}
-	if actual != destinationCommit {
-		return PreparedLocalTaskBranchSync{}, &LocalSyncPreconditionError{
-			Kind:        LocalSyncDestinationAdvanced,
-			Directory:   plan.RepoPath,
-			Destination: destination,
-			Err:         errors.New("destination advanced; retry task run to synchronize before delivery"),
-		}
-	}
 	previousHead, err := git.HeadCommit(ctx, plan.Worktree)
 	if err != nil {
 		return PreparedLocalTaskBranchSync{}, err
@@ -570,9 +567,10 @@ func PrepareLocalTaskBranchSync(ctx context.Context, git LocalGit, opts TaskBran
 		return PreparedLocalTaskBranchSync{}, err
 	}
 	return PreparedLocalTaskBranchSync{
-		plan:           plan,
-		previousHead:   previousHead,
-		alreadyCurrent: containsDefault,
+		plan:              plan,
+		previousHead:      previousHead,
+		destinationCommit: actual,
+		alreadyCurrent:    containsDefault,
 	}, nil
 }
 

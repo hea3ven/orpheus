@@ -12,21 +12,54 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
+type recoveryTarget uint8
+
+const (
+	recoveryNone recoveryTarget = iota
+	recoveryPackaging
+	recoveryDirectSync
+	recoveryDirectIntegration
+)
+
+func activeRecoveryTarget(p *work.PublicationPhase) recoveryTarget {
+	if p == nil {
+		return recoveryNone
+	}
+	if integ := p.LatestIntegration(); integ != nil && integ.NeedsRecovery() {
+		return recoveryDirectIntegration
+	}
+	if sync := p.LatestSync(); sync != nil && !sync.Settled() {
+		return recoveryDirectSync
+	}
+	if p.Packaging != nil && p.Packaging.Public == nil {
+		return recoveryPackaging
+	}
+	return recoveryNone
+}
+
 func recoveryRequest(w *work.Workflow, p *work.PublicationPhase, repo task.Repository) PublicCommitRequest {
-	if p.Integration != nil {
-		return PublicCommitRequest{Directory: repo.Path, Branch: p.Destination.Branch, Input: revisions.Record{Commit: p.Destination.Commit}}
+	switch activeRecoveryTarget(p) {
+	case recoveryDirectIntegration:
+		integ := p.LatestIntegration()
+		dest := p.DirectSyncs[integ.Sync].Destination
+		return PublicCommitRequest{Directory: repo.Path, Branch: dest.Branch, Input: revisions.Record{Commit: dest.Commit}}
+	case recoveryDirectSync:
+		sync := p.LatestSync()
+		return PublicCommitRequest{Directory: w.Context().Directory, Branch: w.Context().TaskBranch, Input: revisions.Record{Commit: sync.Source.Commit}}
+	default:
+		return publicationRequest(w, p)
 	}
-	if p.DirectSync != nil {
-		return PublicCommitRequest{Directory: w.Context().Directory, Branch: w.Context().TaskBranch, Input: revisions.Record{Commit: p.DirectSync.Source.Commit}}
-	}
-	return publicationRequest(w, p)
 }
 
 func (s *Service) verifyDirectRecoveryExecution(p *work.PublicationPhase) error {
-	if p.DirectSync == nil || p.DirectSync.Execution == nil {
+	if activeRecoveryTarget(p) != recoveryDirectSync {
 		return nil
 	}
-	e := p.DirectSync.Execution
+	sync := p.LatestSync()
+	if sync == nil || sync.Execution == nil {
+		return nil
+	}
+	e := sync.Execution
 	if _, running := e.Process.(*work.RunningProcess); !running {
 		return nil
 	}
@@ -38,7 +71,7 @@ func (s *Service) verifyDirectRecoveryExecution(p *work.PublicationPhase) error 
 }
 
 // Recheck the task's claim after the prompt, before any checkout mutation.
-func (s *Service) validateRecoveryAnswer(ctx context.Context, owner work.AttemptRef, w *work.Workflow) error {
+func (s *Service) validateRecoveryAnswer(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase) error {
 	item, err := s.Backend.Get(ctx, owner.TaskID)
 	if err != nil {
 		return fmt.Errorf("verify task before publication recovery: %w", err)
@@ -47,11 +80,51 @@ func (s *Service) validateRecoveryAnswer(ctx context.Context, owner work.Attempt
 		return fmt.Errorf("publication recovery requires task %s to be in progress and own the checkout", owner.TaskID)
 	}
 	s.Task = item
-	return s.verifyPublicationOwnership(ctx, w)
+	_, direct := p.Target.(*work.DirectMergeTarget)
+	return s.verifyPublicationOwnership(ctx, w, direct)
 }
 
-func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, manualSelect bool) phaseexec.Result {
-	if p.Integration != nil && w.Context().Directory == s.Source.Repository.Path {
+func (s *Service) recordDirectSyncRecovery(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, kind work.DirectRecoveryKind) phaseexec.Result {
+	syncIndex := len(p.DirectSyncs) - 1
+	sync := &p.DirectSyncs[syncIndex]
+	current, err := InspectPublicationCheckout(ctx, s.Git, w.Context().Directory, w.Context().TaskBranch)
+	if err != nil {
+		return phaseexec.Result{Err: err}
+	}
+	resultCode := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
+	now := time.Now().UTC()
+	var interrupted *work.InterruptedProcess
+	if sync.Execution != nil {
+		if _, running := sync.Execution.Process.(*work.RunningProcess); running {
+			interrupted = &work.InterruptedProcess{At: now, Reason: "Operator recovered abandoned direct-sync checkout", Trigger: "publication_recovery"}
+		}
+	}
+	if kind == work.DirectRecoveryManualRepair {
+		commit := resultCode.Commit
+		s.afterExecute = func(err error) {
+			if err == nil {
+				s.reportSelectedRepairedInput(commit)
+			}
+		}
+	}
+	rec := &work.DirectRecovery{At: now, Kind: kind, Result: resultCode}
+	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+			return false, phaseexec.ErrStaleInput
+		}
+		if interrupted != nil && p.DirectSyncs[syncIndex].Execution != nil {
+			p.DirectSyncs[syncIndex].Execution.Process = interrupted
+		}
+		p.DirectSyncs[syncIndex].Recovery = rec
+		return true, nil
+	})}
+}
+
+func (s *Service) recordDirectIntegrationRecovery(ctx context.Context, owner work.AttemptRef, w *work.Workflow, p *work.PublicationPhase, kind work.DirectRecoveryKind) phaseexec.Result {
+	integIndex := len(p.Integrations) - 1
+	integ := &p.Integrations[integIndex]
+	sync := &p.DirectSyncs[integ.Sync]
+	if w.Context().Directory == s.Source.Repository.Path {
 		if err := ResumeDirectTaskCheckout(ctx, s.DirectGit, w.Context().Directory, w.Context().TaskBranch); err != nil {
 			return phaseexec.Result{Err: err}
 		}
@@ -60,43 +133,33 @@ func (s *Service) repairedPublicHistory(ctx context.Context, owner work.AttemptR
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	destination, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, w.FixedDestination().Branch)
+	remoteDest, err := revisions.ObserveDestination(ctx, s.Git, w.Context().Directory, sync.Destination.Branch)
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	if p.Integration != nil {
-		checkpoints, err := InspectDirectIntegrationCheckpoints(ctx, s.DirectGit, directIntegrationRequest(s.Source.Repository, w, p))
-		if err != nil {
-			return phaseexec.Result{Err: err}
-		}
-		if checkpoints.Destination.Commit != p.Destination.Commit && checkpoints.Destination.Commit != destination.Commit {
-			return phaseexec.Result{Err: fmt.Errorf("local destination %s in %s still needs repair; restore recorded checkpoint %s or the observed destination %s before continuing the selected task input", p.Destination.Branch, s.Source.Repository.Path, p.Destination.Commit, destination.Commit)}
-		}
-	}
-	var interrupted *work.InterruptedProcess
-	if p.DirectSync != nil && p.DirectSync.Execution != nil {
-		if _, running := p.DirectSync.Execution.Process.(*work.RunningProcess); running {
-			interrupted = &work.InterruptedProcess{At: time.Now().UTC(), Reason: "Operator recovered abandoned direct-sync checkout", Trigger: "publication_recovery"}
-		}
-	}
-	selected := committedPublication{workflowIndex: owner.Workflow, phaseIndex: owner.Phase, workflow: w, publication: p, prepared: w.Context()}
-	plan, err := s.renewedDirectPlan(ctx, selected, work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}, destination, "Operator restored or manually repaired public history; result was not separately task reviewed", false)
+	checkpoints, err := InspectDirectIntegrationCheckpoints(ctx, s.DirectGit, directIntegrationRequest(s.Source.Repository, w, p, integ.Sync))
 	if err != nil {
 		return phaseexec.Result{Err: err}
 	}
-	if manualSelect {
-		commit := plan.Input.Code.Commit
+	if checkpoints.Destination.Commit != sync.Destination.Commit && checkpoints.Destination.Commit != remoteDest.Commit {
+		return phaseexec.Result{Err: fmt.Errorf("local destination %s in %s still needs repair; restore recorded checkpoint %s or the observed destination %s before continuing the selected task input", sync.Destination.Branch, s.Source.Repository.Path, sync.Destination.Commit, remoteDest.Commit)}
+	}
+	resultCode := work.CodeIdentity{Commit: current.Commit, Tree: current.Tree}
+	now := time.Now().UTC()
+	if kind == work.DirectRecoveryManualRepair {
+		commit := resultCode.Commit
 		s.afterExecute = func(err error) {
 			if err == nil {
 				s.reportSelectedRepairedInput(commit)
 			}
 		}
 	}
-	return phaseexec.Result{Update: change(owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (bool, error) {
-		if interrupted != nil {
-			p.DirectSync.Execution.Process = interrupted
+	rec := &work.DirectRecovery{At: now, Kind: kind, Result: resultCode}
+	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		if integIndex < 0 || integIndex >= len(p.Integrations) {
+			return false, phaseexec.ErrStaleInput
 		}
-		w.Phases = append(w.Phases, plan)
+		p.Integrations[integIndex].Recovery = rec
 		return true, nil
 	})}
 }

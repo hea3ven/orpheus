@@ -50,7 +50,6 @@ func cloneValue(v reflect.Value) reflect.Value {
 		}
 		return out
 	default:
-		// Scalars and the publication consent digest ([32]byte).
 		return v
 	}
 }

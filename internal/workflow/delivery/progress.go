@@ -11,9 +11,8 @@ import (
 )
 
 type reportedPublicationContext struct {
-	owner       work.AttemptRef
-	input       work.PublicationInput
-	destination work.Destination
+	owner work.AttemptRef
+	input work.CodeOutput
 }
 
 func (s *Service) reporter() progress.Reporter {
@@ -21,12 +20,11 @@ func (s *Service) reporter() progress.Reporter {
 }
 
 func (s *Service) reportContext(selected committedPublication, owner work.AttemptRef) error {
-	if s.reportedContext != nil && s.reportedContext.owner.Equal(owner) {
+	w, p := selected.workflow, selected.publication
+	if s.reportedContext != nil && s.reportedContext.owner.Equal(owner) && s.reportedContext.input == p.Input {
 		return nil
 	}
-	w, p := selected.workflow, selected.publication
-	reviewPhase := w.Phases[p.Review.Phase].(*work.ReviewPhase)
-	reviewedRef := reviewPhase.Scope.RevisionRef(p.Review.Phase)
+	reviewedRef := selected.review.Scope.RevisionRef(selected.reviewRef.Phase)
 	reviewed, err := w.Output(reviewedRef)
 	if err != nil {
 		return err
@@ -35,11 +33,12 @@ func (s *Service) reportContext(selected committedPublication, owner work.Attemp
 
 	var fields []progress.Field
 	disclosedPackaging := ""
+	disclosedDest := ""
 	if s.reportedContext == nil {
-		fields, disclosedPackaging = initialPublicationContextFields(w, p, reviewPhase, reviewed, revNum, hasRevNum)
+		fields, disclosedPackaging, disclosedDest = initialPublicationContextFields(selected, reviewed, revNum, hasRevNum)
 	} else {
 		fields, disclosedPackaging = updatedPublicationContextFields(
-			s.reportedContext, p, reviewPhase, reviewed, revNum, hasRevNum, s.disclosedPackagingCommit,
+			s.reportedContext, p, reviewed, revNum, hasRevNum, s.disclosedPackagingCommit,
 		)
 	}
 	if len(fields) > 0 {
@@ -48,105 +47,180 @@ func (s *Service) reportContext(selected committedPublication, owner work.Attemp
 		}
 	}
 	s.reportedContext = &reportedPublicationContext{
-		owner:       owner,
-		input:       p.Input,
-		destination: p.Destination,
+		owner: owner,
+		input: p.Input,
 	}
 	if disclosedPackaging != "" {
 		s.disclosedPackagingCommit = disclosedPackaging
+	}
+	if disclosedDest != "" {
+		s.disclosedDestinationCommit = disclosedDest
 	}
 	return nil
 }
 
 func (s *Service) disclosePackagingChanges(p *work.PublicationPhase) error {
-	if p.Operation == nil || p.Operation.Public == nil {
+	if p.Packaging == nil || p.Packaging.Public == nil {
 		return nil
 	}
-	if p.Operation.Public.Tree == p.Input.Code.Tree {
+	if p.Packaging.Public.Tree == p.Input.Tree {
 		return nil
 	}
-	if s.disclosedPackagingCommit == p.Operation.Public.Commit {
+	if s.disclosedPackagingCommit == p.Packaging.Public.Commit {
 		return nil
 	}
 	if err := s.reporter().Context(packagingTreeDisclosure(p)); err != nil {
 		return err
 	}
-	s.disclosedPackagingCommit = p.Operation.Public.Commit
+	s.disclosedPackagingCommit = p.Packaging.Public.Commit
+	return nil
+}
+
+func (s *Service) discloseDestinationChange(reviewed, current work.Destination) error {
+	if reviewed == current || s.disclosedDestinationCommit == current.Commit {
+		return nil
+	}
+	if err := s.reporter().Context(destinationChangedDisclosure(reviewed, current)); err != nil {
+		return err
+	}
+	s.disclosedDestinationCommit = current.Commit
+	return nil
+}
+
+func (s *Service) discloseDirectState(selected committedPublication) error {
+	w, p := selected.workflow, selected.publication
+	reviewedRef := selected.review.Scope.RevisionRef(selected.reviewRef.Phase)
+	reviewed, err := w.Output(reviewedRef)
+	if err != nil {
+		return err
+	}
+	revNum, hasRevNum := w.RevisionNumber(reviewedRef)
+
+	if lastSync := p.LatestSync(); lastSync != nil && selected.review.Scope.Destination != nil {
+		if err := s.discloseDestinationChange(*selected.review.Scope.Destination, lastSync.Destination); err != nil {
+			return err
+		}
+	}
+
+	// Check latest explicit manual repair result on sync or integration.
+	if rec := latestManualDirectRecovery(p); rec != nil && rec.Result != reviewed.CodeIdentity && s.disclosedSyncCommit != rec.Result.Commit {
+		fields := changedCodeFields(rec.Result, reviewed, revNum, hasRevNum, false)
+		if err := s.reporter().Context(fields...); err != nil {
+			return err
+		}
+		s.disclosedSyncCommit = rec.Result.Commit
+		return nil
+	}
+
+	// Check latest completed direct sync result that diverged from packaged public commit.
+	lastSync := p.LatestSync()
+	if lastSync == nil || lastSync.Result == nil || p.Packaging == nil || p.Packaging.Public == nil {
+		return nil
+	}
+	if *lastSync.Result == *p.Packaging.Public || *lastSync.Result == reviewed.CodeIdentity {
+		return nil
+	}
+	if s.disclosedSyncCommit == lastSync.Result.Commit {
+		return nil
+	}
+	synchronized := *lastSync.Result != lastSync.Source
+	fields := changedCodeFields(*lastSync.Result, reviewed, revNum, hasRevNum, synchronized)
+	if err := s.reporter().Context(fields...); err != nil {
+		return err
+	}
+	s.disclosedSyncCommit = lastSync.Result.Commit
+	return nil
+}
+
+func latestManualDirectRecovery(p *work.PublicationPhase) *work.DirectRecovery {
+	if integ := p.LatestIntegration(); integ != nil && integ.Sync == len(p.DirectSyncs)-1 && integ.Recovery != nil && integ.Recovery.Kind == work.DirectRecoveryManualRepair {
+		return integ.Recovery
+	}
+	if sync := p.LatestSync(); sync != nil && sync.Recovery != nil && sync.Recovery.Kind == work.DirectRecoveryManualRepair {
+		return sync.Recovery
+	}
 	return nil
 }
 
 func initialPublicationContextFields(
-	w *work.Workflow,
-	p *work.PublicationPhase,
-	reviewPhase *work.ReviewPhase,
+	selected committedPublication,
 	reviewed *work.CodeOutput,
 	revNum int,
 	hasRevNum bool,
-) ([]progress.Field, string) {
+) ([]progress.Field, string, string) {
+	w, p := selected.workflow, selected.publication
 	var fields []progress.Field
 	if flow := publicationFlowLabel(p.Target); flow != "" {
 		fields = append(fields, progress.Fieldf("Flow", "%s", flow))
 	}
-	if dest := destinationLabel(p.Destination); dest != "" {
-		fields = append(fields, progress.Fieldf("Destination", "%s", dest))
+	dest := *selected.destination
+	if sync := p.LatestSync(); sync != nil {
+		dest = sync.Destination
 	}
-	fields = append(fields, publicationInputFields(p, reviewed, revNum, hasRevNum)...)
-	if p.Operation != nil && p.Operation.Public != nil {
-		fields = append(fields, progress.Fieldf("Public commit", "%.7s", p.Operation.Public.Commit))
+	if label := destinationLabel(dest); label != "" {
+		fields = append(fields, progress.Fieldf("Destination", "%s", label))
+	}
+	fields = append(fields, publicationInputFields(p.Input.CodeIdentity, reviewed, revNum, hasRevNum)...)
+	if p.Packaging != nil && p.Packaging.Public != nil {
+		fields = append(fields, progress.Fieldf("Public commit", "%.7s", p.Packaging.Public.Commit))
 	}
 	if delivered, ok := p.Delivery.(*work.PullRequestDelivery); ok && delivered.PullRequest.URL != "" {
 		fields = append(fields, progress.Fieldf("PR", "%s", delivered.PullRequest.URL))
 	}
-	if outcome, err := w.ReviewOutcome(p.Review); err == nil && outcome == work.ReviewPassedWithWaivers {
+	if outcome, err := w.ReviewOutcome(selected.reviewRef); err == nil && outcome == work.ReviewPassedWithWaivers {
 		fields = append(fields, progress.Disclosure("Review passed with waivers"))
 	}
-	if p.Input.Provenance != work.InputReviewed {
-		fields = append(fields, changedInputDisclosure(p, reviewed))
+	if p.Input.CodeIdentity != reviewed.CodeIdentity {
+		fields = append(fields, changedCodeDisclosure(p.Input.CodeIdentity, reviewed, false))
 	}
-	if reviewPhase.Scope.Destination != nil && *reviewPhase.Scope.Destination != p.Destination {
-		fields = append(fields, destinationChangedDisclosure(*reviewPhase.Scope.Destination, p.Destination))
+	disclosedDest := ""
+	if selected.review.Scope.Destination != nil && *selected.review.Scope.Destination != dest {
+		fields = append(fields, destinationChangedDisclosure(*selected.review.Scope.Destination, dest))
+		disclosedDest = dest.Commit
 	}
 	disclosedPackaging := ""
-	if p.Operation != nil && p.Operation.Public != nil && p.Operation.Public.Tree != p.Input.Code.Tree {
+	if p.Packaging != nil && p.Packaging.Public != nil && p.Packaging.Public.Tree != p.Input.Tree {
 		fields = append(fields, packagingTreeDisclosure(p))
-		disclosedPackaging = p.Operation.Public.Commit
+		disclosedPackaging = p.Packaging.Public.Commit
 	}
-	return fields, disclosedPackaging
+	return fields, disclosedPackaging, disclosedDest
 }
 
 func updatedPublicationContextFields(
 	prev *reportedPublicationContext,
 	p *work.PublicationPhase,
-	reviewPhase *work.ReviewPhase,
 	reviewed *work.CodeOutput,
 	revNum int,
 	hasRevNum bool,
 	alreadyDisclosedPackaging string,
 ) ([]progress.Field, string) {
 	var fields []progress.Field
-	if p.Input.Code.CodeIdentity != prev.input.Code.CodeIdentity || p.Input.Provenance != prev.input.Provenance {
-		fields = append(fields, publicationInputFields(p, reviewed, revNum, hasRevNum)...)
-		if p.Input.Provenance != work.InputReviewed {
-			fields = append(fields, changedInputDisclosure(p, reviewed))
+	if p.Input.CodeIdentity != prev.input.CodeIdentity {
+		fields = append(fields, publicationInputFields(p.Input.CodeIdentity, reviewed, revNum, hasRevNum)...)
+		if p.Input.CodeIdentity != reviewed.CodeIdentity {
+			fields = append(fields, changedCodeDisclosure(p.Input.CodeIdentity, reviewed, false))
 		}
 	}
-	if p.Destination != prev.destination && reviewPhase.Scope.Destination != nil && *reviewPhase.Scope.Destination != p.Destination {
-		fields = append(fields, destinationChangedDisclosure(*reviewPhase.Scope.Destination, p.Destination))
-	}
 	disclosedPackaging := ""
-	if p.Operation != nil && p.Operation.Public != nil && p.Operation.Public.Tree != p.Input.Code.Tree && alreadyDisclosedPackaging != p.Operation.Public.Commit {
+	if p.Packaging != nil && p.Packaging.Public != nil && p.Packaging.Public.Tree != p.Input.Tree && alreadyDisclosedPackaging != p.Packaging.Public.Commit {
 		fields = append(fields, packagingTreeDisclosure(p))
-		disclosedPackaging = p.Operation.Public.Commit
+		disclosedPackaging = p.Packaging.Public.Commit
 	}
 	return fields, disclosedPackaging
 }
 
-func publicationInputFields(p *work.PublicationPhase, reviewed *work.CodeOutput, revNum int, hasRevNum bool) []progress.Field {
-	if p.Input.Provenance == work.InputReviewed {
+func changedCodeFields(actual work.CodeIdentity, reviewed *work.CodeOutput, revNum int, hasRevNum, synchronized bool) []progress.Field {
+	fields := publicationInputFields(actual, reviewed, revNum, hasRevNum)
+	fields = append(fields, changedCodeDisclosure(actual, reviewed, synchronized))
+	return fields
+}
+
+func publicationInputFields(actual work.CodeIdentity, reviewed *work.CodeOutput, revNum int, hasRevNum bool) []progress.Field {
+	if actual == reviewed.CodeIdentity {
 		if hasRevNum {
-			return []progress.Field{progress.Fieldf("Input", "R%d (%.7s)", revNum, p.Input.Code.Commit)}
+			return []progress.Field{progress.Fieldf("Input", "R%d (%.7s)", revNum, actual.Commit)}
 		}
-		return []progress.Field{progress.Fieldf("Input", "%.7s", p.Input.Code.Commit)}
+		return []progress.Field{progress.Fieldf("Input", "%.7s", actual.Commit)}
 	}
 	var fields []progress.Field
 	if hasRevNum {
@@ -154,7 +228,7 @@ func publicationInputFields(p *work.PublicationPhase, reviewed *work.CodeOutput,
 	} else {
 		fields = append(fields, progress.Fieldf("Reviewed", "%.7s", reviewed.Commit))
 	}
-	fields = append(fields, progress.Fieldf("Input", "%.7s", p.Input.Code.Commit))
+	fields = append(fields, progress.Fieldf("Input", "%.7s", actual.Commit))
 	return fields
 }
 
@@ -179,27 +253,18 @@ func destinationLabel(dest work.Destination) string {
 	return dest.Branch
 }
 
-func changedInputDisclosure(p *work.PublicationPhase, reviewed *work.CodeOutput) progress.Field {
-	sameTree := p.Input.Code.Tree == reviewed.Tree
-	switch p.Input.Provenance {
-	case work.InputSynchronized:
+func changedCodeDisclosure(actual work.CodeIdentity, reviewed *work.CodeOutput, synchronized bool) progress.Field {
+	sameTree := actual.Tree == reviewed.Tree
+	if synchronized {
 		if sameTree {
-			return progress.Disclosure("Synchronized input %.7s differs from reviewed %.7s (tree unchanged, not separately reviewed)", p.Input.Code.Commit, reviewed.Commit)
+			return progress.Disclosure("Synchronized input %.7s differs from reviewed %.7s (tree unchanged, not separately reviewed)", actual.Commit, reviewed.Commit)
 		}
-		return progress.Disclosure("Synchronized input %.7s differs from reviewed %.7s (changes not reviewed)", p.Input.Code.Commit, reviewed.Commit)
-	default:
-		rel := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(p.Comparison.Relationship), "(not separately reviewed)"))
-		if sameTree {
-			if rel != "" {
-				return progress.Disclosure("Operator input %.7s differs from reviewed %.7s (%s; tree unchanged, not separately reviewed)", p.Input.Code.Commit, reviewed.Commit, rel)
-			}
-			return progress.Disclosure("Operator input %.7s differs from reviewed %.7s (tree unchanged, not separately reviewed)", p.Input.Code.Commit, reviewed.Commit)
-		}
-		if rel != "" {
-			return progress.Disclosure("Operator input %.7s differs from reviewed %.7s (%s; changes not reviewed)", p.Input.Code.Commit, reviewed.Commit, rel)
-		}
-		return progress.Disclosure("Operator input %.7s differs from reviewed %.7s (changes not reviewed)", p.Input.Code.Commit, reviewed.Commit)
+		return progress.Disclosure("Synchronized input %.7s differs from reviewed %.7s (changes not reviewed)", actual.Commit, reviewed.Commit)
 	}
+	if sameTree {
+		return progress.Disclosure("Operator input %.7s differs from reviewed %.7s (tree unchanged, not separately reviewed)", actual.Commit, reviewed.Commit)
+	}
+	return progress.Disclosure("Operator input %.7s differs from reviewed %.7s (changes not reviewed)", actual.Commit, reviewed.Commit)
 }
 
 func destinationChangedDisclosure(reviewed, current work.Destination) progress.Field {
@@ -216,7 +281,7 @@ func destinationChangedDisclosure(reviewed, current work.Destination) progress.F
 func packagingTreeDisclosure(p *work.PublicationPhase) progress.Field {
 	return progress.Disclosure(
 		"Packaging changed tree %.7s → %.7s (commit %.7s); changes not reviewed",
-		p.Input.Code.Tree, p.Operation.Public.Tree, p.Operation.Public.Commit,
+		p.Input.Tree, p.Packaging.Public.Tree, p.Packaging.Public.Commit,
 	)
 }
 
@@ -347,16 +412,6 @@ func (s *Service) reportDirectSyncPreconditionFailure(err error, opts branchsync
 			return s.reportDirtyDirectSyncCheckout("repository checkout", pre.Directory, err, resume)
 		case branchsync.LocalSyncDirtyWorktree:
 			return s.reportDirtyDirectSyncCheckout("task checkout", pre.Directory, err, resume)
-		case branchsync.LocalSyncDestinationAdvanced:
-			s.reporter().Outcome(progress.Failure("Cannot synchronize: destination advanced (%s)", pre.Destination).WithDetails(
-				progress.Fieldf("Directory", "%s", pre.Directory),
-				progress.Fieldf("", "Retry to synchronize against the updated destination."),
-				resume,
-			))
-			return &directSyncPreconditionFailure{
-				message: fmt.Sprintf("cannot synchronize: destination advanced (%s, directory: %s); resume with: orpheus task run %s", pre.Destination, pre.Directory, s.Task.ID),
-				cause:   err,
-			}
 		case branchsync.LocalSyncFetchFailed:
 			s.reporter().Outcome(progress.Failure("Cannot synchronize: failed to fetch %s", pre.Destination).WithDetails(
 				progress.Fieldf("Directory", "%s", pre.Directory),

@@ -248,10 +248,11 @@ func (r ActiveContextResolver) resolveConflictOwner(repoID, taskID, prURL string
 	owner := conflictContextOwner{workflow: w, address: ref}
 	switch phase := w.Phases[ref.Phase].(type) {
 	case *work.PublicationPhase:
-		if ref.BranchSync != nil || phase.DirectSync == nil || phase.DirectSync.Execution == nil {
+		if ref.BranchSync == nil || *ref.BranchSync < 0 || *ref.BranchSync >= len(phase.DirectSyncs) || phase.DirectSyncs[*ref.BranchSync].Execution == nil {
 			return conflictContextOwner{}, fmt.Errorf("direct conflict resolution requires its publication-owned sync address")
 		}
-		owner.destination, owner.files = phase.DirectSync.Destination, phase.DirectSync.ConflictFiles
+		sync := &phase.DirectSyncs[*ref.BranchSync]
+		owner.destination, owner.files = sync.Destination, sync.ConflictFiles
 	case *work.ExternalReviewPhase:
 		if ref.BranchSync == nil {
 			return conflictContextOwner{}, fmt.Errorf("PR conflict resolution requires its workflow-owned branch-sync address")

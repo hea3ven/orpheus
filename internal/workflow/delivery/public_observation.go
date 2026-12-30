@@ -16,11 +16,11 @@ func (s *Service) verifyPublicContext(ctx context.Context, repo task.Repository,
 	if err != nil {
 		return err
 	}
-	recovering := p.Operation != nil && p.Operation.Public != nil && remote == p.Operation.Public.Commit
+	recovering := p.Packaging != nil && p.Packaging.Public != nil && remote == p.Packaging.Public.Commit
 	if remote != "" && !recovering {
 		return errors.New("unexpected public head; reconcile remote changes before publication")
 	}
-	if err := s.verifyInitialPublicPR(ctx, repo, prepared, p, remote, recovering, diagnostics); err != nil {
+	if err := s.verifyInitialPublicPR(ctx, repo, prepared, p, selected.destination.Branch, remote, recovering, diagnostics); err != nil {
 		return err
 	}
 
@@ -31,18 +31,18 @@ func (s *Service) verifyPublicContext(ctx context.Context, repo task.Repository,
 	return nil
 }
 
-func (s *Service) verifyInitialPublicPR(ctx context.Context, repo task.Repository, prepared *work.WorkContext, p *work.PublicationPhase, remote string, recovering bool, diagnostics pullrequest.DiagnosticContext) error {
-	found, exists, err := s.PRProvider.FindByBranch(ctx, pullrequest.FindByBranchRequest{RepositoryPath: repo.Path, HeadBranch: prepared.TaskBranch, BaseBranch: p.Destination.Branch, Diagnostics: diagnostics})
+func (s *Service) verifyInitialPublicPR(ctx context.Context, repo task.Repository, prepared *work.WorkContext, p *work.PublicationPhase, baseBranch, remote string, recovering bool, diagnostics pullrequest.DiagnosticContext) error {
+	found, exists, err := s.PRProvider.FindByBranch(ctx, pullrequest.FindByBranchRequest{RepositoryPath: repo.Path, HeadBranch: prepared.TaskBranch, BaseBranch: baseBranch, Diagnostics: diagnostics})
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return nil
 	}
-	if !recovering || p.Operation == nil || p.Operation.PRCreationStartedAt == nil {
+	if !recovering || p.PRCreationStartedAt == nil {
 		return errors.New("existing PR requires reconciliation; initial publication cannot import unrelated remote work")
 	}
-	return s.verifyPublicationPR(ctx, found.URL, prepared.TaskBranch, p.Destination.Branch, remote, diagnostics)
+	return s.verifyPublicationPR(ctx, found.URL, prepared.TaskBranch, baseBranch, remote, diagnostics)
 }
 
 func (s *Service) verifyPublicationPR(ctx context.Context, url, branch, destination, head string, diagnostics pullrequest.DiagnosticContext) error {
@@ -85,14 +85,14 @@ func (s *Service) ensurePublicationContent(ctx context.Context, dir string, cont
 		return errors.Join(updateErr, err)
 	}
 	if status.Title != title || status.Body != body {
-		return errors.Join(updateErr, errors.New("PR narrative was not independently observed at exact authorized content"))
+		return errors.Join(updateErr, errors.New("PR narrative was not independently observed at exact publication content"))
 	}
 	return nil
 }
 
-// publicationPRContent reads policy at use time; authored content alone is locked
-// by consent. Generated process and review-gap sections are PR-only.
-func (s *Service) publicationPRContent(repo task.Repository, item task.Task, snapshot *work.State, p *work.PublicationPhase) (PullRequestContent, error) {
+// publicationPRContent reads policy at use time; authored content freezes when
+// Publication starts. Generated process and review-gap sections are PR-only.
+func (s *Service) publicationPRContent(repo task.Repository, item task.Task, snapshot *work.State, selected committedPublication) (PullRequestContent, error) {
 	options, err := ResolvePublicationOptions(s.Paths, repo)
 	if err != nil {
 		return PullRequestContent{}, err
@@ -105,12 +105,10 @@ func (s *Service) publicationPRContent(repo task.Repository, item task.Task, sna
 	if err != nil {
 		return PullRequestContent{}, err
 	}
-	w := snapshot.ActiveWorkflow()
-	review := w.Phases[p.Review.Phase].(*work.ReviewPhase)
-	reviewed, err := w.Output(review.Scope.RevisionRef(p.Review.Phase))
+	reviewed, err := selected.workflow.Output(selected.review.Scope.RevisionRef(selected.reviewRef.Phase))
 	if err != nil {
 		return PullRequestContent{}, err
 	}
-	content.Body += publicationReviewGap(p.Input, reviewed.Commit)
+	content.Body += publicationReviewGap(selected.publication.Input, reviewed.CodeIdentity)
 	return content, nil
 }

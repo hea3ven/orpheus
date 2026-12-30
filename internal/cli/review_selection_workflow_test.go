@@ -57,10 +57,9 @@ func TestIntegrationWorkflowFreshReviewSelectsBranchTipAndPreparesPublication(t 
 	assert.Equal(t, taskstate.ReviewStatusPassed, state.Reviews[0].Status)
 	plan := assertPRDelivered(t, state)
 	assert.Equal(t, fixturePRURL, item.OrpheusMetadata().PRURL)
-	assert.Equal(t, checkout.head, plan.Operation.Public.Commit)
-	assert.Equal(t, work.InputReviewed, plan.Input.Provenance)
-	assert.Equal(t, selected, plan.Input.Code.Commit)
-	assert.NotContains(t, checkout.refs, plan.Input.Code.RetainedRef)
+	assert.Equal(t, checkout.head, plan.Packaging.Public.Commit)
+	assert.Equal(t, selected, plan.Input.Commit)
+	assert.NotContains(t, checkout.refs, plan.Input.RetainedRef)
 	shown, _ := f.run("", "task", "show", "review", taskID, "1")
 	assert.Contains(t, shown, "Full-task comparison: "+checkout.initial+" -> "+selected)
 	view := inspectTaskRunWorkflow(t, f, taskID)
@@ -321,7 +320,7 @@ func TestIntegrationWorkflowOperatorCommitStartsReviewAfterFailedCheck(t *testin
 			}
 			assert.Equal(t, "standard", final.Reviews[1].Pipeline)
 			assert.Empty(t, final.Reviews[1].Findings)
-			assert.Equal(t, fixCommit, assertPRDelivered(t, final).Input.Code.Commit)
+			assert.Equal(t, fixCommit, assertPRDelivered(t, final).Input.Commit)
 		})
 	}
 }

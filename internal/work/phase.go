@@ -42,23 +42,18 @@ type ReviewPhase struct {
 	Steps             []ReviewStep
 }
 
-// PublicationPhase owns input selection, task run authorization, and observed delivery.
-// Packaging and provider reconciliation establish Delivery in this same record.
+// PublicationPhase owns one workflow entry into Publication: input selection,
+// packaging, direct-merge synchronization/integration, and observed delivery.
+// Its governing review is derived from the immediately preceding phase.
 type PublicationPhase struct {
-	Review      ReviewRef
-	Input       PublicationInput
-	Destination Destination
-	Comparison  PublicationComparison
-	Target      PublicationTarget
-	Consent     *PublicationConsent
-	// PreparedFrom continues recorded public history without another squash.
-	PreparedFrom          *PublicationRef
-	SyncFrom              *PublicationRef
-	DirectSync            *DirectPublicationSync
-	Integration           *DirectIntegration
-	Operation             *PublicationOperation
-	Delivery              Delivery
+	Target                PublicationTarget
+	Input                 CodeOutput
+	Packaging             *PublicationPackaging
 	PrivateRefsReleasedAt *time.Time
+	PRCreationStartedAt   *time.Time
+	DirectSyncs           []DirectPublicationSync
+	Integrations          []DirectIntegration
+	Delivery              Delivery
 }
 
 // ExternalReviewPhase owns post-publication PR branch maintenance, not PR feedback.

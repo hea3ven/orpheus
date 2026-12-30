@@ -41,11 +41,8 @@ func externalReviewContextFields(
 		sourceBranch = strings.TrimSpace(prepared.TaskBranch)
 	}
 	destBranch := ""
-	if dest, err := w.ReviewDestination(publication.Review); err == nil && dest != nil {
+	if dest := w.FixedDestination(); dest != nil {
 		destBranch = strings.TrimSpace(dest.Branch)
-	}
-	if destBranch == "" {
-		destBranch = strings.TrimSpace(publication.Destination.Branch)
 	}
 	switch {
 	case sourceBranch != "" && destBranch != "":

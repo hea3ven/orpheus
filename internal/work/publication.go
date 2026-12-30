@@ -1,20 +1,9 @@
 package work
 
-import "time"
-
-func deliveryTime(delivery Delivery) time.Time {
-	switch delivery := delivery.(type) {
-	case *PullRequestDelivery:
-		if delivery != nil {
-			return delivery.ObservedAt
-		}
-	case *DirectDelivery:
-		if delivery != nil {
-			return delivery.ObservedAt
-		}
-	}
-	return time.Time{}
-}
+import (
+	"fmt"
+	"time"
+)
 
 // PublicationContent is the authored cumulative outcome of one workflow.
 // Commit text is independent of the PR description and generated PR sections.
@@ -27,36 +16,14 @@ type PublicationContent struct {
 // CommitMessage contains only authored publication commit text.
 func (c PublicationContent) CommitMessage() string { return c.CommitSubject + "\n\n" + c.CommitBody }
 
-// PublicationLocked freezes authored content at the first task run authorization.
+// PublicationLocked freezes authored content once Publication starts.
 func (w *Workflow) PublicationLocked() bool {
 	for _, phase := range w.Phases {
-		if p, ok := phase.(*PublicationPhase); ok && p.Consent != nil {
+		if _, ok := phase.(*PublicationPhase); ok {
 			return true
 		}
 	}
 	return false
-}
-
-// PublicationInput retains the selected commit without inventing an agent effort.
-type PublicationInput struct {
-	Code       CodeOutput
-	Provenance PublicationProvenance
-}
-
-// PublicationProvenance distinguishes reviewed output from operator-selected code.
-type PublicationProvenance string
-
-const (
-	InputReviewed     PublicationProvenance = "reviewed_output"
-	InputOperator     PublicationProvenance = "operator_selected"
-	InputSynchronized PublicationProvenance = "direct_sync_not_reviewed"
-)
-
-// PublicationComparison discloses the selected input's relationship and diff to
-// the reviewed commit. It never establishes review approval of operator changes.
-type PublicationComparison struct {
-	Relationship string
-	Changes      string
 }
 
 // PublicationTarget distinguishes initial PR creation from destination delivery.
@@ -68,28 +35,19 @@ type PullRequestTarget struct {
 	Draft bool `json:",omitempty"`
 }
 
-// DirectMergeTarget authorizes merge and verified destination push.
+// DirectMergeTarget selects local synchronization, fast-forward integration,
+// and verified destination push.
 type DirectMergeTarget struct{}
 
 func (*PullRequestTarget) publicationTarget() {}
 func (*DirectMergeTarget) publicationTarget() {}
 
-// PublicationConsent authorizes its phase selection and workflow content.
-// Nil is not consent. Safe successor validation prevents changed intent reusing it.
-type PublicationConsent struct {
-	GrantedAt    time.Time
-	Evidence     string
-	IntentDigest [32]byte
-}
-
-// PublicationOperation records intent before packaging, then its actual retained
-// public commit before any push or provider write. Its containing phase is its ID.
-type PublicationOperation struct {
-	StartedAt           time.Time
-	Ref                 string
-	Public              *CodeIdentity
-	InputChanges        string
-	PRCreationStartedAt *time.Time
+// PublicationPackaging records intent before packaging, then the retained
+// public commit before any push, sync, or provider write.
+type PublicationPackaging struct {
+	StartedAt time.Time
+	Ref       string
+	Public    *CodeIdentity
 }
 
 // Delivery is an observed result, not a generic side-effect attempt or boolean flag.
@@ -138,8 +96,25 @@ type WorktreeRetained struct {
 func (*WorktreeRemoved) cleanupObservation()  {}
 func (*WorktreeRetained) cleanupObservation() {}
 
-// DirectPublicationSync owns local-only reconciliation, never task-review approval.
-// A missing Result after intent requires explicit operator recovery.
+// DirectRecoveryKind distinguishes checkpoint restoration from manual repair.
+type DirectRecoveryKind string
+
+const (
+	DirectRecoveryRestored     DirectRecoveryKind = "restored"
+	DirectRecoveryManualRepair DirectRecoveryKind = "manual_repair"
+)
+
+// DirectRecovery records explicit operator recovery of an unsettled direct sync
+// or local integration, along with the clean task-branch identity used to continue.
+type DirectRecovery struct {
+	At     time.Time
+	Kind   DirectRecoveryKind
+	Result CodeIdentity
+}
+
+// DirectPublicationSync owns one local-only reconciliation attempt against
+// the fetched destination tip, never task-review approval.
+// An unsettled entry (Result == nil && Recovery == nil) requires explicit operator recovery.
 type DirectPublicationSync struct {
 	StartedAt     time.Time
 	Source        CodeIdentity
@@ -147,59 +122,151 @@ type DirectPublicationSync struct {
 	Result        *CodeIdentity
 	ConflictFiles []string
 	Execution     *AgentExecution
+	Recovery      *DirectRecovery
 }
 
-// DirectIntegration records intent and the actual ordinary merge before pushing.
+// Settled reports whether this sync attempt reached a recorded result or recovery.
+func (s *DirectPublicationSync) Settled() bool {
+	return s != nil && (s.Result != nil || s.Recovery != nil)
+}
+
+// DirectIntegration records intent and the actual local fast-forward before pushing.
+// Sync indexes the DirectPublicationSync whose result was integrated.
 type DirectIntegration struct {
-	InvalidatedAt *time.Time
+	Sync          int
 	StartedAt     time.Time
 	Result        *CodeIdentity
+	InvalidatedAt *time.Time
+	Recovery      *DirectRecovery
 }
 
-// PublicPreparation resolves initial packaging across direct delivery continuations.
-func (w *Workflow) PublicPreparation(p *PublicationPhase) *PublicationPhase {
-	if p.PreparedFrom == nil {
-		return p
+// NeedsRecovery reports whether this integration attempt has an unrecorded or
+// invalidated local destination mutation that has not yet been recovered.
+func (i *DirectIntegration) NeedsRecovery() bool {
+	return i != nil && i.Recovery == nil && (i.Result == nil || i.InvalidatedAt != nil)
+}
+
+// Active reports whether this integration holds a valid, non-invalidated local
+// fast-forward result ready for push or confirmed delivery.
+func (i *DirectIntegration) Active() bool {
+	return i != nil && i.Result != nil && i.InvalidatedAt == nil && i.Recovery == nil
+}
+
+// PublicationReview resolves the governing ReviewPhase for the PublicationPhase
+// at index phase. In format-4 workflows this is always phase - 1; historical
+// format-2/3 records with consecutive PublicationPhases walk back to that review.
+func (w *Workflow) PublicationReview(phase int) (ReviewRef, *ReviewPhase, error) {
+	pub, err := phaseAs[*PublicationPhase](w, phase)
+	if err != nil || pub == nil || phase == 0 {
+		return ReviewRef{}, nil, fmt.Errorf("publication requires a preceding review phase")
 	}
-	if p.PreparedFrom.Phase < 0 || p.PreparedFrom.Phase >= len(w.Phases) {
-		return nil
+	i := phase - 1
+	for i > 0 {
+		if _, prevPub := w.Phases[i].(*PublicationPhase); prevPub {
+			i--
+			continue
+		}
+		break
 	}
-	prepared, _ := w.Phases[p.PreparedFrom.Phase].(*PublicationPhase)
-	return prepared
+	review, err := phaseAs[*ReviewPhase](w, i)
+	if err != nil || review == nil {
+		return ReviewRef{}, nil, fmt.Errorf("publication requires a preceding review phase")
+	}
+	return ReviewRef{Phase: i}, review, nil
 }
 
 // PublicCode gives the available public identity for inspection. Older PR
 // deliveries without recorded packaging identify the selected publication input.
 // The fallback does not imply that packaging was performed.
 func (w *Workflow) PublicCode(p *PublicationPhase) (CodeIdentity, bool) {
-	prepared := w.PublicPreparation(p)
-	if prepared != nil && prepared.Operation != nil && prepared.Operation.Public != nil {
-		return *prepared.Operation.Public, true
+	if p == nil {
+		return CodeIdentity{}, false
+	}
+	if p.Packaging != nil && p.Packaging.Public != nil {
+		return *p.Packaging.Public, true
+	}
+	if w != nil {
+		for i, phase := range w.Phases {
+			if phase != p {
+				continue
+			}
+			for j := i - 1; j >= 0; j-- {
+				prev, ok := w.Phases[j].(*PublicationPhase)
+				if !ok || prev == nil {
+					break
+				}
+				if prev.Packaging != nil && prev.Packaging.Public != nil {
+					return *prev.Packaging.Public, true
+				}
+			}
+			break
+		}
 	}
 	if delivered, ok := p.Delivery.(*PullRequestDelivery); ok && delivered != nil {
-		return p.Input.Code.CodeIdentity, true
+		return p.Input.CodeIdentity, true
 	}
 	return CodeIdentity{}, false
 }
 
-// NeedsPublicationRecovery identifies unrecorded local effects, not remote retries.
-func (p *PublicationPhase) NeedsPublicationRecovery() bool {
-	return (p.Operation != nil && p.Operation.Public == nil) ||
-		(p.DirectSync != nil && p.DirectSync.Result == nil) ||
-		(p.Integration != nil && (p.Integration.Result == nil || p.Integration.InvalidatedAt != nil))
+// LatestSync returns the most recent direct-merge sync attempt, or nil.
+func (p *PublicationPhase) LatestSync() *DirectPublicationSync {
+	if p == nil || len(p.DirectSyncs) == 0 {
+		return nil
+	}
+	return &p.DirectSyncs[len(p.DirectSyncs)-1]
 }
 
-// PublicSync resolves a completed local sync reused by a fresh exact-selection grant.
-func (w *Workflow) PublicSync(p *PublicationPhase) *DirectPublicationSync {
-	if p.SyncFrom == nil {
-		return p.DirectSync
-	}
-	if p.SyncFrom.Phase < 0 || p.SyncFrom.Phase >= len(w.Phases) {
+// LatestIntegration returns the most recent local fast-forward attempt, or nil.
+func (p *PublicationPhase) LatestIntegration() *DirectIntegration {
+	if p == nil || len(p.Integrations) == 0 {
 		return nil
 	}
-	owner, _ := w.Phases[p.SyncFrom.Phase].(*PublicationPhase)
-	if owner == nil {
+	return &p.Integrations[len(p.Integrations)-1]
+}
+
+// ActiveIntegration returns the latest integration if it is valid and unrecovered.
+func (p *PublicationPhase) ActiveIntegration() *DirectIntegration {
+	integ := p.LatestIntegration()
+	if integ == nil || !integ.Active() {
 		return nil
 	}
-	return owner.DirectSync
+	return integ
+}
+
+// NeedsPublicationRecovery identifies unrecorded or invalidated local effects, not remote retries.
+func (p *PublicationPhase) NeedsPublicationRecovery() bool {
+	if p == nil {
+		return false
+	}
+	if p.Packaging != nil && p.Packaging.Public == nil {
+		return true
+	}
+	if sync := p.LatestSync(); sync != nil && !sync.Settled() {
+		return true
+	}
+	if integ := p.LatestIntegration(); integ != nil && integ.NeedsRecovery() {
+		return true
+	}
+	return false
+}
+
+// ExpectedPublicHead returns the expected task-branch identity once public
+// packaging has been recorded and no recovery is pending, accounting for
+// subsequent direct syncs and explicit recoveries within the same PublicationPhase.
+func (p *PublicationPhase) ExpectedPublicHead() (CodeIdentity, bool) {
+	if p == nil || p.Packaging == nil || p.Packaging.Public == nil || p.NeedsPublicationRecovery() {
+		return CodeIdentity{}, false
+	}
+	expected := *p.Packaging.Public
+	if sync := p.LatestSync(); sync != nil {
+		if sync.Result != nil {
+			expected = *sync.Result
+		} else if sync.Recovery != nil {
+			expected = sync.Recovery.Result
+		}
+	}
+	if integ := p.LatestIntegration(); integ != nil && integ.Sync == len(p.DirectSyncs)-1 && integ.Recovery != nil {
+		expected = integ.Recovery.Result
+	}
+	return expected, true
 }

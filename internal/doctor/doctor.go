@@ -202,7 +202,7 @@ func (opts Options) openBackend(source task.RepositorySource, registered bool) (
 
 func loadDoctorTask(store taskstate.Store, repoID, taskID string, backend task.Getter) (taskstate.TaskState, error) {
 	snapshot, err := store.LoadForInspection(repoID, taskID, false)
-	if !errors.Is(err, workstate.ErrPreThreadActive) || backend == nil {
+	if !errors.Is(err, workstate.ErrHistoricalActive) || backend == nil {
 		return snapshot, err
 	}
 	// Direct source closure or cancellation may have no local finalization receipt.

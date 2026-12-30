@@ -221,11 +221,15 @@ func syncAt(current *work.State, ref work.AttemptRef) (*work.BranchSync, error) 
 }
 
 func (s *Service) branchOptions(current work.State, intent Intent) (branchsync.TaskBranchSyncOptions, string, error) {
-	w, _, publication, err := externalAt(&current)
+	w, external, _, err := externalAt(&current)
 	if err != nil {
 		return branchsync.TaskBranchSyncOptions{}, "", err
 	}
-	destination, err := w.ReviewDestination(publication.Review)
+	reviewRef, _, err := w.PublicationReview(external.Publication.Phase)
+	if err != nil {
+		return branchsync.TaskBranchSyncOptions{}, "", err
+	}
+	destination, err := w.ReviewDestination(reviewRef)
 	if err != nil {
 		return branchsync.TaskBranchSyncOptions{}, "", err
 	}

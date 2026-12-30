@@ -89,8 +89,10 @@ func TestIntegrationWorkflowConflictResolverRollingOutputClearsOnVerifiedResolut
 			editWorktree: editFixtureCheckout(direct.memoryWorktreeRepo, func(w *memoryWorktree) {
 				snapshot, _ := f.loadFinalTask(id)
 				p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				require.NotNil(t, p.DirectSync.Execution)
-				assert.NotZero(t, p.DirectSync.Execution.ChildPID, "direct resolver child PID must be tracked")
+				sync := p.LatestSync()
+				require.NotNil(t, sync)
+				require.NotNil(t, sync.Execution)
+				assert.NotZero(t, sync.Execution.ChildPID, "direct resolver child PID must be tracked")
 				w.write("feature.txt", "resolved content\n")
 			}),
 		})
@@ -126,9 +128,11 @@ func TestIntegrationWorkflowConflictResolverRollingOutputClearsOnVerifiedResolut
 		saved, item := f.loadFinalTask(id)
 		assert.Equal(t, taskmodel.StatusClosed, item.Status)
 		pub := saved.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
-		require.NotNil(t, pub.DirectSync.Execution)
-		assert.NotZero(t, pub.DirectSync.Execution.ChildPID)
-		assert.NotNil(t, pub.DirectSync.Execution.Usage)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		require.NotNil(t, sync.Execution)
+		assert.NotZero(t, sync.Execution.ChildPID)
+		assert.NotNil(t, sync.Execution.Usage)
 	})
 
 	t.Run("external review single-task terminal clears display after verified resolution and confirms usage without costs", func(t *testing.T) {
@@ -431,18 +435,19 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 						assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 						pub, ok := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 						require.True(t, ok)
-						require.NotNil(t, pub.DirectSync)
-						assert.Nil(t, pub.DirectSync.Result)
-						assert.Nil(t, pub.Integration)
+						sync := pub.LatestSync()
+						require.NotNil(t, sync)
+						assert.Nil(t, sync.Result)
+						assert.Empty(t, pub.Integrations)
 						assert.Nil(t, pub.Delivery)
-						require.NotNil(t, pub.DirectSync.Execution)
+						require.NotNil(t, sync.Execution)
 						if tc.startFailure {
-							assert.IsType(t, &work.StartFailedProcess{}, pub.DirectSync.Execution.Process)
+							assert.IsType(t, &work.StartFailedProcess{}, sync.Execution.Process)
 						} else {
-							assert.NotZero(t, pub.DirectSync.Execution.ChildPID)
-							assert.IsType(t, &work.ExitedProcess{}, pub.DirectSync.Execution.Process)
+							assert.NotZero(t, sync.Execution.ChildPID)
+							assert.IsType(t, &work.ExitedProcess{}, sync.Execution.Process)
 						}
-						assert.Equal(t, tc.wantUsage, pub.DirectSync.Execution.Usage != nil)
+						assert.Equal(t, tc.wantUsage, sync.Execution.Usage != nil)
 					}
 				} else {
 					f := newDeliveredSyncFixture(t)
@@ -613,10 +618,12 @@ func TestIntegrationWorkflowConflictResolverVerificationFailureMidPhaseCancelAnd
 		saved, item := f.loadFinalTask(id)
 		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 		pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		assert.Nil(t, pub.DirectSync.Result)
-		assert.Nil(t, pub.Integration)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		assert.Nil(t, sync.Result)
+		assert.Empty(t, pub.Integrations)
 		assert.Nil(t, pub.Delivery)
-		assert.NotNil(t, pub.DirectSync.Execution.Usage)
+		assert.NotNil(t, sync.Execution.Usage)
 	})
 
 	t.Run("external review non-conflict commit failure after zero exit expands display and rolls back", func(t *testing.T) {
@@ -686,9 +693,11 @@ func TestIntegrationWorkflowConflictResolverVerificationFailureMidPhaseCancelAnd
 				return nil
 			}
 			p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			if ok && p.DirectSync != nil && p.DirectSync.Execution != nil {
-				if _, exited := p.DirectSync.Execution.Process.(*work.ExitedProcess); exited {
-					cancel()
+			if ok {
+				if sync := p.LatestSync(); sync != nil && sync.Execution != nil {
+					if _, exited := sync.Execution.Process.(*work.ExitedProcess); exited {
+						cancel()
+					}
 				}
 			}
 			return nil
@@ -718,9 +727,11 @@ func TestIntegrationWorkflowConflictResolverVerificationFailureMidPhaseCancelAnd
 		saved, item := f.loadFinalTask(id)
 		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 		pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		assert.Nil(t, pub.DirectSync.Result)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		assert.Nil(t, sync.Result)
 		assert.Nil(t, pub.Delivery)
-		assert.NotNil(t, pub.DirectSync.Execution.Usage)
+		assert.NotNil(t, sync.Execution.Usage)
 	})
 
 	t.Run("external review cancellation between resolver exit and merge verification expands display", func(t *testing.T) {
@@ -821,12 +832,14 @@ func TestIntegrationWorkflowConflictResolverVerificationFailureMidPhaseCancelAnd
 		saved, item := f.loadFinalTask(id)
 		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 		pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		assert.Nil(t, pub.DirectSync.Result)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		assert.Nil(t, sync.Result)
 		assert.Nil(t, pub.Delivery)
-		require.NotNil(t, pub.DirectSync.Execution)
-		assert.Equal(t, 5555, pub.DirectSync.Execution.ChildPID)
-		assert.IsType(t, &work.RunningProcess{}, pub.DirectSync.Execution.Process)
-		assert.Nil(t, pub.DirectSync.Execution.Usage)
+		require.NotNil(t, sync.Execution)
+		assert.Equal(t, 5555, sync.Execution.ChildPID)
+		assert.IsType(t, &work.RunningProcess{}, sync.Execution.Process)
+		assert.Nil(t, sync.Execution.Usage)
 	})
 
 	t.Run("external review unresolved live exit expands display without duration, usage, or rollback", func(t *testing.T) {
@@ -927,14 +940,16 @@ func TestIntegrationWorkflowConflictResolverLaterPushFailureDoesNotExpandCleared
 		saved, item := f.loadFinalTask(id)
 		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 		pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		require.NotNil(t, pub.Integration)
-		require.NotNil(t, pub.Integration.Result)
-		assert.Equal(t, checkout.head, pub.Integration.Result.Commit)
+		integ := pub.LatestIntegration()
+		require.NotNil(t, integ)
+		require.NotNil(t, integ.Result)
+		assert.Equal(t, checkout.head, integ.Result.Commit)
 		assert.Nil(t, pub.Delivery)
-		syncPhase := saved.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
-		require.NotNil(t, syncPhase.DirectSync)
-		require.NotNil(t, syncPhase.DirectSync.Execution)
-		assert.NotNil(t, syncPhase.DirectSync.Execution.Usage)
+		assert.Same(t, pub, saved.Work.Workflows[0].Phases[3].(*work.PublicationPhase), "single publication phase holds both sync and integration")
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		require.NotNil(t, sync.Execution)
+		assert.NotNil(t, sync.Execution.Usage)
 	})
 
 	t.Run("external review branch push failure", func(t *testing.T) {
@@ -1035,8 +1050,10 @@ func TestIntegrationWorkflowConflictResolverRollingOutputDefersDiagnosticsAndAmb
 					verifyUsage = func() {
 						saved, _ := f.loadFinalTask(id)
 						pub := saved.Work.Workflows[0].Phases[3].(*work.PublicationPhase)
-						require.NotNil(t, pub.DirectSync.Execution)
-						assert.Nil(t, pub.DirectSync.Execution.Usage)
+						sync := pub.LatestSync()
+						require.NotNil(t, sync)
+						require.NotNil(t, sync.Execution)
+						assert.Nil(t, sync.Execution.Usage)
 					}
 				} else {
 					f := newDeliveredSyncFixture(t)
@@ -1152,9 +1169,11 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsAndOmitsUsageWhe
 				return nil
 			}
 			p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			if ok && p.DirectSync != nil && p.DirectSync.Execution != nil {
-				if _, exited := p.DirectSync.Execution.Process.(*work.ExitedProcess); exited {
-					return saveErr
+			if ok {
+				if sync := p.LatestSync(); sync != nil && sync.Execution != nil {
+					if _, exited := sync.Execution.Process.(*work.ExitedProcess); exited {
+						return saveErr
+					}
 				}
 			}
 			return nil
@@ -1177,13 +1196,14 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsAndOmitsUsageWhe
 		saved, item := f.loadFinalTask(id)
 		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
 		pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-		require.NotNil(t, pub.DirectSync)
-		assert.Nil(t, pub.DirectSync.Result)
-		assert.Nil(t, pub.Integration)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		assert.Nil(t, sync.Result)
+		assert.Empty(t, pub.Integrations)
 		assert.Nil(t, pub.Delivery)
-		require.NotNil(t, pub.DirectSync.Execution)
-		assert.IsType(t, &work.RunningProcess{}, pub.DirectSync.Execution.Process, "rejected exit save must leave process running")
-		assert.Nil(t, pub.DirectSync.Execution.Usage, "rejected save must not persist usage")
+		require.NotNil(t, sync.Execution)
+		assert.IsType(t, &work.RunningProcess{}, sync.Execution.Process, "rejected exit save must leave process running")
+		assert.Nil(t, sync.Execution.Usage, "rejected save must not persist usage")
 	})
 
 	t.Run("unsaved external resolver usage expands display, rolls back, and leaves usage absent", func(t *testing.T) {

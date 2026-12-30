@@ -167,9 +167,6 @@ func (s CancelService) checkCancellation(item task.Task, snapshot *work.State) e
 				if err := s.checkCancellationExecution(phase); err != nil {
 					return err
 				}
-				if supersededPackaging(w.Phases, i) {
-					continue
-				}
 				url, err := cancellationPublication(phase, observed[i])
 				if err != nil {
 					return err
@@ -182,18 +179,6 @@ func (s CancelService) checkCancellation(item task.Task, snapshot *work.State) e
 		return fmt.Errorf("PR %s has no verified closed-unmerged outcome; run `orpheus task run %s`", metadataURL, item.ID)
 	}
 	return nil
-}
-
-// Manual repair appends a replacement plan immediately after the failed
-// packaging phase, with the same review. Without recorded public output the
-// earlier operation could not reach a push, PR creation, or direct integration.
-func supersededPackaging(phases []work.Phase, index int) bool {
-	p, ok := phases[index].(*work.PublicationPhase)
-	if !ok || p.Operation == nil || p.Operation.Public != nil || p.Delivery != nil || index+1 == len(phases) {
-		return false
-	}
-	next, ok := phases[index+1].(*work.PublicationPhase)
-	return ok && next.Review == p.Review
 }
 
 // cancellationPublication returns the PR URL only when closed without delivery.
@@ -218,7 +203,7 @@ func cancellationPublication(phase work.Phase, outcome work.PRState) (string, er
 			return "", fmt.Errorf("PR %s may still be open; run `orpheus task run` to record its outcome", delivery.PullRequest.URL)
 		}
 	case nil:
-		if p.Operation != nil || p.DirectSync != nil || p.Integration != nil {
+		if p.Packaging != nil || len(p.DirectSyncs) > 0 || len(p.Integrations) > 0 {
 			return "", errors.New("unresolved publication; reconcile it before cancelling")
 		}
 	}
@@ -236,8 +221,10 @@ func (s CancelService) checkCancellationExecution(phase work.Phase) error {
 			}
 		}
 	case *work.PublicationPhase:
-		if p.DirectSync != nil {
-			return cancellationExecution("sync resolver", p.DirectSync.Execution, s.ProcessProbe)
+		for i := range p.DirectSyncs {
+			if err := cancellationExecution("sync resolver", p.DirectSyncs[i].Execution, s.ProcessProbe); err != nil {
+				return err
+			}
 		}
 	case *work.ExternalReviewPhase:
 		for _, sync := range p.BranchSyncs {

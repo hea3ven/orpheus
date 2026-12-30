@@ -51,11 +51,15 @@ func (s *Service) recoveryOperation(ref work.AttemptRef) phaseexec.Operation {
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		w, _, publication, err := externalAt(current)
+		w, external, _, err := externalAt(current)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		destination, err := w.ReviewDestination(publication.Review)
+		reviewRef, _, err := w.PublicationReview(external.Publication.Phase)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		destination, err := w.ReviewDestination(reviewRef)
 		if err != nil {
 			return phaseexec.Prepared{}, err
 		}

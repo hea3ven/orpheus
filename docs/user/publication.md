@@ -77,15 +77,19 @@ conflicts. Accepted operations needing reconciliation cannot be casually retarge
 | `direct-merge` | Prepare public history once and locally sync the fixed destination. Fast-forward the destination to the exact synchronized task tip, record that result, then push only the destination and verify delivery. Close the task and attempt safe cleanup in the same run. |
 
 Direct delivery synchronizes the destination into the public task branch locally.
-If the branches diverged, this sync creates the merge commit that joins their
-histories. Integration then fast-forwards the destination without a second merge
-commit. If the tips are already identical, no branch update is needed.
+Each direct-sync attempt fetches the current destination tip without failing on
+pre-sync drift. If the branches diverged, this sync creates the merge commit that
+joins their histories. Integration then fast-forwards the destination without a
+second merge commit. If the tips are already identical, no branch update is needed.
+If the remote destination advances between local synchronization and fast-forward,
+`task run` automatically appends a new synchronization attempt and continues in
+the same run. If pushing the destination is rejected after local fast-forward,
+Orpheus invalidates that integration entry and guides explicit recovery before
+continuing with a fresh sync and integration inside the same publication phase.
 Conflicts use the configured sync-conflict resolver. Neither clean sync nor resolver
 edits run another task-review pipeline; the actual output and resolver execution
 are recorded as not separately reviewed. Direct delivery never queries or
 creates a PR or pushes the task branch.
-Destination advancement that invalidates a checkpoint stops for reconciliation,
-not overwrite, retargeting, or an automatic review/retry loop.
 
 The exact synchronized commit and tree are saved before destination push.
 Retries reuse that result and recognize a push that already reached it. Verified
@@ -136,21 +140,24 @@ If packaging stops before its public commit is durably recorded, `task run`
 displays the saved reset target and the checkout/index changes and untracked
 paths that restoration would discard. Choose `r` to explicitly restore that input
 and retry, or `m` to leave everything untouched for manual repair and a later
-retry. After repairing a clean committed checkout, choose `c` to continue with
-that input instead of resetting it. Ignored files are kept. Pause, partial or
+retry. After repairing a clean committed checkout, choose `c` to replace the saved
+publication input and reset packaging in place within the same publication phase
+instead of resetting the checkout. Ignored files are kept. Pause, partial or
 complete EOF, cancellation, and noninteractive stdin never authorize
 restoration. Orpheus does not infer or
 reconstruct an unrecorded commit from intermediate trees or reflogs.
 
-Once a public commit is recorded, unchanged retries reuse it and reconcile push
-and PR outcomes without squashing again. PR creation intent is durable before the
-provider write; only that interrupted operation's PR can be recovered. Unrelated
-remote heads or PRs, retargeting, and merged/closed PRs require reconciliation,
-not overwrite or another PR. Changing an already pushed public checkout
-requires reconciling public history, not another initial squash.
+Before packaging starts, preflight failures allow retrying with the current clean
+task-branch HEAD. Once a public commit is recorded, unchanged retries reuse it
+and reconcile push and PR outcomes without squashing again; manual changes to the
+task branch are rejected with guidance to restore the packaged commit or run
+`orpheus task reset` rather than re-squashing. PR creation intent is durable
+before the provider write; only that interrupted operation's PR can be recovered.
+Unrelated remote heads or PRs, retargeting, and merged/closed PRs require
+reconciliation, not overwrite or another PR.
 
 Direct delivery releases obsolete private refs immediately after public preparation
-and its selected-input mapping are durable, before sync or delivery. Public
+is durable, before sync or delivery. Public
 checkpoints keep live output reachable. After preparation, recovery restores only
 recorded public/sync/destination checkpoints, never discarded private objects.
 The prompt identifies the directory, branch, reset target, and discarded changes;
@@ -159,8 +166,8 @@ re-squash nor depend on successful remote delivery.
 
 Ordinary retries and explicit recovery are distinct. Before starting a direct
 synchronization merge, Orpheus completes non-mutating precondition checks—such as
-verifying that the task worktree and registered repository checkout are clean,
-fetching the destination ref, and checking whether the destination advanced. If
+verifying that the task worktree and registered repository checkout are clean and
+fetching the current destination ref. If
 any precondition fails before a checkout mutation is attempted, Orpheus stops
 without modifying operator files or recording recovery state; resolve the reported
 issue and rerun `orpheus task run <task-id>` directly (including non-interactively)
@@ -240,8 +247,8 @@ each supplied field replaces only itself. Agents should maintain one cumulative
 PR description, not author a full PR description for every repair. See the
 [handoff commands](reviews.md#completion-and-approval).
 
-Publication content becomes read-only when `task run` first authorizes delivery
-after review. Recovery and retries do not unlock or replace those fields.
+Publication content becomes read-only as soon as Publication starts.
+Recovery and retries do not unlock or replace those fields.
 Later handoffs may still describe local work without
 publication updates. There is no standalone publication-content editor.
 
@@ -335,9 +342,9 @@ files to force a retry. No operator state is converted by this change.
 
 ## Local-state adoption
 
-Follow the [threaded review upgrade instructions](reviews.md#upgrade-to-threaded-review)
-before installing the version that writes format 3. Finish active workflows,
-including any pending publication or finalization, and stop older Orpheus
-processes. Format-2 history is read-only: the new version cannot continue an
-in-flight publication from that record, even if consent was already recorded.
-Leave historical files in place for inspection.
+Finish active workflows—including any pending publication or finalization—and
+stop older Orpheus processes before upgrading to the version that writes
+format 4. Existing format-3 and format-2 workflow files remain readable
+read-only for inspection (`task show`, `task list`, `task stats`), without
+automatic migration or active continuation (`task run`). Leave historical files
+in place for inspection.

@@ -174,7 +174,6 @@ func TestStateRetainsRepairOutputAndPublicationProvenanceWithoutRegistries(t *te
 	require.Equal(t, []int{3}, w.RepairPhases(localFinding))
 	require.Equal(t, []int{7}, w.RepairPhases(followup))
 	require.Empty(t, w.Phases[6].(*work.ExternalReviewPhase).BranchSyncs, "waiting for PR merge does not fabricate synchronization work")
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 9}, at(100), "publish this exact update"))
 	require.NoError(t, s.Validate(), "local review does not claim the PR branch already contains that repair")
 }
 
@@ -193,11 +192,9 @@ func TestStateRejectsInvalidStructuralOwnershipAndReferences(t *testing.T) {
 		{"missing baseline retention", func(s *work.State) {
 			s.Workflows[0].Context().CheckpointRef = ""
 		}, "context requires task branch and owned checkpoint ref"},
-		{"negative review index", func(s *work.State) {
-			s.Workflows[0].Phases[9].(*work.PublicationPhase).Review.Phase = -1
-		}, "earlier phase"},
-		{"wrong phase kind", func(s *work.State) { s.Workflows[0].Phases[9].(*work.PublicationPhase).Review.Phase = 7 }, "requires review"},
-		{"out of range review", func(s *work.State) { s.Workflows[0].Phases[9].(*work.PublicationPhase).Review.Phase = 99 }, "earlier phase"},
+		{"publication not immediately after review", func(s *work.State) {
+			s.Workflows[0].Phases = append(s.Workflows[0].Phases, &work.PublicationPhase{Target: &work.PullRequestTarget{}, Input: s.Workflows[0].Phases[9].(*work.PublicationPhase).Input})
+		}, "must immediately follow review"},
 		{"future repair target", func(s *work.State) {
 			s.Workflows[0].Phases[3].(*work.ImplementationPhase).TargetFindings = []work.FindingRef{followupFindingRef(t)}
 		}, "earlier phase"},
@@ -344,14 +341,12 @@ func repairHistory(t *testing.T) work.State {
 	second.Steps[1].(*work.AgentReviewStep).Report.Findings = []work.Finding{blocker("Follow-up local issue")}
 	second.Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions = append(second.Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions,
 		&work.WaivedFinding{Waiver: work.Waiver{Reason: "Accepted for the initial delivery", At: at(45)}})
-	w.Phases = append(w.Phases, second, &work.PublicationPhase{Review: work.ReviewRef{Phase: 4}, Target: &work.PullRequestTarget{}})
+	w.Phases = append(w.Phases, second, &work.PublicationPhase{Target: &work.PullRequestTarget{}})
 	testutil.SeedPublicationInputs(&s)
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 5}, at(50), "Operator authorizes this plan"))
 	pub := w.Phases[5].(*work.PublicationPhase)
-	pub.Operation = &work.PublicationOperation{StartedAt: at(50), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P1", Tree: pub.Input.Code.Tree}}
+	pub.Packaging = &work.PublicationPackaging{StartedAt: at(50), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P1", Tree: pub.Input.Tree}}
 	pub.Delivery = &work.PullRequestDelivery{PullRequest: nativePR(), ObservedAt: at(51)}
 	w.Phases = append(w.Phases, &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: 5}})
-	second.Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions = append(second.Steps[1].(*work.AgentReviewStep).Report.Findings[0].Dispositions, &work.RepairRequired{At: at(65)})
 	followup := implementation(t, "fix: repair retained local finding", "3", 70)
 	followup.Input, followup.TargetFindings = outputRef(t, 3), []work.FindingRef{followupFindingRef(t)}
 	followup.Execution.Launch = &work.ResumedExecution{From: work.ExecutionRef{Phase: 3}}
@@ -363,7 +358,7 @@ func repairHistory(t *testing.T) work.State {
 	selected := third.Steps[1].(*work.AgentReviewStep)
 	selected.Execution = execution(84, 85, 0)
 	third.Steps = []work.ReviewStep{third.Steps[0], failed, selected, &work.ManualReviewStep{Slot: 2, Decision: &work.ApprovedReview{At: at(86)}}}
-	w.Phases = append(w.Phases, third, &work.PublicationPhase{Review: work.ReviewRef{Phase: 8}, Target: &work.PullRequestTarget{}})
+	w.Phases = append(w.Phases, third, &work.PublicationPhase{Target: &work.PullRequestTarget{}})
 	testutil.SeedPublicationInputs(&s)
 	return s
 }

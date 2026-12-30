@@ -61,15 +61,22 @@ func projectPhase(view *TaskState, w *work.Workflow, phase work.Phase, address w
 		view.Reviews = append(view.Reviews, projectReview(w, p, address))
 		projectReviewInterruption(view, view.Reviews[len(view.Reviews)-1])
 	case *work.PublicationPhase:
-		if sync := p.DirectSync; sync != nil && sync.Execution != nil {
-			e := projectExecution(w, sync.Execution, AgentExecutionPurposeSyncConflictResolution, address)
-			view.Events = append(view.Events, Event{Address: address, Type: EventSyncConflictStarted, At: e.StartedAt, Execution: &e, Branch: w.Context().TaskBranch, Worktree: w.Context().Directory, DefaultBranch: sync.Destination.Branch, ConflictFiles: cloneStrings(sync.ConflictFiles)})
+		for si := range p.DirectSyncs {
+			sync := &p.DirectSyncs[si]
+			if sync.Execution == nil {
+				continue
+			}
+			syncAddress := address
+			index := si
+			syncAddress.BranchSync = &index
+			e := projectExecution(w, sync.Execution, AgentExecutionPurposeSyncConflictResolution, syncAddress)
+			view.Events = append(view.Events, Event{Address: syncAddress, Type: EventSyncConflictStarted, At: e.StartedAt, Attempt: si + 1, Execution: &e, Branch: w.Context().TaskBranch, Worktree: w.Context().Directory, DefaultBranch: sync.Destination.Branch, ConflictFiles: cloneStrings(sync.ConflictFiles)})
 			if e.FinishedAt != nil {
 				kind := EventSyncConflictFailed
 				if e.Status == RunStatusSucceeded {
 					kind = EventSyncConflictFinished
 				}
-				view.Events = append(view.Events, Event{Address: address, Type: kind, At: *e.FinishedAt, Execution: &e, Branch: w.Context().TaskBranch, Worktree: w.Context().Directory, DefaultBranch: sync.Destination.Branch})
+				view.Events = append(view.Events, Event{Address: syncAddress, Type: kind, At: *e.FinishedAt, Attempt: si + 1, Execution: &e, Branch: w.Context().TaskBranch, Worktree: w.Context().Directory, DefaultBranch: sync.Destination.Branch})
 			}
 		}
 		projectPublicationEvents(view, w, p, address)
@@ -388,14 +395,23 @@ func projectFinding(w *work.Workflow, finding *work.Finding, ref work.FindingRef
 	return view
 }
 
+func publicationDestinationBranch(w *work.Workflow, p *work.PublicationPhase) string {
+	if sync := p.LatestSync(); sync != nil && sync.Destination.Branch != "" {
+		return sync.Destination.Branch
+	}
+	if dest := w.FixedDestination(); dest != nil {
+		return dest.Branch
+	}
+	return ""
+}
+
 func projectPublication(w *work.Workflow, p *work.PublicationPhase) *Finalization {
-	destination := &p.Destination
-	view := &Finalization{IntegrationFlow: publication.IntegrationFlowPullRequest, DestinationBranch: destination.Branch}
+	view := &Finalization{IntegrationFlow: publication.IntegrationFlowPullRequest, DestinationBranch: publicationDestinationBranch(w, p)}
 	if _, direct := p.Target.(*work.DirectMergeTarget); direct {
 		view.IntegrationFlow = publication.IntegrationFlowDirectMerge
 	}
-	// The model has no publication-start command journal. Consent is not an
-	// observed Git/API effect; only independently observed delivery produces facts.
+	// The model has no publication-start command journal; only independently
+	// observed delivery produces delivery facts.
 	if p.Delivery != nil {
 		public, _ := w.PublicCode(p)
 		view.Commit = public.Commit
@@ -404,7 +420,10 @@ func projectPublication(w *work.Workflow, p *work.PublicationPhase) *Finalizatio
 	case *work.PullRequestDelivery:
 		view.PushedAt = &delivery.ObservedAt
 	case *work.DirectDelivery:
-		view.MergeCommit, view.PushedAt = p.Integration.Result.Commit, &delivery.ObservedAt
+		if integ := p.ActiveIntegration(); integ != nil && integ.Result != nil {
+			view.MergeCommit = integ.Result.Commit
+		}
+		view.PushedAt = &delivery.ObservedAt
 	}
 	return view
 }
@@ -437,7 +456,7 @@ func projectBranchSync(view *TaskState, w *work.Workflow, sync *work.BranchSync,
 	prepared := w.Context()
 	external := w.Phases[address.Phase].(*work.ExternalReviewPhase)
 	publicationPhase := w.Phases[external.Publication.Phase].(*work.PublicationPhase)
-	destination := &publicationPhase.Destination
+	destination := w.FixedDestination()
 	operation := SyncConflictOperation{Address: address, ID: fmt.Sprintf("%d/%d/%d", address.Workflow, address.Phase, *address.BranchSync), Branch: prepared.TaskBranch, Worktree: prepared.Directory, DefaultBranch: destination.Branch, Checkpoint: SyncConflictCheckpoint(sync.Checkpoint), CreatedAt: sync.StartedAt, UpdatedAt: sync.StartedAt, Phase: SyncConflictPhasePrepared}
 	view.Events = append(view.Events, Event{Address: address, Type: EventBranchSyncStarted, At: sync.StartedAt, Branch: prepared.TaskBranch, DefaultBranch: destination.Branch, Worktree: prepared.Directory, Commit: sync.Checkpoint.LocalHead, Checkpoint: operation.Checkpoint})
 	if sync.ConflictResolution != nil {
@@ -718,12 +737,16 @@ func projectProcessFinish(result work.ProcessResult) time.Time {
 }
 
 func projectPublicationEvents(view *TaskState, w *work.Workflow, p *work.PublicationPhase, address work.AttemptRef) {
-	destination := &p.Destination
 	switch delivered := p.Delivery.(type) {
 	case *work.PullRequestDelivery:
 		public, _ := w.PublicCode(p)
 		view.Events = append(view.Events, Event{Address: address, Type: EventChangesPushed, At: delivered.ObservedAt, Branch: w.Context().TaskBranch, PushTarget: w.Context().TaskBranch, Commit: public.Commit}, Event{Address: address, Type: EventPRObserved, At: delivered.ObservedAt, PRURL: delivered.PullRequest.URL, Branch: w.Context().TaskBranch})
 	case *work.DirectDelivery:
-		view.Events = append(view.Events, Event{Address: address, Type: EventChangesPushed, At: delivered.ObservedAt, Branch: destination.Branch, PushTarget: destination.Branch, Commit: p.Integration.Result.Commit})
+		destBranch := publicationDestinationBranch(w, p)
+		commit := ""
+		if integ := p.ActiveIntegration(); integ != nil && integ.Result != nil {
+			commit = integ.Result.Commit
+		}
+		view.Events = append(view.Events, Event{Address: address, Type: EventChangesPushed, At: delivered.ObservedAt, Branch: destBranch, PushTarget: destBranch, Commit: commit})
 	}
 }

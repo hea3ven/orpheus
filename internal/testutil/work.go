@@ -19,19 +19,16 @@ func ReviewableWork(repositoryID, taskID, directory, branch string) work.State {
 	}}}}
 }
 
-// DeliveredPRWork adds an explicitly fixture-authorized PR and its independently
-// supplied delivery observation. It must never be used by application defaults.
+// DeliveredPRWork adds an explicitly fixture-delivered PR observation.
+// It must never be used by application defaults.
 func DeliveredPRWork(repositoryID, taskID, directory, branch, url string) (work.State, error) {
 	snapshot := ReviewableWork(repositoryID, taskID, directory, branch)
 	w := &snapshot.Workflows[0]
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	zero := 0
 	w.ReviewContracts = []work.ReviewContract{{PipelineKey: "fixture-review", Slots: []work.ReviewSlot{{Kind: work.ReviewAgent, ConfigKey: "reviewer"}}}}
-	w.Phases = append(w.Phases, &work.ReviewPhase{Contract: 0, Scope: work.ReviewScope{Requirements: "Synthetic task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}, StartedAt: at.Add(4 * time.Second), Steps: []work.ReviewStep{&work.AgentReviewStep{Slot: 0, Execution: work.AgentExecution{Profile: "fixture-reviewer", Harness: "pi", Command: "fixture-agent", StartedAt: at.Add(5 * time.Second), Process: &work.ExitedProcess{At: at.Add(6 * time.Second), Code: &zero}}}}}, &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.PullRequestTarget{}})
+	w.Phases = append(w.Phases, &work.ReviewPhase{Contract: 0, Scope: work.ReviewScope{Requirements: "Synthetic task requirements", Output: work.OutputRef{Phase: 1}, Destination: &work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"}}, StartedAt: at.Add(4 * time.Second), Steps: []work.ReviewStep{&work.AgentReviewStep{Slot: 0, Execution: work.AgentExecution{Profile: "fixture-reviewer", Harness: "pi", Command: "fixture-agent", StartedAt: at.Add(5 * time.Second), Process: &work.ExitedProcess{At: at.Add(6 * time.Second), Code: &zero}}}}}, &work.PublicationPhase{Target: &work.PullRequestTarget{}})
 	SeedPublicationInputs(&snapshot)
-	if err := snapshot.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at.Add(7*time.Second), "Explicit synthetic fixture grant"); err != nil {
-		return work.State{}, err
-	}
 	w.Phases[3].(*work.PublicationPhase).Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: url}, ObservedAt: at.Add(8 * time.Second)}
 	w.Phases = append(w.Phases, &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: 3}})
 	return snapshot, snapshot.Validate()
@@ -45,36 +42,33 @@ func SeedPublicationInputs(snapshot *work.State) {
 		if w.Publication == nil {
 			w.Publication = &work.PublicationContent{CommitSubject: "Fixture title", CommitBody: "Fixture commit body", PRDescription: "Fixture PR description"}
 		}
-		for _, phase := range w.Phases {
+		for i, phase := range w.Phases {
 			p, ok := phase.(*work.PublicationPhase)
-			if !ok || p == nil || p.Input.Code.Commit != "" || p.Review.Phase < 0 || p.Review.Phase >= len(w.Phases) {
+			if !ok || p == nil || p.Input.Commit != "" {
 				continue
 			}
-			r, ok := w.Phases[p.Review.Phase].(*work.ReviewPhase)
-			if !ok || r == nil || r.Scope.Destination == nil {
+			_, r, err := w.PublicationReview(i)
+			if err != nil || r == nil {
 				continue
 			}
 			output, err := w.Output(r.Scope.Output)
 			if err != nil {
 				continue
 			}
-			p.Input = work.PublicationInput{Code: *output, Provenance: work.InputReviewed}
-			p.Destination = *r.Scope.Destination
-			p.Comparison = work.PublicationComparison{Relationship: "reviewed"}
+			p.Input = *output
 		}
 	}
 }
 
 // SeedDirectCheckpoints supplies explicit synthetic preparation and integration
-// facts for reader/domain fixtures that already provide consent and delivery.
-// Application workflow tests must exercise the real controller instead.
-func SeedDirectCheckpoints(p *work.PublicationPhase, publicCommit, destinationCommit string) {
-	public := work.CodeIdentity{Commit: publicCommit, Tree: p.Input.Code.Tree}
-	started := p.Consent.GrantedAt.Add(time.Nanosecond)
-	released := started.Add(time.Nanosecond)
-	p.Operation = &work.PublicationOperation{StartedAt: started, Ref: "refs/orpheus/fixture-public/input", Public: &public}
+// facts for reader/domain fixtures. Application workflow tests must exercise
+// the real controller instead.
+func SeedDirectCheckpoints(p *work.PublicationPhase, dest work.Destination, startedAt time.Time, publicCommit, destinationCommit string) {
+	public := work.CodeIdentity{Commit: publicCommit, Tree: p.Input.Tree}
+	released := startedAt.Add(time.Nanosecond)
+	p.Packaging = &work.PublicationPackaging{StartedAt: startedAt, Ref: "refs/orpheus/fixture-public/input", Public: &public}
 	p.PrivateRefsReleasedAt = &released
-	p.DirectSync = &work.DirectPublicationSync{StartedAt: released.Add(time.Nanosecond), Source: public, Destination: p.Destination, Result: &public}
+	p.DirectSyncs = []work.DirectPublicationSync{{StartedAt: released.Add(time.Nanosecond), Source: public, Destination: dest, Result: &public}}
 	destination := work.CodeIdentity{Commit: destinationCommit, Tree: public.Tree}
-	p.Integration = &work.DirectIntegration{StartedAt: released.Add(2 * time.Nanosecond), Result: &destination}
+	p.Integrations = []work.DirectIntegration{{Sync: 0, StartedAt: released.Add(2 * time.Nanosecond), Result: &destination}}
 }

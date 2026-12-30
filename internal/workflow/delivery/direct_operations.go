@@ -12,42 +12,54 @@ import (
 )
 
 func (s *Service) nextDirect(ctx context.Context, current work.State, selected committedPublication) (PhaseSelection, error) {
-	owner, p, w := selected.owner(current), selected.publication, selected.workflow
-	prepared := w.PublicPreparation(p)
-	if prepared == p {
-		selected, err := s.nextPublicPreparation(owner, p)
-		if err != nil {
-			return PhaseSelection{}, err
-		}
-		if selected != nil {
-			return run(*selected), nil
-		}
+	owner, p := selected.owner(current), selected.publication
+	prepOp, err := s.nextPublicPreparation(ctx, owner, p)
+	if err != nil {
+		return PhaseSelection{}, err
 	}
-	sync := w.PublicSync(p)
-	if sync == nil {
+	if prepOp != nil {
+		return run(*prepOp), nil
+	}
+	if s.resyncNeeded {
+		s.resyncNeeded = false
 		return run(s.mergeDirectSync(ctx, owner)), nil
 	}
-	if sync.Result == nil {
-		return run(s.nextResolver(owner)), nil
+	lastSync := p.LatestSync()
+	if lastSync == nil || lastSync.Recovery != nil {
+		if err := s.discloseDirectState(selected); err != nil {
+			return PhaseSelection{}, err
+		}
+		return run(s.mergeDirectSync(ctx, owner)), nil
 	}
-	if sync.Result.Commit != prepared.Operation.Public.Commit && p.Input.Code.CodeIdentity != *sync.Result {
-		return run(s.renewSynchronizedInput(owner, *sync.Result, sync.Destination)), nil
+	syncIndex := len(p.DirectSyncs) - 1
+	if lastSync.Result == nil {
+		return run(s.nextResolver(owner, syncIndex)), nil
 	}
-	if p.Integration == nil {
-		return run(s.prepareIntegration(ctx, owner)), nil
+	if err := s.discloseDirectState(selected); err != nil {
+		return PhaseSelection{}, err
 	}
-	if p.Integration.Result == nil {
-		return PhaseSelection{}, errors.New("unrecorded integration needs explicit operator restoration or manual repair")
+	lastInteg := p.LatestIntegration()
+	if lastInteg == nil || lastInteg.Sync < syncIndex {
+		return run(s.prepareIntegration(ctx, owner, syncIndex)), nil
 	}
-	return run(s.pushIntegration(owner)), nil
+	if lastInteg.Recovery != nil {
+		return run(s.mergeDirectSync(ctx, owner)), nil
+	}
+	if lastInteg.Result == nil || lastInteg.InvalidatedAt != nil {
+		return PhaseSelection{}, errors.New("unrecorded or invalidated integration needs explicit operator restoration or manual repair")
+	}
+	return run(s.pushIntegration(owner, len(p.Integrations)-1)), nil
 }
 
 func (s *Service) mergeDirectSync(ctx context.Context, owner work.AttemptRef) phaseexec.Operation {
 	return sharedOperation("synchronize direct publication", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		dest := p.Destination
-		selected := committedPublication{prepared: w.Context(), destination: &p.Destination}
-		opts := directSyncOptions(s.Source.Repository, selected)
-		preparedSync, err := branchsync.PrepareLocalTaskBranchSync(ctx, s.DirectGit, opts, dest.Commit)
+		s.freshConflict = false
+		s.resolverLaunch = nil
+		s.resolverObserved = false
+
+		fixed := w.FixedDestination()
+		opts := directSyncOptions(s.Source.Repository, w.Context(), fixed.Branch)
+		preparedSync, err := branchsync.PrepareLocalTaskBranchSync(ctx, s.DirectGit, opts)
 		if err != nil {
 			return phaseexec.Prepared{}, s.reportDirectSyncPreconditionFailure(err, opts)
 		}
@@ -57,14 +69,34 @@ func (s *Service) mergeDirectSync(ctx context.Context, owner work.AttemptRef) ph
 			return phaseexec.Prepared{}, s.reportDirectSyncPreconditionFailure(err, opts)
 		}
 		input := work.CodeIdentity{Commit: head, Tree: tree}
+		remote := fixed.Remote
+		if remote == "" {
+			remote = "origin"
+		}
+		dest := work.Destination{Remote: remote, Branch: fixed.Branch, Commit: preparedSync.DestinationCommit()}
+		if _, review, err := w.PublicationReview(owner.Phase); err == nil && review != nil && review.Scope.Destination != nil {
+			if err := s.discloseDestinationChange(*review.Scope.Destination, dest); err != nil {
+				return phaseexec.Prepared{}, err
+			}
+		}
+		syncIndex := len(p.DirectSyncs)
 		if preparedSync.AlreadyCurrent() {
 			observed := input
-			p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: dest, Result: &observed}
+			p.DirectSyncs = append(p.DirectSyncs, work.DirectPublicationSync{
+				StartedAt:   time.Now().UTC(),
+				Source:      input,
+				Destination: dest,
+				Result:      &observed,
+			})
 			return phaseexec.Prepared{Changed: true}, nil
 		}
-		p.DirectSync = &work.DirectPublicationSync{StartedAt: time.Now().UTC(), Source: input, Destination: dest}
+		p.DirectSyncs = append(p.DirectSyncs, work.DirectPublicationSync{
+			StartedAt:   time.Now().UTC(),
+			Source:      input,
+			Destination: dest,
+		})
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			return s.executeDirectSyncMerge(ctx, owner, opts, dest, preparedSync)
+			return s.executeDirectSyncMerge(ctx, owner, syncIndex, opts, dest, preparedSync)
 		}}, nil
 	})
 }
@@ -72,6 +104,7 @@ func (s *Service) mergeDirectSync(ctx context.Context, owner work.AttemptRef) ph
 func (s *Service) executeDirectSyncMerge(
 	ctx context.Context,
 	owner work.AttemptRef,
+	syncIndex int,
 	opts branchsync.TaskBranchSyncOptions,
 	dest work.Destination,
 	preparedSync branchsync.PreparedLocalTaskBranchSync,
@@ -90,7 +123,10 @@ func (s *Service) executeDirectSyncMerge(
 		}
 		s.reportDirectSyncConflicts(files)
 		return phaseexec.Result{Err: resolverErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-			p.DirectSync.ConflictFiles = files
+			if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+				return false, phaseexec.ErrStaleInput
+			}
+			p.DirectSyncs[syncIndex].ConflictFiles = files
 			return true, nil
 		})}
 	}
@@ -109,35 +145,35 @@ func (s *Service) executeDirectSyncMerge(
 		}
 	}
 	return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-		p.DirectSync.Result = &observed
+		if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
+			return false, phaseexec.ErrStaleInput
+		}
+		p.DirectSyncs[syncIndex].Result = &observed
 		return true, nil
 	})}
 }
 
-func (s *Service) renewSynchronizedInput(owner work.AttemptRef, input work.CodeIdentity, destination work.Destination) phaseexec.Operation {
-	return operation("select synchronized publication input", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		selected := committedPublication{workflowIndex: owner.Workflow, phaseIndex: owner.Phase, workflow: w, publication: p, prepared: w.Context()}
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			plan, err := s.renewedDirectPlan(ctx, selected, input, destination, "Local destination synchronization; result has not been separately task reviewed", true)
-			if err != nil {
-				return phaseexec.Result{Err: err}
-			}
-			return phaseexec.Result{Update: appendPublication(owner, plan)}
-		}}, nil
-	})
-}
-
-func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef) phaseexec.Operation {
+func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef, syncIndex int) phaseexec.Operation {
 	return sharedOperation("prepare direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		// Authorization does not reserve the registered checkout. Check its
-		// owner under the same lock as the intent and checkout switch.
 		if err := s.checkRootAvailable(ctx, w.Context().TaskBranch); err != nil {
 			return phaseexec.Prepared{}, err
 		}
-		p.Integration = &work.DirectIntegration{StartedAt: time.Now().UTC()}
-		req := directIntegrationRequest(s.Source.Repository, w, p)
+		req := directIntegrationRequest(s.Source.Repository, w, p, syncIndex)
+		source, advanced, err := PreflightDirectIntegration(ctx, s.DirectGit, req)
+		if err != nil {
+			return phaseexec.Prepared{}, err
+		}
+		if advanced {
+			s.resyncNeeded = true
+			return phaseexec.Prepared{}, nil
+		}
+		integIndex := len(p.Integrations)
+		p.Integrations = append(p.Integrations, work.DirectIntegration{
+			Sync:      syncIndex,
+			StartedAt: time.Now().UTC(),
+		})
 		return phaseexec.Prepared{Changed: true, Run: func(ctx context.Context) phaseexec.Result {
-			result, err := PrepareDirectIntegration(ctx, s.DirectGit, req)
+			result, err := FastForwardDirectDestination(ctx, s.DirectGit, req, source)
 			if err != nil {
 				return phaseexec.Result{Err: err}
 			}
@@ -150,21 +186,30 @@ func (s *Service) prepareIntegration(ctx context.Context, owner work.AttemptRef)
 				s.reportDirectIntegrated(req.Destination)
 			}
 			return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				p.Integration.Result = &observed
+				if integIndex < 0 || integIndex >= len(p.Integrations) {
+					return false, phaseexec.ErrStaleInput
+				}
+				p.Integrations[integIndex].Result = &observed
 				return true, nil
 			})}
 		}}, nil
 	})
 }
 
-func (s *Service) pushIntegration(owner work.AttemptRef) phaseexec.Operation {
+func (s *Service) pushIntegration(owner work.AttemptRef, integIndex int) phaseexec.Operation {
 	return sharedOperation("push direct integration", owner, func(_ *work.State, w *work.Workflow, p *work.PublicationPhase) (phaseexec.Prepared, error) {
-		dest := p.Destination
-		req := directIntegrationRequest(s.Source.Repository, w, p)
-		result := revisions.Record{Commit: p.Integration.Result.Commit, Tree: p.Integration.Result.Tree}
+		integ := &p.Integrations[integIndex]
+		dest := p.DirectSyncs[integ.Sync].Destination
+		req := directIntegrationRequest(s.Source.Repository, w, p, integ.Sync)
+		result := revisions.Record{Commit: integ.Result.Commit, Tree: integ.Result.Tree}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
 			delivered, err := PushDirectIntegration(ctx, s.DirectGit, req, result)
 			if err != nil {
+				if errors.Is(err, ErrDestinationAdvanced) {
+					at := time.Now().UTC()
+					s.reportDirectIntegrationInvalidated(dest.Branch)
+					return phaseexec.Result{Err: err, Update: invalidateIntegration(owner, integIndex, at)}
+				}
 				s.reportDirectPushFailure(dest.Branch, result.Commit)
 				return phaseexec.Result{Err: err}
 			}
@@ -187,21 +232,17 @@ func directDelivery(owner work.AttemptRef) phaseexec.Change {
 	})
 }
 
-func (s *Service) nextPublicPreparation(owner work.AttemptRef, p *work.PublicationPhase) (*phaseexec.Operation, error) {
-	if p.Operation == nil {
-		if s.preflight == nil || !s.preflight.owner.Equal(owner) {
+func (s *Service) nextPublicPreparation(ctx context.Context, owner work.AttemptRef, p *work.PublicationPhase) (*phaseexec.Operation, error) {
+	if p.Packaging == nil {
+		if s.preflight == nil || !s.preflight.owner.Equal(owner) || s.preflight.input != p.Input {
 			op := s.publicPreflight(owner, false)
 			return &op, nil
 		}
-		op := s.packagePublic(owner)
+		op := s.packagePublic(ctx, owner)
 		return &op, nil
 	}
-	if p.Operation.Public == nil {
+	if p.Packaging.Public == nil {
 		return nil, errors.New("publication packaging needs an interactive restore-or-manual-repair decision; continue task run")
-	}
-	if needsPackageComparison(p) {
-		op := s.describePackageChanges(owner)
-		return &op, nil
 	}
 	if needsRefRelease(p) {
 		op := s.releaseHistory(owner)

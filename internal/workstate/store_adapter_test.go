@@ -3,7 +3,6 @@
 package workstate_test
 
 import (
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -183,66 +182,259 @@ func TestIntegrationAdapterContractStoreIgnoresUnknownFieldsInCurrentFormat(t *t
 			assert.NotRegexp(t, `(?m)^\s*(duration|waiver|verifications|retired_envelope_field|retired_document_field):`, string(saved))
 			assert.NotContains(t, string(saved), "Legacy reviewer narrative")
 			assert.NotRegexp(t, `(?m)^\s*report:\n\s+evidence:`, string(saved))
-			assert.Contains(t, string(saved), "format_version: 3")
+			assert.Contains(t, string(saved), "format_version: 4")
 			reloaded, err := store.Load("repo", "task")
 			require.NoError(t, err)
 			loaded.Version = 2
-			assert.Equal(t, loaded, reloaded, "retained facts, including consent and its digest, survive the save")
+			assert.Equal(t, loaded, reloaded, "retained facts survive the save")
 		})
 	}
 }
 
-func TestIntegrationAdapterContractStoreInspectsClosedPreThreadStateWithoutAllowingWrites(t *testing.T) {
-	store, _ := newStore(t)
-	snapshot := retainedHistory(t)
-	snapshot.Version = 1
-	snapshot.Workflows = snapshot.Workflows[:2] // Retain the completed direct delivery as the last workflow.
-	encoded, err := workstate.Encode(snapshot)
-	require.NoError(t, err)
-	require.Contains(t, string(encoded), "format_version: 3\n", "the old decoder accepts only version 2")
-	legacy := []byte(strings.Replace(string(encoded), "format_version: 3\n", "format_version: 2\n", 1))
-	path, err := store.Path("repo", "task")
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, legacy, 0o600))
+func TestIntegrationAdapterContractStoreInspectsHistoricalStateWithoutAllowingWrites(t *testing.T) {
+	// Independent format-2/3 wire fixture using pre-format-4 publication keys
+	// (input.code, operation, direct_sync, integration, prepared_from, sync_from, consent, comparison).
+	const historicalDirectTemplate = `format_version: VERSION
+state:
+  version: 6
+  repository_id: repo
+  task_id: task
+  workflows:
+    - reset_requested_at: null
+      experiments: null
+      publication:
+        commit_subject: "feat: ship"
+        commit_body: "body"
+        pr_description: "desc"
+      threads: null
+      review_contracts:
+        - pipeline_key: standard
+          slots:
+            - kind: manual
+              config_key: manual
+              repair_assessment: false
+      phases:
+        - kind: preparation
+          value:
+            reset_target: null
+            context:
+              directory: /fixture/work
+              task_branch: task-branch
+              checkpoint_ref: refs/orpheus/checkpoint/task
+              baseline:
+                commit: base111
+                tree: basetree
+            established_at: 2026-01-01T12:00:00Z
+        - kind: implementation
+          value:
+            requirements: Implement task
+            execution:
+              profile: coder
+              harness: codex
+              model: fixture-model
+              command: codex
+              started_at: 2026-01-01T12:01:00Z
+              launch:
+                kind: fresh
+                value:
+                  fallback_reason: ""
+              process:
+                kind: exited
+                value:
+                  at: 2026-01-01T12:02:00Z
+                  code: 0
+            output:
+              kind: code
+              value:
+                code_identity:
+                  commit: out111
+                  tree: outtree
+                retained_ref: refs/orpheus/revisions/out111
+            completion:
+              commit_subject: "feat: ship"
+              commit_body: "body"
+              technical_explanation: "details"
+              completed_at: 2026-01-01T12:02:00Z
+        - kind: review
+          value:
+            contract: 0
+            started_at: 2026-01-01T12:03:00Z
+            scope:
+              output:
+                phase: 1
+              requirements: Implement task
+              destination:
+                remote: origin
+                branch: main
+                commit: base111
+            steps:
+              - kind: manual_review
+                value:
+                  slot: 0
+                  decision:
+                    kind: approved
+                    value:
+                      at: 2026-01-01T12:04:00Z
+        - kind: publication
+          value:
+            review:
+              phase: 2
+            target:
+              kind: direct_merge_target
+              value: {}
+            destination:
+              remote: origin
+              branch: main
+              commit: base111
+            input:
+              code:
+                code_identity:
+                  commit: out111
+                  tree: outtree
+                retained_ref: refs/orpheus/revisions/out111
+              provenance: reviewed_output
+            comparison:
+              relationship: reviewed
+              changes: ""
+            consent:
+              granted_at: 2026-01-01T12:05:00Z
+              evidence: interactive
+              intent_digest: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+            operation:
+              started_at: 2026-01-01T12:05:00Z
+              ref: refs/orpheus/public/repo/task/0/3
+              public:
+                commit: pub111
+                tree: outtree
+            direct_sync:
+              started_at: 2026-01-01T12:05:10Z
+              source:
+                commit: pub111
+                tree: outtree
+              destination:
+                remote: origin
+                branch: main
+                commit: dest222
+              result:
+                commit: synced111
+                tree: syncedtree
+        - kind: publication
+          value:
+            review:
+              phase: 2
+            target:
+              kind: direct_merge_target
+              value: {}
+            destination:
+              remote: origin
+              branch: main
+              commit: dest222
+            input:
+              code:
+                code_identity:
+                  commit: synced111
+                  tree: syncedtree
+                retained_ref: refs/orpheus/revisions/out111
+              provenance: direct_sync_not_reviewed
+            prepared_from:
+              phase: 3
+            sync_from:
+              phase: 3
+            integration:
+              started_at: 2026-01-01T12:05:25Z
+              result:
+                commit: synced111
+                tree: syncedtree
+            delivery:
+              kind: direct_delivery
+              value:
+                observed_at: 2026-01-01T12:05:30Z
+        - kind: finalization
+          value:
+            closure_intent_at: 2026-01-01T12:05:35Z
+            closure:
+              at: 2026-01-01T12:06:00Z
+              reason: destination_published
+`
+	for _, version := range []string{"2", "3"} {
+		t.Run("format_"+version, func(t *testing.T) {
+			store, _ := newStore(t)
+			legacy := []byte(strings.Replace(historicalDirectTemplate, "VERSION", version, 1))
+			path, err := store.Path("repo", "task")
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.WriteFile(path, legacy, 0o600))
 
-	loaded, historical, err := store.LoadHistory("repo", "task", false)
-	require.NoError(t, err)
-	require.True(t, historical)
-	require.Nil(t, loaded.ActiveWorkflow())
-	require.Empty(t, loaded.Workflows[1].Threads, "finding evidence is never converted into threads")
-	delivered := loaded.Workflows[1].Phases[3].(*work.PublicationPhase)
-	assert.IsType(t, &work.DirectDelivery{}, delivered.Delivery)
-	assert.NotNil(t, delivered.Consent)
-	_, err = store.Load("repo", "task")
-	require.ErrorContains(t, err, "unsupported workflow serialization format 2")
-	_, err = store.Save(loaded, loaded.Version)
-	require.ErrorContains(t, err, "unsupported workflow serialization format 2")
-	unchanged, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, legacy, unchanged)
+			loaded, historical, err := store.LoadHistory("repo", "task", false)
+			require.NoError(t, err)
+			require.True(t, historical)
+			require.Nil(t, loaded.ActiveWorkflow())
+			require.Len(t, loaded.Workflows, 1)
+			wf := &loaded.Workflows[0]
+			require.Empty(t, wf.Threads, "finding evidence is never converted into threads")
+			require.Len(t, wf.Phases, 6)
+
+			first := wf.Phases[3].(*work.PublicationPhase)
+			assert.Equal(t, work.CodeIdentity{Commit: "out111", Tree: "outtree"}, first.Input.CodeIdentity)
+			require.NotNil(t, first.Packaging)
+			assert.Equal(t, "refs/orpheus/public/repo/task/0/3", first.Packaging.Ref)
+			require.NotNil(t, first.Packaging.Public)
+			assert.Equal(t, work.CodeIdentity{Commit: "pub111", Tree: "outtree"}, *first.Packaging.Public)
+			require.Len(t, first.DirectSyncs, 1)
+			assert.Equal(t, "dest222", first.DirectSyncs[0].Destination.Commit)
+			require.NotNil(t, first.DirectSyncs[0].Result)
+			assert.Equal(t, work.CodeIdentity{Commit: "synced111", Tree: "syncedtree"}, *first.DirectSyncs[0].Result)
+
+			second := wf.Phases[4].(*work.PublicationPhase)
+			assert.Equal(t, work.CodeIdentity{Commit: "synced111", Tree: "syncedtree"}, second.Input.CodeIdentity)
+			require.Len(t, second.Integrations, 1)
+			assert.Equal(t, -1, second.Integrations[0].Sync)
+			require.NotNil(t, second.Integrations[0].Result)
+			assert.Equal(t, work.CodeIdentity{Commit: "synced111", Tree: "syncedtree"}, *second.Integrations[0].Result)
+			assert.IsType(t, &work.DirectDelivery{}, second.Delivery)
+			reviewRef, _, err := wf.PublicationReview(4)
+			require.NoError(t, err)
+			assert.Equal(t, 2, reviewRef.Phase)
+
+			_, err = store.Load("repo", "task")
+			require.ErrorContains(t, err, "unsupported workflow serialization format "+version)
+			_, err = store.Save(loaded, loaded.Version)
+			require.ErrorContains(t, err, "unsupported workflow serialization format "+version)
+			unchanged, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, legacy, unchanged)
+		})
+	}
 }
 
-func TestIntegrationAdapterContractStoreLoadsBaselinePublicationConsentWithoutRewriting(t *testing.T) {
-	store, _ := newStore(t)
-	baseline, err := os.ReadFile("testdata/baseline-publication-consent.yaml")
-	require.NoError(t, err)
-	path, err := store.Path("repo", "task")
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	baseline = []byte(strings.Replace(string(baseline), "format_version: 2", "format_version: 3", 1))
-	require.NoError(t, os.WriteFile(path, baseline, 0o644))
+func TestIntegrationAdapterContractStoreInspectsBaselineFormat2And3PublicationReadOnly(t *testing.T) {
+	for _, version := range []string{"2", "3"} {
+		t.Run("format_"+version, func(t *testing.T) {
+			store, _ := newStore(t)
+			baseline, err := os.ReadFile("testdata/baseline-publication-consent.yaml")
+			require.NoError(t, err)
+			path, err := store.Path("repo", "task")
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			raw := []byte(strings.Replace(string(baseline), "format_version: 2", "format_version: "+version, 1))
+			require.NoError(t, os.WriteFile(path, raw, 0o644))
 
-	loaded, err := store.Load("repo", "task")
+			_, err = store.Load("repo", "task")
+			require.ErrorContains(t, err, "unsupported workflow serialization format "+version)
+			_, _, err = store.LoadHistory("repo", "task", false)
+			require.ErrorIs(t, err, workstate.ErrHistoricalActive, "unclosed historical record must require terminal source confirmation")
 
-	require.NoError(t, err)
-	publication, ok := loaded.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-	require.True(t, ok)
-	require.NotNil(t, publication.Consent)
-	assert.Equal(t, "299339c5688db82a91105c644bf631c06305cb73da5a17958686c611c34558de", hex.EncodeToString(publication.Consent.IntentDigest[:]))
-	unchanged, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, baseline, unchanged, "loading must not replace the operator's grant")
+			loaded, historical, err := store.LoadHistory("repo", "task", true)
+			require.NoError(t, err)
+			assert.True(t, historical)
+			publication, ok := loaded.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+			require.True(t, ok)
+			assert.Equal(t, "fixture-output", publication.Input.Commit)
+			unchanged, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, raw, unchanged, "inspection must not rewrite historical records")
+		})
+	}
 }
 
 func TestIntegrationAdapterContractStoreDropsRetiredPublicationAndFinalizationPayloads(t *testing.T) {
@@ -251,7 +443,7 @@ func TestIntegrationAdapterContractStoreDropsRetiredPublicationAndFinalizationPa
 	want.Version = 1
 	w := &want.Workflows[0]
 	pub := w.Phases[5].(*work.PublicationPhase)
-	pub.Operation = nil // Older delivery: selected input R2 was pushed as-is.
+	pub.Packaging = nil // Older delivery: selected input R2 was pushed as-is.
 	external := w.Phases[6].(*work.ExternalReviewPhase)
 	external.BranchSyncs[0].Checkpoint.LocalHead = "R2"
 	external.BranchSyncs[0].Checkpoint.RemoteHead = "R2"
@@ -276,7 +468,6 @@ func TestIntegrationAdapterContractStoreDropsRetiredPublicationAndFinalizationPa
 		{`( +)closure_intent_at: 2026-01-01T01:02:00Z`, `acceptance: {kind: direct_acceptance, value: {publication: {phase: 0}}}`},
 		{`( +)reason: (?:delivered|pr_merged)`, `evidence: Legacy closure prose`},
 		{`( +)kind: direct_delivery\n +value:`, `    public_commit: P3\n${1}    destination: {commit: M3, tree: tree-R3}\n${1}    evidence: Legacy delivery prose`},
-		{`( +)integration:\n +invalidated_at:`, `    source: {commit: P3, tree: tree-R3}\n${1}    destination: {remote: origin, branch: main, commit: D}`},
 		{`( +)ref: refs/orpheus/fixture-public/input`, `parent: B`},
 		{`( +)- kind: worktree_(?:removed|retained)\n +value:`, `    path: /obsolete/checkout`},
 	} {
@@ -467,24 +658,22 @@ func retainedHistory(t *testing.T) work.State {
 	repair.Execution.UsageCapture = work.UsageCapture{Status: work.UsageUnknown, Reason: "Incremental counters unavailable"}
 	second := review(3, 30)
 	second.Scope.DeltaFrom = &work.OutputRef{Phase: 1}
-	pub := &work.PublicationPhase{Review: work.ReviewRef{Phase: 4}, Target: &work.PullRequestTarget{}}
+	pub := &work.PublicationPhase{Target: &work.PullRequestTarget{}}
 	original := work.Workflow{ReviewContracts: []work.ReviewContract{contract}, Phases: []work.Phase{preparation(), effort("feat: original intent", "R1", 1), first, repair, second, pub}}
 	s := work.State{RepositoryID: "repo", TaskID: "task", Workflows: []work.Workflow{original}}
 	testutil.SeedPublicationInputs(&s)
-	require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 5}, when(40), "Operator explicitly authorizes PR publication"))
-	pub.Operation = &work.PublicationOperation{StartedAt: when(40), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: pub.Input.Code.Tree}}
+	pub.Packaging = &work.PublicationPackaging{StartedAt: when(40), Ref: "refs/orpheus/public", Public: &work.CodeIdentity{Commit: "P2", Tree: pub.Input.Tree}}
 	pub.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: "https://example.test/pull/1"}, ObservedAt: when(41)}
 	maintenance := &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: 5}, BranchSyncs: []work.BranchSync{{StartedAt: when(42), Checkpoint: work.BranchSyncCheckpoint{LocalHead: "P2", RemoteHead: "P2", MergeSource: "D2"}, LocalCommit: &work.BranchSyncCommit{Head: "S1", ObservedAt: when(43)}, Push: &work.BranchSyncPush{ObservedAt: when(44)}}}}
 	unchanged := effort("fix: unchanged assessment", "unused", 45)
 	unchanged.Input = &work.OutputRef{Phase: 3}
 	unchanged.Output = &work.ReusedOutput{Input: work.OutputRef{Phase: 3}}
 	s.Workflows[0].Phases = append(s.Workflows[0].Phases, maintenance, unchanged)
-	direct := &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.DirectMergeTarget{}}
+	direct := &work.PublicationPhase{Target: &work.DirectMergeTarget{}}
 	s.Workflows = append(s.Workflows, work.Workflow{ReviewContracts: []work.ReviewContract{contract}, Phases: []work.Phase{preparation(), effort("feat: second workflow", "R3", 50), review(1, 53), direct}})
 	testutil.SeedPublicationInputs(&s)
-	require.NoError(t, s.AuthorizePublication(1, work.PublicationRef{Phase: 3}, when(60), "Operator explicitly authorizes direct delivery"))
 	direct.Delivery = &work.DirectDelivery{ObservedAt: when(61)}
-	testutil.SeedDirectCheckpoints(direct, "P3", "M3")
+	testutil.SeedDirectCheckpoints(direct, work.Destination{Remote: "origin", Branch: "main", Commit: "D"}, when(60), "P3", "M3")
 	intent := when(62)
 	s.Workflows[1].Phases = append(s.Workflows[1].Phases, &work.FinalizationPhase{ClosureIntentAt: &intent, Closure: &work.TaskClosure{At: when(62), Reason: "delivered"}, Cleanup: []work.CleanupObservation{&work.WorktreeRetained{At: when(63), Reason: "Dirty files", Evidence: "Cleanup refused"}, &work.WorktreeRemoved{At: when(64), Evidence: "Removed"}}})
 	s.Workflows = append(s.Workflows, work.Workflow{})

@@ -483,11 +483,8 @@ func TestIntegrationWorkflowTaskBlockingEnforcesExecutionReviewAndPublicationBou
 			name: "publication in progress refuses blocking",
 			build: func(t *testing.T) *work.State {
 				pub := &work.PublicationPhase{
-					Review:      work.ReviewRef{Phase: 2},
-					Input:       work.PublicationInput{Code: work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"}, Provenance: work.InputReviewed},
-					Comparison:  work.PublicationComparison{Relationship: "reviewed"},
-					Destination: work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"},
-					Target:      &work.PullRequestTarget{},
+					Input:  work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"},
+					Target: &work.PullRequestTarget{},
 				}
 				s := &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
 					Publication:     pubContent,
@@ -498,8 +495,7 @@ func TestIntegrationWorkflowTaskBlockingEnforcesExecutionReviewAndPublicationBou
 						pub,
 					},
 				}}}
-				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
-				pub.Operation = &work.PublicationOperation{StartedAt: at, Ref: "refs/orpheus/revisions/alpha/op-item/0/3", Public: &work.CodeIdentity{Commit: "public-commit", Tree: "public-tree"}}
+				pub.Packaging = &work.PublicationPackaging{StartedAt: at, Ref: "refs/orpheus/revisions/alpha/op-item/0/3", Public: &work.CodeIdentity{Commit: "public-commit", Tree: "public-tree"}}
 				return s
 			},
 			wantErr: "publication boundary",
@@ -508,11 +504,8 @@ func TestIntegrationWorkflowTaskBlockingEnforcesExecutionReviewAndPublicationBou
 			name: "active sync conflict refuses blocking",
 			build: func(t *testing.T) *work.State {
 				pub := &work.PublicationPhase{
-					Review:      work.ReviewRef{Phase: 2},
-					Input:       work.PublicationInput{Code: work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"}, Provenance: work.InputReviewed},
-					Comparison:  work.PublicationComparison{Relationship: "reviewed"},
-					Destination: work.Destination{Remote: "origin", Branch: "main", Commit: "initial-commit"},
-					Target:      &work.PullRequestTarget{},
+					Input:  work.CodeOutput{CodeIdentity: work.CodeIdentity{Commit: "output-commit", Tree: "output-tree"}, RetainedRef: "refs/orpheus/output"},
+					Target: &work.PullRequestTarget{},
 				}
 				s := &work.State{RepositoryID: "alpha", TaskID: "op-item", Workflows: []work.Workflow{{
 					Publication:     pubContent,
@@ -523,7 +516,6 @@ func TestIntegrationWorkflowTaskBlockingEnforcesExecutionReviewAndPublicationBou
 						pub,
 					},
 				}}}
-				require.NoError(t, s.AuthorizePublication(0, work.PublicationRef{Phase: 3}, at, "consent"))
 				pub.Delivery = &work.PullRequestDelivery{PullRequest: work.PullRequestRef{URL: "https://example.invalid/pr/1"}, ObservedAt: at}
 				s.Workflows[0].Phases = append(s.Workflows[0].Phases, &work.ExternalReviewPhase{
 					Publication: work.PublicationRef{Phase: 3},

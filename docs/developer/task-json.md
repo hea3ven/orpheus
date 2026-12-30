@@ -190,8 +190,8 @@ Neither `finding` nor `report_number` is a CLI selector. Use
 
 - `publication_content` is null until initialized, then contains authored strings
   `commit_subject`, `commit_body`, and `pr_description`. The boolean
-  `publication_content_locked` becomes true at first delivery authorization and
-  stays true across retries.
+  `publication_content_locked` becomes true when Publication starts and stays
+  true across retries.
 - `publication` is null when no publication plan is projected for the phase.
   It refers to the plan in effect, including during external review and finalization.
 - `published` is null until the workflow has a recorded PR delivery. Otherwise
@@ -203,12 +203,11 @@ Neither `finding` nor `report_number` is a CLI selector. Use
 | --- | --- |
 | `phase_number` | Integer identifying the publication plan in the current workflow. |
 | `review`, `review_outcome` | Review reference with integer `workflow` and `attempt` (same selectors as review inspection), and the review's outcome string. |
-| `reviewed_destination`, `destination` | Objects with string `remote`, `branch`, and `commit`. The first is captured by review; the second is selected for publication. Neither is the task baseline. |
-| `input` | Actual selected input: `code` (code identity), `retained_ref` (string; historical evidence, not proof of reachability), and `provenance` (`reviewed_output`, `operator_selected`, or `direct_sync_not_reviewed`). |
-| `comparison` | Object with `relationship` and `changes` strings describing input versus reviewed code. It does not extend review approval to different input. |
+| `reviewed_destination`, `destination` | Objects with string `remote`, `branch`, and `commit`. The first is captured by review; the second reflects the latest direct-sync destination when present or the reviewed destination otherwise. Neither is the task baseline. |
+| `input` | Selected publication input: `code` (code identity), `retained_ref` (string; historical evidence, not proof of reachability), and derived `provenance` (`reviewed_output` or `operator_selected`). |
 | `flow`, `pr_draft` | Flow string (`pull-request` or `direct-merge`); draft is a boolean for PRs, null for direct merge. |
 | `operation`, `effects` | String (`create-pr` or `direct-merge`) and array of human-readable strings describing planned effects, not receipts. |
-| `consented`, `delivery_observed_at` | Whether `task run` recorded automatic authorization for this plan, and timestamp or null for observed PR or destination delivery. Authorization alone is not delivery. |
+| `delivery_observed_at` | Timestamp or null for observed PR or destination delivery. |
 | `public_commit`, `public_tree`, `pr_url` | Strings or null. Prepared public history can differ from the input (e.g. Git hooks) and the eventual integrated commit. PR URL is recorded only on observed PR delivery. |
 | `delivered` | Code identity of the verified public PR head or integrated destination commit, null until observed. This is not a review claim. |
 | `pr_outcome` | Object with `state` (`merged` or `closed_unmerged`) and `observed_at` (timestamp) for a terminal PR observation. Null means no terminal observation, not necessarily an open PR. |

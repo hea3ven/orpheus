@@ -98,7 +98,7 @@ func TestIntegrationWorkflowRepairRecoversCaptureAndKeepsSelectedReviewPipeline(
 	assert.Contains(t, later, "Repair-delta comparison: "+selected+" -> "+repaired+"\n")
 	prior := readReviewInspectionJSON(t, f.workflowFixture, taskID, "1")
 	assert.JSONEq(t, `[{"attempt":2,"status":"succeeded","completion_recorded":true}]`, reviewInspectionJSON(t, prior["follow_up_runs"]))
-	assert.Equal(t, repaired, assertPRDelivered(t, state).Input.Code.Commit)
+	assert.Equal(t, repaired, assertPRDelivered(t, state).Input.Commit)
 }
 
 func TestIntegrationWorkflowContinuationResumesSavedRepairAndRetriesIncompleteTargetedRepair(t *testing.T) {

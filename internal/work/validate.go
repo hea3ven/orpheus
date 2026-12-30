@@ -13,9 +13,9 @@ func (s *State) Validate() error {
 	return s.ValidateForInspection(false)
 }
 
-// ValidateForInspection permits phase-level repair budget observations only
-// when reading pre-thread history. Writes always use Validate.
-func (s *State) ValidateForInspection(preThread bool) error {
+// ValidateForInspection permits pre-cutover format-2/3 history for read-only
+// inspection. Writes always use Validate.
+func (s *State) ValidateForInspection(historical bool) error {
 	if s == nil {
 		return fmt.Errorf("state is required")
 	}
@@ -23,31 +23,24 @@ func (s *State) ValidateForInspection(preThread bool) error {
 	v.check(strings.TrimSpace(s.RepositoryID) != "" && strings.TrimSpace(s.TaskID) != "", "repository and task identities are required")
 	for wi := range s.Workflows {
 		w := &s.Workflows[wi]
-		child := validator{w: w, preThread: preThread, live: wi == len(s.Workflows)-1 && !w.closed()}
+		child := validator{w: w, historical: historical, live: wi == len(s.Workflows)-1 && !w.closed()}
 		child.workflow()
 		if err := child.err(); err != nil {
 			v.errors = append(v.errors, fmt.Errorf("workflow %d: %w", wi, err))
 			continue
-		}
-		for pi, phase := range w.Phases {
-			if p, ok := phase.(*PublicationPhase); ok && p != nil {
-				if err := s.validateConsent(wi, pi, p); err != nil {
-					v.errors = append(v.errors, err)
-				}
-			}
 		}
 	}
 	return v.err()
 }
 
 type validator struct {
-	w         *Workflow
-	phase     int
-	step      int
-	sync      int
-	live      bool
-	preThread bool
-	errors    []error
+	w          *Workflow
+	phase      int
+	step       int
+	sync       int
+	live       bool
+	historical bool
+	errors     []error
 }
 
 func (v *validator) check(ok bool, format string, args ...any) {
@@ -204,7 +197,11 @@ func activeEffort(phase Phase, step, branchSync *int) bool {
 			return attempt != nil && attempt.Decision == nil && !manualCommandFailed(attempt.CommandResult)
 		}
 	case *PublicationPhase:
-		return phase != nil && step == nil && branchSync == nil && phase.DirectSync != nil && phase.DirectSync.Execution != nil && running(phase.DirectSync.Execution)
+		if phase == nil || step != nil || branchSync == nil || *branchSync < 0 || *branchSync != len(phase.DirectSyncs)-1 {
+			return false
+		}
+		exec := phase.DirectSyncs[*branchSync].Execution
+		return exec != nil && running(exec)
 	case *ExternalReviewPhase:
 		if phase == nil || step != nil || branchSync == nil || *branchSync < 0 || *branchSync != len(phase.BranchSyncs)-1 {
 			return false

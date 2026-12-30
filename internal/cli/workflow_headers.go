@@ -146,7 +146,7 @@ func publicationHeaderFields(v workflow.View) []workflowHeaderField {
 	}
 	switch v.Phase {
 	case workflow.PhasePublication:
-		fields := []workflowHeaderField{{"REVIEWED", workflowRevisionLabel(v.Revision)}, {"REVIEW", fmt.Sprintf("Attempt %d %s | phase %d", p.ReviewAttempt, p.ReviewOutcome, p.Review.Phase)}, {"INPUT", fmt.Sprintf("%s | tree %s | %s", p.Input.Code.Commit, p.Input.Code.Tree, p.Input.Provenance)}, {"RELATIONSHIP", p.Comparison.Relationship}, {"REVIEW DEST", fmt.Sprintf("%s/%s at %s", p.ReviewedDestination.Remote, p.ReviewedDestination.Branch, p.ReviewedDestination.Commit)}, {"PUBLICATION", fmt.Sprintf("phase %d | %s", p.Phase.Phase, p.Operation)}, {"FLOW", p.Flow}, {"DESTINATION", destination}, {"PR", p.PRURL}, {"PUBLIC COMMIT", p.PublicCommit}, {"EFFECTS", strings.Join(p.Effects, "; ")}}
+		fields := []workflowHeaderField{{"REVIEWED", workflowRevisionLabel(v.Revision)}, {"REVIEW", fmt.Sprintf("Attempt %d %s | phase %d", p.ReviewAttempt, p.ReviewOutcome, p.Review.Phase)}, {"INPUT", fmt.Sprintf("%s | tree %s | %s", p.Input.Code.Commit, p.Input.Code.Tree, p.Input.Provenance)}, {"REVIEW DEST", fmt.Sprintf("%s/%s at %s", p.ReviewedDestination.Remote, p.ReviewedDestination.Branch, p.ReviewedDestination.Commit)}, {"PUBLICATION", fmt.Sprintf("phase %d | %s", p.Phase.Phase, p.Operation)}, {"FLOW", p.Flow}, {"DESTINATION", destination}, {"PR", p.PRURL}, {"PUBLIC COMMIT", p.PublicCommit}, {"EFFECTS", strings.Join(p.Effects, "; ")}}
 		if p.Flow == "pull-request" {
 			mode := "ready for review"
 			if p.PRDraft {
@@ -207,9 +207,6 @@ func (h *workflowHeaders) field(field workflowHeaderField) error {
 		}
 		if field.label == "TASK" {
 			line = h.style.bold(line)
-		}
-		if field.label == "CONSENT" && strings.HasPrefix(field.value, "Awaiting") {
-			line = h.style.amber(line)
 		}
 		if _, err := fmt.Fprintln(h.output, label+line); err != nil {
 			return err

@@ -907,12 +907,10 @@ func newStatsWork(
 		if sync != nil {
 			pubIdx := len(wf.Phases)
 			pubPhase := &workmodel.PublicationPhase{
-				Review: workmodel.ReviewRef{Phase: lastReviewPhase},
 				Target: &workmodel.PullRequestTarget{},
 			}
 			wf.Phases = append(wf.Phases, pubPhase)
 			testutil.SeedPublicationInputs(&snapshot)
-			require.NoError(t, snapshot.AuthorizePublication(0, workmodel.PublicationRef{Phase: pubIdx}, sync.start.Add(-30*time.Second), "fixture"))
 			pubPhase.Delivery = &workmodel.PullRequestDelivery{
 				ObservedAt:  sync.start.Add(-15 * time.Second),
 				PullRequest: workmodel.PullRequestRef{URL: "https://github.test/org/repo/pull/1"},
@@ -950,16 +948,13 @@ func newStatsWork(
 				})
 			}
 		} else if closedAt != nil {
-			pubIdx := len(wf.Phases)
 			pubPhase := &workmodel.PublicationPhase{
-				Review: workmodel.ReviewRef{Phase: lastReviewPhase},
 				Target: &workmodel.DirectMergeTarget{},
 			}
 			wf.Phases = append(wf.Phases, pubPhase)
 			testutil.SeedPublicationInputs(&snapshot)
-			require.NoError(t, snapshot.AuthorizePublication(0, workmodel.PublicationRef{Phase: pubIdx}, closedAt.Add(-2*time.Second), "fixture"))
 			pubPhase.Delivery = &workmodel.DirectDelivery{ObservedAt: closedAt.Add(-time.Second)}
-			testutil.SeedDirectCheckpoints(pubPhase, "out-commit", "merged-commit")
+			testutil.SeedDirectCheckpoints(pubPhase, workmodel.Destination{Remote: "origin", Branch: "main", Commit: "base"}, closedAt.Add(-2*time.Second), "out-commit", "merged-commit")
 			intent := *closedAt
 			wf.Phases = append(wf.Phases, &workmodel.FinalizationPhase{
 				ClosureIntentAt: &intent,

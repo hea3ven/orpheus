@@ -27,27 +27,30 @@ func TestRequiredAddressesCannotDecodeAbsentNullOrNonIntegerAsZero(t *testing.T)
 		{work.CheckStep{}, []string{"slot"}},
 		{work.AgentReviewStep{}, []string{"slot"}},
 		{work.ManualReviewStep{}, []string{"slot"}},
+		{work.DirectIntegration{}, []string{"sync"}},
 	} {
+		dec := stateDecoder{version: formatVersion}
 		t.Run(reflect.TypeOf(tc.value).Name(), func(t *testing.T) {
 			for _, required := range tc.fields {
 				for _, invalid := range []string{"omitted", "null", "0.0", `"0"`} {
 					t.Run(required+"/"+invalid, func(t *testing.T) {
 						node := invalidAddressNode(t, tc.fields, required, invalid)
 						into := reflect.New(reflect.TypeOf(tc.value)).Elem()
-						require.ErrorContains(t, decodeValue(&node, into), "requires an explicit integer")
+						require.ErrorContains(t, dec.decodeValue(&node, into), "requires an explicit integer")
 					})
 				}
 			}
 			zero, err := encodeValue(reflect.ValueOf(tc.value))
 			require.NoError(t, err)
 			into := reflect.New(reflect.TypeOf(tc.value)).Elem()
-			require.NoError(t, decodeValue(zero, into), "explicit zero is a real address")
+			require.NoError(t, dec.decodeValue(zero, into), "explicit zero is a real address")
 			assert.Equal(t, tc.value, into.Interface())
 		})
 	}
 }
 
 func TestRequiredWholeReferencesCannotDecodeOmissionAsZeroAddress(t *testing.T) {
+	dec := stateDecoder{version: formatVersion}
 	for _, tc := range []struct {
 		value any
 		field string
@@ -55,7 +58,6 @@ func TestRequiredWholeReferencesCannotDecodeOmissionAsZeroAddress(t *testing.T) 
 		{work.ExternalReviewPhase{}, "publication"},
 		{work.ReusedOutput{}, "input"},
 		{work.ResumedExecution{}, "from"},
-		{work.PublicationPhase{}, "review"},
 		{work.ReviewScope{}, "output"},
 	} {
 		t.Run(reflect.TypeOf(tc.value).Name(), func(t *testing.T) {
@@ -63,7 +65,7 @@ func TestRequiredWholeReferencesCannotDecodeOmissionAsZeroAddress(t *testing.T) 
 				var node yaml.Node
 				require.NoError(t, yaml.Unmarshal([]byte(text), &node))
 				into := reflect.New(reflect.TypeOf(tc.value)).Elem()
-				require.Error(t, decodeValue(node.Content[0], into))
+				require.Error(t, dec.decodeValue(node.Content[0], into))
 			}
 		})
 	}
@@ -104,7 +106,7 @@ func TestClosedAlternativesKeepTheirKindsAndRejectUnknownOrWrongFamilies(t *test
 		{"preparation", &work.PreparationPhase{}, reflect.TypeFor[work.Phase]()},
 		{"implementation", &work.ImplementationPhase{Execution: work.AgentExecution{Process: &work.RunningProcess{}}}, reflect.TypeFor[work.Phase]()},
 		{"review", &work.ReviewPhase{}, reflect.TypeFor[work.Phase]()},
-		{"publication", &work.PublicationPhase{Review: work.ReviewRef{Phase: 2}, Target: &work.PullRequestTarget{}}, reflect.TypeFor[work.Phase]()},
+		{"publication", &work.PublicationPhase{Target: &work.PullRequestTarget{}}, reflect.TypeFor[work.Phase]()},
 		{"external_review", &work.ExternalReviewPhase{Publication: work.PublicationRef{Phase: 3}, Outcome: &work.PROutcome{State: work.PRClosedUnmerged, ObservedAt: at}}, reflect.TypeFor[work.Phase]()},
 		{"finalization", &work.FinalizationPhase{ClosureIntentAt: &at}, reflect.TypeFor[work.Phase]()},
 		{"check", &work.CheckStep{Slot: 2, Result: &work.CheckResult{FinishedAt: at}}, reflect.TypeFor[work.ReviewStep]()},
@@ -135,24 +137,26 @@ func TestClosedAlternativesKeepTheirKindsAndRejectUnknownOrWrongFamilies(t *test
 		{"worktree_retained", &work.WorktreeRetained{At: at, Reason: "Dirty", Evidence: "Refused"}, reflect.TypeFor[work.CleanupObservation]()},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
+			dec := stateDecoder{version: formatVersion}
 			encoded, err := encodeAlternative(reflect.ValueOf(tc.value))
 			require.NoError(t, err)
 			require.Equal(t, "kind", encoded.Content[0].Value)
 			assert.Equal(t, tc.kind, encoded.Content[1].Value)
 			into := reflect.New(tc.family).Elem()
-			require.NoError(t, decodeValue(encoded, into))
+			require.NoError(t, dec.decodeValue(encoded, into))
 			assert.Equal(t, tc.value, into.Interface())
 			encoded.Content[1].Value = "unknown_kind"
-			require.ErrorContains(t, decodeValue(encoded, into), "unsupported")
+			require.ErrorContains(t, dec.decodeValue(encoded, into), "unsupported")
 			encoded.Content[1].Value = "worktree_removed"
 			if tc.family != reflect.TypeFor[work.CleanupObservation]() {
-				require.ErrorContains(t, decodeValue(encoded, into), "unsupported")
+				require.ErrorContains(t, dec.decodeValue(encoded, into), "unsupported")
 			}
 		})
 	}
 }
 
 func TestWorkflowCodecRejectsAmbiguousMappingsAndPreservesOptionalIndexes(t *testing.T) {
+	dec := stateDecoder{version: formatVersion}
 	for _, text := range []string{
 		"{phase: 0, phase: 1}",
 		"{phase: 0, unknown: first, unknown: second}",
@@ -162,13 +166,13 @@ func TestWorkflowCodecRejectsAmbiguousMappingsAndPreservesOptionalIndexes(t *tes
 		var doc yaml.Node
 		require.NoError(t, yaml.Unmarshal([]byte(text), &doc))
 		var into work.ExecutionRef
-		require.Error(t, decodeValue(doc.Content[0], reflect.ValueOf(&into).Elem()))
+		require.Error(t, dec.decodeValue(doc.Content[0], reflect.ValueOf(&into).Elem()))
 	}
 	for _, text := range []string{"{kind: running}", "{kind: running, value: null}", "{kind: running, value: {}, ignored: true, ignored: false}"} {
 		var doc yaml.Node
 		require.NoError(t, yaml.Unmarshal([]byte(text), &doc))
 		var into work.ProcessResult
-		require.Error(t, decodeValue(doc.Content[0], reflect.ValueOf(&into).Elem()))
+		require.Error(t, dec.decodeValue(doc.Content[0], reflect.ValueOf(&into).Elem()))
 	}
 	for _, tc := range []struct {
 		text    string
@@ -177,7 +181,7 @@ func TestWorkflowCodecRejectsAmbiguousMappingsAndPreservesOptionalIndexes(t *tes
 		var doc yaml.Node
 		require.NoError(t, yaml.Unmarshal([]byte(tc.text), &doc))
 		var into work.ExecutionRef
-		require.NoError(t, decodeValue(doc.Content[0], reflect.ValueOf(&into).Elem()))
+		require.NoError(t, dec.decodeValue(doc.Content[0], reflect.ValueOf(&into).Elem()))
 		if tc.present {
 			require.NotNil(t, into.Step)
 			assert.Zero(t, *into.Step)
@@ -188,8 +192,8 @@ func TestWorkflowCodecRejectsAmbiguousMappingsAndPreservesOptionalIndexes(t *tes
 	}
 }
 
-func TestWorkflowCodecDecodesLegacyFormat3WithoutConfigAndRoundTripsConfig(t *testing.T) {
-	const legacyYAML = `format_version: 3
+func TestWorkflowCodecDecodesWithoutConfigAndRoundTripsConfig(t *testing.T) {
+	const legacyYAML = `format_version: 4
 state:
   version: 2
   repository_id: alpha
@@ -232,8 +236,8 @@ state:
 	assert.Equal(t, decoded.Workflows[0].Config, reloaded.Workflows[0].Config)
 }
 
-func TestWorkflowCodecDecodesLegacyFormat3ReviewPolicyAndRejectsMalformedRecords(t *testing.T) {
-	const legacyHandoffYAML = `format_version: 3
+func TestWorkflowCodecDecodesLegacyReviewPolicyAndRejectsMalformedRecords(t *testing.T) {
+	const legacyHandoffYAML = `format_version: 4
 state:
   version: 5
   repository_id: alpha
@@ -414,17 +418,18 @@ state:
 	})
 
 	t.Run("reviewer_step requires an explicit integer and preserves explicit zero", func(t *testing.T) {
+		dec := stateDecoder{version: formatVersion}
 		for _, invalid := range []string{"null", "0.0", `"0"`} {
 			t.Run(invalid, func(t *testing.T) {
 				node := invalidAddressNode(t, []string{"reviewer_step"}, "reviewer_step", invalid)
 				var stop work.RepairBudgetStop
-				require.ErrorContains(t, decodeValue(&node, reflect.ValueOf(&stop).Elem()), "requires an explicit integer")
+				require.ErrorContains(t, dec.decodeValue(&node, reflect.ValueOf(&stop).Elem()), "requires an explicit integer")
 			})
 		}
 		zero, err := encodeValue(reflect.ValueOf(work.RepairBudgetStop{}))
 		require.NoError(t, err)
 		var decoded work.RepairBudgetStop
-		require.NoError(t, decodeValue(zero, reflect.ValueOf(&decoded).Elem()), "explicit zero is a real address")
+		require.NoError(t, dec.decodeValue(zero, reflect.ValueOf(&decoded).Elem()), "explicit zero is a real address")
 		assert.Equal(t, work.RepairBudgetStop{ReviewerStep: 0}, decoded)
 	})
 
@@ -467,7 +472,98 @@ state:
 		_, err = Decode(raw)
 		require.ErrorContains(t, err, "repair budget stop requires a valid reviewer attempt")
 		history := document{inspectHistory: true}
-		require.ErrorContains(t, yaml.Unmarshal(raw, &history), "repair budget stop requires a valid reviewer attempt", "inspection must not relax format-3 validation")
+		require.ErrorContains(t, yaml.Unmarshal(raw, &history), "repair budget stop requires a valid reviewer attempt", "inspection must not relax format-4 validation")
+	})
+}
+
+func TestWorkflowCodecDecodesLegacyPublicationFieldEdgeCases(t *testing.T) {
+	t.Run("maps PR operation pr_creation_started_at and input.code on format 2 and 3", func(t *testing.T) {
+		const raw = `target:
+  kind: pull_request_target
+  value: {draft: true}
+input:
+  code:
+    code_identity: {commit: in111, tree: intree}
+    retained_ref: refs/orpheus/in111
+  provenance: reviewed_output
+operation:
+  started_at: 2026-01-01T12:05:00Z
+  ref: refs/orpheus/public/pr
+  public: {commit: pub111, tree: intree}
+  pr_creation_started_at: 2026-01-01T12:05:10Z
+`
+		for _, ver := range []int{2, 3} {
+			var doc yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(raw), &doc))
+			var got work.PublicationPhase
+			require.NoError(t, stateDecoder{version: ver}.decodeValue(doc.Content[0], reflect.ValueOf(&got).Elem()))
+			assert.Equal(t, work.CodeIdentity{Commit: "in111", Tree: "intree"}, got.Input.CodeIdentity)
+			assert.Equal(t, "refs/orpheus/in111", got.Input.RetainedRef)
+			require.NotNil(t, got.Packaging)
+			assert.Equal(t, "refs/orpheus/public/pr", got.Packaging.Ref)
+			require.NotNil(t, got.Packaging.Public)
+			assert.Equal(t, "pub111", got.Packaging.Public.Commit)
+			require.NotNil(t, got.PRCreationStartedAt)
+			assert.Equal(t, time.Date(2026, 1, 1, 12, 5, 10, 0, time.UTC), *got.PRCreationStartedAt)
+		}
+	})
+
+	t.Run("maps same-phase direct_sync plus invalidated integration to Sync 0 and cross-phase integration to Sync -1", func(t *testing.T) {
+		const samePhase = `target:
+  kind: direct_merge_target
+  value: {}
+direct_sync:
+  started_at: 2026-01-01T12:05:10Z
+  source: {commit: pub111, tree: intree}
+  destination: {remote: origin, branch: main, commit: dest111}
+  result: {commit: sync111, tree: synctree}
+integration:
+  started_at: 2026-01-01T12:05:20Z
+  result: {commit: sync111, tree: synctree}
+  invalidated_at: 2026-01-01T12:05:30Z
+`
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(samePhase), &doc))
+		var got work.PublicationPhase
+		require.NoError(t, stateDecoder{version: 3}.decodeValue(doc.Content[0], reflect.ValueOf(&got).Elem()))
+		require.Len(t, got.DirectSyncs, 1)
+		require.Len(t, got.Integrations, 1)
+		assert.Equal(t, 0, got.Integrations[0].Sync)
+		require.NotNil(t, got.Integrations[0].InvalidatedAt)
+		assert.Equal(t, time.Date(2026, 1, 1, 12, 5, 30, 0, time.UTC), *got.Integrations[0].InvalidatedAt)
+
+		const crossPhase = `target:
+  kind: direct_merge_target
+  value: {}
+integration:
+  started_at: 2026-01-01T12:05:20Z
+  result: {commit: sync111, tree: synctree}
+`
+		var doc2 yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(crossPhase), &doc2))
+		var got2 work.PublicationPhase
+		require.NoError(t, stateDecoder{version: 3}.decodeValue(doc2.Content[0], reflect.ValueOf(&got2).Elem()))
+		assert.Empty(t, got2.DirectSyncs)
+		require.Len(t, got2.Integrations, 1)
+		assert.Equal(t, -1, got2.Integrations[0].Sync)
+	})
+
+	t.Run("rejects malformed legacy publication nodes", func(t *testing.T) {
+		for name, raw := range map[string]string{
+			"non-mapping input":                 "input: scalar\n",
+			"non-mapping operation":             "operation: scalar\n",
+			"non-mapping integration":           "integration: scalar\n",
+			"invalid operation timestamp":       "operation: {started_at: not-a-time}\n",
+			"invalid pr_creation_started_at":    "operation: {pr_creation_started_at: not-a-time}\n",
+			"invalid integration invalidatedAt": "integration: {invalidated_at: not-a-time}\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				var doc yaml.Node
+				require.NoError(t, yaml.Unmarshal([]byte(raw), &doc))
+				var got work.PublicationPhase
+				require.Error(t, stateDecoder{version: 3}.decodeValue(doc.Content[0], reflect.ValueOf(&got).Elem()))
+			})
+		}
 	})
 }
 
