@@ -1,19 +1,7 @@
 package cli
 
 import (
-	"context"
-	"errors"
-	"log/slog"
-	"sync"
-
-	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/agentexec"
-	"github.com/hea3ven/orpheus/internal/state"
-	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
-	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/spf13/cobra"
 )
 
@@ -53,62 +41,4 @@ func runTaskRun(
 		_, err = controller.Advance(command.Context(), workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
 		return err
 	})
-}
-
-type syncConflictAgentResolver struct {
-	paths            state.Paths
-	command          *cobra.Command
-	terminal         TerminalCapabilities
-	diagnostics      *terminalDiagnostics
-	launcher         agentexec.Launcher
-	usageEnvironment map[string]string
-	captureUsage     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
-	logger           *slog.Logger
-}
-
-func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
-	_ context.Context,
-	opts branchsync.ConflictResolutionOptions,
-) (branchsync.PreparedConflictResolution, error) {
-	agentConfig, err := agent.LoadConfig(r.paths)
-	if err != nil {
-		return branchsync.PreparedConflictResolution{}, err
-	}
-	prepared, err := agent.PrepareConflictResolution(agentConfig, agent.ConflictResolutionPreparation{
-		Paths:  r.paths,
-		RepoID: opts.Repository.ID,
-		TaskID: opts.Task.ID,
-		Files:  opts.ConflictFiles,
-	})
-	if err != nil {
-		return branchsync.PreparedConflictResolution{}, err
-	}
-
-	return branchsync.PreparedConflictResolution{
-		Execution: prepared.Execution(),
-		Execute: func(ctx context.Context, execution taskstate.AgentExecution) branchsync.ConflictResolutionExecution {
-			outputMode := workflowOutputMode(r.command, r.logger, r.terminal)
-			output := openProcessOutput(outputMode, r.diagnostics, true)
-			attached := phaseexec.AttachedAgents{Launcher: r.launcher, RecordPID: func(_ work.AttemptRef, pid int) error {
-				if opts.RecordChildPID == nil {
-					return errors.New("conflict resolver child PID recorder is required")
-				}
-				return opts.RecordChildPID(pid)
-			}}
-			result := attached.Run(ctx, execution.Address, phaseexec.AgentRun{
-				Prepared: prepared, Execution: execution, Workdir: opts.Worktree, Branch: opts.Branch,
-				Environment: stateEnvironment(r.paths), Stdout: output.Stdout, Stderr: output.Stderr,
-				UsageEnvironment: r.usageEnvironment, CaptureUsage: r.captureUsage,
-				Logger: r.logger,
-			})
-			var finishOnce sync.Once
-			finish := func(disposition phaseexec.OutputDisposition) {
-				finishOnce.Do(func() {
-					output.Close(disposition)
-					reportAmbiguousUsageCapture(r.command.ErrOrStderr(), execution.Harness, result.Usage)
-				})
-			}
-			return branchsync.ConflictResolutionExecution{Result: result, FinishOutput: finish}
-		},
-	}, nil
 }

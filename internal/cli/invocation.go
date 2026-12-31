@@ -230,12 +230,6 @@ func environmentEntries(values map[string]string) []string {
 	return entries
 }
 
-func stateEnvironment(paths state.Paths) map[string]string {
-	environment := make(map[string]string, 2)
-	paths.PropagateEnvironment(environment)
-	return environment
-}
-
 func (d *invocationDependencies) environmentValue(name string) string {
 	return d.environment[name]
 }

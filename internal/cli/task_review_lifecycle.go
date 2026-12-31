@@ -5,6 +5,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/workflow"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -81,6 +82,25 @@ func taskImplementationPresentation(
 	}
 }
 
+func taskBranchSyncPresentation(
+	command *cobra.Command,
+	terminal TerminalCapabilities,
+	logger *slog.Logger,
+	diagnostics *terminalDiagnostics,
+) branchsync.Presentation {
+	return branchsync.Presentation{
+		Stdout: command.OutOrStdout(),
+		Stderr: command.ErrOrStderr(),
+		OpenOutput: func() phaseexec.ProcessOutput {
+			mode := workflowOutputMode(command, logger, terminal)
+			return openProcessOutput(mode, diagnostics, true)
+		},
+		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
+			reportAmbiguousUsageCapture(command.ErrOrStderr(), harness, usage)
+		},
+	}
+}
+
 func newTaskWorkflowController(
 	command *cobra.Command,
 	root *rootOptions,
@@ -118,29 +138,11 @@ func newTaskWorkflowController(
 			diagnostics: root.diagnostics,
 			reader:      reader,
 		}.presentation(),
-		PublicationGit:    adapters.FinalizationGit,
-		DirectGit:         adapters.DirectPublicationGit,
-		ExternalReviewGit: adapters.SyncGit,
-		CleanupGit:        adapters.CleanupGit,
-		ConflictResolver:  newSyncConflictAgentResolver(command, deps, logger, root.diagnostics),
-		PRProvider:        adapters.PRProvider,
-	}
-}
-
-func newSyncConflictAgentResolver(
-	command *cobra.Command,
-	deps *invocationDependencies,
-	logger *slog.Logger,
-	diagnostics *terminalDiagnostics,
-) syncConflictAgentResolver {
-	return syncConflictAgentResolver{
-		paths:            deps.paths,
-		command:          command,
-		terminal:         deps.adapters.Terminal,
-		diagnostics:      diagnostics,
-		launcher:         deps.adapters.AgentLauncher,
-		usageEnvironment: deps.usageCaptureEnvironment(),
-		captureUsage:     deps.adapters.CaptureUsage,
-		logger:           logger,
+		BranchSyncPresentation: taskBranchSyncPresentation(command, adapters.Terminal, logger, root.diagnostics),
+		PublicationGit:         adapters.FinalizationGit,
+		DirectGit:              adapters.DirectPublicationGit,
+		ExternalReviewGit:      adapters.SyncGit,
+		CleanupGit:             adapters.CleanupGit,
+		PRProvider:             adapters.PRProvider,
 	}
 }

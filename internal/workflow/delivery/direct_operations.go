@@ -115,14 +115,9 @@ func (s *Service) executeDirectSyncMerge(
 	}
 	if synced.Status == branchsync.TaskBranchSyncConflicted {
 		files := append([]string(nil), synced.ConflictFiles...)
-		var resolverErr error
-		if s.ConflictResolver == nil {
-			resolverErr = errors.New("direct sync conflicts require a configured resolver; continue task run for restoration or manual repair")
-		} else {
-			s.freshConflict = true
-		}
+		s.freshConflict = true
 		s.reportDirectSyncConflicts(files)
-		return phaseexec.Result{Err: resolverErr, Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+		return phaseexec.Result{Update: change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 			if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) {
 				return false, phaseexec.ErrStaleInput
 			}

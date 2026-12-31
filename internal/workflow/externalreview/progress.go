@@ -137,10 +137,6 @@ func (s *Service) reportMergeConflicts(files []string) {
 	s.reporter().Outcome(progress.Warning("Merge conflicts in %s", strings.Join(files, ", ")))
 }
 
-func (s *Service) reportConflictResolverMissing() {
-	s.reporter().Outcome(progress.Failure("Merge conflicts require a configured conflict resolver"))
-}
-
 func (s *Service) reportInterruptedBeforeResolver() {
 	s.reporter().Outcome(progress.Warning("Branch sync interrupted before conflict resolution").WithDetails(
 		s.retryField(),

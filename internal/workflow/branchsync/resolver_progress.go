@@ -59,7 +59,7 @@ func (p *PendingConflictResolution) Retain(ctx context.Context, opts PendingConf
 		startedAt:     opts.StartedAt,
 		result:        opts.Execution.Result,
 		canceled:      ctx.Err() != nil || errors.Is(opts.Execution.Result.Err, context.Canceled) || errors.Is(opts.Execution.Result.Err, context.DeadlineExceeded),
-		finishOutput:  opts.Execution.FinishOutput,
+		finishOutput:  opts.Execution.finishOutput,
 		reporter:      progress.OrNop(opts.Reporter),
 		defaultAdvice: opts.DefaultAdvice,
 	}
