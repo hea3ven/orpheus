@@ -125,7 +125,7 @@ func TestPreparedExecutionFreezesSelectionAndAssemblesPurposeSpecificLaunch(t *t
 
 			result := prepared.Run(context.Background(), launcher, agent.PreparedRunOptions{
 				Execution: execution, Workdir: "/fixture/task", Branch: "orpheus/op-1",
-				Environment: []string{"XDG_CONFIG_HOME=/fixture/config"},
+				Environment: map[string]string{"XDG_CONFIG_HOME": "/fixture/config"},
 				Stdin:       strings.NewReader("operator input"), Stdout: &stdout, Stderr: &stderr,
 				RecordChildPID:   func(pid int) error { childPID = pid; return nil },
 				UsageEnvironment: map[string]string{"HOME": "/fixture/home"},

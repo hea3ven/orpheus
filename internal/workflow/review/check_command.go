@@ -17,7 +17,7 @@ import (
 func checkOperation(
 	opts pipelineRunOptions,
 	step Step,
-	env []string,
+	env map[string]string,
 	completion *automatedStepCompletion,
 ) phaseexec.Operation {
 	return phaseexec.Operation{Name: "run review check", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
@@ -42,7 +42,7 @@ func runCheckStep(
 	ctx context.Context,
 	opts pipelineRunOptions,
 	step Step,
-	env []string,
+	env map[string]string,
 	owner work.AttemptRef,
 	heading progress.Step,
 	completion *automatedStepCompletion,

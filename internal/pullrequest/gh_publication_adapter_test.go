@@ -5,6 +5,7 @@ package pullrequest_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -110,4 +111,33 @@ func TestIntegrationAdapterContractGHProviderStatusClassifiesRepositoryAndAuthen
 			assert.Equal(t, "pr view https://github.test/org/alpha/pull/42 --json url,state,mergedAt,headRefName,baseRefName,headRefOid,title,body,isCrossRepository", strings.TrimSpace(string(logged)))
 		})
 	}
+}
+
+func TestIntegrationAdapterContractGHProviderResolvesBinaryFromScopedEnvironmentPath(t *testing.T) {
+	installFakeGH(t, `[{"url":"https://github.test/org/process-path/pull/1"}]`, 0)
+
+	binDir := testutil.CanonicalTempDir(t)
+	scopedBinary := filepath.Join(binDir, "gh")
+	script := "#!/bin/sh\n[ \"$GH_SCOPE\" = scoped ] || exit 19\nprintf '[{\"url\":\"https://github.test/org/scoped/pull/9\"}]'\n"
+	require.NoError(t, testguard.WriteExecutable(scopedBinary, []byte(script)))
+
+	repoRoot := testutil.CanonicalTempDir(t)
+	found, ok, err := (pullrequest.GHProvider{
+		Environment: []string{"PATH=" + binDir, "GH_SCOPE=scoped"},
+	}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
+		RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "https://github.test/org/scoped/pull/9", found.URL)
+
+	emptyDir := testutil.CanonicalTempDir(t)
+	_, ok, err = (pullrequest.GHProvider{
+		Environment: []string{"PATH=" + emptyDir},
+	}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
+		RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
+	})
+	assert.False(t, ok)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	assert.ErrorContains(t, err, "gh CLI executable not found")
 }

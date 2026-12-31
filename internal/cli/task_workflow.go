@@ -33,7 +33,7 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		view, err := workflow.InspectTaskWithProcessProbe(resolved.Task, state, deps.processProbe)
+		view, err := workflow.InspectTaskWithProcessProbe(resolved.Task, state, deps.adapters.ProcessProbe)
 		if err != nil {
 			return fmt.Errorf("task show workflow %s: %w", taskID, err)
 		}
@@ -44,7 +44,7 @@ func newTaskShowWorkflowCommand(opts *rootOptions) *cobra.Command {
 			}
 			return json.NewEncoder(command.OutOrStdout()).Encode(read)
 		}
-		headers := newWorkflowHeaders(command, deps.terminal, deps.noColor())
+		headers := newWorkflowHeaders(command, deps.adapters.Terminal, deps.noColor())
 		if err := headers.Render(view); err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func withWorkflowController(command *cobra.Command, opts *rootOptions, id string
 		if err != nil {
 			return err
 		}
-		return mutate(newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal)))
+		return mutate(newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.adapters.Terminal)))
 	})
 }
 

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"io"
 	"log/slog"
 	"time"
@@ -92,70 +91,6 @@ func (o CommandOptions) resolvePaths() (state.Paths, error) {
 		return state.Resolve(state.ResolveOptions{HomeDir: o.Environment["HOME"], Env: o.Environment})
 	}
 	return state.ResolveFromEnvironment()
-}
-
-func (d Dependencies) doctorDependencies() doctor.Effects {
-	effects := d.DoctorEffects
-	if effects.CaptureUsage == nil {
-		effects.CaptureUsage = d.CaptureUsage
-	}
-	return effects
-}
-
-func (d Dependencies) applyTo(invocation *invocationDependencies) {
-	invocation.terminal = d.Terminal
-	invocation.inspectWorktree = d.InspectWorktree
-	invocation.doctorEffects = d.doctorDependencies()
-	invocation.prProvider = d.PRProvider
-	invocation.syncGit = cmp.Or(d.SyncGit, invocation.syncGit)
-	invocation.cleanupGit = cmp.Or(d.CleanupGit, invocation.cleanupGit)
-	invocation.repositoryRegistrationGit = cmp.Or(d.RepositoryRegistrationGit, invocation.repositoryRegistrationGit)
-	invocation.repositoryRemovalGit = cmp.Or(d.RepositoryRemovalGit, invocation.repositoryRemovalGit)
-	invocation.reviewEffects = d.ReviewEffects
-
-	invocation.finalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, localCheckout{})
-	invocation.directPublicationGit = d.DirectPublicationGit
-	if invocation.directPublicationGit == nil {
-		direct, ok := invocation.finalizationGit.(delivery.DirectGit)
-		if !ok {
-			direct = localCheckout{}
-		}
-		invocation.directPublicationGit = direct
-	}
-	invocation.outputGit = cmp.Or(d.OutputGit, invocation.outputGit)
-	if d.CaptureUsage != nil {
-		invocation.captureUsage = d.CaptureUsage
-	}
-	if d.TaskBackendFactory != nil {
-		invocation.taskBackendFactory = d.TaskBackendFactory
-	}
-	if d.InspectLocalBeads != nil {
-		invocation.inspectLocalBeads = d.InspectLocalBeads
-	}
-	if d.InitializeBeads != nil {
-		invocation.initializeBeads = d.InitializeBeads
-	}
-	if d.InitializeGig != nil {
-		invocation.initializeGig = d.InitializeGig
-	}
-	if d.AgentLauncher != nil {
-		invocation.agentLauncher = d.AgentLauncher
-	}
-	if d.DispatchGit != nil {
-		invocation.dispatchGit = d.DispatchGit
-	}
-	if d.AgentGit != nil {
-		invocation.agentGit = d.AgentGit
-	}
-	if d.ReviewCandidateGit != nil {
-		invocation.reviewCandidateGit = d.ReviewCandidateGit
-	}
-	if d.ProcessProbe != nil {
-		invocation.processProbe = d.ProcessProbe
-	}
-	if d.Now != nil {
-		invocation.now = d.Now
-	}
 }
 
 // TerminalCapabilities supplies invocation-scoped observations of attached I/O.

@@ -26,9 +26,9 @@ func TestIntegrationAdapterContractReviewCommandUsesScopedEnvironment(t *testing
 	exitCode, err := runStepCommandWithOutput(pipelineRunOptions{
 		Context:      context.Background(),
 		Workdir:      testutil.CanonicalTempDir(t),
-		Environment:  []string{"PATH=" + binDir, "INVOCATION_SCOPE=isolated", "STEP_SCOPE=stale"},
+		Environment:  map[string]string{"PATH": binDir, "INVOCATION_SCOPE": "isolated", "STEP_SCOPE": "stale"},
 		Presentation: Presentation{Stdout: io.Discard, Stderr: io.Discard},
-	}, Step{Command: "review-check"}, []string{"STEP_SCOPE=step"}, &output, io.Discard)
+	}, Step{Command: "review-check"}, map[string]string{"STEP_SCOPE": "step"}, &output, io.Discard)
 	if err != nil {
 		t.Fatalf("run review command: %v", err)
 	}

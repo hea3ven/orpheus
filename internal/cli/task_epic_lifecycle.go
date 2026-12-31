@@ -76,7 +76,7 @@ func newTaskCloseCommand(opts *rootOptions) *cobra.Command {
 
 func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags taskStartFlags) error {
 	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, resolvedCtx resolvedTaskRunContext) error {
-		backend, err := deps.taskBackendFactory(resolvedCtx.Resolved.Source)
+		backend, err := deps.adapters.TaskBackendFactory(resolvedCtx.Resolved.Source)
 		if err != nil {
 			return epicLifecycleCommandFailure{
 				message: fmt.Sprintf("task start %s: cannot prepare task operations for repository %s", resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.Source.Repository.ID),
@@ -102,7 +102,7 @@ func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags ta
 		if err != nil {
 			return err
 		}
-		controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal))
+		controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.adapters.Terminal))
 		result, err := controller.StartTask(command.Context(), workflow.StartTaskOptions{
 			TaskID:       resolvedCtx.Resolved.TaskID,
 			RepoRoot:     flags.repoRoot,
@@ -124,7 +124,7 @@ func runTaskEpicLifecycle(command *cobra.Command, deps *invocationDependencies, 
 	if start {
 		operation = "task start"
 	}
-	backend, err := deps.taskBackendFactory(resolvedCtx.Resolved.Source)
+	backend, err := deps.adapters.TaskBackendFactory(resolvedCtx.Resolved.Source)
 	if err != nil {
 		return epicLifecycleCommandFailure{
 			message: fmt.Sprintf("%s %s: cannot prepare task operations for repository %s", operation, resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.Source.Repository.ID),
@@ -143,7 +143,7 @@ func runTaskEpicLifecycle(command *cobra.Command, deps *invocationDependencies, 
 	service := workflow.EpicLifecycleService{
 		Relationships: task.RelationshipReader{
 			Sources: taskCtx.Sources,
-			Factory: deps.taskBackendFactory,
+			Factory: deps.adapters.TaskBackendFactory,
 		},
 	}
 	var result workflow.EpicLifecycleResult

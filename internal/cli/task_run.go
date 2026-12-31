@@ -8,7 +8,6 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -48,23 +47,12 @@ func runTaskRun(
 		if err != nil {
 			return err
 		}
-		reader := newPromptInput(command.InOrStdin(), deps.terminal)
+		reader := newPromptInput(command.InOrStdin(), deps.adapters.Terminal)
 		controller := newTaskWorkflowController(command, opts, deps, taskCtx, reader)
-		controller.PublicationPrompt = publicationRecoveryPrompt(command, reader, deps.terminal)
+		controller.PublicationPrompt = publicationRecoveryPrompt(command, reader, deps.adapters.Terminal)
 		_, err = controller.Advance(command.Context(), workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
 		return err
 	})
-}
-
-func newInvocationGHProvider(deps *invocationDependencies, logger *slog.Logger) pullrequest.Provider {
-	if deps.prProvider != nil {
-		return deps.prProvider
-	}
-	return pullrequest.GHProvider{
-		Logger:      logger,
-		Binary:      deps.executable("gh"),
-		Environment: environmentEntries(deps.environment),
-	}
 }
 
 type syncConflictAgentResolver struct {
@@ -109,7 +97,7 @@ func (r syncConflictAgentResolver) PrepareSyncConflictResolution(
 			}}
 			result := attached.Run(ctx, execution.Address, phaseexec.AgentRun{
 				Prepared: prepared, Execution: execution, Workdir: opts.Worktree, Branch: opts.Branch,
-				Environment: stateEnvironmentEntries(r.paths), Stdout: output.Stdout, Stderr: output.Stderr,
+				Environment: stateEnvironment(r.paths), Stdout: output.Stdout, Stderr: output.Stderr,
 				UsageEnvironment: r.usageEnvironment, CaptureUsage: r.captureUsage,
 				Logger: r.logger,
 			})

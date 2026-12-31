@@ -48,7 +48,7 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 					req.ReviewPipeline = &pipelineName
 				}
 				scheduled, err := controller.Reset(command.Context(), req, func(d workflow.ResetDisclosure) (bool, error) {
-					return confirmTaskReset(command, deps.terminal, d)
+					return confirmTaskReset(command, deps.adapters.Terminal, d)
 				})
 				if err != nil {
 					return err

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,7 +27,7 @@ type PreparedExecution struct {
 	purpose     taskstate.AgentExecutionPurpose
 	sessionName string
 	sessionPath string
-	environment []string
+	environment map[string]string
 }
 
 // ImplementationPreparation supplies operator selection and, for a repair only,
@@ -68,7 +69,7 @@ func PrepareImplementation(config Config, opts ImplementationPreparation) (Prepa
 	return PreparedExecution{
 		command: command, launch: launch, purpose: taskstate.AgentExecutionPurposeImplementation,
 		sessionName: opts.SessionName, sessionPath: sessionPath,
-		environment: []string{"ORPHEUS_AGENT_PURPOSE=implementation"},
+		environment: map[string]string{"ORPHEUS_AGENT_PURPOSE": "implementation"},
 	}, nil
 }
 
@@ -97,7 +98,7 @@ func PrepareReview(config Config, opts ReviewPreparation) (PreparedExecution, er
 	return PreparedExecution{
 		command: command, purpose: taskstate.AgentExecutionPurposeReview,
 		sessionName: opts.SessionName, sessionPath: sessionPath,
-		environment: []string{"ORPHEUS_AGENT_PURPOSE=review", "ORPHEUS_REVIEW_ATTEMPT=" + strconv.Itoa(opts.Attempt), "ORPHEUS_REVIEW_STEP=" + opts.Step},
+		environment: map[string]string{"ORPHEUS_AGENT_PURPOSE": "review", "ORPHEUS_REVIEW_ATTEMPT": strconv.Itoa(opts.Attempt), "ORPHEUS_REVIEW_STEP": opts.Step},
 	}, nil
 }
 
@@ -128,7 +129,7 @@ func PrepareConflictResolution(config Config, opts ConflictResolutionPreparation
 	return PreparedExecution{
 		command: command, purpose: taskstate.AgentExecutionPurposeSyncConflictResolution,
 		sessionName: sessionName, sessionPath: sessionPath,
-		environment: []string{"ORPHEUS_AGENT_PURPOSE=conflict_resolution", envConflictFiles + "=" + encodeConflictFiles(opts.Files)},
+		environment: map[string]string{"ORPHEUS_AGENT_PURPOSE": "conflict_resolution", envConflictFiles: encodeConflictFiles(opts.Files)},
 	}, nil
 }
 
@@ -156,7 +157,7 @@ type PreparedRunOptions struct {
 	Workdir   string
 	Branch    string
 	// Environment carries invocation-scoped overrides such as XDG roots.
-	Environment      []string
+	Environment      map[string]string
 	Stdin            io.Reader
 	Stdout           io.Writer
 	Stderr           io.Writer
@@ -181,9 +182,9 @@ func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher,
 		"ORPHEUS_BRANCH=" + opts.Branch,
 		"ORPHEUS_AGENT_PROMPT=" + p.command.Prompt,
 	}
-	environment = append(environment, p.environment...)
+	environment = append(environment, environmentEntries(p.environment)...)
 	environment = append(environment, OwnerEnvironment(owner)...)
-	environment = append(environment, opts.Environment...)
+	environment = append(environment, environmentEntries(opts.Environment)...)
 	var stdin io.Reader
 	if p.command.Interactive {
 		stdin = opts.Stdin
@@ -203,6 +204,15 @@ func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher,
 		},
 		CaptureUsage: opts.CaptureUsage,
 	})
+}
+
+func environmentEntries(values map[string]string) []string {
+	entries := make([]string, 0, len(values))
+	for key, value := range values {
+		entries = append(entries, key+"="+value)
+	}
+	slices.Sort(entries)
+	return entries
 }
 
 func prepareFreshPiSession(paths state.Paths, repoID, taskID string, command CommandSnapshot) (CommandSnapshot, string, error) {

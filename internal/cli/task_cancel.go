@@ -28,7 +28,7 @@ func newTaskCancelCommand(opts *rootOptions) *cobra.Command {
 func runTaskCancel(command *cobra.Command, opts *rootOptions, id, reason string) error {
 	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, resolved resolvedTaskRunContext) error {
 		source := resolved.Resolved.Source
-		rawBackend, err := deps.taskBackendFactory(source)
+		rawBackend, err := deps.adapters.TaskBackendFactory(source)
 		if err != nil {
 			return err
 		}
@@ -36,9 +36,9 @@ func runTaskCancel(command *cobra.Command, opts *rootOptions, id, reason string)
 		if !ok {
 			return fmt.Errorf("backend for repository %s does not support required task operations", source.Repository.ID)
 		}
-		service := workflow.CancelService{Paths: deps.paths, Store: deps.taskStateStore, CleanupGit: deps.cleanupGit, InspectWorktree: deps.inspectWorktree, ProcessProbe: deps.processProbe, Logger: deps.logger}
+		service := workflow.CancelService{Paths: deps.paths, Store: deps.taskStateStore, CleanupGit: deps.adapters.CleanupGit, InspectWorktree: deps.adapters.InspectWorktree, ProcessProbe: deps.adapters.ProcessProbe, Logger: deps.logger}
 		result, err := service.Cancel(command.Context(), source.Repository, backend, resolved.Resolved.TaskID, reason, func(directory string) (bool, error) {
-			return confirmTaskCancel(command, deps.terminal, directory)
+			return confirmTaskCancel(command, deps.adapters.Terminal, directory)
 		})
 		if err != nil {
 			return fmt.Errorf("task cancel %s: %w", id, err)

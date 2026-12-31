@@ -255,7 +255,7 @@ Every top-level test body belongs to exactly one of the three lanes:
 
 `make lint` runs `golangci-lint run ./...` directly with [`.golangci.yml`](../../.golangci.yml), which excludes findings in `internal/testutil`, `internal/testlane`, and `internal/testguard` while still type-checking those packages.
 
-`make lint` uses [Ruleguard](../../lint/collaborators.go) to check construction of covered Git adapters and launchers and qualified references to covered probe, review, and usage functions. Choose defaults in invocation setup or options normalization, then use the wired collaborator in execution code. Nil checks for optional inputs and missing observations still pass.
+`make lint` uses [Ruleguard](../../lint/collaborators.go) to check construction of covered Git adapters and launchers and qualified references to covered probe, review-viewer, and usage functions. Choose defaults in invocation setup or options normalization, then use the wired collaborator in execution code. Nil checks for optional inputs and missing observations still pass.
 
 When editing only the rules file, run `golangci-lint cache clean` before verifying the changes with `make lint`; cached diagnostics can otherwise outlive the rule change.
 

@@ -14,7 +14,7 @@ import (
 
 // Effects supplies the external candidate and command operations of a pipeline.
 // Nil fields retain the local Git and child-process adapters. Pipeline decisions,
-// findings, prompts, and persistence always remain in RunPipeline.
+// findings, prompts, and persistence always remain in the review phase.
 type Effects struct {
 	CaptureCandidate func(context.Context, string, CommittedCandidate, *slog.Logger, ...slog.Attr) (CandidateCheck, error)
 	RestoreCandidate func(context.Context, string, CommittedCandidate) error
@@ -74,7 +74,7 @@ func restoreLocalCandidate(ctx context.Context, dir string, candidate CommittedC
 func openLocalViewer(opts pipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {
 	return reviewviewer.Open(reviewviewer.Options{
 		Workdir:     opts.Workdir,
-		Environment: opts.Environment,
+		Environment: environmentEntries(opts.Environment),
 		Stderr:      opts.Presentation.Stderr,
 		Logger:      opts.Logger,
 		LogAttrs:    reviewCommandAttrs(opts, step),

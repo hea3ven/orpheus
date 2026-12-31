@@ -44,7 +44,7 @@ func (d *invocationDependencies) withOwnership(cmd *cobra.Command, repoID, taskI
 	return d.taskStateStore.WithOwnership(cmd.Context(), repoID, taskID, cmd.CommandPath(), func(store taskstate.Store) error {
 		owned := *d
 		owned.taskStateStore = store
-		owned.agentLauncher = taskLauncher{launcher: d.agentLauncher, session: store.Workflows}
+		owned.adapters.AgentLauncher = taskLauncher{launcher: d.adapters.AgentLauncher, session: store.Workflows}
 		return mutate(&owned)
 	})
 }

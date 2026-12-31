@@ -68,7 +68,7 @@ func removeRepository(ctx context.Context, deps *invocationDependencies, token s
 	if err != nil {
 		return fmt.Errorf("cannot complete relationship check; repair registered task sources before retrying: %w", err)
 	}
-	if err := task.CheckRepositoryRemovalRelationships(ctx, sources, deps.taskBackendFactory, repo.ID); err != nil {
+	if err := task.CheckRepositoryRemovalRelationships(ctx, sources, deps.adapters.TaskBackendFactory, repo.ID); err != nil {
 		return err
 	}
 	if err := removeRepositoryWorktrees(ctx, deps, repo); err != nil {
@@ -114,7 +114,7 @@ func repositoryRemovalDataPath(paths state.Paths, reg registry.Registry, repo re
 }
 
 func removeRepositoryWorktrees(ctx context.Context, deps *invocationDependencies, repo registry.Repo) error {
-	git := deps.repositoryRemovalGit
+	git := deps.adapters.RepositoryRemovalGit
 	worktrees, err := tasktarget.DiscoverRepositoryWorktrees(ctx, git, tasktarget.TaskWorktreeOptions{
 		RepoID: repo.ID, RepoName: repo.Name, RepoPath: repo.Path, DefaultBranch: repo.DefaultBranch, Paths: deps.paths,
 	})

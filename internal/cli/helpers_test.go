@@ -334,8 +334,11 @@ func newTestRootCommand(t *testing.T) *cobra.Command {
 	t.Helper()
 
 	fixture := testInvocationFor(t)
-	deps := newInvocationDependenciesWithPaths(fixture.paths, logging.Discard(), fixture.environment, Dependencies{})
-	deps.terminal.InputIsTerminal = func(io.Reader) bool { return false }
+	deps := newInvocationDependenciesWithPaths(fixture.paths, logging.Discard(), fixture.environment, CommandOptions{
+		Dependencies: Dependencies{
+			Terminal: TerminalCapabilities{InputIsTerminal: func(io.Reader) bool { return false }},
+		},
+	})
 	return newRootCommand(&rootOptions{invocationDeps: deps})
 }
 

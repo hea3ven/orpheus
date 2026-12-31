@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,7 +51,7 @@ type pipelineRunOptions struct {
 
 	AgentConfig     agent.Config
 	AgentLauncher   agentexec.Launcher
-	Environment     []string
+	Environment     map[string]string
 	UsageCaptureEnv map[string]string
 
 	Execution executionRequest
@@ -443,7 +445,7 @@ func automatedBlockerControlAction(decisions []AutomatedBlockerDecision) (Automa
 func runStepCommandWithOutput(
 	opts pipelineRunOptions,
 	step Step,
-	env []string,
+	env map[string]string,
 	stdout io.Writer,
 	stderr io.Writer,
 ) (*int, error) {
@@ -503,69 +505,64 @@ func reviewCommandExitAttrs(process *exec.Cmd, err error) []slog.Attr {
 	return nil
 }
 
-func executable(environment []string, name string) string {
+func executable(environment map[string]string, name string) string {
 	if filepath.IsAbs(name) || strings.ContainsRune(name, os.PathSeparator) {
 		return name
 	}
-	if environment == nil {
-		environment = os.Environ()
+	pathValue := os.Getenv("PATH")
+	if environment != nil {
+		pathValue = environment["PATH"]
 	}
-	for _, entry := range environment {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key != "PATH" {
-			continue
-		}
-		for _, directory := range filepath.SplitList(value) {
-			candidate := filepath.Join(directory, name)
-			info, err := os.Stat(candidate)
-			if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				absolute, absErr := filepath.Abs(candidate)
-				if absErr == nil {
-					return absolute
-				}
+	for _, directory := range filepath.SplitList(pathValue) {
+		candidate := filepath.Join(directory, name)
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			absolute, absErr := filepath.Abs(candidate)
+			if absErr == nil {
+				return absolute
 			}
 		}
 	}
 	return filepath.Join(os.TempDir(), "orpheus-missing-executable", filepath.Base(name))
 }
 
-func mergeEnvironment(base []string, overrides []string) []string {
-	if base == nil {
-		base = os.Environ()
+func environmentEntries(values map[string]string) []string {
+	if values == nil {
+		return nil
 	}
-	merged := append([]string{}, base...)
-	indexes := make(map[string]int, len(merged))
-	for index, entry := range merged {
-		if key, _, ok := strings.Cut(entry, "="); ok {
-			indexes[key] = index
-		}
+	entries := make([]string, 0, len(values))
+	for key, value := range values {
+		entries = append(entries, key+"="+value)
 	}
-	for _, entry := range overrides {
-		key, _, ok := strings.Cut(entry, "=")
-		if !ok {
-			merged = append(merged, entry)
-			continue
-		}
-		if index, ok := indexes[key]; ok {
-			merged[index] = entry
-			continue
-		}
-		indexes[key] = len(merged)
-		merged = append(merged, entry)
-	}
-	return merged
+	slices.Sort(entries)
+	return entries
 }
 
-func stepEnvironment(opts pipelineRunOptions, stepName string, prompt string) []string {
-	return []string{
-		"ORPHEUS_REPO_ID=" + opts.RepoID,
-		"ORPHEUS_TASK_ID=" + opts.TaskID,
-		"ORPHEUS_WORKTREE=" + opts.Workdir,
-		"ORPHEUS_BRANCH=" + opts.Branch,
-		"ORPHEUS_AGENT_PROMPT=" + prompt,
-		"ORPHEUS_AGENT_PURPOSE=review",
-		"ORPHEUS_REVIEW_ATTEMPT=" + strconv.Itoa(opts.Attempt.Attempt),
-		"ORPHEUS_REVIEW_STEP=" + stepName,
+func mergeEnvironment(base map[string]string, overrides map[string]string) []string {
+	merged := make(map[string]string, len(base)+len(overrides))
+	if base == nil {
+		for _, entry := range os.Environ() {
+			if key, value, ok := strings.Cut(entry, "="); ok {
+				merged[key] = value
+			}
+		}
+	} else {
+		maps.Copy(merged, base)
+	}
+	maps.Copy(merged, overrides)
+	return environmentEntries(merged)
+}
+
+func stepEnvironment(opts pipelineRunOptions, stepName string, prompt string) map[string]string {
+	return map[string]string{
+		"ORPHEUS_REPO_ID":        opts.RepoID,
+		"ORPHEUS_TASK_ID":        opts.TaskID,
+		"ORPHEUS_WORKTREE":       opts.Workdir,
+		"ORPHEUS_BRANCH":         opts.Branch,
+		"ORPHEUS_AGENT_PROMPT":   prompt,
+		"ORPHEUS_AGENT_PURPOSE":  "review",
+		"ORPHEUS_REVIEW_ATTEMPT": strconv.Itoa(opts.Attempt.Attempt),
+		"ORPHEUS_REVIEW_STEP":    stepName,
 	}
 }
 

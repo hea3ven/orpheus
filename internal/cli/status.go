@@ -70,7 +70,7 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 			return err
 		}
 	} else {
-		renderOptions := statusRenderOptionsForOutput(output, noTruncate, deps.terminal.withDefaults())
+		renderOptions := statusRenderOptionsForOutput(output, noTruncate, deps.adapters.Terminal)
 		if err := renderStatusWithSort(output, projection, full, renderOptions, sortMode); err != nil {
 			return err
 		}

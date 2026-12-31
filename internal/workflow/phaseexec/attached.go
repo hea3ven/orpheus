@@ -26,7 +26,7 @@ type AgentRun struct {
 	Execution        taskstate.AgentExecution
 	Workdir          string
 	Branch           string
-	Environment      []string
+	Environment      map[string]string
 	Stdin            io.Reader
 	Stdout           io.Writer
 	Stderr           io.Writer
