@@ -46,6 +46,12 @@ func crossRepositoryOwner() registry.Repo {
 	return repo
 }
 
+func crossRepositoryTransitiveOwner() registry.Repo {
+	repo := aRegisteredRepo("gamma")
+	repo.BeadsPrefix = "ga"
+	return repo
+}
+
 func TestIntegrationWorkflowCrossRepositoryAuthoringAndEpicActivation(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	consumer := newOwnershipAuthoringBackend()
@@ -89,16 +95,36 @@ func TestIntegrationWorkflowCrossRepositoryAuthoringAndEpicActivation(t *testing
 }
 
 func TestIntegrationWorkflowEpicStartRejectsUnavailableCrossRepositoryDependencies(t *testing.T) {
-	for _, scenario := range []string{"missing", "unreadable", "unknown"} {
-		t.Run(scenario, func(t *testing.T) {
+	errSourceUnavailable := errors.New("source unavailable")
+	for _, tc := range []struct {
+		name       string
+		wantErr    string
+		wantIs     error
+		wantCauses []string
+	}{
+		{name: "active despite stale local row", wantErr: "blocking dependencies are not closed: be-1"},
+		{name: "unsupported", wantErr: "blocking dependency be-1 must be a task or epic"},
+		{name: "missing", wantErr: "cannot inspect blocking dependency", wantCauses: []string{"be-1", "beta", "was not found"}},
+		{name: "unreadable", wantErr: "cannot inspect blocking dependency", wantIs: errSourceUnavailable},
+		{name: "unknown", wantErr: "cannot inspect blocking dependency", wantIs: taskmodel.ErrUnknownTaskPrefix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
 			dependencyID := "be-1"
 			epic := ownershipAuthoringEpic("op-epic", taskmodel.StatusOpen)
 			epic.Relations.DependencyIDs = []string{dependencyID}
+			// Consumer-supplied related rows must never be trusted for foreign references.
+			epic.RelatedItems = []taskmodel.Task{ownershipAuthoringTask(dependencyID, "Stale closed", taskmodel.StatusClosed, taskmodel.IssueTypeTask)}
 			consumer := newOwnershipAuthoringBackend(epic)
 			owner := newOwnershipAuthoringBackend()
+			switch tc.name {
+			case "active despite stale local row":
+				owner.tasks[dependencyID] = ownershipAuthoringTask(dependencyID, "Still running", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)
+			case "unsupported":
+				owner.tasks[dependencyID] = ownershipAuthoringTask(dependencyID, "Bug", taskmodel.StatusClosed, taskmodel.IssueTypeBug)
+			}
 			repos := []registry.Repo{ownershipAuthoringRepo(), crossRepositoryOwner()}
-			if scenario == "unknown" {
+			if tc.name == "unknown" {
 				repos = repos[:1]
 			}
 			fixture.withRegisteredRepos(repos...)
@@ -106,17 +132,104 @@ func TestIntegrationWorkflowEpicStartRejectsUnavailableCrossRepositoryDependenci
 				if source.Repository.ID == "alpha" {
 					return consumer, nil
 				}
-				if scenario == "unreadable" {
-					return nil, errors.New("source unavailable")
+				if tc.name == "unreadable" {
+					return nil, errSourceUnavailable
 				}
 				return owner, nil
 			}
 
 			_, _, err := fixture.execute("task", "start", epic.ID)
 
-			require.ErrorContains(t, err, "cannot inspect blocking dependency")
+			require.ErrorContains(t, err, tc.wantErr)
+			if tc.wantIs != nil {
+				assert.ErrorIs(t, err, tc.wantIs)
+			}
+			if len(tc.wantCauses) > 0 {
+				causes := errorChainMessages(err)
+				for _, want := range tc.wantCauses {
+					assert.Contains(t, causes, want)
+				}
+			}
 			assert.Zero(t, consumer.mutationCount())
 			assert.Equal(t, taskmodel.StatusOpen, consumer.task(epic.ID).Status)
+		})
+	}
+}
+
+func TestIntegrationWorkflowTaskEditValidatesCrossRepositoryDependencyGraphBeforeMutation(t *testing.T) {
+	errSourceUnavailable := errors.New("source unavailable")
+	for _, tc := range []struct {
+		name     string
+		wantErrs []string
+		wantIs   error
+	}{
+		{name: "valid"},
+		{name: "cycle", wantErrs: []string{"dependency cycle"}},
+		{name: "missing", wantErrs: []string{"ga-1", "gamma", "was not found"}},
+		{name: "unreadable", wantErrs: []string{"ga-1", "gamma"}, wantIs: errSourceUnavailable},
+		{name: "unknown", wantErrs: []string{"ga-1", "not registered"}, wantIs: taskmodel.ErrUnknownTaskPrefix},
+		{name: "unsupported", wantErrs: []string{"be-1", "must be a task or epic"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCommandWorkflow(t)
+			current := ownershipAuthoringTask("op-current", "Current plan", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+			consumer := newOwnershipAuthoringBackend(current)
+			dep := ownershipAuthoringEpic("be-1", taskmodel.StatusOpen)
+			dep.Relations.DependencyIDs = []string{"ga-1"}
+			owner := newOwnershipAuthoringBackend(dep)
+			transitive := newOwnershipAuthoringBackend(ownershipAuthoringTask("ga-1", "Transitive", taskmodel.StatusClosed, taskmodel.IssueTypeTask))
+			repos := []registry.Repo{ownershipAuthoringRepo(), crossRepositoryOwner(), crossRepositoryTransitiveOwner()}
+			switch tc.name {
+			case "cycle":
+				item := transitive.tasks["ga-1"]
+				item.Relations.DependencyIDs = []string{"op-current"}
+				transitive.tasks["ga-1"] = item
+			case "missing":
+				delete(transitive.tasks, "ga-1")
+			case "unreadable":
+				// Use a task prerequisite so the wait graph reads ga-1 directly rather than failing during epic child inventory.
+				dep.IssueType = taskmodel.IssueTypeTask
+				owner.tasks["be-1"] = dep
+			case "unknown":
+				repos = repos[:2]
+			case "unsupported":
+				owner.tasks["be-1"] = ownershipAuthoringTask("be-1", "Bug", taskmodel.StatusOpen, taskmodel.IssueTypeBug)
+			}
+			fixture.withRegisteredRepos(repos...)
+			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+				switch source.Repository.ID {
+				case "alpha":
+					return consumer, nil
+				case "beta":
+					return owner, nil
+				default:
+					if tc.name == "unreadable" {
+						return nil, errSourceUnavailable
+					}
+					return transitive, nil
+				}
+			}
+
+			_, _, err := fixture.execute("task", "edit", "op-current", "--title", "Changed", "--add-block", "be-1")
+
+			if tc.name == "valid" {
+				require.NoError(t, err)
+				require.Len(t, consumer.updates, 1)
+				assert.Equal(t, []string{"be-1"}, consumer.updates[0].CrossRepositoryBlockingIDs)
+				assert.Equal(t, "Changed", consumer.task("op-current").Title)
+			} else {
+				require.Error(t, err)
+				if tc.wantIs != nil {
+					assert.ErrorIs(t, err, tc.wantIs)
+				}
+				for _, want := range tc.wantErrs {
+					assert.ErrorContains(t, err, want)
+				}
+				assert.Zero(t, consumer.mutationCount())
+				assert.Equal(t, current, consumer.task("op-current"))
+			}
+			assert.Zero(t, owner.mutationCount())
+			assert.Zero(t, transitive.mutationCount())
 		})
 	}
 }

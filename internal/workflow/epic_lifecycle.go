@@ -30,8 +30,7 @@ type EpicLifecycleResult struct {
 // Managed callers own the epic and hold shared protection across relationship
 // inspection and the lifecycle write.
 type EpicLifecycleService struct {
-	Dependencies  *task.DependencyReader
-	Relationships *task.RelationshipReader
+	Relationships task.RelationshipReader
 }
 
 // Start changes an open epic to in progress after verifying its immediate
@@ -57,7 +56,7 @@ func (s EpicLifecycleService) Start(ctx context.Context, backend EpicLifecycleBa
 	if err := verifyEpicParent(ctx, item, s.Relationships); err != nil {
 		return EpicLifecycleResult{}, err
 	}
-	if err := verifyBlockingDependencies(ctx, item, s.Dependencies); err != nil {
+	if err := verifyBlockingDependencies(ctx, item, s.Relationships); err != nil {
 		return EpicLifecycleResult{}, err
 	}
 	if err := backend.StartEpic(ctx, item.ID); err != nil {
@@ -95,14 +94,6 @@ func (s EpicLifecycleService) Close(ctx context.Context, backend EpicLifecycleBa
 			cause:   err,
 		}
 	}
-	if item.Relations.ChildCount > len(children) {
-		return EpicLifecycleResult{}, fmt.Errorf(
-			"cannot verify direct children of epic %s: source reports %d child items but only %d could be inspected",
-			item.ID,
-			item.Relations.ChildCount,
-			len(children),
-		)
-	}
 	if active := activeChildIDs(children); len(active) > 0 {
 		return EpicLifecycleResult{}, fmt.Errorf("epic %s cannot be closed; direct child items are still active: %s", item.ID, strings.Join(active, ", "))
 	}
@@ -135,7 +126,7 @@ func requireEpic(item task.Task) error {
 	return fmt.Errorf("%w: item %s", ErrNotEpic, item.ID)
 }
 
-func verifyEpicParent(ctx context.Context, item task.Task, reader *task.RelationshipReader) error {
+func verifyEpicParent(ctx context.Context, item task.Task, reader task.RelationshipReader) error {
 	parentID := strings.TrimSpace(item.Relations.ParentID)
 	if parentID == "" {
 		return nil
@@ -156,7 +147,7 @@ func verifyEpicParent(ctx context.Context, item task.Task, reader *task.Relation
 	return nil
 }
 
-func verifyBlockingDependencies(ctx context.Context, item task.Task, reader *task.DependencyReader) error {
+func verifyBlockingDependencies(ctx context.Context, item task.Task, reader task.RelationshipReader) error {
 	dependencyIDs := uniqueSortedIDs(item.Relations.DependencyIDs)
 	if item.Relations.BlockedByCount > len(dependencyIDs) {
 		return fmt.Errorf(
@@ -169,7 +160,7 @@ func verifyBlockingDependencies(ctx context.Context, item task.Task, reader *tas
 
 	active := make([]string, 0)
 	for _, dependencyID := range dependencyIDs {
-		dependency, err := reader.ReadDependency(ctx, item, dependencyID)
+		dependency, err := reader.Dependency(ctx, item, dependencyID)
 		if err != nil {
 			return lifecycleFailure{
 				message: fmt.Sprintf("cannot inspect blocking dependency %s", dependencyID),

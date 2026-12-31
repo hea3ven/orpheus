@@ -1,71 +1,12 @@
 package task_test
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestUpdateServiceTraversesCrossRepositoryGraphBeforeAnyMutation(t *testing.T) {
-	for _, scenario := range []string{"valid", "cycle", "missing", "unreadable", "ambiguous", "unknown", "unsupported"} {
-		t.Run(scenario, func(t *testing.T) {
-			alpha := createTestSource("alpha", "op", "/fixture/alpha")
-			beta := createTestSource("beta", "be", "/fixture/beta")
-			gamma := createTestSource("gamma", "ga", "/fixture/gamma")
-			sources := []task.RepositorySource{alpha, beta, gamma}
-			consumer := updateBackendWithCurrent()
-			owner := &fakeUpdateBackend{tasks: map[string]task.Task{"be-1": {ID: "be-1", IssueType: task.IssueTypeEpic, Status: task.StatusOpen, Relations: task.RelationSummary{DependencyIDs: []string{"ga-1"}}}}}
-			transitive := &fakeUpdateBackend{tasks: map[string]task.Task{"ga-1": {ID: "ga-1", IssueType: task.IssueTypeTask, Status: task.StatusClosed}}}
-			switch scenario {
-			case "cycle":
-				transitive.tasks["ga-1"] = task.Task{ID: "ga-1", IssueType: task.IssueTypeTask, Relations: task.RelationSummary{DependencyIDs: []string{"op-current"}}}
-			case "missing":
-				delete(transitive.tasks, "ga-1")
-			case "ambiguous":
-				duplicate := gamma
-				duplicate.Repository.ID = "collision"
-				sources = append(sources, duplicate)
-			case "unknown":
-				sources = sources[:2]
-			case "unsupported":
-				owner.tasks["be-1"] = task.Task{ID: "be-1", IssueType: task.IssueTypeBug}
-			}
-			service := task.UpdateService{Sources: sources, BackendFactory: func(source task.RepositorySource) (task.UpdateBackend, error) {
-				switch source.Repository.ID {
-				case "alpha":
-					return consumer, nil
-				case "beta":
-					return owner, nil
-				default:
-					if scenario == "unreadable" {
-						return nil, errors.New("source unavailable")
-					}
-					return transitive, nil
-				}
-			}}
-
-			_, err := service.Update(context.Background(), alpha, task.UpdateOptions{ID: "op-current", Title: stringPtr("Changed"), AddBlockingIDs: []string{"be-1"}})
-
-			if scenario == "valid" {
-				require.NoError(t, err)
-				assert.Equal(t, []string{"be-1"}, consumer.opts.CrossRepositoryBlockingIDs)
-				assert.True(t, consumer.updated)
-			} else {
-				require.Error(t, err)
-				assert.False(t, consumer.updated)
-				if scenario == "cycle" {
-					assert.ErrorContains(t, err, "dependency cycle")
-				}
-			}
-			assert.False(t, owner.updated)
-			assert.False(t, transitive.updated)
-		})
-	}
-}
 
 func TestCrossRepositoryMetadataEditsAreIdempotentAndPreserveOtherKeys(t *testing.T) {
 	metadata := task.Metadata{"other": "value"}

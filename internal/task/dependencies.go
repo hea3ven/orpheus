@@ -1,7 +1,6 @@
 package task
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -10,46 +9,6 @@ import (
 // MetadataCrossRepositoryBlocks stores outgoing cross-repository references in
 // the consuming task source. Native edges remain repository-local.
 const MetadataCrossRepositoryBlocks = "orpheus.cross_repository_blocks"
-
-// DependencyReader resolves every reference through its registered owner.
-// It never falls back to another source when ownership or a read is uncertain.
-type DependencyReader struct {
-	Sources []RepositorySource
-	Factory func(RepositorySource) (Getter, error)
-}
-
-// Get reads a prerequisite with its own relationships for graph validation.
-func (r DependencyReader) Get(ctx context.Context, id string) (Task, error) {
-	resolved, err := ResolveTaskSource(r.Sources, id)
-	if err != nil {
-		return Task{}, err
-	}
-	backend, err := r.Factory(resolved.Source)
-	if err != nil {
-		return Task{}, fmt.Errorf("prepare dependency %s in repository %s: %w", id, resolved.Source.Repository.ID, err)
-	}
-	return getUpdateReference(ctx, backend, resolved.Source, id, "blocking dependency")
-}
-
-// ReadDependency may reuse source-supplied rows only for local references.
-func (r DependencyReader) ReadDependency(ctx context.Context, item Task, id string) (Task, error) {
-	owner, err := ResolveTaskSource(r.Sources, item.ID)
-	if err != nil {
-		return Task{}, err
-	}
-	reference, err := ResolveTaskSource(r.Sources, id)
-	if err != nil {
-		return Task{}, err
-	}
-	if owner.Source.Repository.ID == reference.Source.Repository.ID {
-		for _, related := range item.RelatedItems {
-			if related.ID == id {
-				return related.Clone(), nil
-			}
-		}
-	}
-	return r.Get(ctx, id)
-}
 
 func crossRepositoryIDs(sources []RepositorySource, source RepositorySource, ids []string) ([]string, error) {
 	var result []string

@@ -383,6 +383,26 @@ func sourceNeutralFailure(message string) error {
 	return errors.New(message)
 }
 
+func errorChainMessages(err error) string {
+	var messages []string
+	var walk func(error)
+	walk = func(current error) {
+		if current == nil {
+			return
+		}
+		messages = append(messages, current.Error())
+		if multi, ok := current.(interface{ Unwrap() []error }); ok {
+			for _, child := range multi.Unwrap() {
+				walk(child)
+			}
+			return
+		}
+		walk(errors.Unwrap(current))
+	}
+	walk(err)
+	return strings.Join(messages, "\n")
+}
+
 func (b *ownershipAuthoringBackend) ListFiltered(ctx context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
 	items, err := b.List(ctx)
 	if err != nil {
