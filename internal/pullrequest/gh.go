@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/logging"
@@ -218,9 +220,10 @@ func runGH(
 	}
 	startAttrs = append(startAttrs, attrs...)
 	span := logging.Start(ctx, provider.Logger, "github cli command", startAttrs...)
-	binary := provider.Binary
-	if binary == "" {
-		binary = "gh"
+	binary, err := resolveGHBinary(provider)
+	if err != nil {
+		span.FinishError(ctx, err)
+		return "", fmt.Errorf("gh CLI executable not found; install GitHub CLI or ensure gh is on PATH: %w", err)
 	}
 	command := exec.CommandContext(ctx, binary, args...)
 	command.Dir = dir
@@ -236,7 +239,7 @@ func runGH(
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 
-	err := command.Run()
+	err = command.Run()
 	finishAttrs := ghExitAttrs(command, err)
 	span.FinishError(ctx, err, finishAttrs...)
 	if err == nil {
@@ -253,6 +256,39 @@ func runGH(
 		message = err.Error()
 	}
 	return "", classifyGHError(message, err)
+}
+
+func resolveGHBinary(provider GHProvider) (string, error) {
+	if provider.Binary != "" {
+		return provider.Binary, nil
+	}
+	if provider.Environment == nil {
+		return "gh", nil
+	}
+	for _, entry := range provider.Environment {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key != "PATH" {
+			continue
+		}
+		if binary, found := findExecutableInPath(value, "gh"); found {
+			return binary, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+func findExecutableInPath(pathList, name string) (string, bool) {
+	for _, directory := range filepath.SplitList(pathList) {
+		candidate := filepath.Join(directory, name)
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+			continue
+		}
+		if absolute, absErr := filepath.Abs(candidate); absErr == nil {
+			return absolute, true
+		}
+	}
+	return "", false
 }
 
 func diagnosticAttrs(diagnostics DiagnosticContext) []slog.Attr {

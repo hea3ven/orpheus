@@ -11,10 +11,10 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// Effects supplies the external command, diff viewer, and usage capture
-// operations of a pipeline. Nil fields retain the local child-process and
-// telemetry adapters. Candidate verification, checkout restoration, pipeline
-// decisions, findings, prompts, and persistence always remain in review.
+// Effects supplies external command, diff viewer, and usage capture operations
+// of a pipeline. Nil fields retain the local child-process and telemetry
+// adapters. Candidate verification, checkout restoration, pipeline decisions,
+// findings, prompts, and persistence always remain in review.
 type Effects struct {
 	RunCommand   func(CommandOptions) (*int, error)
 	ViewDiff     func(reviewviewer.Request) ([]reviewviewer.Note, error)
@@ -64,7 +64,7 @@ func normalizePipelineRunOptions(opts pipelineRunOptions) pipelineRunOptions {
 func openLocalViewer(opts pipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {
 	return reviewviewer.Open(reviewviewer.Options{
 		Workdir:     opts.Workdir,
-		Environment: opts.Environment,
+		Environment: environmentEntries(opts.Environment),
 		Stderr:      opts.Presentation.Stderr,
 		Logger:      opts.Logger,
 		LogAttrs:    reviewCommandAttrs(opts, step),

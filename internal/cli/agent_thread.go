@@ -132,5 +132,5 @@ func readThreadBody(deps *invocationDependencies, checkout, file string) (string
 	if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("--body-file must be outside the active checkout")
 	}
-	return readNonblankTextFile("body", path, deps.readAgentInputFile)
+	return readNonblankTextFile("body", path, deps.adapters.ReadAgentInputFile)
 }

@@ -450,7 +450,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 		filter.statusGroups,
 	)
 
-	if err := renderTaskListProjection(command, projection, filter.sortMode, listOpts.jsonOutput, deps.terminal); err != nil {
+	if err := renderTaskListProjection(command, projection, filter.sortMode, listOpts.jsonOutput, deps.adapters.Terminal); err != nil {
 		return err
 	}
 	if snapshot.HasFailures() {
@@ -607,7 +607,7 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 	}
 
 	sources := filterTaskStatsRepositorySources(taskCtx.Sources, statsOpts.repos)
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, deps.logger, deps.paths)
+	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.adapters.TaskBackendFactory, deps.logger, deps.paths)
 	if err != nil {
 		return err
 	}
@@ -619,7 +619,7 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 		slog.String("view", string(aggregateOpts.View)),
 		slog.Int("repo_count", len(sources)),
 	)
-	aggregateOpts.Now = deps.now().UTC()
+	aggregateOpts.Now = deps.adapters.Now().UTC()
 	snapshot := aggregator.Snapshot(command.Context())
 	report, stateFailures := taskstats.BuildReport(
 		snapshot,
@@ -629,7 +629,7 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 	if len(stateFailures) > 0 {
 		snapshot.Failures = append(snapshot.Failures, stateFailures...)
 	}
-	if err := renderTaskStatsAggregate(command.OutOrStdout(), deps.terminal, report, statsOpts.detail); err != nil {
+	if err := renderTaskStatsAggregate(command.OutOrStdout(), deps.adapters.Terminal, report, statsOpts.detail); err != nil {
 		return err
 	}
 	if snapshot.HasFailures() {
@@ -1332,7 +1332,7 @@ func buildTaskEditUpdateOptions(taskID string, editOpts taskEditOptions) taskmod
 func taskEditUpdateService(deps *invocationDependencies, taskCtx taskContext) taskmodel.UpdateService {
 	return taskmodel.UpdateService{
 		Sources:        taskCtx.Sources,
-		BackendFactory: deps.taskBackendFactory,
+		BackendFactory: deps.adapters.TaskBackendFactory,
 	}
 }
 
@@ -1473,7 +1473,7 @@ func queryResolvedTask(
 	operation string,
 	resolved taskmodel.ResolvedTaskSource,
 ) (taskmodel.Task, error) {
-	backend, err := deps.taskBackendFactory(resolved.Source)
+	backend, err := deps.adapters.TaskBackendFactory(resolved.Source)
 	if err != nil {
 		return taskmodel.Task{}, fmt.Errorf("%s %s: create backend for repo %s (%s; prefix %s): %w",
 			operation,

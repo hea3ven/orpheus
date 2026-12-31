@@ -28,7 +28,7 @@ type PhaseOptions struct {
 	Reporter        progress.Reporter
 	Logger          *slog.Logger
 	AgentLauncher   agentexec.Launcher
-	Environment     []string
+	Environment     map[string]string
 	UsageCaptureEnv map[string]string
 	ValidateAnswer  func(context.Context, phaseexec.InputID) error
 	Presentation    Presentation

@@ -84,7 +84,7 @@ func runTaskCreate(command *cobra.Command, root *rootOptions, input taskCreateIn
 	}
 	service := taskmodel.CreateService{
 		Sources:        sources,
-		BackendFactory: deps.taskBackendFactory,
+		BackendFactory: deps.adapters.TaskBackendFactory,
 	}
 	relationships := request.ParentID != "" || len(request.BlockingIDs) > 0
 	created, err := deps.writeTask(command, relationships, func() (taskmodel.Task, error) {

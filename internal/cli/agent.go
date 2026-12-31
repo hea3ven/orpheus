@@ -193,7 +193,7 @@ func runAgentDone(
 	if err != nil {
 		return err
 	}
-	completion, err := doneOpts.resolve(command, deps.readAgentInputFile)
+	completion, err := doneOpts.resolve(command, deps.adapters.ReadAgentInputFile)
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func newAgentCompletionService(deps *invocationDependencies, taskCtx taskContext
 	return agent.CompletionService{
 		Resolver: activeAgentContextResolver(deps, taskCtx, store),
 		RunStore: implementation.CompletionRecorder{Paths: deps.paths, Store: store.Workflows},
-		Git:      deps.agentGit,
+		Git:      deps.adapters.AgentGit,
 		Logger:   deps.logger,
 	}
 }
@@ -327,7 +327,7 @@ func activeAgentContextResolver(
 		Registry: taskCtx.Registry,
 		Sources:  taskCtx.Sources,
 		BackendFactory: func(source taskmodel.RepositorySource) (agent.ContextBackend, error) {
-			backend, err := deps.taskBackendFactory(source)
+			backend, err := deps.adapters.TaskBackendFactory(source)
 			if err != nil {
 				return nil, err
 			}

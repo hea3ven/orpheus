@@ -1,18 +1,18 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
-	"github.com/hea3ven/orpheus/internal/doctor"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
@@ -26,48 +26,20 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
 
 type invocationDependencies struct {
-	repositoryRegistrationGit RepositoryRegistrationGit
-	repositoryRemovalGit      RepositoryRemovalGit
-	inspectWorktree           func(string) error
-
-	terminal      TerminalCapabilities
-	doctorEffects doctor.Effects
-	prProvider    pullrequest.Provider
-	syncGit       branchsync.Git
-	cleanupGit    tasktarget.CleanupGit
-	reviewEffects review.Effects
-
-	finalizationGit      delivery.Git
-	directPublicationGit delivery.DirectGit
-	paths                state.Paths
-	logger               *slog.Logger
-	registryStore        registry.Store
-	taskBackendFactory   taskmodel.BackendFactory
-	inspectLocalBeads    func(string, ...slog.Attr) (beads.LocalInspection, error)
-	initializeBeads      func(string, string, ...slog.Attr) error
-	initializeGig        func(string, string) error
-	taskStateStore       taskstate.Store
-	environment          map[string]string
-	agentLauncher        agentexec.Launcher
-	dispatchGit          preparation.Git
-	outputGit            implementation.OutputGit
-	agentGit             agent.GitStateReader
-	reviewCandidateGit   review.ReviewCandidateGit
-	processProbe         phaseexec.ProcessProbe
-	agentCWD             string
-	taskCWD              string
-	readAgentInputFile   func(string) ([]byte, error)
-	captureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
-	inspectResumeSession agent.ResumeSessionInspector
-	randIntN             func(int) int
-	now                  func() time.Time
+	paths          state.Paths
+	logger         *slog.Logger
+	environment    map[string]string
+	agentCWD       string
+	taskCWD        string
+	registryStore  registry.Store
+	taskStateStore taskstate.Store
+	adapters       Dependencies
 }
 
 func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, options CommandOptions) (*invocationDependencies, error) {
@@ -92,79 +64,147 @@ func newInvocationDependencies(command *cobra.Command, logger *slog.Logger, opti
 	if environment == nil {
 		environment = invocationEnvironmentSnapshot()
 	}
-	deps := newInvocationDependenciesWithPaths(paths, logger, environment, options.Dependencies)
-	deps.agentCWD = options.AgentWorkingDirectory
-	deps.taskCWD = options.TaskWorkingDirectory
-	deps.inspectResumeSession = options.Dependencies.InspectResumeSession
-	return deps, nil
+	return newInvocationDependenciesWithPaths(paths, logger, environment, options), nil
 }
 
-func newInvocationDependenciesWithPaths(paths state.Paths, logger *slog.Logger, environment map[string]string, overrides Dependencies) *invocationDependencies {
+func newInvocationDependenciesWithPaths(
+	paths state.Paths,
+	logger *slog.Logger,
+	environment map[string]string,
+	options CommandOptions,
+) *invocationDependencies {
 	environment = maps.Clone(environment)
 	if environment == nil {
 		environment = make(map[string]string)
 	}
 	paths.PropagateEnvironment(environment)
-	deps := &invocationDependencies{
-		paths:                     paths,
-		logger:                    logger,
-		registryStore:             registry.NewStoreWithLogger(paths, logger),
-		environment:               environment,
-		agentLauncher:             agentexec.AttachedLauncher{Environment: environmentEntries(environment)},
-		repositoryRegistrationGit: gitmeta.Commands{},
-		repositoryRemovalGit:      localCheckout{},
-		syncGit:                   localCheckout{},
-		cleanupGit:                localCheckout{},
-		outputGit:                 gitmeta.Commands{},
-		dispatchGit:               localCheckout{},
-		agentGit:                  gitmeta.Commands{},
-		reviewCandidateGit:        gitmeta.Commands{},
-		processProbe:              agentexec.ProbePID,
-		readAgentInputFile:        agentInputReader(overrides),
-		captureUsage:              agent.CaptureUsage,
-		randIntN:                  overrides.RandIntN,
-		now:                       func() time.Time { return time.Now().UTC() },
+	return &invocationDependencies{
+		paths:          paths,
+		logger:         logger,
+		environment:    environment,
+		agentCWD:       options.AgentWorkingDirectory,
+		taskCWD:        options.TaskWorkingDirectory,
+		registryStore:  registry.NewStoreWithLogger(paths, logger),
+		taskStateStore: taskstate.NewStoreWithLogger(paths, logger),
+		adapters:       resolveDependencies(options.Dependencies, logger, environment),
 	}
-	deps.initializeGig = gig.Initialize
-	deps.taskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+}
+
+func resolveDependencies(overrides Dependencies, logger *slog.Logger, environment map[string]string) Dependencies {
+	resolved := overrides
+	resolved.Terminal = resolved.Terminal.withDefaults()
+	resolveGitDependencies(&resolved)
+	resolveTaskSourceDependencies(&resolved, logger, environment)
+	resolveRuntimeDependencies(&resolved, logger, environment)
+	return resolved
+}
+
+func resolveGitDependencies(d *Dependencies) {
+	d.RepositoryRegistrationGit = cmp.Or[RepositoryRegistrationGit](d.RepositoryRegistrationGit, gitmeta.Commands{})
+	d.RepositoryRemovalGit = cmp.Or[RepositoryRemovalGit](d.RepositoryRemovalGit, localCheckout{})
+	d.SyncGit = cmp.Or[branchsync.Git](d.SyncGit, localCheckout{})
+	d.CleanupGit = cmp.Or[tasktarget.CleanupGit](d.CleanupGit, localCheckout{})
+	d.FinalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, localCheckout{})
+	if d.DirectPublicationGit == nil {
+		if direct, ok := d.FinalizationGit.(delivery.DirectGit); ok {
+			d.DirectPublicationGit = direct
+		} else {
+			d.DirectPublicationGit = localCheckout{}
+		}
+	}
+	d.DispatchGit = cmp.Or[preparation.Git](d.DispatchGit, localCheckout{})
+	d.OutputGit = cmp.Or[implementation.OutputGit](d.OutputGit, gitmeta.Commands{})
+	d.AgentGit = cmp.Or[agent.GitStateReader](d.AgentGit, gitmeta.Commands{})
+	d.ReviewCandidateGit = cmp.Or[review.ReviewCandidateGit](d.ReviewCandidateGit, gitmeta.Commands{})
+}
+
+func resolveTaskSourceDependencies(d *Dependencies, logger *slog.Logger, environment map[string]string) {
+	if d.InitializeGig == nil {
+		d.InitializeGig = gig.Initialize
+	}
+	if d.TaskBackendFactory == nil {
+		d.TaskBackendFactory = defaultTaskBackendFactory(logger, environment)
+	}
+	if d.InspectLocalBeads == nil {
+		d.InspectLocalBeads = defaultInspectLocalBeads(logger, environment)
+	}
+	if d.InitializeBeads == nil {
+		d.InitializeBeads = defaultInitializeBeads(logger, environment)
+	}
+}
+
+func resolveRuntimeDependencies(d *Dependencies, logger *slog.Logger, environment map[string]string) {
+	if d.PRProvider == nil {
+		d.PRProvider = pullrequest.GHProvider{Logger: logger, Environment: environmentEntries(environment)}
+	}
+	if d.AgentLauncher == nil {
+		d.AgentLauncher = agentexec.AttachedLauncher{Environment: environmentEntries(environment)}
+	}
+	if d.ProcessProbe == nil {
+		d.ProcessProbe = agentexec.ProbePID
+	}
+	if d.ReadAgentInputFile == nil {
+		d.ReadAgentInputFile = os.ReadFile
+	}
+	if d.InspectWorktree == nil {
+		d.InspectWorktree = func(path string) error {
+			_, err := os.Lstat(path)
+			return err
+		}
+	}
+	if d.DoctorEffects.CaptureUsage == nil && d.CaptureUsage != nil {
+		d.DoctorEffects.CaptureUsage = d.CaptureUsage
+	}
+	if d.CaptureUsage == nil {
+		d.CaptureUsage = agent.CaptureUsage
+	}
+	if d.ReviewEffects.CaptureUsage == nil {
+		d.ReviewEffects.CaptureUsage = d.CaptureUsage
+	}
+	if d.RandIntN == nil {
+		d.RandIntN = rand.IntN
+	}
+	if d.Now == nil {
+		d.Now = func() time.Time { return time.Now().UTC() }
+	}
+}
+
+func defaultTaskBackendFactory(logger *slog.Logger, environment map[string]string) taskmodel.BackendFactory {
+	return func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 		switch source.Kind {
 		case "gig":
 			return gig.NewWithLogger(source, logger)
 		case "", "beads":
 			return beads.NewTaskBackendForSourceWithRunner(source, beads.CommandRunner{
 				Logger:          logger,
-				Environment:     environmentEntries(deps.environment),
+				Environment:     environmentEntries(environment),
 				DiagnosticAttrs: []slog.Attr{slog.String("repo_id", source.Repository.ID)},
 			}, logger)
 		default:
 			return nil, fmt.Errorf("unsupported task source %q", source.Kind)
 		}
 	}
-	deps.inspectLocalBeads = func(path string, attrs ...slog.Attr) (beads.LocalInspection, error) {
+}
+
+func defaultInspectLocalBeads(logger *slog.Logger, environment map[string]string) func(string, ...slog.Attr) (beads.LocalInspection, error) {
+	return func(path string, attrs ...slog.Attr) (beads.LocalInspection, error) {
 		runner := beads.NewInspectLocalRunner(logger, attrs...)
 		if commandRunner, ok := runner.(beads.CommandRunner); ok {
-			commandRunner.Environment = environmentEntries(deps.environment)
+			commandRunner.Environment = environmentEntries(environment)
 			runner = commandRunner
 		}
 		return beads.InspectLocalWithRunner(path, runner)
 	}
-	deps.initializeBeads = func(path string, prefix string, attrs ...slog.Attr) error {
+}
+
+func defaultInitializeBeads(logger *slog.Logger, environment map[string]string) func(string, string, ...slog.Attr) error {
+	return func(path string, prefix string, attrs ...slog.Attr) error {
 		return beads.InitializeManagedWithRunner(path, prefix, beads.CommandRunner{
 			Logger:          logger,
 			DiagnosticAttrs: attrs,
-			Environment:     environmentEntries(deps.environment),
+			Environment:     environmentEntries(environment),
 		})
 	}
-	deps.taskStateStore = taskstate.NewStoreWithLogger(paths, logger)
-	overrides.applyTo(deps)
-	return deps
-}
-
-func agentInputReader(overrides Dependencies) func(string) ([]byte, error) {
-	if overrides.ReadAgentInputFile != nil {
-		return overrides.ReadAgentInputFile
-	}
-	return os.ReadFile
 }
 
 func invocationEnvironmentSnapshot() map[string]string {
@@ -190,10 +230,10 @@ func environmentEntries(values map[string]string) []string {
 	return entries
 }
 
-func stateEnvironmentEntries(paths state.Paths) []string {
+func stateEnvironment(paths state.Paths) map[string]string {
 	environment := make(map[string]string, 2)
 	paths.PropagateEnvironment(environment)
-	return environmentEntries(environment)
+	return environment
 }
 
 func (d *invocationDependencies) environmentValue(name string) string {
@@ -210,21 +250,6 @@ func (d *invocationDependencies) taskWorkingDirectory() (string, error) {
 		return cwd, nil
 	}
 	return os.Getwd()
-}
-
-func (d *invocationDependencies) executable(name string) string {
-	path := d.environmentValue("PATH")
-	for _, directory := range filepath.SplitList(path) {
-		candidate := filepath.Join(directory, name)
-		info, err := os.Stat(candidate)
-		if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			absolute, absErr := filepath.Abs(candidate)
-			if absErr == nil {
-				return absolute
-			}
-		}
-	}
-	return filepath.Join(os.TempDir(), "orpheus-missing-executable", filepath.Base(name))
 }
 
 func (d *invocationDependencies) usageCaptureEnvironment() map[string]string {

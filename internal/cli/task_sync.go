@@ -43,7 +43,7 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 		return err
 	}
 
-	controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.terminal))
+	controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.adapters.Terminal))
 	candidates, scanFailures := controller.DiscoverSyncCandidates(ctx)
 	failures := make([]workflow.SyncFailure, 0, len(scanFailures))
 	for _, failure := range scanFailures {
@@ -54,7 +54,7 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 		}
 	}
 
-	reporter := newProgressRenderer(command, deps.terminal, deps.noColor(), opts.log())
+	reporter := newProgressRenderer(command, deps.adapters.Terminal, deps.noColor(), opts.log())
 	admitted := 0
 	for _, candidate := range candidates {
 		synced, failure, err := syncBatchCandidate(command, opts, candidate, reporter)

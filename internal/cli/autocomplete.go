@@ -344,7 +344,7 @@ func (p completionProvider) tasks(command *cobra.Command, toComplete string, inc
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	sources := completionTaskRepositorySources(registryCtx)
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.taskBackendFactory, nil, deps.paths)
+	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.adapters.TaskBackendFactory, nil, deps.paths)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}

@@ -114,7 +114,7 @@ func newRepoConfigGetCommand(opts *rootOptions) *cobra.Command {
 			if jsonOutput {
 				return renderRepoConfigJSON(command.OutOrStdout(), repo.Name, settings)
 			}
-			return renderRepoConfigText(command.OutOrStdout(), deps.terminal, configName != "", settings)
+			return renderRepoConfigText(command.OutOrStdout(), deps.adapters.Terminal, configName != "", settings)
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "write repository configuration as JSON")
@@ -192,7 +192,7 @@ func runRepoConfigSet(command *cobra.Command, opts *rootOptions, token string, c
 			return err
 		}
 		logger.DebugContext(command.Context(), "saved repository configuration", slog.String("repo_id", updatedRepo.ID))
-		return renderRepoConfigText(command.OutOrStdout(), deps.terminal, true, settings)
+		return renderRepoConfigText(command.OutOrStdout(), deps.adapters.Terminal, true, settings)
 	})
 }
 
@@ -424,7 +424,7 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 	paths := deps.paths
 	logger.DebugContext(command.Context(), "resolved registry store")
 
-	gitInspection, err := inspectRepository(gitmeta.ContextWithLogger(command.Context(), deps.logger), inputPath, deps.repositoryRegistrationGit)
+	gitInspection, err := inspectRepository(gitmeta.ContextWithLogger(command.Context(), deps.logger), inputPath, deps.adapters.RepositoryRegistrationGit)
 	if err != nil {
 		return err
 	}
@@ -445,9 +445,9 @@ func runRepoAdd(command *cobra.Command, opts *rootOptions, inputPath string) err
 	logger.DebugContext(command.Context(), "derived repo identity", slog.String("repo_id", repo.ID), slog.String("repo_name", repo.Name))
 
 	wizard := repoAddWizard{
-		reader:      newPromptInput(command.InOrStdin(), deps.terminal),
+		reader:      newPromptInput(command.InOrStdin(), deps.adapters.Terminal),
 		output:      command.ErrOrStderr(),
-		interactive: deps.terminal.withDefaults().InputIsTerminal(command.InOrStdin()),
+		interactive: deps.adapters.Terminal.InputIsTerminal(command.InOrStdin()),
 	}
 	if err := configureRepoGitValues(command.Context(), wizard, &repo, gitInspection, logger); err != nil {
 		return err
@@ -636,7 +636,7 @@ func configureRepoBeads(
 		slog.String("path", repoRoot),
 		slog.String("repo_id", repo.ID),
 	)
-	beadsInspection, err := deps.inspectLocalBeads(repoRoot, slog.String("repo_id", repo.ID))
+	beadsInspection, err := deps.adapters.InspectLocalBeads(repoRoot, slog.String("repo_id", repo.ID))
 	if err == nil {
 		span.Finish(command.Context(), logging.StatusSuccess,
 			slog.String("beads_dir", beadsInspection.BeadsDir),
@@ -737,7 +737,7 @@ func initializeManagedRepoSource(
 		if err != nil {
 			return "", err
 		}
-		if err := deps.initializeGig(dir, repo.Prefix()); err != nil {
+		if err := deps.adapters.InitializeGig(dir, repo.Prefix()); err != nil {
 			return "", err
 		}
 		return dir, nil
@@ -747,7 +747,7 @@ func initializeManagedRepoSource(
 		return "", err
 	}
 	logger.DebugContext(command.Context(), "initializing managed Beads", slog.String("beads_dir", managedDir))
-	if err := deps.initializeBeads(managedDir, repo.BeadsPrefix, slog.String("repo_id", repo.ID)); err != nil {
+	if err := deps.adapters.InitializeBeads(managedDir, repo.BeadsPrefix, slog.String("repo_id", repo.ID)); err != nil {
 		return "", err
 	}
 	return managedDir, nil

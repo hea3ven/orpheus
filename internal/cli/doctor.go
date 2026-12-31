@@ -54,13 +54,13 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix, recalculateUsage 
 
 	result, err := doctor.Run(command.Context(), doctor.Options{
 		Logger:           deps.logger,
-		Effects:          deps.doctorEffects,
-		CleanupGit:       deps.cleanupGit,
-		Probe:            deps.processProbe,
+		Effects:          deps.adapters.DoctorEffects,
+		CleanupGit:       deps.adapters.CleanupGit,
+		Probe:            deps.adapters.ProcessProbe,
 		Paths:            deps.paths,
 		Registry:         reg,
 		Sources:          sources,
-		BackendFactory:   deps.taskBackendFactory,
+		BackendFactory:   deps.adapters.TaskBackendFactory,
 		Fix:              fix,
 		RecalculateUsage: recalculateUsage,
 		Env:              deps.usageCaptureEnvironment(),
