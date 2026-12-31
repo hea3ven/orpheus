@@ -44,6 +44,27 @@ func SetMemoryDataReadError(paths Paths, fail func(string) error) error {
 	return setMemoryReadError(paths, paths.dataRoot, fail)
 }
 
+// SetMemoryDataListError injects an error when listing files under the data root.
+func SetMemoryDataListError(paths Paths, fail func(string) error) error {
+	backend, ok := paths.backend.(*memoryBackend)
+	if !ok {
+		return errors.New("list fault requires memory-backed paths")
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.listError = nil
+	if fail != nil {
+		backend.listError = func(path string) error {
+			rel, err := filepath.Rel(paths.dataRoot, path)
+			if err != nil || !filepath.IsLocal(rel) {
+				return nil
+			}
+			return fail(rel)
+		}
+	}
+	return nil
+}
+
 func setMemoryReadError(paths Paths, root string, fail func(string) error) error {
 	backend, ok := paths.backend.(*memoryBackend)
 	if !ok {

@@ -217,7 +217,7 @@ func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, 
 	var local status.LocalTaskState
 	var hasLocalState bool
 	if status.LocalTaskStateCandidates(snapshot.Repositories[0])[item.ID] {
-		local, hasLocalState, err = loadLocalTaskState(deps.paths, deps.taskStateStore, candidate.Repository, item)
+		local, hasLocalState, err = loadLocalTaskState(deps, candidate.Repository, item)
 		if err != nil {
 			return taskShowChild{}, fmt.Errorf("load local task-state: %w", err)
 		}
