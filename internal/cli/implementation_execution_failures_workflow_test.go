@@ -137,6 +137,7 @@ func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChi
 	assert.Equal(t, 1, reads)
 	assert.ErrorIs(t, err, startErr)
 	assert.Zero(t, captures)
+	assert.Len(t, fixture.agent.launches, 1)
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, "◆ IMPLEMENTATION\n")
 	assert.Contains(t, stderr, "✗ Agent failed to start\n")
@@ -149,6 +150,10 @@ func TestIntegrationWorkflowTaskRunAgentStartFailureRecordsFailedStartWithoutChi
 	assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
 	assert.Zero(t, final.Runs[0].Execution.ChildPID)
 	assert.NotNil(t, final.Runs[0].Execution.FinishedAt)
+	assert.Nil(t, final.Runs[0].Execution.Session)
+	assert.Nil(t, final.Runs[0].Execution.Usage)
+	assert.Nil(t, final.Runs[0].Execution.UsageCost)
+	assert.Zero(t, final.Runs[0].Execution.UsageCapture)
 	assertEventTypes(t, final.Events, taskstate.EventWorkPrepared, taskstate.EventRunStarted, taskstate.EventRunStartFailed)
 	assert.Contains(t, final.Events[2].Error, "missing executable")
 }
@@ -332,11 +337,20 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 				_, stillRunning := p.Execution.Process.(*work.RunningProcess)
 				return stillRunning && p.Execution.ChildPID > 0
 			})
-			f.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			var launches, captures int
+			var returned bool
+			var observedExitAt time.Time
+			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+				captures++
+				assert.True(t, returned, "usage capture must wait for launcher cleanup")
+				assert.NoError(t, opts.Context.Err())
+				assert.Equal(t, observedExitAt, opts.ObservedExitAt)
 				return aCapturedPiUsage()
 			}
 			reaped := false
 			f.options.Dependencies.AgentLauncher = progressTestLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
+				launches++
+				defer func() { returned = true }()
 				require.NotNil(t, opts.OnStart)
 				err := opts.OnStart(6666)
 				require.ErrorIs(t, err, checkpointErr)
@@ -345,7 +359,8 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 				require.ErrorAs(t, lockErr, &busy, "PID checkpoint failure must not release task ownership")
 				reaped = true
 				if opts.OnExit != nil {
-					opts.OnExit(agentexec.ProcessExit{PID: 6666, Code: -1, At: time.Now().UTC()})
+					observedExitAt = time.Now().UTC()
+					opts.OnExit(agentexec.ProcessExit{PID: 6666, Code: -1, At: observedExitAt})
 				}
 				return err
 			})
@@ -353,6 +368,8 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 			_, stderr, err := f.execute("task", "run", taskID)
 			require.ErrorIs(t, err, checkpointErr)
 			assert.True(t, reaped)
+			assert.Equal(t, 1, launches, "usage capture must never rerun an agent")
+			assert.Equal(t, 1, captures)
 			assert.Contains(t, stderr, "  ✗ Agent exited with error without completion (")
 			assert.Contains(t, stderr, "  ✓ Captured agent usage and costs\n")
 

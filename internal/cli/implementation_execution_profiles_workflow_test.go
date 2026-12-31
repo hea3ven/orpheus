@@ -7,9 +7,11 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/cli"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -170,6 +172,8 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 	for _, test := range []struct {
 		name           string
 		err            error
+		cancelCtx      bool
+		expireDeadline bool
 		status         taskstate.RunStatus
 		adjustUsage    func(*taskstate.RecordRunUsageOptions)
 		wantUsageLine  string
@@ -191,13 +195,38 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 			forbidUsageSub: "Captured agent usage and costs",
 		},
 		{
-			name:   "cancellation",
-			err:    context.Canceled,
-			status: taskstate.RunStatusFailed,
+			name:      "cancellation",
+			err:       context.Canceled,
+			cancelCtx: true,
+			status:    taskstate.RunStatusFailed,
 			adjustUsage: func(u *taskstate.RecordRunUsageOptions) {
 				u.UsageCost = zeroCost
 			},
 			wantUsageLine: "  ✓ Captured agent usage and costs\n",
+		},
+		{
+			name:      "cancellation with unknown usage",
+			err:       context.Canceled,
+			cancelCtx: true,
+			status:    taskstate.RunStatusFailed,
+			adjustUsage: func(u *taskstate.RecordRunUsageOptions) {
+				*u = taskstate.RecordRunUsageOptions{
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureUnknown, Reason: "session unavailable"},
+				}
+			},
+			forbidUsageSub: "Captured agent usage",
+		},
+		{
+			name:           "deadline with ambiguous usage",
+			err:            context.DeadlineExceeded,
+			expireDeadline: true,
+			status:         taskstate.RunStatusFailed,
+			adjustUsage: func(u *taskstate.RecordRunUsageOptions) {
+				*u = taskstate.RecordRunUsageOptions{
+					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureAmbiguous, Reason: "multiple sessions", CandidateCount: 2},
+				}
+			},
+			forbidUsageSub: "Captured agent usage",
 		},
 		{
 			name:   "session match without token usage",
@@ -210,76 +239,122 @@ func TestIntegrationWorkflowTaskRunStructuredPiProfilePersistsUsageForEveryStart
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture := newCommandWorkflow(t).withTaskRunner()
-			taskID := fixture.withOpenTask()
-			fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			fixture.withAgentExitingWithoutCompletion(1)
-			fixture.agent.outcomes[0].err = test.err
-			fixture.configureImplementer("pi-medium", agent.Profile{Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"})
-			captured := aCapturedPiUsage()
-			if test.adjustUsage != nil {
-				test.adjustUsage(&captured)
-			}
-			var captures []agent.UsageCaptureOptions
-			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				captures = append(captures, opts)
-				result := captured
-				if result.Session != nil {
-					session := *result.Session
-					session.LogPath = opts.SessionPath
-					result.Session = &session
+			runCase := func(t *testing.T) {
+				fixture := newCommandWorkflow(t).withTaskRunner()
+				taskID := fixture.withOpenTask()
+				fixture.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+				fixture.withAgentExitingWithoutCompletion(1)
+				fixture.agent.outcomes[0].err = test.err
+				fixture.configureImplementer("pi-medium", agent.Profile{Harness: "pi", Model: "openai-codex/gpt-5.5", Thinking: "high"})
+				captured := aCapturedPiUsage()
+				if test.adjustUsage != nil {
+					test.adjustUsage(&captured)
 				}
-				return result
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if test.expireDeadline {
+					ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+				} else {
+					ctx, cancel = context.WithCancel(t.Context())
+				}
+				defer cancel()
+				if test.cancelCtx {
+					fixture.agent.outcomes[0].runCommands = func(cli.CommandOptions) error {
+						cancel()
+						return nil
+					}
+				} else if test.expireDeadline {
+					fixture.agent.outcomes[0].runCommands = func(cli.CommandOptions) error {
+						<-ctx.Done()
+						return nil
+					}
+				}
+				var captures []agent.UsageCaptureOptions
+				fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+					captures = append(captures, opts)
+					require.Len(t, fixture.agent.launches, 1)
+					assert.True(t, fixture.agent.launches[0].returned, "usage capture must wait for process cleanup")
+					assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
+					require.NotNil(t, fixture.agent.launches[0].exit)
+					assert.Equal(t, fixture.agent.launches[0].exit.At, opts.ObservedExitAt)
+					result := captured
+					if result.Session != nil {
+						session := *result.Session
+						session.LogPath = opts.SessionPath
+						result.Session = &session
+					}
+					return result
+				}
+
+				_, stderr, err := fixture.executeContext(ctx, "task", "run", taskID)
+
+				if test.err == nil {
+					require.NoError(t, err, "stderr: %s", stderr)
+					assert.Contains(t, stderr, "✗ Agent exited successfully without completion (")
+				} else {
+					require.ErrorIs(t, err, test.err)
+					assert.Contains(t, stderr, "✗ Agent exited with error without completion (")
+				}
+				if test.wantUsageLine != "" {
+					assert.Contains(t, stderr, test.wantUsageLine)
+				}
+				if test.forbidUsageSub != "" {
+					assert.NotContains(t, stderr, test.forbidUsageSub)
+				}
+				final, _ := fixture.loadFinalTask(taskID)
+				require.Len(t, final.Runs, 1)
+				execution := final.Runs[0].Execution
+				assert.Equal(t, test.status, execution.Status)
+				assert.Equal(t, 4242, execution.ChildPID)
+				require.IsType(t, &work.ExitedProcess{}, execution.Process)
+				if test.err == nil {
+					assert.Zero(t, *execution.Process.(*work.ExitedProcess).Code)
+				} else {
+					assert.Equal(t, 1, *execution.Process.(*work.ExitedProcess).Code)
+				}
+				assert.Nil(t, final.Runs[0].Completion)
+				assert.Empty(t, final.Reviews)
+				assert.Equal(t, "pi-medium", execution.Agent)
+				assert.False(t, execution.Interactive)
+				assert.Equal(t, "pi", execution.Harness)
+				assert.Equal(t, "openai-codex/gpt-5.5", execution.Model)
+				require.Len(t, captures, 1)
+				capture := captures[0]
+				expectedSessionDir, dirErr := fixture.paths.DataPath(filepath.Join("repos", "alpha", "sessions", taskID))
+				require.NoError(t, dirErr)
+				assert.Equal(t, expectedSessionDir, filepath.Dir(capture.SessionPath))
+				assert.Equal(t, ".jsonl", filepath.Ext(capture.SessionPath))
+				_, listErr := fixture.paths.ListDataFiles(filepath.Join("repos", "alpha", "sessions", taskID))
+				require.NoError(t, listErr, "Pi session parent directory must exist before launch")
+				launch := fixture.onlyAgentLaunch()
+				assert.Equal(t, capture.SessionPath, piSessionArgValue(t, launch.command.Args))
+				if captured.Session != nil {
+					assert.Equal(t, &taskstate.AgentSession{ID: captured.Session.ID, LogPath: capture.SessionPath}, execution.Session)
+				} else {
+					assert.Equal(t, &taskstate.AgentSession{LogPath: capture.SessionPath}, execution.Session)
+				}
+				assert.Equal(t, captured.Usage, execution.Usage)
+				assert.Equal(t, captured.UsageCost, execution.UsageCost)
+				assert.Equal(t, captured.UsageCapture.Status, execution.UsageCapture.Status)
+				assert.Equal(t, captured.UsageCapture.Reason, execution.UsageCapture.Reason)
+				assert.Equal(t, captured.UsageCapture.CandidateCount, execution.UsageCapture.CandidateCount)
+				assert.NotNil(t, execution.UsageCapture.CapturedAt)
+				_, worktree := fixture.expectedTarget(taskID)
+				assert.Equal(t, "pi", capture.Harness)
+				assert.Equal(t, worktree, capture.ExecutionDir)
+				assert.Equal(t, execution.SessionName, capture.SessionName)
+				assert.Equal(t, execution.StartedAt, capture.StartedAt)
+				assert.Equal(t, commandWorkflowRoot(t)+"/home", capture.Env["HOME"])
+				assert.Equal(t, "alpha", capture.RepoID)
+				assert.Equal(t, taskID, capture.TaskID)
+				assert.Equal(t, 1, capture.Attempt)
+				assert.NotNil(t, capture.Logger)
 			}
-
-			_, stderr, err := fixture.execute("task", "run", taskID)
-
-			if test.err == nil {
-				require.NoError(t, err, "stderr: %s", stderr)
-				assert.Contains(t, stderr, "✗ Agent exited successfully without completion (")
+			if test.expireDeadline {
+				synctest.Test(t, runCase)
 			} else {
-				require.ErrorIs(t, err, test.err)
-				assert.Contains(t, stderr, "✗ Agent exited with error without completion (")
+				runCase(t)
 			}
-			if test.wantUsageLine != "" {
-				assert.Contains(t, stderr, test.wantUsageLine)
-			}
-			if test.forbidUsageSub != "" {
-				assert.NotContains(t, stderr, test.forbidUsageSub)
-			}
-			final, _ := fixture.loadFinalTask(taskID)
-			require.Len(t, final.Runs, 1)
-			execution := final.Runs[0].Execution
-			assert.Equal(t, test.status, execution.Status)
-			assert.Nil(t, final.Runs[0].Completion)
-			assert.Empty(t, final.Reviews)
-			assert.Equal(t, "pi-medium", execution.Agent)
-			assert.False(t, execution.Interactive)
-			assert.Equal(t, "pi", execution.Harness)
-			assert.Equal(t, "openai-codex/gpt-5.5", execution.Model)
-			require.Len(t, captures, 1)
-			capture := captures[0]
-			expectedSessionDir, dirErr := fixture.paths.DataPath(filepath.Join("repos", "alpha", "sessions", taskID))
-			require.NoError(t, dirErr)
-			assert.Equal(t, expectedSessionDir, filepath.Dir(capture.SessionPath))
-			assert.Equal(t, ".jsonl", filepath.Ext(capture.SessionPath))
-			_, listErr := fixture.paths.ListDataFiles(filepath.Join("repos", "alpha", "sessions", taskID))
-			require.NoError(t, listErr, "Pi session parent directory must exist before launch")
-			launch := fixture.onlyAgentLaunch()
-			assert.Equal(t, capture.SessionPath, piSessionArgValue(t, launch.command.Args))
-			assert.Equal(t, &taskstate.AgentSession{ID: captured.Session.ID, LogPath: capture.SessionPath}, execution.Session)
-			assert.Equal(t, captured.Usage, execution.Usage)
-			assert.Equal(t, captured.UsageCost, execution.UsageCost)
-			assert.Equal(t, captured.UsageCapture, execution.UsageCapture)
-			_, worktree := fixture.expectedTarget(taskID)
-			assert.Equal(t, "pi", capture.Harness)
-			assert.Equal(t, worktree, capture.ExecutionDir)
-			assert.Equal(t, execution.SessionName, capture.SessionName)
-			assert.Equal(t, execution.StartedAt, capture.StartedAt)
-			assert.Equal(t, "alpha", capture.RepoID)
-			assert.Equal(t, taskID, capture.TaskID)
-			assert.Equal(t, 1, capture.Attempt)
-			assert.NotNil(t, capture.Logger)
 		})
 	}
 }

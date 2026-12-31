@@ -38,9 +38,23 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	must.Len(fixture.agent.launches, 2)
 	launch := fixture.agent.launches[1]
 	is.Equal(checkout.dir, launch.dir)
-	is.Equal("review", launch.environment["ORPHEUS_AGENT_PURPOSE"])
-	is.Equal("1", launch.environment["ORPHEUS_REVIEW_ATTEMPT"])
-	is.Equal("ai-review", launch.environment["ORPHEUS_REVIEW_STEP"])
+	is.False(launch.hasStdin, "non-interactive reviewer must not attach stdin")
+	for key, want := range map[string]string{
+		"ORPHEUS_REPO_ID":        "alpha",
+		"ORPHEUS_TASK_ID":        taskID,
+		"ORPHEUS_WORKTREE":       checkout.dir,
+		"ORPHEUS_BRANCH":         checkout.branch,
+		"ORPHEUS_WORKFLOW":       "0",
+		"ORPHEUS_PHASE":          "2",
+		"ORPHEUS_STEP_INDEX":     "0",
+		"ORPHEUS_AGENT_PURPOSE":  "review",
+		"ORPHEUS_REVIEW_ATTEMPT": "1",
+		"ORPHEUS_REVIEW_STEP":    "ai-review",
+	} {
+		is.Equal(want, launch.environment[key], "environment variable %s", key)
+	}
+	is.NotContains(launch.environment, "ORPHEUS_CONFLICT_FILES")
+	is.NotContains(launch.environment, "ORPHEUS_BRANCH_SYNC_INDEX")
 	is.Contains(launch.environment["ORPHEUS_AGENT_PROMPT"], "You are an agent dispatched by Orpheus.")
 	state, _ := fixture.loadFinalTask(taskID)
 	latest, ok := taskstate.LatestReview(state)
@@ -51,6 +65,7 @@ func TestIntegrationWorkflowTaskReviewAgentReviewStepLaunchesReviewerAndPassesWi
 	is.Equal("ai-review", latest.Steps[0].Name)
 	must.NotNil(latest.Steps[0].Execution)
 	is.Equal(taskstate.RunStatusSucceeded, latest.Steps[0].Execution.Status)
+	is.Nil(latest.Steps[0].Execution.Launch, "review must not acquire an implicit resume")
 	is.Equal("review-agent", latest.Steps[0].Execution.Command)
 	must.NotNil(latest.Steps[0].Execution.FinishedAt)
 	is.GreaterOrEqual(latest.Steps[0].Execution.DurationMillis, int64(0))
@@ -94,17 +109,32 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t).withTaskRunner()
 			taskID, _ := fixture.withCapturedImplementation()
-			fixture.reviewers(tt.outcome)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			outcome := tt.outcome
+			if tt.name == "canceled" {
+				outcome.runCommands = func(cli.CommandOptions) error {
+					cancel()
+					return nil
+				}
+			}
+			fixture.reviewers(outcome)
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}}})
 			captures := 0
-			fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				captures++
+				require.Len(t, fixture.agent.launches, 2)
+				assert.True(t, fixture.agent.launches[1].returned, "usage capture must wait for reviewer cleanup")
+				assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
+				require.NotNil(t, fixture.agent.launches[1].exit)
+				assert.Equal(t, fixture.agent.launches[1].exit.At, opts.ObservedExitAt)
 				return aCapturedPiUsage()
 			}
 
-			_, stderr, err := fixture.runError("", "task", "run", taskID)
+			_, stderr, err := fixture.executeContext(ctx, "task", "run", taskID)
 
 			require.ErrorIs(t, err, tt.cause)
+			assert.Len(t, fixture.agent.launches, 2, "reviewer execution must run once without telemetry rerun")
 			assert.ErrorContains(t, err, "run agent_review step \"review\"")
 			assert.NotContains(t, stderr, "✓ Approved")
 			assert.NotContains(t, stderr, "↩ Sent back")

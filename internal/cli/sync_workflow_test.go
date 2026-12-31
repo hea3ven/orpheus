@@ -89,6 +89,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			f.pr.repo.advanceOriginMain("upstream change")
 			f.resolvingAgent(nil)
 			f.agent.outcomes[0].captureContext = true
+			f.agent.outcomes[0].readStdin = true
 			f.agent.outcomes[0].runCommands = checkConflictContextOwnership(t)
 			origMutate := f.agent.outcomes[0].mutateCandidate
 			lockFreeDuringAgent := false
@@ -106,6 +107,11 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			f.options.Environment["CODEX_HOME"] = usageRoot
 			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				_, dir := f.expectedTarget(f.taskID)
+				require.Len(t, f.agent.launches, 2)
+				assert.True(t, f.agent.launches[1].returned, "usage capture must wait for resolver cleanup")
+				assert.NoError(t, opts.Context.Err())
+				require.NotNil(t, f.agent.launches[1].exit)
+				assert.Equal(t, f.agent.launches[1].exit.At, opts.ObservedExitAt)
 				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot, "HOME": commandWorkflowRoot(t) + "/home"}, opts.Env)
 				assert.Equal(t, "codex", opts.Harness)
 				assert.Equal(t, dir, opts.ExecutionDir)
@@ -124,7 +130,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			if batch {
 				command = []string{"task", "sync"}
 			}
-			stdout, stderr := f.run("", command...)
+			stdout, stderr := f.run("operator input\n", command...)
 
 			assert.True(t, lockFreeDuringAgent, "conflict resolver must execute without holding the global mutation lock")
 			assert.Contains(t, stderr, strings.Join([]string{
@@ -179,6 +185,7 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.Equal(t, fixturePRURL, finished.PRURL)
 			assert.Equal(t, files, finished.ConflictFiles)
 			assert.Equal(t, taskstate.RunStatusSucceeded, finished.Execution.Status)
+			assert.Nil(t, finished.Execution.Launch, "conflict resolution must not acquire an implicit resume")
 			require.NotNil(t, finished.Execution.Session)
 			assert.Equal(t, "sync-session", finished.Execution.Session.ID)
 			require.NotNil(t, finished.Execution.Usage)
@@ -190,8 +197,26 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.Equal(t, 1, finished.Execution.UsageCapture.CandidateCount)
 			require.Len(t, f.agent.launches, 2)
 			launch := f.agent.launches[1]
-			assert.Equal(t, "conflict_resolution", launch.environment["ORPHEUS_AGENT_PURPOSE"])
-			assert.Equal(t, `"conflict.txt"`+"\n"+`" café\n.txt "`, launch.environment["ORPHEUS_CONFLICT_FILES"])
+			assert.True(t, launch.hasStdin, "conflict resolver must receive explicit empty stdin reader")
+			assert.Empty(t, launch.stdin)
+			for key, want := range map[string]string{
+				"ORPHEUS_REPO_ID":           "alpha",
+				"ORPHEUS_TASK_ID":           f.taskID,
+				"ORPHEUS_WORKTREE":          targetDir,
+				"ORPHEUS_BRANCH":            f.checkout.branch,
+				"ORPHEUS_WORKFLOW":          "0",
+				"ORPHEUS_PHASE":             "4",
+				"ORPHEUS_BRANCH_SYNC_INDEX": "0",
+				"ORPHEUS_AGENT_PURPOSE":     "conflict_resolution",
+				"ORPHEUS_CONFLICT_FILES":    `"conflict.txt"` + "\n" + `" café\n.txt "`,
+				"XDG_CONFIG_HOME":           commandWorkflowRoot(t),
+				"XDG_DATA_HOME":             commandWorkflowRoot(t),
+			} {
+				assert.Equal(t, want, launch.environment[key], "environment variable %s", key)
+			}
+			for _, excluded := range []string{"ORPHEUS_REVIEW_ATTEMPT", "ORPHEUS_REVIEW_STEP", "ORPHEUS_STEP_INDEX"} {
+				assert.NotContains(t, launch.environment, excluded)
+			}
 			require.NotEmpty(t, f.agent.contexts)
 			instructions := f.agent.contexts[len(f.agent.contexts)-1]
 			for _, fact := range []string{
@@ -208,7 +233,6 @@ func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *t
 			assert.NotContains(t, instructions, "AGENTS.md")
 			assert.NotContains(t, instructions, "one-time completion handoff")
 			assert.NotContains(t, instructions, "PR-ready completion data")
-			assert.Equal(t, f.checkout.branch, launch.environment["ORPHEUS_BRANCH"])
 			_, followUpStderr := f.run("", "task", "run", f.taskID)
 			assert.Contains(t, followUpStderr, "  PR still open\n")
 			assert.Contains(t, followUpStderr, "  ✓ Branch up to date\n")

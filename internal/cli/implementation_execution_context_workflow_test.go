@@ -40,15 +40,24 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	is.Equal("selected", launch.command.Name)
 	is.Equal("unused-agent", launch.command.Command)
 	is.Equal(worktree, launch.dir)
+	is.False(launch.hasStdin, "non-interactive implementation must not attach stdin")
 	require.Equal(t, wantArgs, launch.command.Args)
 	for key, want := range map[string]string{
 		"ORPHEUS_REPO_ID": "alpha", "ORPHEUS_TASK_ID": taskID,
 		"ORPHEUS_BRANCH": branch, "ORPHEUS_WORKTREE": worktree,
-		"ORPHEUS_AGENT_PROMPT": agent.RenderBootstrapPrompt(),
-		"XDG_CONFIG_HOME":      commandWorkflowRoot(t),
-		"XDG_DATA_HOME":        commandWorkflowRoot(t),
+		"ORPHEUS_WORKFLOW": "0", "ORPHEUS_PHASE": "1",
+		"ORPHEUS_AGENT_PURPOSE": "implementation",
+		"ORPHEUS_AGENT_PROMPT":  agent.RenderBootstrapPrompt(),
+		"XDG_CONFIG_HOME":       commandWorkflowRoot(t),
+		"XDG_DATA_HOME":         commandWorkflowRoot(t),
 	} {
 		is.Equal(want, launch.environment[key], "environment variable %s", key)
+	}
+	for _, excluded := range []string{
+		"ORPHEUS_REVIEW_ATTEMPT", "ORPHEUS_REVIEW_STEP", "ORPHEUS_STEP_INDEX",
+		"ORPHEUS_CONFLICT_FILES", "ORPHEUS_BRANCH_SYNC_INDEX",
+	} {
+		is.NotContains(launch.environment, excluded)
 	}
 	is.Equal("/fixture/ignored-config", fixture.options.Environment["XDG_CONFIG_HOME"], "caller environment is unchanged")
 	is.Equal("/fixture/ignored-data", fixture.options.Environment["XDG_DATA_HOME"], "caller environment is unchanged")
@@ -66,6 +75,7 @@ func TestIntegrationWorkflowTaskRunConfiguredDefaultPreservesLaunchContextAndAud
 	is.Equal("selected", execution.Agent)
 	is.Equal("selected", execution.Profile)
 	is.False(execution.Interactive)
+	is.Nil(execution.Launch, "ordinary implementation must not acquire an implicit resume")
 	is.Contains(fixture.agent.contexts[0], "- **Interaction:** non-interactive")
 	is.Equal("unused-agent", execution.Command)
 	is.Equal(session, execution.SessionName)

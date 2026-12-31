@@ -206,6 +206,8 @@ type semanticAgentLaunch struct {
 	environment map[string]string
 	stdin       string
 	hasStdin    bool
+	exit        *agentexec.ProcessExit
+	returned    bool
 }
 
 type semanticAgentLauncher struct {
@@ -240,10 +242,12 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 		launch.stdin = string(data)
 	}
 	l.launches = append(l.launches, launch)
+	launchIndex := len(l.launches) - 1
 	if l.beforeStart != nil {
 		l.beforeStart()
 	}
 	if outcome.startFailure != nil {
+		l.launches[launchIndex].returned = true
 		return outcome.startFailure
 	}
 	pid := l.nextPID
@@ -257,8 +261,11 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 					code = exit.ExitCode()
 				}
 			}
-			opts.OnExit(agentexec.ProcessExit{PID: pid, Code: code, At: time.Now().UTC().Add(outcome.exitOffset)})
+			exit := agentexec.ProcessExit{PID: pid, Code: code, At: time.Now().UTC().Add(outcome.exitOffset)}
+			l.launches[launchIndex].exit = &exit
+			opts.OnExit(exit)
 		}
+		l.launches[launchIndex].returned = true
 	}()
 	if opts.OnStart != nil {
 		if err := opts.OnStart(l.nextPID); err != nil {
