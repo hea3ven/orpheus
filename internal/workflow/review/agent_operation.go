@@ -18,7 +18,7 @@ func reviewerOperation(
 	opts pipelineRunOptions,
 	step Step,
 	prepared agent.PreparedExecution,
-	checkCandidate CandidateCheck,
+	checkCandidate candidateCheck,
 	completion *automatedStepCompletion,
 ) phaseexec.Operation {
 	return phaseexec.Operation{Name: "run review agent", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
@@ -48,7 +48,7 @@ func runReviewerStep(
 	prepared agent.PreparedExecution,
 	execution taskstate.AgentExecution,
 	heading progress.Step,
-	checkCandidate CandidateCheck,
+	checkCandidate candidateCheck,
 	completion *automatedStepCompletion,
 ) phaseexec.Result {
 	if err := announceStep(opts, heading); err != nil {
