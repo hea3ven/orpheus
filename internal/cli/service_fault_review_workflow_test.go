@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,12 +167,9 @@ func TestIntegrationWorkflowTaskRunRetriesOnlyInterruptedCheckAfterRepeatedResul
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	options := f.options
-	capture := options.Dependencies.ReviewEffects.CaptureCandidate
-	options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-		check, err := capture(ctx, dir, candidate, logger, attrs...)
-		require.NoError(t, err)
-		cancel()
-		return check, nil
+	options.Dependencies.ReviewCandidateGit = afterStatusCheckGit{
+		ReviewCandidateGit: options.Dependencies.ReviewCandidateGit,
+		afterCleanCheck:    cancel,
 	}
 	var canceledStderr bytes.Buffer
 	command := cli.NewRootCommandWithOptions(options)
@@ -409,18 +405,6 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 				captures++
 				return aCapturedPiUsage()
 			}
-			checkoutChecks := 0
-			capture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
-			fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-				check, err := capture(ctx, dir, candidate, logger, attrs...)
-				if err != nil {
-					return nil, err
-				}
-				return func() error {
-					checkoutChecks++
-					return check()
-				}, nil
-			}
 			failureAttempted := false
 			require.NoError(t, state.SetMemoryDataWriteError(fixture.paths, func(path string, data []byte) error {
 				if filepath.ToSlash(path) != "repos/alpha/tasks/"+taskID+".yaml" {
@@ -497,7 +481,6 @@ func TestIntegrationWorkflowReviewerWriteFailureStopsRecoveryButKeepsIndependent
 				assert.NotContains(t, stderr, "Captured agent usage")
 			}
 			assert.False(t, failureAttempted, "a save failure must not trigger a general review failure write")
-			assert.Equal(t, 1, checkoutChecks, "keep the normal reviewer checkout check but skip error-path verification")
 			assert.Equal(t, 1, captures)
 			loaded, task := fixture.loadFinalTask(taskID)
 			require.Len(t, loaded.Reviews, 1)

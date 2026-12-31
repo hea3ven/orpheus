@@ -101,9 +101,9 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	cancelCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	canceledOpts := fixture.options
-	canceledOpts.Dependencies.ReviewCandidateGit = cancelAfterDirtyCheckGit{
+	canceledOpts.Dependencies.ReviewCandidateGit = afterStatusCheckGit{
 		ReviewCandidateGit: fixture.options.Dependencies.ReviewCandidateGit,
-		cancel:             cancel,
+		afterCleanCheck:    cancel,
 	}
 	var canceledStderr bytes.Buffer
 	canceledCmd := cli.NewRootCommandWithOptions(canceledOpts)
@@ -301,17 +301,4 @@ func TestIntegrationWorkflowTaskReviewAutonomousFollowUpResumesCompatiblePiSessi
 	latest, ok := taskstate.LatestReview(state)
 	must.True(ok)
 	is.Equal(taskstate.ReviewStatusPassed, latest.Status)
-}
-
-type cancelAfterDirtyCheckGit struct {
-	review.ReviewCandidateGit
-	cancel context.CancelFunc
-}
-
-func (g cancelAfterDirtyCheckGit) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
-	dirty, err := g.ReviewCandidateGit.HasWorkingTreeChanges(ctx, dir)
-	if err == nil && !dirty && g.cancel != nil {
-		g.cancel()
-	}
-	return dirty, err
 }

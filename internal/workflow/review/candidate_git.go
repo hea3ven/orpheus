@@ -29,6 +29,7 @@ type AdmissionGit interface {
 type ReviewCandidateGit interface {
 	AdmissionGit
 	CandidateReader
+	RestoreCheckoutIdentity(context.Context, string, gitmeta.CheckoutIdentity) error
 }
 
 func committedInput(snapshot *work.State, ref work.AttemptRef) (CommittedCandidate, error) {

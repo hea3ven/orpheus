@@ -8,14 +8,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
 // memoryWorktree models regular files in one checkout, its index, and immutable
@@ -30,6 +28,7 @@ type memoryWorktree struct {
 	nextIdentityError          error
 	nextStatusError            error
 	restoreError               error
+	restoreCalls               int
 	operationErr               error
 	commitHookErr              error
 }
@@ -44,17 +43,6 @@ func newMemoryWorktree(dir, branch, initial string, commits map[string]memoryCom
 	return &memoryWorktree{
 		dir: dir, branch: branch, initial: initial, head: initial,
 		files: maps.Clone(files), index: maps.Clone(files), commits: commits, refs: refs,
-	}
-}
-
-func (f *taskWorkflowFixture) wireWorktreeReview(git *memoryWorktreeRepo) {
-	d := &f.options.Dependencies
-
-	d.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (review.CandidateCheck, error) {
-		return review.CaptureCommittedCandidate(ctx, git, dir, candidate)
-	}
-	d.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
-		return review.RestoreCommittedCandidate(ctx, git, dir, candidate)
 	}
 }
 

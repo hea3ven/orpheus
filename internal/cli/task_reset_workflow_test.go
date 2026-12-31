@@ -628,7 +628,6 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 		f.options.Dependencies.OutputGit = git
 		f.options.Dependencies.AgentGit = git
 		f.options.Dependencies.ReviewCandidateGit = git
-		f.wireWorktreeReview(repo)
 
 		branch, _ := f.expectedTarget(taskID)
 		f.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}
@@ -659,7 +658,6 @@ func TestIntegrationWorkflowTaskResetCrossModeMigrationAndRetryRecovery(t *testi
 				f2.options.Dependencies.OutputGit = git2
 				f2.options.Dependencies.AgentGit = git2
 				f2.options.Dependencies.ReviewCandidateGit = git2
-				f2.wireWorktreeReview(repo2)
 
 				branch2, wtDir2 := f2.expectedTarget(id2)
 				f2.agent.outcomes = []semanticAgentOutcome{{exitWithoutCompletion: true}}

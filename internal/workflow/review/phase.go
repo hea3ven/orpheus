@@ -135,6 +135,7 @@ func (s *Phase) reportPassedWithWaivers(current work.State, owner work.AttemptRe
 // NewPhase resumes persisted Review work, or admits a fresh Review after an
 // explicit predecessor outcome when entry is provided.
 func NewPhase(opts PhaseOptions, entry *work.AttemptRef) *Phase {
+	opts = normalizePhaseOptions(opts)
 	s := &Phase{opts: opts, initial: entry == nil}
 	if entry == nil {
 		s.recovery = &ExecutionRecovery{Trigger: "task_run", Probe: opts.Probe}

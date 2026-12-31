@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,6 +72,7 @@ func (g *memoryWorktreeRepo) RestoreCheckoutIdentity(_ context.Context, dir stri
 	if err != nil {
 		return err
 	}
+	checkout.restoreCalls++
 	branch, ok := strings.CutPrefix(identity.Ref, "refs/heads/")
 	if !ok || checkout.refs[identity.Ref] == "" {
 		return fmt.Errorf("unknown fixture branch %q", identity.Ref)
@@ -105,4 +107,17 @@ func (f *taskWorkflowFixture) commitOperatorChanges(checkout *memoryWorktree, su
 	checkout.stageWorkingFiles()
 	require.NoError(f.t, checkout.commitIndex(subject, "operator commit"))
 	return checkout.head
+}
+
+type afterStatusCheckGit struct {
+	review.ReviewCandidateGit
+	afterCleanCheck func()
+}
+
+func (g afterStatusCheckGit) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
+	dirty, err := g.ReviewCandidateGit.HasWorkingTreeChanges(ctx, dir)
+	if err == nil && !dirty && g.afterCleanCheck != nil {
+		g.afterCleanCheck()
+	}
+	return dirty, err
 }

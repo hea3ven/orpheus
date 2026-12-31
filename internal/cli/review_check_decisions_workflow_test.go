@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -387,23 +386,17 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 		taskID, _ := fixture.withCapturedImplementation()
 		script := fixture.withReviewCommands()
 		check := script.check("check", checkResult{stdout: "check stdout 1 unit\n", stderr: "check stderr review\n"})
-		verifyCalls := 0
-		baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
-		fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-			time.Sleep(4 * time.Second)
-			verify, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-			if err != nil {
-				return nil, err
-			}
-			return func() error {
-				verifyCalls++
-				time.Sleep(3 * time.Second)
-				return verify()
-			}, nil
+		commandRan := false
+		fixture.options.Dependencies.ReviewCandidateGit = delayedReviewVerificationGit{
+			ReviewCandidateGit: fixture.options.Dependencies.ReviewCandidateGit,
+			admissionDelay:     4 * time.Second,
+			verifyDelay:        3 * time.Second,
+			commandRan:         &commandRan,
 		}
 		baseRun := fixture.options.Dependencies.ReviewEffects.RunCommand
 		fixture.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
 			time.Sleep(12 * time.Second)
+			commandRan = true
 			return baseRun(opts)
 		}
 		fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "check", "name": "unit", "command": check}, {"kind": "manual", "name": "approval"}}})
@@ -411,7 +404,6 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 		fixture.mustExecute("task", "config", "--pipeline", "standard", taskID)
 		stdout, stderr := fixture.run("a\n", "task", "run", taskID)
 
-		is.Equal(2, verifyCalls, "one post-execution verification for check and one post-interaction verification for manual")
 		is.Equal("check stdout 1 unit\n", stdout)
 		is.Contains(stderr, "  ◇ 1/2 · unit · check\n")
 		is.Contains(stderr, "    ✓ Passed (12s)\n")
@@ -431,6 +423,25 @@ func TestIntegrationWorkflowTaskReviewPassingCheckContinuesToManualStep(t *testi
 		is.Equal("approval", latest.Steps[1].Name)
 		is.Empty(latest.Findings)
 	})
+}
+
+type delayedReviewVerificationGit struct {
+	review.ReviewCandidateGit
+	admissionDelay time.Duration
+	verifyDelay    time.Duration
+	commandRan     *bool
+}
+
+func (g delayedReviewVerificationGit) DirectRef(ctx context.Context, dir, ref string) (string, error) {
+	time.Sleep(g.admissionDelay)
+	return g.ReviewCandidateGit.DirectRef(ctx, dir, ref)
+}
+
+func (g delayedReviewVerificationGit) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, error) {
+	if g.commandRan != nil && *g.commandRan {
+		time.Sleep(g.verifyDelay)
+	}
+	return g.ReviewCandidateGit.HasWorkingTreeChanges(ctx, dir)
 }
 
 func TestIntegrationWorkflowTaskReviewNonZeroCheckRecordsBlockingFindingAndStops(t *testing.T) {

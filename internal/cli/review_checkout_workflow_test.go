@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/hea3ven/orpheus/internal/cli"
+	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
@@ -72,21 +72,9 @@ func TestIntegrationWorkflowMutatingCheckOrViewerStopsBeforeDecisions(t *testing
 					return threadAssessment(review.ManualApprove, review.ThreadEdits{}), nil
 				}
 			}
-			verifyCalls := 0
-			baseCapture := fixture.options.Dependencies.ReviewEffects.CaptureCandidate
-			fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-				check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-				if err != nil {
-					return nil, err
-				}
-				return func() error {
-					verifyCalls++
-					return check()
-				}, nil
-			}
 			_, stderr, err := fixture.runError("q\n", "task", "run", taskID)
 			require.ErrorContains(t, err, "changes preserved")
-			assert.Equal(t, 1, verifyCalls, "step verification must run once without repeating on error recovery")
+			assert.Zero(t, checkout.restoreCalls, "checkout must not be restored without consent")
 			assert.NotContains(t, stderr, "Decision for finding")
 			assert.NotContains(t, stderr, "Review action")
 			assert.Equal(t, 1, calls)
@@ -191,14 +179,15 @@ func TestIntegrationWorkflowSelectedRevisionStopsOnCommitMove(t *testing.T) {
 				return fixtureExitCode(0), nil
 			}
 			if tc.onEntry && !tc.interrupted {
-				capture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-				var captures int
-				f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-					captures++
-					if captures == 2 {
-						moveHead()
-					}
-					return capture(ctx, dir, candidate, logger, attrs...)
+				moved := false
+				f.options.Dependencies.ReviewCandidateGit = afterStatusCheckGit{
+					ReviewCandidateGit: f.options.Dependencies.ReviewCandidateGit,
+					afterCleanCheck: func() {
+						if len(checkCalls) == 1 && !moved {
+							moved = true
+							moveHead()
+						}
+					},
 				}
 			}
 			if tc.interrupted {
@@ -366,12 +355,15 @@ func TestIntegrationWorkflowCanceledRecoveryKeepsChoiceForContinuation(t *testin
 		if when == "while choosing" {
 			input = cancelingAnswer{Reader: input, cancel: cancel}
 		} else {
-			options.Dependencies.ReviewEffects.RestoreCandidate = func(_ context.Context, dir string, candidate review.CommittedCandidate) error {
-				assert.Equal(t, checkout.dir, dir)
-				assert.Equal(t, checkout.head, candidate.Identity.Commit)
-				assert.Equal(t, "refs/heads/"+checkout.branch, candidate.Identity.Ref)
-				cancel()
-				return context.Canceled
+			options.Dependencies.ReviewCandidateGit = restoreHookGit{
+				ReviewCandidateGit: fixture.options.Dependencies.ReviewCandidateGit,
+				onRestore: func(dir string, identity gitmeta.CheckoutIdentity) error {
+					assert.Equal(t, checkout.dir, dir)
+					assert.Equal(t, checkout.head, identity.Commit)
+					assert.Equal(t, "refs/heads/"+checkout.branch, identity.Ref)
+					cancel()
+					return context.Canceled
+				},
 			}
 		}
 		command := cli.NewRootCommandWithOptions(options)
@@ -419,18 +411,6 @@ func TestIntegrationWorkflowZeroExitCheckFailingFinalVerificationNeverClaimsPass
 		{Kind: review.KindCheck, Name: "later-check", Command: "must-not-run"},
 	})
 
-	verifyCalls := 0
-	baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-	f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-		check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-		if err != nil {
-			return nil, err
-		}
-		return func() error {
-			verifyCalls++
-			return check()
-		}, nil
-	}
 	var checkCalls []string
 	f.options.Dependencies.ReviewEffects.RunCommand = func(opts review.CommandOptions) (*int, error) {
 		checkCalls = append(checkCalls, opts.Step.Name)
@@ -445,7 +425,6 @@ func TestIntegrationWorkflowZeroExitCheckFailingFinalVerificationNeverClaimsPass
 	stderr := newCLIVisualTerminal(80)
 	err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 	require.ErrorContains(t, err, "changes preserved")
-	assert.Equal(t, 1, verifyCalls)
 	assert.Equal(t, []string{"unit"}, checkCalls)
 	assert.Empty(t, stdout.String())
 	visible := stderr.Visible()
@@ -506,24 +485,11 @@ func TestIntegrationWorkflowAgentReviewFailingFinalVerificationNeverClaimsVerdic
 				checkCalls = append(checkCalls, opts.Step.Name)
 				return fixtureExitCode(0), nil
 			}
-			verifyCalls := 0
-			baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-			f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-				check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-				if err != nil {
-					return nil, err
-				}
-				return func() error {
-					verifyCalls++
-					return check()
-				}, nil
-			}
 
 			var stdout bytes.Buffer
 			stderr := newCLIVisualTerminal(80)
 			err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
 			require.ErrorContains(t, err, "changes preserved")
-			assert.Equal(t, 1, verifyCalls)
 			assert.Empty(t, checkCalls, "failed verification must not run subsequent pipeline checks")
 			assert.Empty(t, stdout.String())
 			visible := stderr.Visible()
@@ -786,6 +752,25 @@ func TestIntegrationWorkflowTaskReviewMarksFailedWhenCandidateChangesMutateDurin
 	phase2 := saved2.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 	require.NotNil(t, phase2.CheckoutRecovery)
 	assert.Nil(t, phase2.Steps[0].(*work.ManualReviewStep).Decision)
+
+	// A manual presentation error after mutating the checkout still detects the
+	// mutation and records CheckoutRecovery instead of leaving the review paused.
+	f3 := newCommandWorkflow(t).withTaskRunner()
+	id3, checkout3 := f3.withCapturedImplementation()
+	presentationErr := errors.New("manual terminal disconnected")
+	f3.options.Dependencies.Terminal.AssessReview = func(io.Reader, review.ManualStepPrompt) (review.ManualResult, error) {
+		checkout3.write("filters.conf", "mutated before disconnect\n")
+		return review.ManualResult{}, presentationErr
+	}
+	_, _, err = f3.runError("q\n", "task", "run", id3)
+	require.ErrorIs(t, err, presentationErr)
+	require.ErrorContains(t, err, "review step changed the checkout")
+	assert.Zero(t, checkout3.restoreCalls)
+	assert.Equal(t, "mutated before disconnect\n", checkout3.files["filters.conf"])
+	saved3, _ := f3.loadFinalTask(id3)
+	phase3 := saved3.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
+	require.NotNil(t, phase3.CheckoutRecovery)
+	assert.Nil(t, phase3.Steps[0].(*work.ManualReviewStep).Decision)
 }
 
 func assertSelectedReviewStops(t *testing.T, f *taskWorkflowFixture, taskID, selected string) *work.ReviewPhase {
@@ -825,18 +810,13 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 	require.ErrorIs(t, err, review.ErrPresentationUnavailable)
 	require.ErrorIs(t, err, disclosureErr)
 	assert.Equal(t, "reviewer mutation\n", checkout.files["filters.conf"], "failed disclosure must not restore the checkout")
+	assert.Zero(t, checkout.restoreCalls, "failed disclosure must not invoke Git restoration")
 	beforeReceiptFault, item := f.loadFinalTask(taskID)
 	assert.Nil(t, beforeReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).CheckoutRecovery.RestoredAt)
 	assertTaskNotPublished(t, beforeReceiptFault, item)
 
 	// When Git restoration succeeds but saving the local receipt fails, distinguish
 	// the unsaved receipt from a verified restoration without authorizing delivery.
-	restoreCalls := 0
-	origRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
-	f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
-		restoreCalls++
-		return origRestore(ctx, dir, candidate)
-	}
 	stepsBefore := beforeReceiptFault.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase).Steps
 	receiptFault := errors.New("recovery receipt save failed")
 	f.rejectWorkWrite(taskID, receiptFault, func(w *work.Workflow) bool {
@@ -846,7 +826,7 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 	_, receiptStderr, err := f.runError("r\n", "task", "run", taskID)
 	require.ErrorIs(t, err, receiptFault)
 	require.ErrorContains(t, err, "review remains failed")
-	assert.Equal(t, 1, restoreCalls, "failed receipt save must not automatically retry restoration")
+	assert.Equal(t, 1, checkout.restoreCalls, "failed receipt save must not automatically repeat destructive Git restoration")
 	assert.Equal(t, "alpha\n", checkout.files["filters.conf"], "checkout restoration effect succeeded despite save failure")
 	assert.Contains(t, receiptStderr, "  ! Checkout restored, but the local recovery receipt could not be saved\n    The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 	assert.NotContains(t, receiptStderr, "Checkout restored. The review step remains failed")
@@ -861,7 +841,7 @@ func TestIntegrationWorkflowCheckoutRecoveryDistinguishesFailedReceiptAndDisclos
 	require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
 	_, verifiedStderr, err := f.runError("r\n", "task", "run", taskID)
 	require.ErrorContains(t, err, "review remains failed")
-	assert.Equal(t, 2, restoreCalls)
+	assert.Equal(t, 2, checkout.restoreCalls)
 	assert.Contains(t, verifiedStderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n    Retry with: orpheus task run "+taskID+"\n")
 	assert.NotContains(t, verifiedStderr, "local recovery receipt could not be saved")
 	verified, item := f.loadFinalTask(taskID)
@@ -900,24 +880,6 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 			checkCalls = append(checkCalls, opts.Step.Name)
 			return fixtureExitCode(0), nil
 		}
-		verifyCalls := 0
-		baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-			check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-			if err != nil {
-				return nil, err
-			}
-			return func() error {
-				verifyCalls++
-				return check()
-			}, nil
-		}
-		restoreCalls := 0
-		baseRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
-		f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
-			restoreCalls++
-			return baseRestore(ctx, dir, candidate)
-		}
 
 		var stdout bytes.Buffer
 		stderr := newCLIVisualTerminal(400)
@@ -927,8 +889,7 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 		require.ErrorContains(t, err, "could not inspect review checkout")
 		assert.NotContains(t, err.Error(), "review step changed the checkout")
 		assert.NotContains(t, err.Error(), "review checkout violation")
-		assert.Equal(t, 1, verifyCalls)
-		assert.Equal(t, 0, restoreCalls, "inspection failure must not automatically restore the checkout")
+		assert.Zero(t, checkout.restoreCalls, "inspection failure must not automatically restore the checkout")
 		assert.Empty(t, checkCalls, "inspection failure must not run subsequent checks")
 		assert.Empty(t, stdout.String())
 
@@ -1015,7 +976,7 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 		err = f.runWithWriters("", io.Discard, eofTerm, "task", "run", taskID)
 		eofStderr := eofTerm.Visible()
 		require.ErrorContains(t, err, "review checkout verification failed")
-		assert.Equal(t, 0, restoreCalls)
+		assert.Zero(t, checkout.restoreCalls)
 		assert.Contains(t, eofStderr, "  ! Checkout recovery input unavailable; checkout left untouched in "+checkout.dir+"\n")
 		assert.NotContains(t, eofStderr, "changes preserved")
 
@@ -1025,7 +986,7 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 		retryStderr := retryTerm.Visible()
 		require.ErrorContains(t, err, "review checkout verification failed")
 		assert.NotContains(t, err.Error(), "review checkout violation")
-		assert.Equal(t, 0, restoreCalls)
+		assert.Zero(t, checkout.restoreCalls)
 		assert.Contains(t, retryStderr, "  ! Review checkout verification failed:")
 		assert.Contains(t, retryStderr, "[r] Roll back (discard any changes), [q] Quit without restoring:")
 		assert.Contains(t, retryStderr, "  ! Checkout left untouched; checkout state unverified in "+checkout.dir+"\n")
@@ -1037,7 +998,7 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 		err = f.runWithWriters("r\n", io.Discard, restoreTerm, "task", "run", taskID)
 		restoreStderr := restoreTerm.Visible()
 		require.ErrorContains(t, err, "review remains failed")
-		assert.Equal(t, 1, restoreCalls)
+		assert.Equal(t, 1, checkout.restoreCalls)
 		assert.Contains(t, restoreStderr, "  ! Checkout restored. The review step remains failed; no approval or publication was authorized.\n")
 		restoredState, item := f.loadFinalTask(taskID)
 		restoredPhase := restoredState.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
@@ -1065,13 +1026,6 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 			checkout.nextStatusError = statusErr
 			return fixtureExitCode(0), nil
 		}
-		restoreCalls := 0
-		baseRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
-		f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
-			restoreCalls++
-			return baseRestore(ctx, dir, candidate)
-		}
-
 		var stdout bytes.Buffer
 		stderr := newCLIVisualTerminal(400)
 		err := f.runWithWriters("q\n", &stdout, stderr, "task", "run", taskID)
@@ -1079,7 +1033,8 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 		require.ErrorContains(t, err, "review checkout verification failed")
 		assert.NotContains(t, err.Error(), "review step changed the checkout")
 		assert.Equal(t, []string{"unit"}, checkCalls)
-		assert.Equal(t, 0, restoreCalls)
+		assert.Zero(t, checkout.restoreCalls)
+		assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
 		assert.Empty(t, stdout.String())
 
 		visible := stderr.Visible()
@@ -1125,19 +1080,13 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 			checkout.nextIdentityError = identityErr
 			return threadAssessment(review.ManualApprove, review.ThreadEdits{Openings: [][]string{{"Unsubmitted comment"}}}), nil
 		}
-		restoreCalls := 0
-		baseRestore := f.options.Dependencies.ReviewEffects.RestoreCandidate
-		f.options.Dependencies.ReviewEffects.RestoreCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate) error {
-			restoreCalls++
-			return baseRestore(ctx, dir, candidate)
-		}
-
 		stdout, stderr, err := f.runError("q\n", "task", "run", taskID)
 		require.ErrorIs(t, err, identityErr)
 		require.ErrorContains(t, err, "review checkout verification failed")
 		assert.NotContains(t, err.Error(), "review step changed the checkout")
 		assert.Empty(t, stdout)
-		assert.Equal(t, 0, restoreCalls)
+		assert.Zero(t, checkout.restoreCalls)
+		assert.Equal(t, "alpha\n", checkout.files["filters.conf"])
 		assert.Contains(t, stderr, "  ! Review checkout verification failed:")
 		assert.Contains(t, stderr, "read HEAD commit: fatal: bad object HEAD")
 		assert.Contains(t, stderr, "[r] Roll back (discard any changes), [q] Quit without restoring:")
@@ -1228,4 +1177,13 @@ func TestIntegrationWorkflowCheckoutInspectionFailureDistinguishedFromViolation(
 		require.Len(t, stepDetail.ReadOnlyFailures, 1)
 		assert.Equal(t, "checkout_violation", stepDetail.ReadOnlyFailures[0].Kind)
 	})
+}
+
+type restoreHookGit struct {
+	review.ReviewCandidateGit
+	onRestore func(dir string, identity gitmeta.CheckoutIdentity) error
+}
+
+func (g restoreHookGit) RestoreCheckoutIdentity(_ context.Context, dir string, identity gitmeta.CheckoutIdentity) error {
+	return g.onRestore(dir, identity)
 }

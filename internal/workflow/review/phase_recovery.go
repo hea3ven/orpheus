@@ -130,7 +130,7 @@ type phaseCheckoutRecovery struct {
 func (s *Phase) startCheckoutRecovery(ctx context.Context, current work.State, owner work.AttemptRef) (PhaseSelection, error) {
 	s.checkout = &phaseCheckoutRecovery{
 		owner:  owner,
-		phase:  checkoutRecovery{Restore: s.opts.Effects.RestoreCandidate},
+		phase:  checkoutRecovery{Git: s.opts.CandidateGit},
 		report: checkoutRecoveryReporter{taskID: s.opts.Task.ID, reporter: s.opts.Reporter, output: s.opts.Presentation.Stderr},
 	}
 	return s.nextCheckoutRecovery(ctx, current)

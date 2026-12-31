@@ -10,15 +10,18 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// CommittedCandidateGit supplies checkout effects without deciding when to restore.
-type CommittedCandidateGit interface {
+// candidateCheck detects Git-visible violations without restoring anything.
+type candidateCheck func() error
+
+// committedCandidateGit supplies checkout effects without deciding when to restore.
+type committedCandidateGit interface {
 	revisions.Reader
 	RestoreCheckoutIdentity(context.Context, string, gitmeta.CheckoutIdentity) error
 }
 
-// CaptureCommittedCandidate admits the retained revision and returns a read-only
+// captureCommittedCandidate admits the retained revision and returns a read-only
 // Git-visible checkout check. Detection never authorizes restoration.
-func CaptureCommittedCandidate(ctx context.Context, git revisions.Reader, workdir string, candidate CommittedCandidate) (CandidateCheck, error) {
+func captureCommittedCandidate(ctx context.Context, git revisions.Reader, workdir string, candidate CommittedCandidate) (candidateCheck, error) {
 	expected := candidate.Identity
 	if err := revisions.VerifyRevision(ctx, git, workdir, expected, candidate.Revision); err != nil {
 		return nil, err
@@ -43,12 +46,9 @@ func classifyCheckoutFailure(err error) work.CheckoutFailureKind {
 	return work.CheckoutFailureInspection
 }
 
-// RestoreCommittedCandidate discards disclosed Git-visible changes only after the
+// restoreCommittedCandidate discards disclosed Git-visible changes only after the
 // caller has obtained explicit operator consent. Other branch refs are untouched.
-func RestoreCommittedCandidate(ctx context.Context, git CommittedCandidateGit, workdir string, candidate CommittedCandidate) error {
-	if candidate.Identity.Commit != candidate.Revision.Commit {
-		return fmt.Errorf("rollback target differs from the retained review revision")
-	}
+func restoreCommittedCandidate(ctx context.Context, git committedCandidateGit, workdir string, candidate CommittedCandidate) error {
 	if err := revisions.VerifyRetainedRevision(ctx, git, workdir, candidate.Revision); err != nil {
 		return err
 	}
