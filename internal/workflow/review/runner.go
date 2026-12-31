@@ -386,7 +386,7 @@ func recordAgentReviewExecution(opts pipelineRunOptions, step Step, address work
 	if result.Err != nil && result.Exit != nil && result.Exit.Code == 0 {
 		observation.ExecutionFailure = &work.ReviewExecutionFailure{At: time.Now().UTC(), Reason: result.Err.Error()}
 	}
-	committed, terminalErr, usageErr := (phaseexec.AgentResults{Commit: opts.Runner.Commit}).ProcessThenUsage(opts.Context,
+	committed, terminalErr, usageErr := opts.Runner.CommitPair(opts.Context,
 		ProcessChange(observation), UsageChange(address, result.Usage))
 	rec := reviewerExecutionRecord{committed: committed}
 	if terminalErr != nil {

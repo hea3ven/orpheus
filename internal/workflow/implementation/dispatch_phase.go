@@ -38,7 +38,7 @@ type ExecutionFinished struct {
 
 // Next resolves the implementer command from persisted Workflow.Config,
 // reserves the effort, and selects its attached execution.
-func (s *Dispatch) Next(current work.State, opts DispatchStartOptions) (phaseexec.Selection[struct{}, ExecutionFinished], error) {
+func (s *Dispatch) Next(current work.State, runner phaseexec.Runner, opts DispatchStartOptions) (phaseexec.Selection[struct{}, ExecutionFinished], error) {
 	if s.prepared == nil {
 		return phaseexec.Run[struct{}, ExecutionFinished](s.resolveOperation(opts)), nil
 	}
@@ -46,7 +46,7 @@ func (s *Dispatch) Next(current work.State, opts DispatchStartOptions) (phaseexe
 		return phaseexec.Run[struct{}, ExecutionFinished](s.reserve(opts)), nil
 	}
 	if !s.executed {
-		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(opts)), nil
+		return phaseexec.Run[struct{}, ExecutionFinished](s.executionOperation(runner, opts)), nil
 	}
 	p, ok := implementationAt(&current, *s.owner)
 	if !ok || s.owner.Workflow != len(current.Workflows)-1 || s.owner.Phase != len(current.Workflows[s.owner.Workflow].Phases)-1 {
@@ -112,7 +112,7 @@ func (s *Dispatch) startResult(current work.State, opts DispatchStartOptions) (D
 	return DispatchStartResult{Repository: opts.Source.Repository, Task: opts.Task, Setup: opts.Setup, Prepared: *s.prepared, Attempt: run, ExecutionDir: opts.Setup.WorktreePath}, nil
 }
 
-func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Operation {
+func (s *Dispatch) executionOperation(runner phaseexec.Runner, opts DispatchStartOptions) phaseexec.Operation {
 	return phaseexec.Operation{Name: "execute implementation", Prepare: func(current *work.State) (phaseexec.Prepared, error) {
 		p, err := currentImplementation(current, *s.owner)
 		if err != nil {
@@ -121,8 +121,8 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 		if _, running := p.Execution.Process.(*work.RunningProcess); !running {
 			return phaseexec.Prepared{}, errors.New("implementation is no longer reserved for attached execution")
 		}
-		if s.Run == nil || s.Results.Commit == nil {
-			return phaseexec.Prepared{}, errors.New("implementation execution and result recorder are required")
+		if s.Run == nil {
+			return phaseexec.Prepared{}, errors.New("implementation execution is required")
 		}
 		start, err := s.startResult(*current, opts)
 		if err != nil {
@@ -133,7 +133,7 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 		startedAt := start.Attempt.Execution.StartedAt
 		return phaseexec.Prepared{ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
 			if err := s.reporter().Context(launchFields...); err != nil {
-				err := RecordExecution(ctx, s.Results, start.Attempt.Address, agent.ExecutionResult{Err: err})
+				err := recordExecution(ctx, runner, start.Attempt.Address, agent.ExecutionResult{Err: err}).err
 				s.executed = true
 				return phaseexec.Result{Err: err}
 			}
@@ -141,7 +141,7 @@ func (s *Dispatch) executionOperation(opts DispatchStartOptions) phaseexec.Opera
 			if exec.FinishOutput != nil {
 				defer exec.FinishOutput(phaseexec.OutputExpanded)
 			}
-			recorded := recordExecution(ctx, s.Results, start.Attempt.Address, exec.Result)
+			recorded := recordExecution(ctx, runner, start.Attempt.Address, exec.Result)
 			s.executed = true
 			if exec.FinishOutput != nil {
 				exec.FinishOutput(executionOutputDisposition(ctx, exec.Result, recorded))
@@ -168,13 +168,9 @@ func executionOutputDisposition(ctx context.Context, result agent.ExecutionResul
 	return phaseexec.OutputExpanded
 }
 
-// RecordExecution preserves usage-before-process independent persistence, even
+// recordExecution preserves usage-before-process independent persistence, even
 // when usage or launch reporting fails. Completion is never inferred from exit.
-func RecordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner work.AttemptRef, result agent.ExecutionResult) error {
-	return recordExecution(ctx, recorder, owner, result).err
-}
-
-func recordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner work.AttemptRef, result agent.ExecutionResult) executionRecord {
+func recordExecution(ctx context.Context, runner phaseexec.Runner, owner work.AttemptRef, result agent.ExecutionResult) executionRecord {
 	process := func(current *work.State) (bool, error) {
 		var observed work.ProcessResult
 		pid := 0
@@ -194,10 +190,10 @@ func recordExecution(ctx context.Context, recorder phaseexec.AgentResults, owner
 		return ProcessChange(owner, observed, pid)(current)
 	}
 	if !result.Started {
-		_, err := recorder.Commit(context.WithoutCancel(ctx), process)
+		_, err := runner.Commit(context.WithoutCancel(ctx), process)
 		return executionRecord{err: errors.Join(result.Err, err)}
 	}
-	committed, usageErr, processErr := recorder.UsageThenProcess(ctx, UsageChange(owner, result.Usage), process)
+	committed, usageErr, processErr := runner.CommitPair(ctx, UsageChange(owner, result.Usage), process)
 	rec := executionRecord{}
 	if usageErr != nil {
 		usageErr = fmt.Errorf("record implementation usage: %w", usageErr)

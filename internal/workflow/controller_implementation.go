@@ -7,7 +7,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
@@ -79,7 +78,6 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 		return phaseDriver{}, err
 	}
 	inv.base = base
-	runner := s.runner(base.RepoID(), base.TaskID())
 	dispatch := &implementation.Dispatch{
 		Paths:                s.Paths,
 		Logger:               s.Logger,
@@ -87,7 +85,6 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 		UsageCaptureEnv:      s.UsageCaptureEnv,
 		InspectResumeSession: s.InspectResumeSession,
 		Run:                  s.AgentRunner.RunImplementation,
-		Results:              phaseexec.AgentResults{Commit: runner.Commit},
 	}
 	opts := implementation.DispatchStartOptions{
 		TaskID:         base.TaskID(),
