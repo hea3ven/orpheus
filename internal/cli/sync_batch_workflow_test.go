@@ -208,9 +208,12 @@ func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfte
 			f.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 				switch source.Repository.ID {
 				case "alpha":
-					return f.backend, nil
+					return readOnlyTaskBackend{read: f.backend}, nil
 				case "beta":
-					return betaTasks, nil
+					return closeOnlyTaskBackend{
+						readOnlyTaskBackend: readOnlyTaskBackend{read: betaTasks},
+						closer:              betaTasks,
+					}, nil
 				case "gamma":
 					if factoryFailure {
 						return nil, errors.New("task source unavailable")

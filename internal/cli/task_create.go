@@ -83,18 +83,8 @@ func runTaskCreate(command *cobra.Command, root *rootOptions, input taskCreateIn
 		return err
 	}
 	service := taskmodel.CreateService{
-		Sources: sources,
-		BackendFactory: func(source taskmodel.RepositorySource) (taskmodel.CreateBackend, error) {
-			backend, err := deps.taskBackendFactory(source)
-			if err != nil {
-				return nil, err
-			}
-			creationBackend, ok := backend.(taskmodel.CreateBackend)
-			if !ok {
-				return nil, fmt.Errorf("backend for repository %s does not support creation", source.Repository.ID)
-			}
-			return creationBackend, nil
-		},
+		Sources:        sources,
+		BackendFactory: deps.taskBackendFactory,
 	}
 	relationships := request.ParentID != "" || len(request.BlockingIDs) > 0
 	created, err := deps.writeTask(command, relationships, func() (taskmodel.Task, error) {

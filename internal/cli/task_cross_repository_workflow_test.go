@@ -14,16 +14,84 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type crossRepositoryReadBackend struct {
-	*memoryTaskBackend
+// readOnlyTaskBackend exposes only read-side task-source capabilities so
+// cross-repository inspection and batch discovery fail if they demand mutators.
+type readOnlyTaskBackend struct {
+	read     taskmodel.ReadBackend
 	getError error
 }
 
-func (b crossRepositoryReadBackend) Get(ctx context.Context, id string) (taskmodel.Task, error) {
+func (b readOnlyTaskBackend) Get(ctx context.Context, id string) (taskmodel.Task, error) {
 	if b.getError != nil {
 		return taskmodel.Task{}, b.getError
 	}
-	return b.memoryTaskBackend.Get(ctx, id)
+	return b.read.Get(ctx, id)
+}
+
+func (b readOnlyTaskBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
+	return b.read.List(ctx)
+}
+
+func (b readOnlyTaskBackend) ListFiltered(ctx context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
+	items, err := b.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var result []taskmodel.Task
+	for _, item := range items {
+		if filter.Matches(item) {
+			result = append(result, item)
+		}
+	}
+	return result, nil
+}
+
+// dispatchOnlyTaskBackend exposes read capabilities plus initial dispatch
+// activation, omitting unrelated task creation, publication, and closure mutators.
+type dispatchOnlyTaskBackend struct {
+	readOnlyTaskBackend
+	dispatch taskmodel.DispatchMutator
+}
+
+func (b dispatchOnlyTaskBackend) MarkInProgress(ctx context.Context, taskID, branch, worktree string) error {
+	return b.dispatch.MarkInProgress(ctx, taskID, branch, worktree)
+}
+
+// closeOnlyTaskBackend exposes read capabilities plus closure for finalization,
+// omitting unrelated creation, dispatch, and publication mutators.
+type closeOnlyTaskBackend struct {
+	readOnlyTaskBackend
+	closer taskmodel.CloseMutator
+}
+
+func (b closeOnlyTaskBackend) Close(ctx context.Context, taskID string) error {
+	return b.closer.Close(ctx, taskID)
+}
+
+// progressionOnlyTaskBackend exposes workflow progression capabilities without
+// task creation or unrelated authoring/lifecycle mutators.
+type progressionOnlyTaskBackend struct {
+	backend *memoryTaskBackend
+}
+
+func (b progressionOnlyTaskBackend) Get(ctx context.Context, id string) (taskmodel.Task, error) {
+	return b.backend.Get(ctx, id)
+}
+
+func (b progressionOnlyTaskBackend) List(ctx context.Context) ([]taskmodel.Task, error) {
+	return b.backend.List(ctx)
+}
+
+func (b progressionOnlyTaskBackend) MarkInProgress(ctx context.Context, taskID, branch, worktree string) error {
+	return b.backend.MarkInProgress(ctx, taskID, branch, worktree)
+}
+
+func (b progressionOnlyTaskBackend) SetPRURL(ctx context.Context, taskID, prURL string) error {
+	return b.backend.SetPRURL(ctx, taskID, prURL)
+}
+
+type crossRepositoryReadBackend struct {
+	*memoryTaskBackend
 }
 
 func (b crossRepositoryReadBackend) ListFiltered(ctx context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
@@ -62,7 +130,7 @@ func TestIntegrationWorkflowCrossRepositoryAuthoringAndEpicActivation(t *testing
 		if source.Repository.ID == "alpha" {
 			return consumer, nil
 		}
-		return owner, nil
+		return readOnlyTaskBackend{read: owner}, nil
 	}
 
 	fixture.mustExecute("task", "create", "--repo", "alpha", "--type", "epic", "--title", "Consumer", "--description", "Plan", "--acceptance", "Done", "--blocked-by", "be-1", "--blocked-by", "be-1", "--blocked-by", "be-2")

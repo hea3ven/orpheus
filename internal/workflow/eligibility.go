@@ -41,15 +41,6 @@ func (e EligibilityContextError) Unwrap() []error {
 	return errs
 }
 
-func (s Controller) scanFactory() task.BackendFactory {
-	if s.ScanFactory != nil {
-		return s.ScanFactory
-	}
-	return func(source task.RepositorySource) (task.ReadBackend, error) {
-		return s.BackendFactory(source)
-	}
-}
-
 // validateInitialEligibility checks readiness rules before starting or
 // preparing an open task. Retries and repairs after activation do not re-run it.
 func (s Controller) validateInitialEligibility(ctx context.Context, base resolvedTask, operation string) error {
@@ -71,7 +62,7 @@ func (s Controller) validateInitialEligibility(ctx context.Context, base resolve
 		return fmt.Errorf("%s %s: %s", operation, item.ID, unexpectedPRURLAdvice(url))
 	}
 
-	aggregator, err := task.NewAggregatorWithLogger(s.Sources, s.scanFactory(), s.Logger, s.Paths)
+	aggregator, err := task.NewAggregatorWithLogger(s.Sources, s.BackendFactory, s.Logger, s.Paths)
 	if err != nil {
 		return fmt.Errorf("%s %s: initialize task aggregator: %w", operation, item.ID, err)
 	}
@@ -139,15 +130,7 @@ func (s Controller) recheckInitialParent(ctx context.Context, base resolvedTask,
 	if base.Task.Status != task.StatusOpen || parentID == "" {
 		return nil
 	}
-	reader := s.Parents
-	if reader == nil {
-		backend, err := s.BackendFactory(base.Source)
-		if err != nil {
-			return err
-		}
-		reader = backend
-	}
-	parent, err := reader.Get(ctx, parentID)
+	parent, err := s.relationships().Get(ctx, parentID)
 	if err != nil {
 		return fmt.Errorf("%s %s: cannot inspect immediate parent epic %s: %w", operation, base.TaskID(), parentID, err)
 	}

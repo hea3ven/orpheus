@@ -19,6 +19,9 @@ import (
 func TestIntegrationWorkflowReviewApprovalContinuesToVerifiedPRDelivery(t *testing.T) {
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID := f.withOpenTask()
+	f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+		return progressionOnlyTaskBackend{backend: f.backend}, nil
+	}
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
 	completion := aCompletion()
 	completion.PublicationCommitSubject = "feat: validated task filters"

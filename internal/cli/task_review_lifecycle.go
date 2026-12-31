@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/hea3ven/orpheus/internal/logging"
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
@@ -119,23 +118,17 @@ func newTaskWorkflowController(
 		effects.CaptureUsage = deps.captureUsage
 	}
 	return workflow.Controller{
-		Paths:   deps.paths,
-		Sources: taskCtx.Sources,
-		BackendFactory: func(source taskmodel.RepositorySource) (workflow.ControllerBackend, error) {
-			return invocationTaskBackend[workflow.ControllerBackend](deps, source)
-		},
-		ScanFactory:  deps.taskBackendFactory,
-		Store:        deps.taskStateStore,
-		Reporter:     newProgressRenderer(command, deps.terminal, deps.noColor(), logger),
-		Logger:       logger,
-		ProcessProbe: deps.processProbe,
-		Parents: taskmodel.RelationshipReader{Sources: taskCtx.Sources, Factory: func(source taskmodel.RepositorySource) (taskmodel.Getter, error) {
-			return deps.taskBackendFactory(source)
-		}},
-		DispatchGit:   deps.dispatchGit,
-		OutputGit:     deps.outputGit,
-		CandidateGit:  deps.reviewCandidateGit,
-		ReviewEffects: effects,
+		Paths:          deps.paths,
+		Sources:        taskCtx.Sources,
+		BackendFactory: deps.taskBackendFactory,
+		Store:          deps.taskStateStore,
+		Reporter:       newProgressRenderer(command, deps.terminal, deps.noColor(), logger),
+		Logger:         logger,
+		ProcessProbe:   deps.processProbe,
+		DispatchGit:    deps.dispatchGit,
+		OutputGit:      deps.outputGit,
+		CandidateGit:   deps.reviewCandidateGit,
+		ReviewEffects:  effects,
 
 		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger, diagnostics: root.diagnostics},
 		AgentLauncher:        deps.agentLauncher,

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/state"
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
@@ -67,19 +65,6 @@ func newInvocationGHProvider(deps *invocationDependencies, logger *slog.Logger) 
 		Binary:      deps.executable("gh"),
 		Environment: environmentEntries(deps.environment),
 	}
-}
-
-func invocationTaskBackend[T any](deps *invocationDependencies, source taskmodel.RepositorySource) (T, error) {
-	var zero T
-	backend, err := deps.taskBackendFactory(source)
-	if err != nil {
-		return zero, err
-	}
-	taskBackend, ok := backend.(T)
-	if !ok {
-		return zero, fmt.Errorf("backend for repository %s does not support required task operations", source.Repository.ID)
-	}
-	return taskBackend, nil
 }
 
 type syncConflictAgentResolver struct {

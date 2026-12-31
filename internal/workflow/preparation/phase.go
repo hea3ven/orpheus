@@ -26,7 +26,7 @@ type Service struct {
 	Task                 task.Task
 	Git                  Git
 	Backend              Backend
-	Parents              task.Getter
+	Parents              task.RelationshipReader
 	Reporter             progress.Reporter
 	Logger               *slog.Logger
 	setup                *Setup

@@ -143,9 +143,7 @@ func runTaskEpicLifecycle(command *cobra.Command, deps *invocationDependencies, 
 	service := workflow.EpicLifecycleService{
 		Relationships: task.RelationshipReader{
 			Sources: taskCtx.Sources,
-			Factory: func(source task.RepositorySource) (task.Getter, error) {
-				return deps.taskBackendFactory(source)
-			},
+			Factory: deps.taskBackendFactory,
 		},
 	}
 	var result workflow.EpicLifecycleResult
