@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -171,9 +170,6 @@ type PreparedRunOptions struct {
 // Run assembles and executes the frozen selection. It does not reload profiles,
 // select another session, persist observations or decide workflow success.
 func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher, opts PreparedRunOptions) ExecutionResult {
-	if p.purpose == "" {
-		return ExecutionResult{Err: errors.New("prepared agent execution is required")}
-	}
 	owner := opts.Execution.Address
 	environment := []string{
 		"ORPHEUS_REPO_ID=" + owner.RepositoryID,

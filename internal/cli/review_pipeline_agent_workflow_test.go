@@ -96,8 +96,19 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is.Contains(bootstrap, "Run \x60orpheus agent context\x60 now")
 	is.Equal(promptAppend+"\n", supplement)
 	is.Equal("pi", launch.command.Command)
-	is.Equal("review", launch.environment["ORPHEUS_AGENT_PURPOSE"])
-	is.Equal("ai-review", launch.environment["ORPHEUS_REVIEW_STEP"])
+	is.False(launch.hasStdin, "reviewer override must not attach stdin")
+	for key, want := range map[string]string{
+		"ORPHEUS_AGENT_PURPOSE":  "review",
+		"ORPHEUS_REVIEW_ATTEMPT": "1",
+		"ORPHEUS_REVIEW_STEP":    "ai-review",
+		"ORPHEUS_WORKFLOW":       "0",
+		"ORPHEUS_PHASE":          "2",
+		"ORPHEUS_STEP_INDEX":     "1",
+	} {
+		is.Equal(want, launch.environment[key], "environment variable %s", key)
+	}
+	is.NotContains(launch.environment, "ORPHEUS_CONFLICT_FILES")
+	is.NotContains(launch.environment, "ORPHEUS_BRANCH_SYNC_INDEX")
 	must.NotEmpty(launch.command.Args)
 	is.Contains(launch.command.Args, "openai-codex/gpt-5.4-mini")
 	is.Equal(wantPrompt, launch.command.Args[len(launch.command.Args)-1])
@@ -109,6 +120,7 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	must.NotNil(latest.Steps[1].Execution)
 	execution := latest.Steps[1].Execution
 	is.Equal(taskstate.RunStatusSucceeded, execution.Status)
+	is.Nil(execution.Launch, "review must not acquire an implicit resume")
 	is.Equal("pi", execution.Harness)
 	is.Equal("openai-codex/gpt-5.4", execution.ObservedModel)
 	is.Equal(4243, execution.ChildPID)

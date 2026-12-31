@@ -447,23 +447,39 @@ func TestIntegrationWorkflowPublicationDirectMergeFinalizesAfterDeliveryRecovery
 }
 
 func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(t *testing.T) {
-	for _, conflict := range []bool{false, true} {
-		t.Run(fmt.Sprintf("conflict_%t", conflict), func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		conflict          bool
+		dedicatedResolver bool
+		wantProfile       string
+	}{
+		{name: "clean_sync"},
+		{name: "conflict_dedicated_resolver", conflict: true, dedicatedResolver: true, wantProfile: "resolver"},
+		{name: "conflict_implementer_fallback", conflict: true, dedicatedResolver: false, wantProfile: "implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newCommandWorkflow(t).withTaskRunner()
 			id, checkout, direct := f.withCapturedDirectInput()
 			reviewed, _ := f.loadFinalTask(id)
 			edit := func(w *memoryWorktree) { w.write("feature.txt", "resolved default branch changes\n") }
-			if conflict {
+			if tc.conflict {
 				direct.conflictFile = "feature.txt"
 			} else {
 				direct.syncEdit = edit
 			}
-			if conflict {
-				f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "resolver"}, map[string]agent.Profile{
-					"implementer": {Command: "unused-implementer"},
-					"resolver":    {Harness: "pi", Model: "openai-codex/gpt-5.4-mini", PromptAppend: "Resolve only conflict markers.\nKeep unrelated task work unchanged."},
-				})
-				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, runCommands: checkConflictContextOwnership(t), exitWithoutCompletion: true, editWorktree: editFixtureCheckout(direct.memoryWorktreeRepo, func(w *memoryWorktree) {
+			if tc.conflict {
+				resolverProfile := agent.Profile{Harness: "pi", Model: "openai-codex/gpt-5.4-mini", PromptAppend: "Resolve only conflict markers.\nKeep unrelated task work unchanged."}
+				if tc.dedicatedResolver {
+					f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer", SyncConflictResolver: "resolver"}, map[string]agent.Profile{
+						"implementer": {Command: "unused-implementer"},
+						"resolver":    resolverProfile,
+					})
+				} else {
+					f.configureAgentProfiles(agent.AgentDefaults{Implementer: "implementer"}, map[string]agent.Profile{
+						"implementer": resolverProfile,
+					})
+				}
+				f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{captureContext: true, readStdin: true, runCommands: checkConflictContextOwnership(t), exitWithoutCompletion: true, editWorktree: editFixtureCheckout(direct.memoryWorktreeRepo, func(w *memoryWorktree) {
 					snapshot, _ := f.loadFinalTask(id)
 					p := snapshot.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
 					sync := p.LatestSync()
@@ -478,7 +494,7 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 
 			var notice string
 			var firstRunStderr bytes.Buffer
-			if !conflict {
+			if !tc.conflict {
 				root := direct.memoryWorktreeRepo.worktrees[direct.memoryWorktreeRepo.root]
 				baseline := checkout.initial
 				writeErr := errors.New("stderr closed before synchronized disclosure")
@@ -517,7 +533,7 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 			assert.NotContains(t, notice, "Operator input "+synced[:7])
 			assert.NotContains(t, notice, "Confirmed origin/main")
 			assert.NotContains(t, notice, "Pushed "+checkout.branch)
-			if conflict {
+			if tc.conflict {
 				conflictLine := "  ! Merge conflicts in feature.txt\n"
 				resolvedLine := "  ✓ Resolved conflicts locally at " + synced[:7] + "\n"
 				disclosureLine := "  ! Synchronized input " + synced[:7] + " differs from reviewed " + reviewedCommit[:7] + " (changes not reviewed)\n"
@@ -545,7 +561,7 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 			require.NotNil(t, source)
 			require.NotNil(t, source.Result)
 			assert.Equal(t, synced, source.Result.Commit)
-			if conflict {
+			if tc.conflict {
 				require.Len(t, f.agent.contexts, 2, "the configured resolver must complete its bootstrap context command")
 				for _, fact := range []string{
 					"Integration destination: origin/main at " + checkout.initial,
@@ -563,10 +579,33 @@ func TestIntegrationWorkflowDirectSyncDeliversUnreviewedPublicHeadAutomatically(
 				assert.NotContains(t, f.agent.contexts[1], "Resolve only the merge conflicts")
 				assert.NotContains(t, f.agent.contexts[1], "AGENTS.md")
 				require.NotNil(t, source.Execution)
-				assert.Equal(t, "resolver", source.Execution.Profile)
+				assert.Equal(t, tc.wantProfile, source.Execution.Profile)
 				assert.Equal(t, "openai-codex/gpt-5.4-mini", source.Execution.Model)
+				assert.Nil(t, source.Execution.Launch, "direct conflict resolution must not acquire an implicit resume")
 				launch := f.agent.launches[len(f.agent.launches)-1]
 				assert.Equal(t, "pi", launch.command.Command)
+				assert.True(t, launch.hasStdin, "direct conflict resolver must receive explicit empty stdin reader")
+				assert.Empty(t, launch.stdin)
+				for key, want := range map[string]string{
+					"ORPHEUS_REPO_ID":           "alpha",
+					"ORPHEUS_TASK_ID":           id,
+					"ORPHEUS_WORKTREE":          checkout.dir,
+					"ORPHEUS_BRANCH":            checkout.branch,
+					"ORPHEUS_WORKFLOW":          "0",
+					"ORPHEUS_PHASE":             "3",
+					"ORPHEUS_BRANCH_SYNC_INDEX": "0",
+					"ORPHEUS_AGENT_PURPOSE":     "conflict_resolution",
+					"ORPHEUS_CONFLICT_FILES":    `"feature.txt"`,
+					"XDG_CONFIG_HOME":           commandWorkflowRoot(t),
+					"XDG_DATA_HOME":             commandWorkflowRoot(t),
+				} {
+					assert.Equal(t, want, launch.environment[key], "environment variable %s", key)
+				}
+				for _, excluded := range []string{
+					"ORPHEUS_REVIEW_ATTEMPT", "ORPHEUS_REVIEW_STEP", "ORPHEUS_STEP_INDEX",
+				} {
+					assert.NotContains(t, launch.environment, excluded)
+				}
 				prompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
 				assert.Contains(t, prompt, "Run `orpheus agent context` now")
 				assert.Contains(t, prompt, "Supplemental instructions:\nResolve only conflict markers.\nKeep unrelated task work unchanged.")

@@ -391,6 +391,7 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 					taskID      string
 					options     cli.CommandOptions
 					expectedErr error
+					captures    int
 					verifyState func()
 				)
 
@@ -424,11 +425,27 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 						direct.unresolvedConflicts = []string{"feature.txt"}
 					}
 					configureDirectResolverProfiles(f)
-					f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
+					launchesBefore := len(f.agent.launches)
+					f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+						captures++
+						require.Len(t, f.agent.launches, launchesBefore+1)
+						last := f.agent.launches[len(f.agent.launches)-1]
+						assert.True(t, last.returned, "usage capture must wait for resolver cleanup")
+						assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
+						require.NotNil(t, last.exit)
+						assert.Equal(t, last.exit.At, opts.ObservedExitAt)
+						return aCapturedResolverUsage(opts)
+					}
 					f.forceInteractiveReviewOutput(160)
 					f.agent.outcomes = append(f.agent.outcomes, outcome)
 					options = f.options
 					verifyState = func() {
+						assert.Len(t, f.agent.launches, launchesBefore+1, "resolver execution must run once without telemetry rerun")
+						if tc.wantUsage {
+							assert.Equal(t, 1, captures)
+						} else {
+							assert.Zero(t, captures, "start failure must not trigger session discovery")
+						}
 						assert.Equal(t, baseline, root.head, "failed direct resolver must leave local destination unchanged")
 						assert.Equal(t, baseline, direct.originHeads["main"], "failed direct resolver must leave remote destination unchanged")
 						saved, item := f.loadFinalTask(id)
@@ -462,10 +479,26 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 						}
 					}
 					f.agent.outcomes[idx] = outcome
-					f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
+					launchesBefore := len(f.agent.launches)
+					f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+						captures++
+						require.Len(t, f.agent.launches, launchesBefore+1)
+						last := f.agent.launches[len(f.agent.launches)-1]
+						assert.True(t, last.returned, "usage capture must wait for resolver cleanup")
+						assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
+						require.NotNil(t, last.exit)
+						assert.Equal(t, last.exit.At, opts.ObservedExitAt)
+						return aCapturedResolverUsage(opts)
+					}
 					f.forceInteractiveReviewOutput(160)
 					options = f.options
 					verifyState = func() {
+						assert.Len(t, f.agent.launches, launchesBefore+1, "resolver execution must run once without telemetry rerun")
+						if tc.wantUsage {
+							assert.Equal(t, 1, captures)
+						} else {
+							assert.Zero(t, captures, "start failure must not trigger session discovery")
+						}
 						assert.Equal(t, 1, f.syncGit.rollbacks, "external resolver failure must roll back before Retry advice")
 						assert.False(t, f.syncGit.mergeActive)
 						assert.Equal(t, initialHead, f.checkout.head)

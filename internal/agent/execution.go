@@ -13,15 +13,12 @@ import (
 )
 
 // ExecutionOptions describes one attached execution and its usage correlation.
+// Execute owns launcher exit observation and returns it in ExecutionResult.Exit.
 // Workflow owners still decide whether the execution satisfies their purpose.
 type ExecutionOptions struct {
-	Command agentexec.Command
-	Launch  agentexec.LaunchOptions
-	Usage   UsageCaptureOptions
-
-	// BeforeStart lets the frontend present the execution before launching it.
-	// A presentation failure prevents launch and session discovery.
-	BeforeStart  func() error
+	Command      agentexec.Command
+	Launch       agentexec.LaunchOptions
+	Usage        UsageCaptureOptions
 	CaptureUsage func(UsageCaptureOptions) taskstate.RecordRunUsageOptions
 }
 
@@ -46,16 +43,6 @@ func Execute(ctx context.Context, launcher agentexec.Launcher, opts ExecutionOpt
 			Reason: "agent process failed before usage capture",
 		},
 	}}
-	if opts.BeforeStart != nil {
-		if err := opts.BeforeStart(); err != nil {
-			result.Err = err
-			return result
-		}
-	}
-	if launcher == nil {
-		result.Err = errors.New("agent launcher is required")
-		return result
-	}
 	result.Started, result.Exit, result.Err = runObservedProcess(ctx, launcher, opts.Command, opts.Launch)
 	if !result.Started {
 		return result
@@ -97,7 +84,7 @@ func warnAmbiguousUsage(opts UsageCaptureOptions, capture taskstate.AgentUsageCa
 // runObservedProcess keeps direct-child evidence independent of telemetry and
 // refuses missing or contradictory launcher observations as successful exits.
 func runObservedProcess(ctx context.Context, launcher agentexec.Launcher, command agentexec.Command, launch agentexec.LaunchOptions) (started bool, exit *agentexec.ProcessExit, err error) {
-	onStart, onExit := launch.OnStart, launch.OnExit
+	onStart := launch.OnStart
 	var childPID, exits int
 	var startedAt time.Time
 	var observationErr error
@@ -129,13 +116,8 @@ func runObservedProcess(ctx context.Context, launcher agentexec.Launcher, comman
 	if exits == 0 {
 		err = errors.Join(err, errors.New("agent launcher returned without observing process exit"))
 	}
-	if exit != nil {
-		if exit.Code != 0 && err == nil {
-			err = fmt.Errorf("agent process exited with status %d", exit.Code)
-		}
-		if onExit != nil {
-			onExit(*exit)
-		}
+	if exit != nil && exit.Code != 0 && err == nil {
+		err = fmt.Errorf("agent process exited with status %d", exit.Code)
 	}
 	return started, exit, err
 }
