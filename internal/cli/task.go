@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/agentexec"
-	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/state"
@@ -24,7 +22,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/taskstats"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/spf13/cobra"
 )
@@ -791,51 +788,6 @@ func runTaskDir(command *cobra.Command, opts *rootOptions, taskID string) error 
 	)
 	_, err = fmt.Fprintln(command.OutOrStdout(), dir)
 	return err
-}
-
-func taskRunProcessAttrs(repoID string, taskID string, start implementation.DispatchStartResult) []slog.Attr {
-	return []slog.Attr{
-		slog.String("component", "cli"),
-		slog.String("operation", "task_run_agent_process"),
-		slog.String("repo_id", repoID),
-		slog.String("task_id", taskID),
-		slog.Int("attempt", start.Attempt.Attempt),
-		slog.String("purpose", string(start.Attempt.Execution.Purpose)),
-		slog.String("agent", start.Attempt.Execution.Agent),
-		slog.String("profile", start.Attempt.Execution.Profile),
-		slog.String("harness", start.Attempt.Execution.Harness),
-		slog.Int("arg_count", len(start.Attempt.Execution.Args)),
-		slog.String("execution_dir", start.ExecutionDir),
-		slog.String("branch", start.Setup.Branch),
-		slog.String("worktree_lifecycle", string(start.Setup.Lifecycle)),
-	}
-}
-
-func taskRunProcessStatus(ctx context.Context, err error) string {
-	if taskRunProcessCanceled(ctx, err) {
-		return "canceled"
-	}
-	return logging.StatusFailure
-}
-
-func taskRunProcessOutcomeAttrs(ctx context.Context, err error) []slog.Attr {
-	outcome := "runtime_failure"
-	if taskRunProcessCanceled(ctx, err) {
-		outcome = "canceled"
-	} else if agentexec.IsStartError(err) {
-		outcome = "start_failure"
-	} else if _, ok := logging.ExitCode(err); ok {
-		outcome = "nonzero_exit"
-	}
-	attrs := []slog.Attr{slog.String("lifecycle_outcome", outcome)}
-	if exitCode, ok := logging.ExitCode(err); ok {
-		attrs = append(attrs, slog.Int("exit_code", exitCode))
-	}
-	return attrs
-}
-
-func taskRunProcessCanceled(ctx context.Context, err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 }
 
 type manualReviewStyle struct {

@@ -1,13 +1,9 @@
 package cli
 
 import (
-	"context"
 	"log/slog"
-	"sync"
 
-	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
@@ -65,44 +61,24 @@ func (p taskReviewPresentation) presentation() review.Presentation {
 	}
 }
 
-type taskImplementationRunner struct {
-	command     *cobra.Command
-	deps        *invocationDependencies
-	logger      *slog.Logger
-	diagnostics *terminalDiagnostics
-}
-
-func (r taskImplementationRunner) RunImplementation(
-	ctx context.Context,
-	run implementation.ImplementationRun,
-) implementation.ImplementationExecution {
-	outputMode := workflowOutputMode(r.command, r.logger, r.deps.adapters.Terminal)
-	output := openProcessOutput(outputMode, r.diagnostics, !run.Start.Attempt.Execution.Interactive)
-	span := logging.Start(ctx, r.logger, "attached agent process", taskRunProcessAttrs(run.RepoID, run.TaskID, run.Start)...)
-	runner := phaseexec.Runner{Store: r.deps.taskStateStore.Workflows, Paths: r.deps.paths, RepositoryID: run.RepoID, TaskID: run.TaskID, Logger: r.logger}
-	attached := phaseexec.AttachedAgents{Launcher: r.deps.adapters.AgentLauncher, RecordPID: func(owner work.AttemptRef, pid int) error {
-		return implementation.RecordChildPID(runner, owner, pid)
-	}}
-	result := attached.Run(ctx, run.Start.Attempt.Address, phaseexec.AgentRun{
-		Prepared: run.Start.Prepared, Execution: run.Start.Attempt.Execution, Workdir: run.Start.ExecutionDir, Branch: run.Start.Setup.Branch,
-		Environment: stateEnvironment(r.deps.paths),
-		Stdin:       r.command.InOrStdin(), Stdout: output.Stdout, Stderr: output.Stderr,
-		UsageEnvironment: r.deps.usageCaptureEnvironment(), CaptureUsage: r.deps.adapters.CaptureUsage,
-		Logger: r.logger, Attempt: run.Start.Attempt.Attempt,
-	})
-	if result.Err == nil {
-		span.Finish(ctx, logging.StatusSuccess, slog.String("lifecycle_outcome", "success"), slog.Int("exit_code", 0))
-	} else {
-		span.Finish(ctx, taskRunProcessStatus(ctx, result.Err), taskRunProcessOutcomeAttrs(ctx, result.Err)...)
+func taskImplementationPresentation(
+	command *cobra.Command,
+	terminal TerminalCapabilities,
+	logger *slog.Logger,
+	diagnostics *terminalDiagnostics,
+) implementation.Presentation {
+	return implementation.Presentation{
+		Stdin:  command.InOrStdin(),
+		Stdout: command.OutOrStdout(),
+		Stderr: command.ErrOrStderr(),
+		OpenOutput: func(interactive bool) phaseexec.ProcessOutput {
+			mode := workflowOutputMode(command, logger, terminal)
+			return openProcessOutput(mode, diagnostics, !interactive)
+		},
+		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
+			reportAmbiguousUsageCapture(command.ErrOrStderr(), harness, usage)
+		},
 	}
-	var finishOnce sync.Once
-	finish := func(disposition phaseexec.OutputDisposition) {
-		finishOnce.Do(func() {
-			output.Close(disposition)
-			reportAmbiguousUsageCapture(r.command.ErrOrStderr(), run.Start.Attempt.Execution.Harness, result.Usage)
-		})
-	}
-	return implementation.ImplementationExecution{Result: result, FinishOutput: finish}
 }
 
 func newTaskWorkflowController(
@@ -127,12 +103,13 @@ func newTaskWorkflowController(
 		CandidateGit:   adapters.ReviewCandidateGit,
 		ReviewEffects:  adapters.ReviewEffects,
 
-		AgentRunner:          taskImplementationRunner{command: command, deps: deps, logger: logger, diagnostics: root.diagnostics},
-		AgentLauncher:        adapters.AgentLauncher,
-		Environment:          deps.environment,
-		RandIntN:             adapters.RandIntN,
-		UsageCaptureEnv:      deps.usageCaptureEnvironment(),
-		InspectResumeSession: adapters.InspectResumeSession,
+		AgentLauncher:              adapters.AgentLauncher,
+		Environment:                deps.environment,
+		RandIntN:                   adapters.RandIntN,
+		UsageCaptureEnv:            deps.usageCaptureEnvironment(),
+		CaptureUsage:               adapters.CaptureUsage,
+		InspectResumeSession:       adapters.InspectResumeSession,
+		ImplementationPresentation: taskImplementationPresentation(command, adapters.Terminal, logger, root.diagnostics),
 		ReviewPresentation: taskReviewPresentation{
 			terminal:    adapters.Terminal,
 			noColor:     deps.noColor(),

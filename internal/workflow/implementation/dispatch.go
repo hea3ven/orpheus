@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/task"
@@ -20,12 +21,14 @@ type Dispatch struct {
 	Paths                state.Paths
 	Logger               *slog.Logger
 	Reporter             progress.Reporter
+	AgentLauncher        agentexec.Launcher
 	UsageCaptureEnv      map[string]string
+	CaptureUsage         func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 	InspectResumeSession agent.ResumeSessionInspector
+	Presentation         Presentation
 	prepared             *agent.PreparedExecution
 	owner                *work.AttemptRef
 	executed             bool
-	Run                  func(context.Context, ImplementationRun) ImplementationExecution
 }
 
 func (s *Dispatch) reporter() progress.Reporter {
@@ -42,10 +45,8 @@ type DispatchStartOptions struct {
 	ReviewFollowUp *taskstate.ReviewFollowUp // Targets admitted by Review before entering Implementation.
 }
 
-// DispatchStartResult reports the prepared task run.
-type DispatchStartResult struct {
-	Repository   task.Repository
-	Task         task.Task
+// dispatchStartResult holds the reserved attempt context for attached execution.
+type dispatchStartResult struct {
 	Setup        preparation.Setup
 	Prepared     agent.PreparedExecution
 	Attempt      taskstate.RunAttempt
