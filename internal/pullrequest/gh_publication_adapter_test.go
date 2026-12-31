@@ -23,7 +23,7 @@ func TestIntegrationAdapterContractGHProviderPublicationTranslatesIdentityAndBod
 	// Each argument has its own line; the multiline body must travel on stdin.
 	script := "#!/bin/sh\n[ \"$GH_SCOPE\" = isolated ] || exit 17\npwd > " + shellQuote(argsLog) + "\nprintf '%s\\n' \"$@\" >> " + shellQuote(argsLog) + "\ncase \"$2\" in\nlist) printf '[{\"url\":\"https://github.test/org/repo/pull/7\"}]';;\ncreate|edit) cat > " + shellQuote(bodyLog) + "; printf 'Created\\nhttps://github.test/org/repo/pull/8\\n';;\n*) exit 66;;\nesac\n"
 	require.NoError(t, testguard.WriteExecutable(binary, []byte(script)))
-	provider := pullrequest.GHProvider{Binary: binary, Environment: []string{"GH_SCOPE=isolated"}}
+	provider := pullrequest.GHProvider{Binary: binary, Environment: map[string]string{"GH_SCOPE": "isolated"}}
 
 	found, ok, err := provider.FindByBranch(context.Background(), pullrequest.FindByBranchRequest{RepositoryPath: root, HeadBranch: "feature/task", BaseBranch: "release"})
 
@@ -115,15 +115,28 @@ func TestIntegrationAdapterContractGHProviderStatusClassifiesRepositoryAndAuthen
 
 func TestIntegrationAdapterContractGHProviderResolvesBinaryFromScopedEnvironmentPath(t *testing.T) {
 	installFakeGH(t, `[{"url":"https://github.test/org/process-path/pull/1"}]`, 0)
+	t.Setenv("ORPHEUS_HOST_LEAK", "leaked")
 
 	binDir := testutil.CanonicalTempDir(t)
 	scopedBinary := filepath.Join(binDir, "gh")
-	script := "#!/bin/sh\n[ \"$GH_SCOPE\" = scoped ] || exit 19\nprintf '[{\"url\":\"https://github.test/org/scoped/pull/9\"}]'\n"
+	script := "#!/bin/sh\n[ \"$GH_SCOPE\" = scoped ] || exit 19\n[ -z \"${ORPHEUS_HOST_LEAK+x}\" ] || exit 20\nprintf '[{\"url\":\"https://github.test/org/scoped/pull/9\"}]'\n"
 	require.NoError(t, testguard.WriteExecutable(scopedBinary, []byte(script)))
 
 	repoRoot := testutil.CanonicalTempDir(t)
 	found, ok, err := (pullrequest.GHProvider{
-		Environment: []string{"PATH=" + binDir, "GH_SCOPE=scoped"},
+		Environment: map[string]string{"PATH": binDir, "GH_SCOPE": "scoped"},
+	}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
+		RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "https://github.test/org/scoped/pull/9", found.URL)
+
+	customBinary := filepath.Join(binDir, "custom-gh")
+	require.NoError(t, testguard.WriteExecutable(customBinary, []byte(script)))
+	found, ok, err = (pullrequest.GHProvider{
+		Binary:      "custom-gh",
+		Environment: map[string]string{"PATH": binDir, "GH_SCOPE": "scoped"},
 	}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
 		RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
 	})
@@ -132,12 +145,23 @@ func TestIntegrationAdapterContractGHProviderResolvesBinaryFromScopedEnvironment
 	assert.Equal(t, "https://github.test/org/scoped/pull/9", found.URL)
 
 	emptyDir := testutil.CanonicalTempDir(t)
-	_, ok, err = (pullrequest.GHProvider{
-		Environment: []string{"PATH=" + emptyDir},
-	}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
-		RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
-	})
-	assert.False(t, ok)
-	require.ErrorIs(t, err, exec.ErrNotFound)
-	assert.ErrorContains(t, err, "gh CLI executable not found")
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
+		{name: "absent PATH", env: map[string]string{}},
+		{name: "empty PATH", env: map[string]string{"PATH": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ok, err = (pullrequest.GHProvider{
+				Environment: tc.env,
+			}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
+				RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
+			})
+			assert.False(t, ok)
+			require.ErrorIs(t, err, exec.ErrNotFound)
+			assert.ErrorContains(t, err, "gh CLI executable not found")
+		})
+	}
 }

@@ -28,7 +28,7 @@ func TestIntegrationAdapterContractAttachedLauncherStreamsBeforeExitAndReapsCanc
 	var exits []agentexec.ProcessExit
 	before := time.Now().UTC()
 
-	err := (agentexec.AttachedLauncher{Environment: []string{"PATH=" + dir}}).Run(ctx,
+	err := (agentexec.AttachedLauncher{Environment: map[string]string{"PATH": dir}}).Run(ctx,
 		agentexec.Command{Name: "stream-probe", Command: probe},
 		agentexec.LaunchOptions{
 			Dir: dir, Stdout: output, OnStart: func(child int) error { pid = child; return nil },

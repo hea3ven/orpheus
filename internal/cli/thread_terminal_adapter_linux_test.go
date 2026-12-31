@@ -22,6 +22,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/procenv"
 	"github.com/hea3ven/orpheus/internal/reviewviewer"
 	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -394,7 +395,12 @@ func runPTYViewerBrowserHelper(t *testing.T) {
 	cmd.SetErr(os.Stderr)
 	cmd.SetContext(context.Background())
 
-	env := prependPathEnv(os.Environ(), os.Getenv("ORPHEUS_PTY_VIEWER_BIN_DIR"))
+	env := procenv.Snapshot()
+	if current := env["PATH"]; current != "" {
+		env["PATH"] = os.Getenv("ORPHEUS_PTY_VIEWER_BIN_DIR") + string(os.PathListSeparator) + current
+	} else {
+		env["PATH"] = os.Getenv("ORPHEUS_PTY_VIEWER_BIN_DIR")
+	}
 	workdir := os.Getenv("ORPHEUS_PTY_VIEWER_WORKDIR")
 	prompt := review.ManualStepPrompt{
 		Viewer:    "git",
@@ -431,23 +437,6 @@ func runPTYViewerBrowserHelper(t *testing.T) {
 	data, marshalErr := json.Marshal(res)
 	require.NoError(t, marshalErr)
 	require.NoError(t, os.WriteFile(os.Getenv("ORPHEUS_PTY_VIEWER_RESULT_FILE"), data, 0o600))
-}
-
-func prependPathEnv(base []string, dir string) []string {
-	result := make([]string, 0, len(base)+1)
-	replaced := false
-	for _, entry := range base {
-		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
-			result = append(result, "PATH="+dir+string(os.PathListSeparator)+value)
-			replaced = true
-			continue
-		}
-		result = append(result, entry)
-	}
-	if !replaced {
-		result = append(result, "PATH="+dir)
-	}
-	return result
 }
 
 func runPTYViewerGitHelper(t *testing.T) {

@@ -35,7 +35,7 @@ type CommandOptions struct {
 	Context     context.Context
 	Step        Step
 	Workdir     string
-	Environment []string
+	Environment map[string]string
 	Stdout      io.Writer
 	Stderr      io.Writer
 }
@@ -64,7 +64,7 @@ func normalizePipelineRunOptions(opts pipelineRunOptions) pipelineRunOptions {
 func openLocalViewer(opts pipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {
 	return reviewviewer.Open(reviewviewer.Options{
 		Workdir:     opts.Workdir,
-		Environment: environmentEntries(opts.Environment),
+		Environment: opts.Environment,
 		Stderr:      opts.Presentation.Stderr,
 		Logger:      opts.Logger,
 		LogAttrs:    reviewCommandAttrs(opts, step),

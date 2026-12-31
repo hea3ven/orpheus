@@ -23,7 +23,7 @@ func TestIntegrationAdapterContractInitializeManagedCreatesUsableIsolatedDatabas
 	root := testutil.CanonicalTempDir(t)
 	dir := filepath.Join(root, "managed")
 	runner := isolatedBeadsRunner(t, binary)
-	runner.Environment = append(runner.Environment, "BEADS_DIR="+filepath.Join(root, "wrong-workspace"))
+	runner.Environment["BEADS_DIR"] = filepath.Join(root, "wrong-workspace")
 
 	err = beads.InitializeManagedWithRunner(dir, "Team_9", runner)
 
@@ -83,13 +83,18 @@ func assertBeadsTaskStored(t *testing.T, dir string, runner beads.Runner, want t
 func isolatedBeadsRunner(t *testing.T, binary string) beads.CommandRunner {
 	t.Helper()
 	home := testutil.CanonicalTempDir(t)
-	return beads.CommandRunner{Binary: binary, Environment: []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home,
-		"USER=operator",
+	return beads.CommandRunner{Binary: binary, Environment: map[string]string{
+		"PATH":            os.Getenv("PATH"),
+		"HOME":            home,
+		"XDG_CONFIG_HOME": home,
+		"USER":            "operator",
 		// Telemetry spawns detached uploaders that can outlive temporary-home cleanup.
-		"BD_DISABLE_METRICS=1",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_AUTHOR_NAME=Integration Test", "GIT_AUTHOR_EMAIL=test@example.test",
-		"GIT_COMMITTER_NAME=Integration Test", "GIT_COMMITTER_EMAIL=test@example.test",
+		"BD_DISABLE_METRICS":  "1",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL":   "/dev/null",
+		"GIT_AUTHOR_NAME":     "Integration Test",
+		"GIT_AUTHOR_EMAIL":    "test@example.test",
+		"GIT_COMMITTER_NAME":  "Integration Test",
+		"GIT_COMMITTER_EMAIL": "test@example.test",
 	}}
 }

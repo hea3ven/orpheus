@@ -12,19 +12,19 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/hea3ven/orpheus/internal/logging"
+	"github.com/hea3ven/orpheus/internal/procenv"
 	"golang.org/x/sys/unix"
 )
 
 // Options configures the local execution environment for a diff viewer.
 type Options struct {
 	Workdir     string
-	Environment []string
+	Environment map[string]string
 	Stderr      io.Writer
 	Logger      *slog.Logger
 	LogAttrs    []slog.Attr
@@ -87,7 +87,7 @@ func Open(opts Options, request Request) ([]Note, error) {
 		args = []string{"--paginate", "diff", "--no-renames", "--no-ext-diff", "--no-textconv"}
 		// Git's default LESS=FRX would exit before the operator could read a
 		// short patch, immediately covering it with the restored timeline.
-		opts.Environment = mergeEnvironment(opts.Environment, []string{"LESS=R"})
+		opts.Environment = procenv.Merge(opts.Environment, map[string]string{"LESS": "R"})
 	case "hunk":
 	default:
 		return nil, fmt.Errorf("unknown review viewer %q", request.Viewer)
@@ -107,9 +107,18 @@ func runViewer(ctx context.Context, opts Options, command string, args []string,
 	if opts.Stderr == nil {
 		opts.Stderr = io.Discard
 	}
-	process := exec.Command(executable(opts.Environment, command), args...)
+	env := procenv.Merge(opts.Environment, map[string]string{"GIT_LITERAL_PATHSPECS": "1"})
+	resolved, err := procenv.LookPath(env, command)
+	if err != nil {
+		if importNotes {
+			span := logging.Start(ctx, opts.Logger, "review viewer", opts.LogAttrs...)
+			span.Finish(ctx, commandStatus(ctx, nil, err), commandExitAttrs(nil, err)...)
+		}
+		return nil, nil, err
+	}
+	process := exec.Command(resolved, args...)
 	process.Dir = opts.Workdir
-	process.Env = mergeEnvironment(opts.Environment, []string{"GIT_LITERAL_PATHSPECS=1"})
+	process.Env = procenv.Entries(env)
 	process.Stdin = input
 	process.Stdout = opts.Stderr
 	process.Stderr = opts.Stderr
@@ -308,57 +317,4 @@ func viewerExitCode(process *exec.Cmd) *int {
 		return nil
 	}
 	return new(process.ProcessState.ExitCode())
-}
-
-func executable(environment []string, name string) string {
-	if filepath.IsAbs(name) || strings.ContainsRune(name, os.PathSeparator) {
-		return name
-	}
-	if environment == nil {
-		environment = os.Environ()
-	}
-	for _, entry := range environment {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key != "PATH" {
-			continue
-		}
-		for _, directory := range filepath.SplitList(value) {
-			candidate := filepath.Join(directory, name)
-			info, err := os.Stat(candidate)
-			if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				absolute, absErr := filepath.Abs(candidate)
-				if absErr == nil {
-					return absolute
-				}
-			}
-		}
-	}
-	return filepath.Join(os.TempDir(), "orpheus-missing-executable", filepath.Base(name))
-}
-
-func mergeEnvironment(base []string, overrides []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
-	merged := append([]string{}, base...)
-	indexes := make(map[string]int, len(merged))
-	for index, entry := range merged {
-		if key, _, ok := strings.Cut(entry, "="); ok {
-			indexes[key] = index
-		}
-	}
-	for _, entry := range overrides {
-		key, _, ok := strings.Cut(entry, "=")
-		if !ok {
-			merged = append(merged, entry)
-			continue
-		}
-		if index, ok := indexes[key]; ok {
-			merged[index] = entry
-			continue
-		}
-		indexes[key] = len(merged)
-		merged = append(merged, entry)
-	}
-	return merged
 }

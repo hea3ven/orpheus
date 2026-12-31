@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
 	"github.com/hea3ven/orpheus/internal/logging"
+	"github.com/hea3ven/orpheus/internal/procenv"
 	"github.com/hea3ven/orpheus/internal/pullrequest"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/state"
@@ -135,10 +135,10 @@ func resolveTaskSourceDependencies(d *Dependencies, logger *slog.Logger, environ
 
 func resolveRuntimeDependencies(d *Dependencies, logger *slog.Logger, environment map[string]string) {
 	if d.PRProvider == nil {
-		d.PRProvider = pullrequest.GHProvider{Logger: logger, Environment: environmentEntries(environment)}
+		d.PRProvider = pullrequest.GHProvider{Logger: logger, Environment: environment}
 	}
 	if d.AgentLauncher == nil {
-		d.AgentLauncher = agentexec.AttachedLauncher{Environment: environmentEntries(environment)}
+		d.AgentLauncher = agentexec.AttachedLauncher{Environment: environment}
 	}
 	if d.ProcessProbe == nil {
 		d.ProcessProbe = agentexec.ProbePID
@@ -177,7 +177,7 @@ func defaultTaskBackendFactory(logger *slog.Logger, environment map[string]strin
 		case "", "beads":
 			return beads.NewTaskBackendForSourceWithRunner(source, beads.CommandRunner{
 				Logger:          logger,
-				Environment:     environmentEntries(environment),
+				Environment:     environment,
 				DiagnosticAttrs: []slog.Attr{slog.String("repo_id", source.Repository.ID)},
 			}, logger)
 		default:
@@ -190,7 +190,7 @@ func defaultInspectLocalBeads(logger *slog.Logger, environment map[string]string
 	return func(path string, attrs ...slog.Attr) (beads.LocalInspection, error) {
 		runner := beads.NewInspectLocalRunner(logger, attrs...)
 		if commandRunner, ok := runner.(beads.CommandRunner); ok {
-			commandRunner.Environment = environmentEntries(environment)
+			commandRunner.Environment = environment
 			runner = commandRunner
 		}
 		return beads.InspectLocalWithRunner(path, runner)
@@ -202,32 +202,17 @@ func defaultInitializeBeads(logger *slog.Logger, environment map[string]string) 
 		return beads.InitializeManagedWithRunner(path, prefix, beads.CommandRunner{
 			Logger:          logger,
 			DiagnosticAttrs: attrs,
-			Environment:     environmentEntries(environment),
+			Environment:     environment,
 		})
 	}
 }
 
 func invocationEnvironmentSnapshot() map[string]string {
-	values := make(map[string]string)
-	for _, entry := range os.Environ() {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			values[key] = value
-		}
-	}
+	values := procenv.Snapshot()
 	for key, value := range agent.UsageCaptureEnvironment() {
 		values[key] = value
 	}
 	return values
-}
-
-func environmentEntries(values map[string]string) []string {
-	entries := make([]string, 0, len(values))
-	for key, value := range values {
-		entries = append(entries, key+"="+value)
-	}
-	slices.Sort(entries)
-	return entries
 }
 
 func (d *invocationDependencies) environmentValue(name string) string {
