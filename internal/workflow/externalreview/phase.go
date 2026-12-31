@@ -137,10 +137,10 @@ func (s *Service) Next(ctx context.Context, current work.State, intent Intent) (
 	if s.done {
 		return phaseexec.Return[Request, Outcome](Open{}), nil
 	}
-	return s.nextBranch(current, intent, url)
+	return s.nextBranch(current, intent)
 }
 
-func (s *Service) nextBranch(current work.State, intent Intent, url string) (phaseexec.Selection[Request, Outcome], error) {
+func (s *Service) nextBranch(current work.State, intent Intent) (phaseexec.Selection[Request, Outcome], error) {
 	opts, skipped, err := s.branchOptions(current, intent)
 	if err != nil {
 		return phaseexec.Selection[Request, Outcome]{}, err
@@ -162,7 +162,7 @@ func (s *Service) nextBranch(current work.State, intent Intent, url string) (pha
 	if s.branchResult.Status == branchsync.TaskBranchSyncConflicted {
 		if sync.ConflictResolution == nil {
 			if s.resolver == nil {
-				return phaseexec.Run[Request, Outcome](s.resolverSelectionOperation(ref, opts, url)), nil
+				return phaseexec.Run[Request, Outcome](s.resolverSelectionOperation(ref, opts)), nil
 			}
 			return phaseexec.Run[Request, Outcome](s.resolverOperation(ref, opts)), nil
 		}

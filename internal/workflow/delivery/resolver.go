@@ -38,27 +38,15 @@ func (s *Service) prepareResolver(owner work.AttemptRef, syncIndex int) phaseexe
 			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
 		}
 		sync := &p.DirectSyncs[syncIndex]
-		opts := branchsync.ConflictResolutionOptions{
-			Address:       syncAttemptRef(owner, syncIndex),
-			Repository:    s.Source.Repository,
-			Task:          s.Task,
+		prep := branchsync.ConflictResolutionPreparation{
+			RepoID:        s.Source.Repository.ID,
+			TaskID:        s.Task.ID,
 			Branch:        w.Context().TaskBranch,
 			Worktree:      w.Context().Directory,
-			DefaultBranch: sync.Destination.Branch,
 			ConflictFiles: append([]string(nil), sync.ConflictFiles...),
 		}
-		opts.RecordChildPID = func(pid int) error {
-			_, err := s.Runner.Commit(context.Background(), change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
-				if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) || p.DirectSyncs[syncIndex].Execution == nil || pid <= 0 || p.DirectSyncs[syncIndex].Execution.ChildPID != 0 {
-					return false, errors.New("direct resolver child identity changed")
-				}
-				p.DirectSyncs[syncIndex].Execution.ChildPID = pid
-				return true, nil
-			}))
-			return err
-		}
-		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			launch, err := s.ConflictResolver.PrepareSyncConflictResolution(ctx, opts)
+		return phaseexec.Prepared{Run: func(context.Context) phaseexec.Result {
+			launch, err := s.ConflictResolver.Prepare(prep)
 			if err == nil {
 				s.resolverLaunch = &launch
 			}
@@ -73,7 +61,7 @@ func (s *Service) runResolver(owner work.AttemptRef, syncIndex int) phaseexec.Op
 			return phaseexec.Prepared{}, phaseexec.ErrStaleInput
 		}
 		launch := *s.resolverLaunch
-		execution := launch.Execution
+		execution := launch.Execution()
 		execution.StartedAt, execution.SupervisorPID, execution.Address = time.Now().UTC(), os.Getpid(), syncAttemptRef(owner, syncIndex)
 		observed, err := taskstate.ObservedExecution(execution)
 		if err != nil {
@@ -93,7 +81,16 @@ func (s *Service) executeDirectResolver(
 	launch branchsync.PreparedConflictResolution,
 	execution taskstate.AgentExecution,
 ) phaseexec.Result {
-	exec := launch.Execute(ctx, execution)
+	exec := s.ConflictResolver.Execute(ctx, launch, execution, func(_ work.AttemptRef, pid int) error {
+		_, err := s.Runner.Commit(context.Background(), change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+			if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) || p.DirectSyncs[syncIndex].Execution == nil || pid <= 0 || p.DirectSyncs[syncIndex].Execution.ChildPID != 0 {
+				return false, errors.New("direct resolver child identity changed")
+			}
+			p.DirectSyncs[syncIndex].Execution.ChildPID = pid
+			return true, nil
+		}))
+		return err
+	})
 	result := exec.Result
 	s.pendingResolver.Retain(ctx, branchsync.PendingConflictResolutionOptions{
 		TaskID:        s.Task.ID,

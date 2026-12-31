@@ -7,6 +7,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/branchsync"
 	"github.com/hea3ven/orpheus/internal/workflow/delivery"
 	"github.com/hea3ven/orpheus/internal/workflow/externalreview"
 	"github.com/hea3ven/orpheus/internal/workflow/finalization"
@@ -18,6 +19,17 @@ type externalReviewMerged struct{}
 
 func (publicationDelivered) phaseOutcome() {}
 func (externalReviewMerged) phaseOutcome() {}
+
+func (s Controller) conflictResolver() branchsync.ConflictResolver {
+	return branchsync.ConflictResolver{
+		Paths:            s.Paths,
+		Launcher:         s.AgentLauncher,
+		UsageEnvironment: s.UsageCaptureEnv,
+		CaptureUsage:     s.CaptureUsage,
+		Presentation:     s.BranchSyncPresentation,
+		Logger:           s.Logger,
+	}
+}
 
 func (s Controller) newPublicationPhase(base resolvedTask) (*delivery.Service, error) {
 	backend, err := controllerBackend[delivery.Backend](s.BackendFactory, base.Source)
@@ -31,7 +43,7 @@ func (s Controller) newPublicationPhase(base resolvedTask) (*delivery.Service, e
 		Backend:          backend,
 		Git:              s.PublicationGit,
 		DirectGit:        s.DirectGit,
-		ConflictResolver: s.ConflictResolver,
+		ConflictResolver: s.conflictResolver(),
 		ProcessProbe:     s.ProcessProbe,
 		PRProvider:       s.PRProvider,
 		Runner:           s.runner(base.RepoID(), base.TaskID()),
@@ -78,7 +90,7 @@ func (s Controller) externalReviewDriver(inv *advanceInvocation) phaseDriver {
 		Task:             base.Task,
 		Git:              s.ExternalReviewGit,
 		PRProvider:       s.PRProvider,
-		ConflictResolver: s.ConflictResolver,
+		ConflictResolver: s.conflictResolver(),
 		ProcessProbe:     s.ProcessProbe,
 		Runner:           s.runner(base.RepoID(), base.TaskID()),
 		Reporter:         s.reporter(),
