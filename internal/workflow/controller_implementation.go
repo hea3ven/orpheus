@@ -37,7 +37,7 @@ func (s Controller) retryImplementation(ctx context.Context, current work.State,
 
 func (s Controller) preparationDriver(inv *advanceInvocation, resumed bool) (phaseDriver, error) {
 	base := inv.base
-	backend, err := s.BackendFactory(base.Source)
+	backend, err := controllerBackend[preparation.Backend](s.BackendFactory, base.Source)
 	if err != nil {
 		return phaseDriver{}, err
 	}
@@ -47,7 +47,7 @@ func (s Controller) preparationDriver(inv *advanceInvocation, resumed bool) (pha
 		Task:       base.Task,
 		Git:        s.DispatchGit,
 		Backend:    backend,
-		Parents:    s.Parents,
+		Parents:    s.relationships(),
 		Reporter:   s.reporter(),
 		Logger:     s.Logger,
 	}

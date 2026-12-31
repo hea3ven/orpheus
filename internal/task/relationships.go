@@ -14,7 +14,7 @@ import (
 // task is maintained, and reads never fall back across sources.
 type RelationshipReader struct {
 	Sources []RepositorySource
-	Factory func(RepositorySource) (Getter, error)
+	Factory BackendFactory
 }
 
 // Get reads a related item through its registered owner.
@@ -113,15 +113,11 @@ func (r RelationshipReader) readResolved(ctx context.Context, resolved ResolvedT
 	return item, nil
 }
 
-func listChildren(ctx context.Context, backend Getter, parentID string) ([]Task, error) {
+func listChildren(ctx context.Context, backend ReadBackend, parentID string) ([]Task, error) {
 	if lister, ok := backend.(FilteredLister); ok {
 		return lister.ListFiltered(ctx, ListFilter{ParentID: parentID})
 	}
-	lister, ok := backend.(Lister)
-	if !ok {
-		return nil, fmt.Errorf("task source does not support direct-child inventory")
-	}
-	listed, err := lister.List(ctx)
+	listed, err := backend.List(ctx)
 	if err != nil {
 		return nil, err
 	}

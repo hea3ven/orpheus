@@ -10,16 +10,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/publication"
 )
 
-// CreateBackend is the backend-neutral capability required to validate graph
-// references and create one task-tracker item.
-type CreateBackend interface {
-	Getter
-	CreateMutator
-}
-
-// CreateBackendFactory constructs a creation backend for one repository source.
-type CreateBackendFactory func(RepositorySource) (CreateBackend, error)
-
 // CreateRequest is a backend-neutral request to create one task or epic.
 type CreateRequest struct {
 	Priority           *int
@@ -45,7 +35,7 @@ type CreationSourceOptions struct {
 // concrete task source.
 type CreateService struct {
 	Sources        []RepositorySource
-	BackendFactory CreateBackendFactory
+	BackendFactory BackendFactory
 }
 
 // ResolveCreationSource selects the repository for a new item.
@@ -108,9 +98,16 @@ func (s CreateService) Create(ctx context.Context, source RepositorySource, requ
 	if err := validateRequiredExternalRef(source.Repository.TitleTemplate, opts.IssueType, opts.ExternalRef); err != nil {
 		return Task{}, err
 	}
-	backend, err := s.BackendFactory(source)
+	rawBackend, err := s.BackendFactory(source)
 	if err != nil {
 		return Task{}, creationFailure{message: fmt.Sprintf("cannot prepare task creation in repository %s", source.Repository.ID), cause: err}
+	}
+	backend, ok := rawBackend.(CreateMutator)
+	if !ok {
+		return Task{}, creationFailure{
+			message: fmt.Sprintf("cannot prepare task creation in repository %s", source.Repository.ID),
+			cause:   fmt.Errorf("backend for repository %s does not support creation", source.Repository.ID),
+		}
 	}
 	if err := s.validateRelations(ctx, opts); err != nil {
 		return Task{}, err
@@ -189,7 +186,7 @@ func validateRequiredExternalRef(template string, issueType IssueType, externalR
 }
 
 func (s CreateService) validateRelations(ctx context.Context, opts CreateOptions) error {
-	reader := RelationshipReader{Sources: s.Sources, Factory: func(source RepositorySource) (Getter, error) { return s.BackendFactory(source) }}
+	reader := RelationshipReader{Sources: s.Sources, Factory: s.BackendFactory}
 	if opts.ParentID != "" {
 		parent, err := reader.Get(ctx, opts.ParentID)
 		if err != nil {

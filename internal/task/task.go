@@ -465,20 +465,11 @@ type UpdateMutator interface {
 	Update(ctx context.Context, opts UpdateOptions) (Task, error)
 }
 
-// UpdateBackend is the backend capability set needed for task update orchestration.
-type UpdateBackend interface {
-	Getter
-	UpdateMutator
-}
-
-// UpdateBackendFactory constructs an update backend for one repository source.
-type UpdateBackendFactory func(RepositorySource) (UpdateBackend, error)
-
 // UpdateService applies Orpheus update policy independently of Cobra and any
 // concrete task source.
 type UpdateService struct {
 	Sources        []RepositorySource
-	BackendFactory UpdateBackendFactory
+	BackendFactory BackendFactory
 }
 
 // Update validates one request and updates it in source.
@@ -492,13 +483,13 @@ func (s UpdateService) Update(ctx context.Context, source RepositorySource, requ
 		return Task{}, err
 	}
 
-	backend, err := s.BackendFactory(source)
+	rawBackend, updater, err := s.updateBackend(source)
 	if err != nil {
-		return Task{}, updateFailure{message: fmt.Sprintf("cannot prepare task update in repository %s", source.Repository.ID), cause: err}
+		return Task{}, err
 	}
 
 	// Load current task to validate state and get current values
-	current, err := backend.Get(ctx, opts.ID)
+	current, err := rawBackend.Get(ctx, opts.ID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return Task{}, fmt.Errorf("task %q not found in repository %s", opts.ID, source.Repository.ID)
@@ -532,7 +523,7 @@ func (s UpdateService) Update(ctx context.Context, source RepositorySource, requ
 	if err != nil {
 		return Task{}, err
 	}
-	updated, err := backend.Update(ctx, opts)
+	updated, err := updater.Update(ctx, opts)
 	if err != nil {
 		return Task{}, updateFailure{message: fmt.Sprintf("cannot update task %q in repository %s", opts.ID, source.Repository.ID), cause: err}
 	}
@@ -540,6 +531,21 @@ func (s UpdateService) Update(ctx context.Context, source RepositorySource, requ
 		updated.IssueType = current.IssueType
 	}
 	return updated, nil
+}
+
+func (s UpdateService) updateBackend(source RepositorySource) (ReadBackend, UpdateMutator, error) {
+	rawBackend, err := s.BackendFactory(source)
+	if err != nil {
+		return nil, nil, updateFailure{message: fmt.Sprintf("cannot prepare task update in repository %s", source.Repository.ID), cause: err}
+	}
+	updater, ok := rawBackend.(UpdateMutator)
+	if !ok {
+		return nil, nil, updateFailure{
+			message: fmt.Sprintf("cannot prepare task update in repository %s", source.Repository.ID),
+			cause:   fmt.Errorf("backend for repository %s does not support required task operations", source.Repository.ID),
+		}
+	}
+	return rawBackend, updater, nil
 }
 
 func (s UpdateService) prepareRelations(source RepositorySource, opts UpdateOptions, current Task) (UpdateOptions, error) {
@@ -599,7 +605,7 @@ func (s UpdateService) validateRelations(ctx context.Context, opts UpdateOptions
 }
 
 func (s UpdateService) relationshipReader() RelationshipReader {
-	return RelationshipReader{Sources: s.Sources, Factory: func(source RepositorySource) (Getter, error) { return s.BackendFactory(source) }}
+	return RelationshipReader{Sources: s.Sources, Factory: s.BackendFactory}
 }
 
 func existingBlockingDependencyIDs(current Task, requested []string) []string {

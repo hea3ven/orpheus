@@ -148,11 +148,7 @@ func (s *Service) validateInitialParent(ctx context.Context, item task.Task) err
 	if item.Status != task.StatusOpen || parentID == "" {
 		return nil
 	}
-	reader := s.Parents
-	if reader == nil {
-		reader = s.Backend
-	}
-	parent, err := reader.Get(ctx, parentID)
+	parent, err := s.Parents.Get(ctx, parentID)
 	if err != nil {
 		return fmt.Errorf("cannot inspect immediate parent epic %s before dispatching %s: %w", parentID, item.ID, err)
 	}

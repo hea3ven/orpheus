@@ -1331,10 +1331,8 @@ func buildTaskEditUpdateOptions(taskID string, editOpts taskEditOptions) taskmod
 
 func taskEditUpdateService(deps *invocationDependencies, taskCtx taskContext) taskmodel.UpdateService {
 	return taskmodel.UpdateService{
-		Sources: taskCtx.Sources,
-		BackendFactory: func(source taskmodel.RepositorySource) (taskmodel.UpdateBackend, error) {
-			return invocationTaskBackend[taskmodel.UpdateBackend](deps, source)
-		},
+		Sources:        taskCtx.Sources,
+		BackendFactory: deps.taskBackendFactory,
 	}
 }
 

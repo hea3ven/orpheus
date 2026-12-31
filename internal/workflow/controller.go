@@ -29,30 +29,16 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-// ControllerBackend is the task-source capability set required by workflow
-// progression across preparation, implementation, review, publication, and finalization.
-type ControllerBackend interface {
-	preparation.Backend
-	delivery.Backend
-	finalization.Backend
-	task.CreateMutator
-}
-
-// ControllerBackendFactory creates a workflow-capable backend for one repository.
-type ControllerBackendFactory func(task.RepositorySource) (ControllerBackend, error)
-
 // Controller drives persisted workflow phases and applies their typed transitions.
 // Each driver owns its sequence of operations; inspection does not select work.
 type Controller struct {
 	Paths          state.Paths
 	Sources        []task.RepositorySource
-	BackendFactory ControllerBackendFactory
-	ScanFactory    task.BackendFactory
+	BackendFactory task.BackendFactory
 	Store          taskstate.Store
 	Reporter       progress.Reporter
 	Logger         *slog.Logger
 	ProcessProbe   phaseexec.ProcessProbe
-	Parents        task.Getter
 	DispatchGit    preparation.Git
 	OutputGit      implementation.OutputGit
 	CandidateGit   review.ReviewCandidateGit
@@ -170,6 +156,23 @@ func (s Controller) Advance(ctx context.Context, opts AdvanceOptions) (AdvanceRe
 
 // ErrProgressUnavailable means frontend output failed without answering a decision.
 var ErrProgressUnavailable = errors.New("render workflow context")
+
+func (s Controller) relationships() task.RelationshipReader {
+	return task.RelationshipReader{Sources: s.Sources, Factory: s.BackendFactory}
+}
+
+func controllerBackend[T any](factory task.BackendFactory, source task.RepositorySource) (T, error) {
+	var zero T
+	backend, err := factory(source)
+	if err != nil {
+		return zero, err
+	}
+	typed, ok := backend.(T)
+	if !ok {
+		return zero, fmt.Errorf("backend for repository %s does not support required task operations", source.Repository.ID)
+	}
+	return typed, nil
+}
 
 func (s Controller) reporter() progress.Reporter {
 	return progress.OrNop(s.Reporter)

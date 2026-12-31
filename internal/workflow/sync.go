@@ -32,7 +32,7 @@ func (s Controller) DiscoverSyncCandidates(ctx context.Context) ([]SyncCandidate
 	candidates := make([]SyncCandidate, 0)
 	failures := make([]SyncFailure, 0)
 	for _, source := range s.Sources {
-		backend, err := s.scanBackend(source)
+		backend, err := s.BackendFactory(source)
 		if err != nil {
 			failures = append(failures, SyncFailure{
 				Repository: source.Repository,
@@ -57,13 +57,6 @@ func (s Controller) DiscoverSyncCandidates(ctx context.Context) ([]SyncCandidate
 		failures = append(failures, repoFailures...)
 	}
 	return candidates, failures
-}
-
-func (s Controller) scanBackend(source task.RepositorySource) (task.Lister, error) {
-	if s.ScanFactory != nil {
-		return s.ScanFactory(source)
-	}
-	return s.BackendFactory(source)
 }
 
 func (s Controller) syncCandidatesForTasks(

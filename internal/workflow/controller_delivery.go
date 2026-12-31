@@ -20,7 +20,7 @@ func (publicationDelivered) phaseOutcome() {}
 func (externalReviewMerged) phaseOutcome() {}
 
 func (s Controller) newPublicationPhase(base resolvedTask) (*delivery.Service, error) {
-	backend, err := s.BackendFactory(base.Source)
+	backend, err := controllerBackend[delivery.Backend](s.BackendFactory, base.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func (s Controller) finishExternalReview(inv *advanceInvocation, outcome externa
 
 func (s Controller) finalizationDriver(inv *advanceInvocation, resumed, liveHandoff bool) (phaseDriver, error) {
 	base := inv.base
-	backend, err := s.BackendFactory(base.Source)
+	backend, err := controllerBackend[finalization.Backend](s.BackendFactory, base.Source)
 	if err != nil {
 		return phaseDriver{}, err
 	}
