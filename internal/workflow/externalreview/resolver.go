@@ -30,7 +30,7 @@ func (s *Service) resolverSelectionOperation(ref work.AttemptRef, opts branchsyn
 			prepared, err := s.ConflictResolver.PrepareSyncConflictResolution(ctx, branchsync.ConflictResolutionOptions{
 				Address: ref, Repository: s.Repository, Task: s.Task.Clone(), Branch: opts.Branch, Worktree: opts.Worktree, DefaultBranch: opts.DefaultBranch, PRURL: url, ConflictFiles: append([]string(nil), s.branchResult.ConflictFiles...),
 				RecordChildPID: func(pid int) error {
-					_, err := s.Checkpoint(context.Background(), branchChange(ref, func(sync *work.BranchSync) error {
+					_, err := s.Runner.Commit(context.Background(), branchChange(ref, func(sync *work.BranchSync) error {
 						if sync.ConflictResolution == nil {
 							return errors.New("resolver execution is not recorded")
 						}
@@ -67,7 +67,7 @@ func (s *Service) resolverOperation(ref work.AttemptRef, opts branchsync.TaskBra
 		}
 		files := append([]string(nil), s.branchResult.ConflictFiles...)
 		return phaseexec.Prepared{ReloadAfterEffect: true, Run: func(ctx context.Context) phaseexec.Result {
-			_, err := s.Checkpoint(ctx, branchChange(ref, func(sync *work.BranchSync) error {
+			_, err := s.Runner.Commit(ctx, branchChange(ref, func(sync *work.BranchSync) error {
 				sync.ConflictResolution = &work.ConflictResolution{Files: files, Execution: execution}
 				return nil
 			}))
@@ -140,6 +140,6 @@ func (s *Service) recordResolverResult(ctx context.Context, ref work.AttemptRef,
 		taskstate.ApplyObservedUsage(execution, result.Usage, time.Now().UTC())
 		return true, nil
 	}
-	_, processErr, usageErr = (phaseexec.AgentResults{Commit: s.Checkpoint}).ProcessThenUsage(ctx, process, usage)
+	_, processErr, usageErr = (phaseexec.AgentResults{Commit: s.Runner.Commit}).ProcessThenUsage(ctx, process, usage)
 	return usageErr == nil, processErr, usageErr
 }

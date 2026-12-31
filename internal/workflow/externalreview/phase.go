@@ -29,8 +29,7 @@ type Service struct {
 	PRProvider       pullrequest.Provider
 	ConflictResolver branchsync.ConflictResolver
 	ProcessProbe     phaseexec.ProcessProbe
-	Load             func(context.Context) (work.State, error)
-	Checkpoint       func(context.Context, phaseexec.Change) (work.State, error)
+	Runner           phaseexec.Runner
 	Reporter         progress.Reporter
 	Logger           *slog.Logger
 
@@ -88,14 +87,9 @@ func HasActiveSync(current work.State) bool {
 
 // Execute runs one external-review operation, expands unverified resolver
 // output on failure, and reports progress against the saved state.
-func (s *Service) Execute(
-	ctx context.Context,
-	current work.State,
-	op phaseexec.Operation,
-	execute func(context.Context, work.State, phaseexec.Operation) (work.State, error),
-) (work.State, error) {
+func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
 	s.afterExecute = nil
-	saved, err := execute(ctx, current, op)
+	saved, err := s.Runner.Execute(ctx, current, op)
 	s.pendingResolver.CompleteOnError(ctx, err)
 	afterExecute := s.afterExecute
 	s.afterExecute = nil

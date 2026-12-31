@@ -30,6 +30,7 @@ type Service struct {
 	Task        task.Task
 	Backend     Backend
 	Git         tasktarget.CleanupGit
+	Runner      phaseexec.Runner
 	Reporter    progress.Reporter
 	LiveHandoff bool
 
@@ -126,11 +127,11 @@ func (s *Service) Next(current work.State) (PhaseSelection, error) {
 
 // Execute runs one finalization operation. A failed cleanup receipt does not
 // undo an observed cleanup outcome or drive another selection.
-func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
+func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
 	_, final, _ := selected(&current)
 	closureRecorded := final != nil && final.Closure != nil
 	s.afterExecute = nil
-	committed, err := execute(ctx, current, op)
+	committed, err := s.Runner.Execute(ctx, current, op)
 	afterExecute := s.afterExecute
 	s.afterExecute = nil
 	if afterExecute != nil {
