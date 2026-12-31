@@ -4,11 +4,9 @@ package cli_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	"io"
-	"log/slog"
 	"path/filepath"
 	"slices"
 
@@ -50,9 +48,7 @@ func (base *workflowFixture) withTaskRunner() *taskWorkflowFixture {
 	fixture.options.Dependencies.ProcessProbe = func(pid int) (agentexec.ProcessLiveness, error) {
 		return agentexec.ProcessUnknown, fmt.Errorf("unexpected process probe for PID %d", pid)
 	}
-	fixture.options.Dependencies.ReviewEffects.CaptureCandidate = func(context.Context, string, review.CommittedCandidate, *slog.Logger, ...slog.Attr) (review.CandidateCheck, error) {
-		return nil, errors.New("unexpected review candidate inspection")
-	}
+	fixture.options.Dependencies.ReviewCandidateGit = &memoryWorktreeRepo{}
 	base.t.Cleanup(func() {
 		assert.Empty(base.t, launcher.outcomes, "all scripted agent outcomes must be consumed")
 	})

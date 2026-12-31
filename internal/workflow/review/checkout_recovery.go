@@ -40,7 +40,7 @@ type checkoutRecoveryOutcome struct{ Restored bool }
 // checkoutRecovery owns read-only recovery selection and confirmed restoration.
 // The failed review evidence is never replaced by a successful rollback.
 type checkoutRecovery struct {
-	Restore func(context.Context, string, CommittedCandidate) error
+	Git committedCandidateGit
 
 	answered         bool
 	restoreAttempted bool
@@ -83,13 +83,9 @@ func (s *checkoutRecovery) Respond(current work.State, id phaseexec.InputID, ans
 			if !answer.Restore {
 				return phaseexec.Result{}
 			}
-			restore := s.Restore
-			if restore == nil {
-				restore = restoreLocalCandidate
-			}
 			f := request.Failure
 			s.restoreAttempted = true
-			restoreErr := restore(ctx, f.Workdir, f.Candidate)
+			restoreErr := restoreCommittedCandidate(ctx, s.Git, f.Workdir, f.Candidate)
 			s.restored = restoreErr == nil
 			s.restoreErr = restoreErr
 			var effectErr error

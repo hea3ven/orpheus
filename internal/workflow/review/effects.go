@@ -3,7 +3,6 @@ package review
 import (
 	"context"
 	"io"
-	"log/slog"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
@@ -12,15 +11,14 @@ import (
 	revisions "github.com/hea3ven/orpheus/internal/workflow/revision"
 )
 
-// Effects supplies the external candidate and command operations of a pipeline.
-// Nil fields retain the local Git and child-process adapters. Pipeline decisions,
-// findings, prompts, and persistence always remain in the review phase.
+// Effects supplies external command, diff viewer, and usage capture operations
+// of a pipeline. Nil fields retain the local child-process and telemetry
+// adapters. Candidate verification, checkout restoration, pipeline decisions,
+// findings, prompts, and persistence always remain in review.
 type Effects struct {
-	CaptureCandidate func(context.Context, string, CommittedCandidate, *slog.Logger, ...slog.Attr) (CandidateCheck, error)
-	RestoreCandidate func(context.Context, string, CommittedCandidate) error
-	RunCommand       func(CommandOptions) (*int, error)
-	ViewDiff         func(reviewviewer.Request) ([]reviewviewer.Note, error)
-	CaptureUsage     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	RunCommand   func(CommandOptions) (*int, error)
+	ViewDiff     func(reviewviewer.Request) ([]reviewviewer.Note, error)
+	CaptureUsage func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
 }
 
 // CommittedCandidate is the exact retained output and attached branch evaluated
@@ -29,9 +27,6 @@ type CommittedCandidate struct {
 	Identity gitmeta.CheckoutIdentity
 	Revision revisions.Record
 }
-
-// CandidateCheck detects Git-visible violations without restoring anything.
-type CandidateCheck func() error
 
 // CommandOptions describes a review check.
 // RunCommand returns a nil exit code for start failures. Exit errors implement
@@ -45,6 +40,13 @@ type CommandOptions struct {
 	Stderr      io.Writer
 }
 
+func normalizePhaseOptions(opts PhaseOptions) PhaseOptions {
+	if opts.CandidateGit == nil {
+		opts.CandidateGit = gitmeta.Commands{}
+	}
+	return opts
+}
+
 // normalizePipelineRunOptions resolves the local defaults before step execution.
 func normalizePipelineRunOptions(opts pipelineRunOptions) pipelineRunOptions {
 	if opts.Presentation.Stdout == nil {
@@ -56,19 +58,7 @@ func normalizePipelineRunOptions(opts pipelineRunOptions) pipelineRunOptions {
 	if opts.CandidateGit == nil {
 		opts.CandidateGit = gitmeta.Commands{}
 	}
-
-	if opts.Effects.CaptureCandidate == nil {
-		opts.Effects.CaptureCandidate = captureLocalCandidate
-	}
 	return opts
-}
-
-func captureLocalCandidate(ctx context.Context, workdir string, candidate CommittedCandidate, _ *slog.Logger, _ ...slog.Attr) (CandidateCheck, error) {
-	return CaptureCommittedCandidate(ctx, gitmeta.Commands{}, workdir, candidate)
-}
-
-func restoreLocalCandidate(ctx context.Context, dir string, candidate CommittedCandidate) error {
-	return RestoreCommittedCandidate(ctx, gitmeta.Commands{}, dir, candidate)
 }
 
 func openLocalViewer(opts pipelineRunOptions, step Step, request reviewviewer.Request) ([]reviewviewer.Note, error) {

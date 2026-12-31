@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,7 +19,6 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -234,24 +232,11 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 				checkout.write("unresolved.txt", "mutated before unresolved exit\n")
 			},
 		}
-		verifyCalls := 0
-		baseCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-		f.options.Dependencies.ReviewEffects.CaptureCandidate = func(ctx context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-			check, err := baseCapture(ctx, dir, candidate, logger, attrs...)
-			if err != nil {
-				return nil, err
-			}
-			return func() error {
-				verifyCalls++
-				return check()
-			}, nil
-		}
 
 		_, stderr, err := f.runError("q\n", "task", "run", id)
 
 		require.ErrorContains(t, err, "reviewer exit is unresolved")
 		require.ErrorContains(t, err, "changes preserved")
-		assert.Equal(t, 1, verifyCalls, "unresolved reviewer exit must verify checkout once")
 		assert.Contains(t, stderr, "    ! Reviewer process outcome unknown\n")
 		assert.NotContains(t, stderr, "Reviewer process outcome unknown (")
 		assert.Equal(t, 1, strings.Count(stderr, "Reviewer process outcome unknown"))
@@ -320,32 +305,28 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 			f := newCommandWorkflow(t).withTaskRunner()
 			id, _ := f.withCapturedImplementation()
 			f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
+			reviewerRan := false
 			f.reviewers(semanticAgentOutcome{
 				verdict: "approve",
 				runCommands: func(cli.CommandOptions) error {
 					time.Sleep(5 * time.Second)
+					reviewerRan = true
 					return nil
 				},
 			})
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			verifyCalls := 0
-			origCapture := f.options.Dependencies.ReviewEffects.CaptureCandidate
-			f.options.Dependencies.ReviewEffects.CaptureCandidate = func(c context.Context, dir string, candidate review.CommittedCandidate, logger *slog.Logger, attrs ...slog.Attr) (review.CandidateCheck, error) {
-				check, err := origCapture(c, dir, candidate, logger, attrs...)
-				if err != nil {
-					return nil, err
-				}
-				return func() error {
-					verifyCalls++
-					time.Sleep(11 * time.Second)
-					if err := check(); err != nil {
-						return err
+			canceledAfterCheck := false
+			f.options.Dependencies.ReviewCandidateGit = afterStatusCheckGit{
+				ReviewCandidateGit: f.options.Dependencies.ReviewCandidateGit,
+				afterCleanCheck: func() {
+					if reviewerRan && !canceledAfterCheck {
+						canceledAfterCheck = true
+						time.Sleep(11 * time.Second)
+						cancel()
 					}
-					cancel()
-					return nil
-				}, nil
+				},
 			}
 
 			var stdout, stderr bytes.Buffer
@@ -357,7 +338,6 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 			err := command.ExecuteContext(ctx)
 
 			require.ErrorIs(t, err, context.Canceled)
-			assert.Equal(t, 1, verifyCalls, "cancellation after completed verification must not repeat checkout verification")
 			assert.Contains(t, stderr.String(), "    ! Reviewer canceled (5s)\n")
 			assert.NotContains(t, stderr.String(), "(16s)", "execution duration must exclude subsequent checkout verification")
 			assert.Equal(t, 1, strings.Count(stderr.String(), "Reviewer canceled"))

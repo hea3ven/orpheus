@@ -35,7 +35,7 @@ const (
 type pipelineStep struct {
 	step                 Step
 	index                int
-	check                CandidateCheck
+	check                candidateCheck
 	verification         checkoutVerification
 	resumedDecision      bool
 	notified             bool
@@ -237,7 +237,7 @@ func (s *pipelineExecution) captureOperation() phaseexec.Operation {
 			return phaseexec.Prepared{}, err
 		}
 		return phaseexec.Prepared{Run: func(ctx context.Context) phaseexec.Result {
-			check, err := opts.Effects.CaptureCandidate(ctx, opts.Workdir, candidate, opts.Logger, reviewStepAttrs(opts, a.step)...)
+			check, err := captureCommittedCandidate(ctx, opts.CandidateGit, opts.Workdir, candidate)
 			if err != nil {
 				cause := fmt.Errorf("admit committed review revision: %w", err)
 				return phaseexec.Result{Update: AdmissionFailureChange(opts.Attempt.Address, cause), Err: cause}
