@@ -103,13 +103,7 @@ func (s *Service) recoverFailureWithStatus(ctx context.Context, recovery syncRec
 }
 
 func (s *Service) checkResolverRecovery(ctx context.Context) error {
-	load := s.Load
-	if load == nil {
-		load = func(loadCtx context.Context) (work.State, error) {
-			return s.Checkpoint(loadCtx, nil)
-		}
-	}
-	current, err := load(context.WithoutCancel(ctx))
+	current, err := s.Runner.Load(context.WithoutCancel(ctx))
 	if err != nil {
 		s.reportSyncUnresolved("could not inspect resolver state", true)
 		return err

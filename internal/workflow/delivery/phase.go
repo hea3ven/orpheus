@@ -35,7 +35,7 @@ type Service struct {
 	PRProvider                 pullrequest.Provider
 	ConflictResolver           branchsync.ConflictResolver
 	ProcessProbe               phaseexec.ProcessProbe
-	Commit                     func(context.Context, phaseexec.Change) (work.State, error)
+	Runner                     phaseexec.Runner
 	Reporter                   progress.Reporter
 	PromptRecovery             RecoveryPrompt
 	Logger                     *slog.Logger
@@ -128,12 +128,12 @@ func (s *Service) Next(ctx context.Context, current work.State) (selection Phase
 
 // Execute runs one delivery operation, invokes any operation-registered
 // post-commit reporting hook, and logs newly confirmed delivery.
-func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation, execute func(context.Context, work.State, phaseexec.Operation) (work.State, error)) (work.State, error) {
+func (s *Service) Execute(ctx context.Context, current work.State, op phaseexec.Operation) (work.State, error) {
 	before := latestPublication(current)
 	delivered := before != nil && before.Delivery != nil
 	s.afterExecute = nil
 	s.afterResolverRun = nil
-	saved, err := execute(ctx, current, op)
+	saved, err := s.Runner.Execute(ctx, current, op)
 	afterResolverRun := s.afterResolverRun
 	s.afterResolverRun = nil
 	if afterResolverRun != nil {

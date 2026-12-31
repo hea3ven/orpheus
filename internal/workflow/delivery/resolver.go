@@ -48,7 +48,7 @@ func (s *Service) prepareResolver(owner work.AttemptRef, syncIndex int) phaseexe
 			ConflictFiles: append([]string(nil), sync.ConflictFiles...),
 		}
 		opts.RecordChildPID = func(pid int) error {
-			_, err := s.Commit(context.Background(), change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
+			_, err := s.Runner.Commit(context.Background(), change(owner, func(_ *work.State, _ *work.Workflow, p *work.PublicationPhase) (bool, error) {
 				if syncIndex < 0 || syncIndex >= len(p.DirectSyncs) || p.DirectSyncs[syncIndex].Execution == nil || pid <= 0 || p.DirectSyncs[syncIndex].Execution.ChildPID != 0 {
 					return false, errors.New("direct resolver child identity changed")
 				}
