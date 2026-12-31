@@ -66,7 +66,7 @@ type PhaseSelection = phaseexec.Selection[struct{}, PhaseOutcome]
 // Next selects one operation or hands off retry or captured output.
 func (s *Phase) Next(_ context.Context, current work.State) (PhaseSelection, error) {
 	if s.dispatch != nil {
-		selected, err := s.dispatch.Next(current, *s.startOpts)
+		selected, err := s.dispatch.Next(current, s.opts.Runner, *s.startOpts)
 		if err != nil {
 			return PhaseSelection{}, err
 		}

@@ -140,6 +140,6 @@ func (s *Service) recordResolverResult(ctx context.Context, ref work.AttemptRef,
 		taskstate.ApplyObservedUsage(execution, result.Usage, time.Now().UTC())
 		return true, nil
 	}
-	_, processErr, usageErr = (phaseexec.AgentResults{Commit: s.Runner.Commit}).ProcessThenUsage(ctx, process, usage)
+	_, processErr, usageErr = s.Runner.CommitPair(ctx, process, usage)
 	return usageErr == nil, processErr, usageErr
 }

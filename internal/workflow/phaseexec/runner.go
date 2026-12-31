@@ -140,31 +140,17 @@ func IsSaveError(err error) bool {
 	return errors.As(err, &target)
 }
 
-// AgentResults retains the deliberately independent write orderings. A failed
-// first write never suppresses the second attempt or its error.
-type AgentResults struct {
-	Commit func(context.Context, Change) (work.State, error)
-}
-
-// The errors are returned separately in write order so phase owners can retain
-// their purpose-specific diagnostics without merging the persistence attempts.
-func (r AgentResults) UsageThenProcess(ctx context.Context, usage, process Change) (work.State, error, error) {
+// CommitPair commits two independent changes in order after detaching caller
+// cancellation. A failed first write never suppresses the second attempt or its
+// error. Errors are returned separately in write order alongside the latest
+// successfully committed state when available.
+func (r Runner) CommitPair(ctx context.Context, first, second Change) (work.State, error, error) {
 	ctx = context.WithoutCancel(ctx)
-	firstState, first := r.Commit(ctx, usage)
-	secondState, second := r.Commit(ctx, process)
+	firstState, firstErr := r.Commit(ctx, first)
+	secondState, secondErr := r.Commit(ctx, second)
 	current := secondState
-	if second != nil && first == nil {
+	if secondErr != nil && firstErr == nil {
 		current = firstState
 	}
-	return current, first, second
-}
-func (r AgentResults) ProcessThenUsage(ctx context.Context, process, usage Change) (work.State, error, error) {
-	ctx = context.WithoutCancel(ctx)
-	firstState, first := r.Commit(ctx, process)
-	secondState, second := r.Commit(ctx, usage)
-	current := secondState
-	if second != nil && first == nil {
-		current = firstState
-	}
-	return current, first, second
+	return current, firstErr, secondErr
 }

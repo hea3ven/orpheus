@@ -10,7 +10,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
-	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 	"github.com/hea3ven/orpheus/internal/workflow/preparation"
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
@@ -27,7 +26,6 @@ type Dispatch struct {
 	owner                *work.AttemptRef
 	executed             bool
 	Run                  func(context.Context, ImplementationRun) ImplementationExecution
-	Results              phaseexec.AgentResults
 }
 
 func (s *Dispatch) reporter() progress.Reporter {
