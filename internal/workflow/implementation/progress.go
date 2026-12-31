@@ -13,7 +13,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/progress"
 )
 
-func buildLaunchContextFields(current work.State, p *work.ImplementationPhase, start DispatchStartResult) []progress.Field {
+func buildLaunchContextFields(current work.State, p *work.ImplementationPhase, start dispatchStartResult) []progress.Field {
 	fields := make([]progress.Field, 0, 4)
 	if start.Attempt.Attempt > 1 {
 		fields = append(fields, progress.Fieldf("Attempt", "%d", start.Attempt.Attempt))

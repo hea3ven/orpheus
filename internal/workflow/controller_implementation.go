@@ -82,9 +82,11 @@ func (s Controller) implementationEntry(ctx context.Context, inv *advanceInvocat
 		Paths:                s.Paths,
 		Logger:               s.Logger,
 		Reporter:             s.reporter(),
+		AgentLauncher:        s.AgentLauncher,
 		UsageCaptureEnv:      s.UsageCaptureEnv,
+		CaptureUsage:         s.CaptureUsage,
 		InspectResumeSession: s.InspectResumeSession,
-		Run:                  s.AgentRunner.RunImplementation,
+		Presentation:         s.ImplementationPresentation,
 	}
 	opts := implementation.DispatchStartOptions{
 		TaskID:         base.TaskID(),

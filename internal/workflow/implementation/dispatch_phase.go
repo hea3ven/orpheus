@@ -4,32 +4,36 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// AgentRunner supplies the frontend's attached launcher and execution streams.
-type AgentRunner interface {
-	RunImplementation(context.Context, ImplementationRun) ImplementationExecution
+// Presentation supplies frontend-owned streams, output routing, and usage
+// warnings for Implementation without exposing execution or persistence.
+type Presentation struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+
+	OpenOutput           func(interactive bool) phaseexec.ProcessOutput
+	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
 }
 
-// ImplementationExecution pairs the observed agent result with an optional
-// one-shot callback that finalizes the frontend's live output display and
-// releases deferred diagnostics once execution accounting has settled.
-type ImplementationExecution struct {
-	Result       agent.ExecutionResult
-	FinishOutput func(phaseexec.OutputDisposition)
-}
-
-type ImplementationRun struct {
-	RepoID string
-	TaskID string
-	Start  DispatchStartResult
+func (p Presentation) openOutput(interactive bool) phaseexec.ProcessOutput {
+	if p.OpenOutput != nil {
+		return p.OpenOutput(interactive)
+	}
+	return phaseexec.ProcessOutput{Stdout: p.Stdout, Stderr: p.Stderr}
 }
 
 type ExecutionFinished struct {
@@ -100,16 +104,16 @@ func (s *Dispatch) reserve(opts DispatchStartOptions) phaseexec.Operation {
 	}}
 }
 
-func (s *Dispatch) startResult(current work.State, opts DispatchStartOptions) (DispatchStartResult, error) {
+func (s *Dispatch) startResult(current work.State, opts DispatchStartOptions) (dispatchStartResult, error) {
 	view, err := taskstate.Project(current)
 	if err != nil {
-		return DispatchStartResult{}, err
+		return dispatchStartResult{}, err
 	}
 	run, ok := taskstate.LatestRun(view)
 	if !ok || s.owner == nil || !s.owner.Equal(run.Address) {
-		return DispatchStartResult{}, errors.New("implementation no longer owns its result")
+		return dispatchStartResult{}, errors.New("implementation no longer owns its result")
 	}
-	return DispatchStartResult{Repository: opts.Source.Repository, Task: opts.Task, Setup: opts.Setup, Prepared: *s.prepared, Attempt: run, ExecutionDir: opts.Setup.WorktreePath}, nil
+	return dispatchStartResult{Setup: opts.Setup, Prepared: *s.prepared, Attempt: run, ExecutionDir: opts.Setup.WorktreePath}, nil
 }
 
 func (s *Dispatch) executionOperation(runner phaseexec.Runner, opts DispatchStartOptions) phaseexec.Operation {
@@ -120,9 +124,6 @@ func (s *Dispatch) executionOperation(runner phaseexec.Runner, opts DispatchStar
 		}
 		if _, running := p.Execution.Process.(*work.RunningProcess); !running {
 			return phaseexec.Prepared{}, errors.New("implementation is no longer reserved for attached execution")
-		}
-		if s.Run == nil {
-			return phaseexec.Prepared{}, errors.New("implementation execution is required")
 		}
 		start, err := s.startResult(*current, opts)
 		if err != nil {
@@ -137,19 +138,110 @@ func (s *Dispatch) executionOperation(runner phaseexec.Runner, opts DispatchStar
 				s.executed = true
 				return phaseexec.Result{Err: err}
 			}
-			exec := s.Run(ctx, ImplementationRun{RepoID: repoID, TaskID: taskID, Start: start})
-			if exec.FinishOutput != nil {
-				defer exec.FinishOutput(phaseexec.OutputExpanded)
+			output := s.Presentation.openOutput(start.Attempt.Execution.Interactive)
+			var result agent.ExecutionResult
+			var finishOnce sync.Once
+			finishOutput := func(disposition phaseexec.OutputDisposition) {
+				finishOnce.Do(func() {
+					output.Close(disposition)
+					if s.Presentation.ReportAmbiguousUsage != nil {
+						s.Presentation.ReportAmbiguousUsage(start.Attempt.Execution.Harness, result.Usage)
+					}
+				})
 			}
-			recorded := recordExecution(ctx, runner, start.Attempt.Address, exec.Result)
+			defer finishOutput(phaseexec.OutputExpanded)
+			result = s.launchAgent(ctx, runner, repoID, taskID, start, output)
+			recorded := recordExecution(ctx, runner, start.Attempt.Address, result)
 			s.executed = true
-			if exec.FinishOutput != nil {
-				exec.FinishOutput(executionOutputDisposition(ctx, exec.Result, recorded))
-			}
-			reportExecutionResult(s.reporter(), opts.TaskID, startedAt, exec.Result, recorded)
+			finishOutput(executionOutputDisposition(ctx, result, recorded))
+			reportExecutionResult(s.reporter(), opts.TaskID, startedAt, result, recorded)
 			return phaseexec.Result{Err: recorded.err}
 		}}, nil
 	}}
+}
+
+func (s *Dispatch) launchAgent(
+	ctx context.Context,
+	runner phaseexec.Runner,
+	repoID string,
+	taskID string,
+	start dispatchStartResult,
+	output phaseexec.ProcessOutput,
+) agent.ExecutionResult {
+	span := logging.Start(ctx, s.Logger, "attached agent process", processAttrs(repoID, taskID, start)...)
+	attached := phaseexec.AttachedAgents{
+		Launcher: s.AgentLauncher,
+		RecordPID: func(owner work.AttemptRef, pid int) error {
+			return RecordChildPID(runner, owner, pid)
+		},
+	}
+	env := make(map[string]string, 2)
+	s.Paths.PropagateEnvironment(env)
+	result := attached.Run(ctx, start.Attempt.Address, phaseexec.AgentRun{
+		Prepared:         start.Prepared,
+		Execution:        start.Attempt.Execution,
+		Workdir:          start.ExecutionDir,
+		Branch:           start.Setup.Branch,
+		Environment:      env,
+		Stdin:            s.Presentation.Stdin,
+		Stdout:           output.Stdout,
+		Stderr:           output.Stderr,
+		UsageEnvironment: s.usageCaptureEnvironment(),
+		CaptureUsage:     s.CaptureUsage,
+		Logger:           s.Logger,
+		Attempt:          start.Attempt.Attempt,
+	})
+	if result.Err == nil {
+		span.Finish(ctx, logging.StatusSuccess, slog.String("lifecycle_outcome", "success"), slog.Int("exit_code", 0))
+	} else {
+		span.Finish(ctx, processStatus(ctx, result.Err), processOutcomeAttrs(ctx, result.Err)...)
+	}
+	return result
+}
+
+func processAttrs(repoID string, taskID string, start dispatchStartResult) []slog.Attr {
+	return []slog.Attr{
+		slog.String("component", "workflow"),
+		slog.String("operation", "task_run_agent_process"),
+		slog.String("repo_id", repoID),
+		slog.String("task_id", taskID),
+		slog.Int("attempt", start.Attempt.Attempt),
+		slog.String("purpose", string(start.Attempt.Execution.Purpose)),
+		slog.String("agent", start.Attempt.Execution.Agent),
+		slog.String("profile", start.Attempt.Execution.Profile),
+		slog.String("harness", start.Attempt.Execution.Harness),
+		slog.Int("arg_count", len(start.Attempt.Execution.Args)),
+		slog.String("execution_dir", start.ExecutionDir),
+		slog.String("branch", start.Setup.Branch),
+		slog.String("worktree_lifecycle", string(start.Setup.Lifecycle)),
+	}
+}
+
+func processStatus(ctx context.Context, err error) string {
+	if processCanceled(ctx, err) {
+		return "canceled"
+	}
+	return logging.StatusFailure
+}
+
+func processOutcomeAttrs(ctx context.Context, err error) []slog.Attr {
+	outcome := "runtime_failure"
+	if processCanceled(ctx, err) {
+		outcome = "canceled"
+	} else if agentexec.IsStartError(err) {
+		outcome = "start_failure"
+	} else if _, ok := logging.ExitCode(err); ok {
+		outcome = "nonzero_exit"
+	}
+	attrs := []slog.Attr{slog.String("lifecycle_outcome", outcome)}
+	if exitCode, ok := logging.ExitCode(err); ok {
+		attrs = append(attrs, slog.Int("exit_code", exitCode))
+	}
+	return attrs
+}
+
+func processCanceled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 }
 
 type executionRecord struct {

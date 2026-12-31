@@ -44,20 +44,21 @@ type Controller struct {
 	CandidateGit   review.ReviewCandidateGit
 	ReviewEffects  review.Effects
 
-	AgentRunner          implementation.AgentRunner
-	AgentLauncher        agentexec.Launcher
-	Environment          map[string]string
-	RandIntN             func(int) int
-	UsageCaptureEnv      map[string]string
-	InspectResumeSession agent.ResumeSessionInspector
-	ReviewPresentation   review.Presentation
-	PublicationPrompt    delivery.RecoveryPrompt
-	PublicationGit       delivery.Git
-	DirectGit            delivery.DirectGit
-	ExternalReviewGit    branchsync.Git
-	CleanupGit           tasktarget.CleanupGit
-	ConflictResolver     branchsync.ConflictResolver
-	PRProvider           pullrequest.Provider
+	AgentLauncher              agentexec.Launcher
+	Environment                map[string]string
+	RandIntN                   func(int) int
+	UsageCaptureEnv            map[string]string
+	CaptureUsage               func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
+	InspectResumeSession       agent.ResumeSessionInspector
+	ImplementationPresentation implementation.Presentation
+	ReviewPresentation         review.Presentation
+	PublicationPrompt          delivery.RecoveryPrompt
+	PublicationGit             delivery.Git
+	DirectGit                  delivery.DirectGit
+	ExternalReviewGit          branchsync.Git
+	CleanupGit                 tasktarget.CleanupGit
+	ConflictResolver           branchsync.ConflictResolver
+	PRProvider                 pullrequest.Provider
 }
 
 // AdvanceOptions controls workflow progression without ephemeral setup overrides.
