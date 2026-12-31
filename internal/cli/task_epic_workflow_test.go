@@ -3,6 +3,7 @@
 package cli_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -52,11 +53,13 @@ func TestIntegrationWorkflowTaskStartActivatesEligibleEpicAndRejectsOrdinaryTask
 
 func TestIntegrationWorkflowTaskStartHonorsParentDependencyAndIdempotency(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		tasks    []taskmodel.Task
-		wantOut  string
-		wantErr  string
-		wantCall []string
+		name      string
+		tasks     []taskmodel.Task
+		getErrors map[string]error
+		forbidGet []string
+		wantOut   string
+		wantErr   string
+		wantCall  []string
 	}{
 
 		{name: "closed epic", tasks: []taskmodel.Task{ownershipAuthoringEpic("op-epic", taskmodel.StatusClosed)}, wantErr: "cannot be started"},
@@ -94,6 +97,23 @@ func TestIntegrationWorkflowTaskStartHonorsParentDependencyAndIdempotency(t *tes
 			wantErr: "blocking dependencies are not closed: op-dependency",
 		},
 		{
+			name: "reuses local source-provided dependency row",
+			tasks: []taskmodel.Task{
+				func() taskmodel.Task {
+					epic := ownershipAuthoringEpic("op-epic", taskmodel.StatusOpen)
+					epic.Relations.DependencyIDs = []string{"op-dependency"}
+					epic.RelatedItems = []taskmodel.Task{
+						ownershipAuthoringTask("op-dependency", "Prerequisite", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
+					}
+					return epic
+				}(),
+			},
+			getErrors: map[string]error{"op-dependency": errors.New("unexpected local dependency read")},
+			forbidGet: []string{"op-dependency"},
+			wantOut:   "Epic op-epic started.\n",
+			wantCall:  []string{"op-epic"},
+		},
+		{
 			name:     "already in progress",
 			tasks:    []taskmodel.Task{ownershipAuthoringEpic("op-epic", taskmodel.StatusInProgress)},
 			wantOut:  "Epic op-epic is already in progress.\n",
@@ -103,6 +123,7 @@ func TestIntegrationWorkflowTaskStartHonorsParentDependencyAndIdempotency(t *tes
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
 			backend := newOwnershipAuthoringBackend(tt.tasks...)
+			backend.getErrors = tt.getErrors
 			setupOwnershipAuthoringWorkflow(t, fixture, ownershipAuthoringRepo(), backend)
 
 			stdout, stderr, err := fixture.execute("task", "start", "op-epic")
@@ -118,6 +139,9 @@ func TestIntegrationWorkflowTaskStartHonorsParentDependencyAndIdempotency(t *tes
 			assert.Empty(t, stderr)
 			assert.Equal(t, tt.wantOut, stdout)
 			assert.Equal(t, tt.wantCall, backend.started)
+			for _, forbidden := range tt.forbidGet {
+				assert.NotContains(t, backend.getCalls, forbidden)
+			}
 		})
 	}
 }

@@ -648,17 +648,6 @@ func validateRequiredUpdateContent(opts UpdateOptions, current Task) error {
 	return nil
 }
 
-func getUpdateReference(ctx context.Context, backend Getter, source RepositorySource, id string, relation string) (Task, error) {
-	item, err := backend.Get(ctx, id)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Task{}, fmt.Errorf("%s %q was not found in repository %s", relation, id, source.Repository.ID)
-		}
-		return Task{}, updateFailure{message: fmt.Sprintf("cannot inspect %s %q in repository %s", relation, id, source.Repository.ID), cause: err}
-	}
-	return item, nil
-}
-
 // PartialUpdateError reports that an edit saved changes before a later operation
 // failed. Its recovery guidance is safe to show without exposing storage details.
 type PartialUpdateError struct {

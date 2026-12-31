@@ -155,11 +155,11 @@ func TestIntegrationWorkflowCrossRepositoryNestedEpicsPreserveOwnershipAndLifecy
 	assert.Equal(t, taskmodel.StatusClosed, beta.task("be-nested").Status)
 }
 
-func TestIntegrationWorkflowEpicReparentRejectsCircularWaitThroughExistingDescendants(t *testing.T) {
+func TestIntegrationWorkflowCrossRepositoryEditsRejectCircularParentAndDependencyWaits(t *testing.T) {
 	for _, nested := range []bool{false, true} {
-		name := "direct child"
+		name := "reparent epic with direct child blocker"
 		if nested {
-			name = "nested descendant"
+			name = "reparent epic with nested descendant blocker"
 		}
 		t.Run(name, func(t *testing.T) {
 			fixture := newCommandWorkflow(t)
@@ -200,15 +200,113 @@ func TestIntegrationWorkflowEpicReparentRejectsCircularWaitThroughExistingDescen
 			assert.Equal(t, childParent, alpha.task("op-child").Relations.ParentID)
 		})
 	}
+
+	t.Run("circular parent and dependency waits across repositories", func(t *testing.T) {
+		for _, scenario := range []string{
+			"parent cycle",
+			"depends on parent",
+			"parent depends on child",
+			"epic depends on descendant",
+			"mixed transitive wait",
+			"combined parent and dependency",
+		} {
+			t.Run(scenario, func(t *testing.T) {
+				fixture := newCommandWorkflow(t)
+				current := ownershipAuthoringEpic("op-current", taskmodel.StatusOpen)
+				parent := ownershipAuthoringEpic("be-parent", taskmodel.StatusOpen)
+				prerequisite := ownershipAuthoringTask("ga-prerequisite", "Prerequisite", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+				args := []string{"task", "edit", current.ID}
+				switch scenario {
+				case "parent cycle":
+					parent.Relations.ParentID = current.ID
+					args = append(args, "--parent", parent.ID)
+				case "depends on parent":
+					current.Relations.ParentID = parent.ID
+					args = append(args, "--add-block", parent.ID)
+				case "parent depends on child":
+					parent.Relations.DependencyIDs = []string{current.ID}
+					args = append(args, "--parent", parent.ID)
+				case "epic depends on descendant":
+					parent.Relations.ParentID = current.ID
+					prerequisite.Relations.ParentID = parent.ID
+					args = append(args, "--add-block", prerequisite.ID)
+				case "mixed transitive wait":
+					current.Relations.ParentID = parent.ID
+					prerequisite.IssueType = taskmodel.IssueTypeEpic
+					prerequisite.Relations.DependencyIDs = []string{current.ID}
+					parent.Relations.ParentID = prerequisite.ID
+					args = append(args, "--add-block", prerequisite.ID)
+				case "combined parent and dependency":
+					args = append(args, "--parent", parent.ID, "--add-block", parent.ID)
+				}
+				consumer := newOwnershipAuthoringBackend(current)
+				owner := newOwnershipAuthoringBackend(parent)
+				transitive := newOwnershipAuthoringBackend(prerequisite)
+				fixture.withRegisteredRepos(ownershipAuthoringRepo(), crossRepositoryOwner(), crossRepositoryTransitiveOwner())
+				fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					switch source.Repository.ID {
+					case "alpha":
+						return consumer, nil
+					case "beta":
+						return owner, nil
+					default:
+						return transitive, nil
+					}
+				}
+
+				_, _, err := fixture.execute(args...)
+
+				require.Error(t, err)
+				if scenario == "parent cycle" {
+					assert.ErrorContains(t, err, "parent-child cycle")
+				} else {
+					assert.ErrorContains(t, err, "circular")
+				}
+				assert.Zero(t, consumer.mutationCount())
+				assert.Zero(t, owner.mutationCount())
+				assert.Zero(t, transitive.mutationCount())
+				assert.Equal(t, current, consumer.task(current.ID))
+			})
+		}
+	})
+}
+
+func TestIntegrationWorkflowCrossRepositoryEditUsesResultingGraphAndAllowsSiblingDependencies(t *testing.T) {
+	fixture := newCommandWorkflow(t)
+	parent := ownershipAuthoringEpic("be-parent", taskmodel.StatusOpen)
+	sibling := ownershipAuthoringTask("be-sibling", "Sibling", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+	sibling.Relations.ParentID = parent.ID
+	current := ownershipAuthoringTask("op-current", "Current", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+	current.Relations.DependencyIDs = []string{parent.ID}
+	consumer := newOwnershipAuthoringBackend(current)
+	owner := newOwnershipAuthoringBackend(parent, sibling)
+	fixture.withRegisteredRepos(ownershipAuthoringRepo(), crossRepositoryOwner())
+	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+		if source.Repository.ID == "alpha" {
+			return consumer, nil
+		}
+		return owner, nil
+	}
+
+	fixture.mustExecute("task", "edit", current.ID, "--parent", parent.ID, "--remove-block", parent.ID, "--add-block", sibling.ID)
+
+	require.Len(t, consumer.updates, 1)
+	assert.True(t, consumer.updates[0].CrossRepositoryParent)
+	require.NotNil(t, consumer.updates[0].ParentID)
+	assert.Equal(t, parent.ID, *consumer.updates[0].ParentID)
+	assert.Equal(t, []string{sibling.ID}, consumer.updates[0].CrossRepositoryBlockingIDs)
+	assert.Zero(t, owner.mutationCount())
 }
 
 func TestIntegrationWorkflowEpicReparentRequiresCompleteInventoryButBrokenParentCanBeCleared(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	root := ownershipAuthoringEpic("op-root", taskmodel.StatusOpen)
 	root.Relations.ParentID = "unregistered-parent"
+	orphanTask := ownershipAuthoringTask("op-orphan", "Orphan", taskmodel.StatusOpen, taskmodel.IssueTypeTask)
+	orphanTask.Relations.ParentID = "unregistered-parent"
 	nested := ownershipAuthoringEpic("be-nested", taskmodel.StatusOpen)
 	nested.Relations.ParentID = root.ID
-	alpha := newOwnershipAuthoringBackend(root)
+	alpha := newOwnershipAuthoringBackend(root, orphanTask)
 	beta := newOwnershipAuthoringBackend(ownershipAuthoringEpic("be-parent", taskmodel.StatusOpen), nested)
 	beta.listError = errors.New("child inventory unavailable")
 	fixture.withRegisteredRepos(ownershipAuthoringRepo(), crossRepositoryOwner())
@@ -235,8 +333,10 @@ func TestIntegrationWorkflowEpicReparentRequiresCompleteInventoryButBrokenParent
 	assert.Equal(t, root, alpha.task(root.ID))
 	release()
 	fixture.mustExecute("task", "edit", root.ID, "--parent", "")
+	fixture.mustExecute("task", "edit", orphanTask.ID, "--parent", "")
 
 	assert.Empty(t, alpha.task(root.ID).Relations.ParentID)
+	assert.Empty(t, alpha.task(orphanTask.ID).Relations.ParentID)
 	assert.Equal(t, inventoryReads, beta.listCalls, "detachment must not require child inventory")
 	assert.Equal(t, nested, beta.task(nested.ID))
 }
@@ -279,4 +379,71 @@ func TestIntegrationWorkflowEpicUnavailableMembershipIsIncompleteAndCannotClose(
 	beta.listError = nil
 	fixture.mustExecute("task", "close", "op-root")
 	assert.Equal(t, taskmodel.StatusClosed, alpha.task("op-root").Status)
+
+	t.Run("refuses close on unavailable or inconsistent direct children", func(t *testing.T) {
+		errBackendUnavailable := errors.New("backend unavailable")
+		for _, tc := range []struct {
+			name       string
+			wantIs     error
+			wantCauses []string
+		}{
+			{name: "backend unavailable", wantIs: errBackendUnavailable},
+			{name: "missing declared child", wantCauses: []string{"op-missing", "was not found"}},
+			{name: "wrong child parent", wantCauses: []string{"be-other", "different parent"}},
+			{name: "inconsistent child ownership", wantCauses: []string{"op-foreign", "inconsistent repository ownership"}},
+			{name: "unknown child owner", wantIs: taskmodel.ErrUnknownTaskPrefix},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCommandWorkflow(t)
+				epic := ownershipAuthoringEpic("op-root", taskmodel.StatusInProgress)
+				localChild := ownershipAuthoringTask("op-local", "Local", taskmodel.StatusClosed, taskmodel.IssueTypeTask)
+				localChild.Relations.ParentID = epic.ID
+				remoteChild := ownershipAuthoringTask("be-child", "Remote", taskmodel.StatusClosed, taskmodel.IssueTypeTask)
+				remoteChild.Relations.ParentID = epic.ID
+				var extraBeta []taskmodel.Task
+				switch tc.name {
+				case "missing declared child":
+					epic.Relations.ChildIDs = []string{"op-missing"}
+				case "wrong child parent":
+					epic.Relations.ChildIDs = []string{"be-other"}
+					extraBeta = append(extraBeta, ownershipAuthoringTask("be-other", "Other", taskmodel.StatusClosed, taskmodel.IssueTypeTask))
+				case "inconsistent child ownership":
+					foreign := ownershipAuthoringTask("op-foreign", "Foreign", taskmodel.StatusClosed, taskmodel.IssueTypeTask)
+					foreign.Relations.ParentID = epic.ID
+					extraBeta = append(extraBeta, foreign)
+				case "unknown child owner":
+					unknown := ownershipAuthoringTask("zz-foreign", "Unknown", taskmodel.StatusClosed, taskmodel.IssueTypeTask)
+					unknown.Relations.ParentID = epic.ID
+					extraBeta = append(extraBeta, unknown)
+				}
+				alphaBackend := newOwnershipAuthoringBackend(epic, localChild)
+				betaBackend := newOwnershipAuthoringBackend(append([]taskmodel.Task{remoteChild}, extraBeta...)...)
+				f.withRegisteredRepos(ownershipAuthoringRepo(), crossRepositoryOwner())
+				f.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					if source.Repository.ID == "alpha" {
+						return alphaBackend, nil
+					}
+					if tc.name == "backend unavailable" {
+						return nil, errBackendUnavailable
+					}
+					return betaBackend, nil
+				}
+
+				_, _, err := f.execute("task", "close", epic.ID)
+
+				require.ErrorContains(t, err, "child information is incomplete")
+				if tc.wantIs != nil {
+					assert.ErrorIs(t, err, tc.wantIs)
+				}
+				if len(tc.wantCauses) > 0 {
+					causes := errorChainMessages(err)
+					for _, want := range tc.wantCauses {
+						assert.Contains(t, causes, want)
+					}
+				}
+				assert.Empty(t, alphaBackend.closed)
+				assert.Equal(t, taskmodel.StatusInProgress, alphaBackend.task(epic.ID).Status)
+			})
+		}
+	})
 }
