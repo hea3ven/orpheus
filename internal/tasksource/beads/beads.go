@@ -15,6 +15,7 @@ import (
 
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pathutil"
+	"github.com/hea3ven/orpheus/internal/procenv"
 )
 
 var (
@@ -43,9 +44,9 @@ type CommandRunner struct {
 	Logger *slog.Logger
 	// DiagnosticAttrs are safe semantic fields included on every command diagnostic.
 	DiagnosticAttrs []slog.Attr
-	// Environment is the complete environment supplied to bd. Empty uses the
+	// Environment is the complete environment supplied to bd. Nil uses the
 	// process environment after Beads-specific values are sanitized.
-	Environment      []string
+	Environment      map[string]string
 	diagnosticStatus diagnosticStatusClassifier
 }
 
@@ -80,16 +81,22 @@ func (r CommandRunner) Run(dir string, args ...string) (Result, error) {
 	}
 	attrs = append(attrs, r.DiagnosticAttrs...)
 	span := logging.Start(context.Background(), r.Logger, "beads command", attrs...)
-	command := exec.Command(resolveExecutable(r.environment(), binary), args...)
+	env := r.environment()
+	executable, err := procenv.LookPath(env, binary)
+	if err != nil {
+		span.Finish(context.Background(), r.finishStatus(operation, Result{}, err), subprocessExitAttrs(nil, err)...)
+		return Result{}, err
+	}
+	command := exec.Command(executable, args...)
 	command.Dir = dir
-	command.Env = r.environment()
+	command.Env = procenv.Entries(env)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 
-	err := command.Run()
+	err = command.Run()
 	result := Result{Stdout: stdout.String(), Stderr: stderr.String()}
 	finishAttrs := subprocessExitAttrs(command, err)
 	span.Finish(context.Background(), r.finishStatus(operation, result, err), finishAttrs...)
@@ -392,47 +399,15 @@ func inspectIssuePrefix(root string, runner Runner) (string, error) {
 	return prefix, nil
 }
 
-func resolveExecutable(environment []string, name string) string {
-	if filepath.IsAbs(name) || strings.ContainsRune(name, os.PathSeparator) {
-		return name
-	}
-	for _, entry := range environment {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key != "PATH" {
-			continue
-		}
-		for _, directory := range filepath.SplitList(value) {
-			candidate := filepath.Join(directory, name)
-			info, err := os.Stat(candidate)
-			if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				absolute, absErr := filepath.Abs(candidate)
-				if absErr == nil {
-					return absolute
-				}
-			}
+func (r CommandRunner) environment() map[string]string {
+	env := procenv.Resolve(r.Environment)
+	for key := range env {
+		if strings.HasPrefix(key, "BEADS_") || key == "BD_NON_INTERACTIVE" {
+			delete(env, key)
 		}
 	}
-	return filepath.Join(os.TempDir(), "orpheus-missing-executable", filepath.Base(name))
-}
-
-func (r CommandRunner) environment() []string {
-	environment := r.Environment
-	if environment == nil {
-		environment = os.Environ()
-	}
-	return sanitizedEnvironment(environment)
-}
-
-func sanitizedEnvironment(environment []string) []string {
-	env := make([]string, 0, len(environment)+1)
-	for _, entry := range environment {
-		key, _, ok := strings.Cut(entry, "=")
-		if ok && (strings.HasPrefix(key, "BEADS_") || key == "BD_NON_INTERACTIVE") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return append(env, "BD_NON_INTERACTIVE=1")
+	env["BD_NON_INTERACTIVE"] = "1"
+	return env
 }
 
 func formattedOutput(result Result) string {

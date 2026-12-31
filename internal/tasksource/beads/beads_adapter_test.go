@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hea3ven/orpheus/internal/procenv"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/tasksource/beads"
 	"github.com/hea3ven/orpheus/internal/testutil"
@@ -346,7 +347,7 @@ func TestIntegrationAdapterContractManagedTaskBackendRepairsRealBeadsSchemaDrift
 	} {
 		command := exec.Command(dolt, args...)
 		command.Dir = databaseDir
-		command.Env = runner.Environment
+		command.Env = procenv.Entries(runner.Environment)
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("prepare stale schema with dolt %v: %v\n%s", args, err, output)
 		}

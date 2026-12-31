@@ -229,7 +229,10 @@ func (l *semanticAgentLauncher) Run(_ context.Context, command agentexec.Command
 	if outcome.runCommands == nil && outcome.completion == nil && outcome.err == nil && outcome.startFailure == nil && !outcome.exitWithoutCompletion && !outcome.review {
 		return errors.New("agent outcome must explicitly specify completion, failure, or exit without completion")
 	}
-	environment := parseEnvironment(opts.Env)
+	environment := maps.Clone(opts.Env)
+	if environment == nil {
+		environment = make(map[string]string)
+	}
 	if outcome.review != (environment["ORPHEUS_AGENT_PURPOSE"] == "review") {
 		return errors.New("scripted agent outcome does not match launch purpose")
 	}
@@ -367,17 +370,6 @@ func (l *semanticAgentLauncher) childOptions(dir string, environment map[string]
 	}
 	options.AgentWorkingDirectory = dir
 	return options
-}
-
-func parseEnvironment(entries []string) map[string]string {
-	values := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			values[key] = value
-		}
-	}
-	return values
 }
 
 func recordThreadFixture(options cli.CommandOptions, body string) error {

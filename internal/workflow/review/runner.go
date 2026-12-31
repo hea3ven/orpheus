@@ -6,11 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/logging"
+	"github.com/hea3ven/orpheus/internal/procenv"
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
@@ -449,19 +446,25 @@ func runStepCommandWithOutput(
 	stdout io.Writer,
 	stderr io.Writer,
 ) (*int, error) {
+	merged := procenv.Merge(opts.Environment, env)
 	if opts.Effects.RunCommand != nil {
-		return opts.Effects.RunCommand(CommandOptions{Context: opts.Context, Step: step, Workdir: opts.Workdir, Environment: mergeEnvironment(opts.Environment, env), Stdout: stdout, Stderr: stderr})
+		return opts.Effects.RunCommand(CommandOptions{Context: opts.Context, Step: step, Workdir: opts.Workdir, Environment: merged, Stdout: stdout, Stderr: stderr})
 	}
 	span := logging.Start(opts.Context, opts.Logger, "review command",
 		reviewCommandAttrs(opts, step)...,
 	)
-	process := exec.CommandContext(opts.Context, executable(opts.Environment, step.Command), step.Args...)
+	resolved, err := procenv.LookPath(merged, step.Command)
+	if err != nil {
+		span.Finish(opts.Context, reviewCommandStatus(opts.Context, nil, err), reviewCommandExitAttrs(nil, err)...)
+		return nil, err
+	}
+	process := exec.CommandContext(opts.Context, resolved, step.Args...)
 	process.Dir = opts.Workdir
-	process.Env = mergeEnvironment(opts.Environment, env)
+	process.Env = procenv.Entries(merged)
 	process.Stdout = stdout
 	process.Stderr = stderr
 
-	err := process.Run()
+	err = process.Run()
 	finishAttrs := reviewCommandExitAttrs(process, err)
 	span.Finish(opts.Context, reviewCommandStatus(opts.Context, process, err), finishAttrs...)
 	if process.ProcessState == nil {
@@ -503,54 +506,6 @@ func reviewCommandExitAttrs(process *exec.Cmd, err error) []slog.Attr {
 		return []slog.Attr{slog.Int("exit_code", exitCode)}
 	}
 	return nil
-}
-
-func executable(environment map[string]string, name string) string {
-	if filepath.IsAbs(name) || strings.ContainsRune(name, os.PathSeparator) {
-		return name
-	}
-	pathValue := os.Getenv("PATH")
-	if environment != nil {
-		pathValue = environment["PATH"]
-	}
-	for _, directory := range filepath.SplitList(pathValue) {
-		candidate := filepath.Join(directory, name)
-		info, err := os.Stat(candidate)
-		if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			absolute, absErr := filepath.Abs(candidate)
-			if absErr == nil {
-				return absolute
-			}
-		}
-	}
-	return filepath.Join(os.TempDir(), "orpheus-missing-executable", filepath.Base(name))
-}
-
-func environmentEntries(values map[string]string) []string {
-	if values == nil {
-		return nil
-	}
-	entries := make([]string, 0, len(values))
-	for key, value := range values {
-		entries = append(entries, key+"="+value)
-	}
-	slices.Sort(entries)
-	return entries
-}
-
-func mergeEnvironment(base map[string]string, overrides map[string]string) []string {
-	merged := make(map[string]string, len(base)+len(overrides))
-	if base == nil {
-		for _, entry := range os.Environ() {
-			if key, value, ok := strings.Cut(entry, "="); ok {
-				merged[key] = value
-			}
-		}
-	} else {
-		maps.Copy(merged, base)
-	}
-	maps.Copy(merged, overrides)
-	return environmentEntries(merged)
 }
 
 func stepEnvironment(opts pipelineRunOptions, stepName string, prompt string) map[string]string {

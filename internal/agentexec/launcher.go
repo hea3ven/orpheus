@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hea3ven/orpheus/internal/procenv"
 	"github.com/hea3ven/orpheus/internal/testguard"
 )
 
@@ -26,7 +27,7 @@ type Command struct {
 // LaunchOptions controls one attached agent process invocation.
 type LaunchOptions struct {
 	Dir    string
-	Env    []string
+	Env    map[string]string
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
@@ -91,8 +92,8 @@ func IsStartError(err error) bool {
 // AttachedLauncher runs an agent as a direct child process attached to the supplied stdio.
 type AttachedLauncher struct {
 	// Environment is the complete inherited environment for launched agents.
-	// Empty uses the current process environment.
-	Environment []string
+	// Nil uses the current process environment.
+	Environment map[string]string
 }
 
 // Run executes command directly with no implicit shell parsing.
@@ -106,22 +107,12 @@ func (l AttachedLauncher) Run(ctx context.Context, command Command, opts LaunchO
 	if err := ctx.Err(); err != nil {
 		return &StartError{Name: command.Name, Err: err}
 	}
-	environment := l.Environment
-	if environment == nil {
-		environment = os.Environ()
-	}
+	environment := procenv.Merge(l.Environment, opts.Env)
 	if err := requireTestFakeAgent(command, environment); err != nil {
 		return &StartError{Name: command.Name, Err: err}
 	}
-
-	process := exec.CommandContext(ctx, resolveExecutable(environment, command.Command), command.Args...)
-	process.Dir = opts.Dir
-	process.Env = mergeEnvironment(environment, opts.Env)
-	process.Stdin = opts.Stdin
-	process.Stdout = opts.Stdout
-	process.Stderr = opts.Stderr
-
-	if err := process.Start(); err != nil {
+	resolved, err := procenv.LookPath(environment, command.Command)
+	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return &StartError{Name: command.Name, Err: fmt.Errorf(
 				"executable %q not found; check the agent profile command or PATH: %w",
@@ -129,6 +120,17 @@ func (l AttachedLauncher) Run(ctx context.Context, command Command, opts LaunchO
 				err,
 			)}
 		}
+		return &StartError{Name: command.Name, Err: err}
+	}
+
+	process := exec.CommandContext(ctx, resolved, command.Args...)
+	process.Dir = opts.Dir
+	process.Env = procenv.Entries(environment)
+	process.Stdin = opts.Stdin
+	process.Stdout = opts.Stdout
+	process.Stderr = opts.Stderr
+
+	if err := process.Start(); err != nil {
 		return &StartError{Name: command.Name, Err: err}
 	}
 	if opts.OnStart != nil {
@@ -152,59 +154,12 @@ func waitForAgent(process *exec.Cmd, observe func(ProcessExit)) error {
 	return err
 }
 
-func mergeEnvironment(base []string, overrides []string) []string {
-	merged := append([]string{}, base...)
-	indexes := make(map[string]int, len(merged))
-	for index, entry := range merged {
-		if key, _, ok := strings.Cut(entry, "="); ok {
-			indexes[key] = index
-		}
-	}
-	for _, entry := range overrides {
-		key, _, ok := strings.Cut(entry, "=")
-		if !ok {
-			merged = append(merged, entry)
-			continue
-		}
-		if index, ok := indexes[key]; ok {
-			merged[index] = entry
-			continue
-		}
-		indexes[key] = len(merged)
-		merged = append(merged, entry)
-	}
-	return merged
-}
-
-func resolveExecutable(environment []string, name string) string {
-	if filepath.IsAbs(name) || strings.ContainsRune(name, os.PathSeparator) {
-		return name
-	}
-	for _, entry := range environment {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key != "PATH" {
-			continue
-		}
-		for _, directory := range filepath.SplitList(value) {
-			candidate := filepath.Join(directory, name)
-			info, err := os.Stat(candidate)
-			if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				absolute, absErr := filepath.Abs(candidate)
-				if absErr == nil {
-					return absolute
-				}
-			}
-		}
-	}
-	return filepath.Join(os.TempDir(), "orpheus-missing-executable", filepath.Base(name))
-}
-
-func requireTestFakeAgent(command Command, environment []string) error {
+func requireTestFakeAgent(command Command, environment map[string]string) error {
 	if !testguard.IsTestProcess() || !guardedHarnessCommand(command) {
 		return nil
 	}
 
-	expected := environmentValue(environment, testguard.FakeAgentEnvKey(command.Command))
+	expected := environment[testguard.FakeAgentEnvKey(command.Command)]
 	if expected == "" {
 		expected = testguard.FakeAgentPath(command.Command)
 	}
@@ -214,7 +169,10 @@ func requireTestFakeAgent(command Command, environment []string) error {
 			command.Command,
 		)
 	}
-	resolved := resolveExecutable(environment, command.Command)
+	resolved, err := procenv.LookPath(environment, command.Command)
+	if err != nil {
+		return fmt.Errorf("test safety gate resolve registered fake %q: %w", command.Command, err)
+	}
 	if _, err := os.Stat(resolved); err != nil {
 		return fmt.Errorf("test safety gate resolve registered fake %q: %w", command.Command, err)
 	}
@@ -227,16 +185,6 @@ func requireTestFakeAgent(command Command, environment []string) error {
 		)
 	}
 	return nil
-}
-
-func environmentValue(environment []string, name string) string {
-	for _, entry := range environment {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok && key == name {
-			return value
-		}
-	}
-	return ""
 }
 
 func guardedHarnessCommand(command Command) bool {

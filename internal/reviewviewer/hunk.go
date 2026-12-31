@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/logging"
+	"github.com/hea3ven/orpheus/internal/procenv"
 )
 
 func runHunkViewer(ctx context.Context, opts Options, process *exec.Cmd) (*int, []Note, error) {
@@ -53,7 +54,7 @@ type hunkSessionCapture struct {
 	captured  bool
 }
 
-func (c *hunkSessionCapture) poll(ctx context.Context, workdir string, environment []string, pid int) {
+func (c *hunkSessionCapture) poll(ctx context.Context, workdir string, environment map[string]string, pid int) {
 	if c.sessionID == "" {
 		id, err := findHunkSession(ctx, workdir, environment, pid)
 		if err != nil || id == "" {
@@ -74,13 +75,17 @@ type hunkSession struct {
 
 // findHunkSession identifies the live Hunk session registered by the viewer
 // child PID so note capture never falls back to another open Hunk window.
-func findHunkSession(ctx context.Context, workdir string, environment []string, pid int) (string, error) {
+func findHunkSession(ctx context.Context, workdir string, environment map[string]string, pid int) (string, error) {
 	if pid <= 0 {
 		return "", nil
 	}
-	command := exec.CommandContext(ctx, executable(environment, "hunk"), "session", "list", "--json")
+	resolved, err := procenv.LookPath(environment, "hunk")
+	if err != nil {
+		return "", err
+	}
+	command := exec.CommandContext(ctx, resolved, "session", "list", "--json")
 	command.Dir = workdir
-	command.Env = mergeEnvironment(environment, nil)
+	command.Env = procenv.Entries(environment)
 	output, err := command.Output()
 	if err != nil {
 		return "", err
@@ -111,13 +116,17 @@ func findHunkSession(ctx context.Context, workdir string, environment []string, 
 }
 
 // captureHunkUserNotes stays quiet because Hunk shares the diagnostic terminal.
-func captureHunkUserNotes(ctx context.Context, workdir string, environment []string, sessionID string) ([]Note, error) {
+func captureHunkUserNotes(ctx context.Context, workdir string, environment map[string]string, sessionID string) ([]Note, error) {
 	if sessionID == "" || strings.HasPrefix(sessionID, "-") {
 		return nil, ErrHunkSessionUnidentified
 	}
-	command := exec.CommandContext(ctx, executable(environment, "hunk"), "session", "comment", "list", sessionID, "--type", "user", "--json")
+	resolved, err := procenv.LookPath(environment, "hunk")
+	if err != nil {
+		return nil, err
+	}
+	command := exec.CommandContext(ctx, resolved, "session", "comment", "list", sessionID, "--type", "user", "--json")
 	command.Dir = workdir
-	command.Env = mergeEnvironment(environment, nil)
+	command.Env = procenv.Entries(environment)
 	output, err := command.Output()
 	if err != nil {
 		return nil, err

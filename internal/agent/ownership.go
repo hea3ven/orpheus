@@ -9,13 +9,16 @@ import (
 )
 
 // OwnerEnvironment carries explicit zero-based ownership across a child boundary.
-func OwnerEnvironment(ref work.AttemptRef) []string {
-	env := []string{fmt.Sprintf("ORPHEUS_WORKFLOW=%d", ref.Workflow), fmt.Sprintf("ORPHEUS_PHASE=%d", ref.Phase)}
+func OwnerEnvironment(ref work.AttemptRef) map[string]string {
+	env := map[string]string{
+		"ORPHEUS_WORKFLOW": strconv.Itoa(ref.Workflow),
+		"ORPHEUS_PHASE":    strconv.Itoa(ref.Phase),
+	}
 	if ref.Step != nil {
-		env = append(env, fmt.Sprintf("ORPHEUS_STEP_INDEX=%d", *ref.Step))
+		env["ORPHEUS_STEP_INDEX"] = strconv.Itoa(*ref.Step)
 	}
 	if ref.BranchSync != nil {
-		env = append(env, fmt.Sprintf("ORPHEUS_BRANCH_SYNC_INDEX=%d", *ref.BranchSync))
+		env["ORPHEUS_BRANCH_SYNC_INDEX"] = strconv.Itoa(*ref.BranchSync)
 	}
 	return env
 }

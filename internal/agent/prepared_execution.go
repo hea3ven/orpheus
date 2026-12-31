@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -171,16 +171,16 @@ type PreparedRunOptions struct {
 // select another session, persist observations or decide workflow success.
 func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher, opts PreparedRunOptions) ExecutionResult {
 	owner := opts.Execution.Address
-	environment := []string{
-		"ORPHEUS_REPO_ID=" + owner.RepositoryID,
-		"ORPHEUS_TASK_ID=" + owner.TaskID,
-		"ORPHEUS_WORKTREE=" + opts.Workdir,
-		"ORPHEUS_BRANCH=" + opts.Branch,
-		"ORPHEUS_AGENT_PROMPT=" + p.command.Prompt,
+	environment := map[string]string{
+		"ORPHEUS_REPO_ID":      owner.RepositoryID,
+		"ORPHEUS_TASK_ID":      owner.TaskID,
+		"ORPHEUS_WORKTREE":     opts.Workdir,
+		"ORPHEUS_BRANCH":       opts.Branch,
+		"ORPHEUS_AGENT_PROMPT": p.command.Prompt,
 	}
-	environment = append(environment, environmentEntries(p.environment)...)
-	environment = append(environment, OwnerEnvironment(owner)...)
-	environment = append(environment, environmentEntries(opts.Environment)...)
+	maps.Copy(environment, p.environment)
+	maps.Copy(environment, OwnerEnvironment(owner))
+	maps.Copy(environment, opts.Environment)
 	var stdin io.Reader
 	if p.command.Interactive {
 		stdin = opts.Stdin
@@ -200,15 +200,6 @@ func (p PreparedExecution) Run(ctx context.Context, launcher agentexec.Launcher,
 		},
 		CaptureUsage: opts.CaptureUsage,
 	})
-}
-
-func environmentEntries(values map[string]string) []string {
-	entries := make([]string, 0, len(values))
-	for key, value := range values {
-		entries = append(entries, key+"="+value)
-	}
-	slices.Sort(entries)
-	return entries
 }
 
 func prepareFreshPiSession(paths state.Paths, repoID, taskID string, command CommandSnapshot) (CommandSnapshot, string, error) {

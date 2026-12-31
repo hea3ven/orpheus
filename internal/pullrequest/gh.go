@@ -8,19 +8,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/logging"
+	"github.com/hea3ven/orpheus/internal/procenv"
 )
 
 // GHProvider implements Provider with the GitHub CLI.
 type GHProvider struct {
 	Logger      *slog.Logger
 	Binary      string
-	Environment []string
+	Environment map[string]string
 }
 
 // FindByBranch reconciles any lifecycle outcome by head, including retargeted
@@ -227,9 +226,7 @@ func runGH(
 	}
 	command := exec.CommandContext(ctx, binary, args...)
 	command.Dir = dir
-	if provider.Environment != nil {
-		command.Env = append([]string{}, provider.Environment...)
-	}
+	command.Env = procenv.Entries(provider.Environment)
 	if stdin != "" {
 		command.Stdin = strings.NewReader(stdin)
 	}
@@ -249,9 +246,6 @@ func runGH(
 	if message == "" {
 		message = strings.TrimSpace(stdout.String())
 	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return "", fmt.Errorf("gh CLI executable not found; install GitHub CLI or ensure gh is on PATH: %w", err)
-	}
 	if message == "" {
 		message = err.Error()
 	}
@@ -259,36 +253,11 @@ func runGH(
 }
 
 func resolveGHBinary(provider GHProvider) (string, error) {
-	if provider.Binary != "" {
-		return provider.Binary, nil
+	binary := strings.TrimSpace(provider.Binary)
+	if binary == "" {
+		binary = "gh"
 	}
-	if provider.Environment == nil {
-		return "gh", nil
-	}
-	for _, entry := range provider.Environment {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key != "PATH" {
-			continue
-		}
-		if binary, found := findExecutableInPath(value, "gh"); found {
-			return binary, nil
-		}
-	}
-	return "", exec.ErrNotFound
-}
-
-func findExecutableInPath(pathList, name string) (string, bool) {
-	for _, directory := range filepath.SplitList(pathList) {
-		candidate := filepath.Join(directory, name)
-		info, err := os.Stat(candidate)
-		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-			continue
-		}
-		if absolute, absErr := filepath.Abs(candidate); absErr == nil {
-			return absolute, true
-		}
-	}
-	return "", false
+	return procenv.LookPath(provider.Environment, binary)
 }
 
 func diagnosticAttrs(diagnostics DiagnosticContext) []slog.Attr {

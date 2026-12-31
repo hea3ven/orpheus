@@ -171,6 +171,47 @@ func TestIntegrationAdapterContractAttachedLauncherRunsExplicitlyRegisteredFake(
 			}
 		})
 	}
+
+	t.Run("scoped environment", func(t *testing.T) {
+		binDir := testutil.CanonicalTempDir(t)
+		otherDir := testutil.CanonicalTempDir(t)
+		marker := filepath.Join(testutil.CanonicalTempDir(t), "scoped-fake-ran")
+		fake := filepath.Join(binDir, "codex")
+		other := filepath.Join(otherDir, "codex")
+		if err := testguard.WriteExecutable(fake, []byte("#!/bin/sh\nprintf invoked > "+marker+"\n")); err != nil {
+			t.Fatalf("write fake: %v", err)
+		}
+		if err := testguard.WriteExecutable(other, []byte("#!/bin/sh\nexit 0\n")); err != nil {
+			t.Fatalf("write other fake: %v", err)
+		}
+
+		err := (agentexec.AttachedLauncher{Environment: map[string]string{
+			"PATH":                             binDir,
+			testguard.FakeAgentEnvKey("codex"): fake,
+		}}).Run(context.Background(), agentexec.Command{
+			Name:    "codex",
+			Harness: "codex",
+			Command: "codex",
+		}, agentexec.LaunchOptions{Dir: testutil.CanonicalTempDir(t)})
+		if err != nil {
+			t.Fatalf("Run() scoped registered fake error = %v", err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("scoped fake was not invoked: %v", err)
+		}
+
+		mismatchErr := (agentexec.AttachedLauncher{Environment: map[string]string{
+			"PATH":                             otherDir,
+			testguard.FakeAgentEnvKey("codex"): fake,
+		}}).Run(context.Background(), agentexec.Command{
+			Name:    "codex",
+			Harness: "codex",
+			Command: "codex",
+		}, agentexec.LaunchOptions{Dir: testutil.CanonicalTempDir(t)})
+		if mismatchErr == nil || !agentexec.IsStartError(mismatchErr) || !strings.Contains(mismatchErr.Error(), "test safety gate blocked") {
+			t.Fatalf("Run() mismatched scoped executable error = %v, want test safety gate StartError", mismatchErr)
+		}
+	})
 }
 
 func TestIntegrationAdapterContractAttachedLauncherObservesReapedChildWhenPIDRecordingFails(t *testing.T) {

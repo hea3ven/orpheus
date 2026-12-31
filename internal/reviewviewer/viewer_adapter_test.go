@@ -45,7 +45,7 @@ exit 19
 		t.Fatalf("write hunk: %v", err)
 	}
 	workdir := testutil.CanonicalTempDir(t)
-	env := []string{"PATH=" + binDir, "HUNK_SCOPE=isolated"}
+	env := map[string]string{"PATH": binDir, "HUNK_SCOPE": "isolated"}
 	sessionID, err := findHunkSession(context.Background(), workdir, env, 4242)
 	if err != nil {
 		t.Fatalf("find hunk session: %v", err)
@@ -77,7 +77,8 @@ read -r answer
 printf '%%s\n' "$answer" "$GIT_LITERAL_PATHSPECS" "$LESS" "$@"
 `, shellQuoteViewerAdapter(invokedPath))
 			require.NoError(t, testguard.WriteExecutable(filepath.Join(bin, viewer), []byte(script)))
-			opts := Options{Workdir: workdir, Environment: []string{"PATH=" + bin}, Stderr: io.Discard}
+			callerEnv := map[string]string{"PATH": bin}
+			opts := Options{Workdir: workdir, Environment: callerEnv, Stderr: io.Discard}
 			for _, empty := range []Request{
 				{Context: t.Context(), Viewer: viewer, From: "", To: "retained"},
 				{Context: t.Context(), Viewer: viewer, From: "older", To: ""},
@@ -100,6 +101,7 @@ printf '%%s\n' "$answer" "$GIT_LITERAL_PATHSPECS" "$LESS" "$@"
 				assert.Equal(t, "attached\n1\n\ndiff\nolder\nretained\n--\n[file] with spaces\n", out.String())
 			}
 			assert.NoFileExists(t, filepath.Join(workdir, "queried"))
+			assert.Equal(t, map[string]string{"PATH": bin}, callerEnv, "viewer launch must not mutate caller environment map")
 		})
 	}
 }
@@ -127,7 +129,7 @@ done
 
 		exitCode, notes, err := runViewer(context.Background(), Options{
 			Workdir:     workdir,
-			Environment: []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
+			Environment: map[string]string{"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
 			Stderr:      io.Discard,
 		}, viewer, nil, nil, true)
 
@@ -161,7 +163,7 @@ done
 
 		exitCode, notes, err := runViewer(context.Background(), Options{
 			Workdir:     workdir,
-			Environment: []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
+			Environment: map[string]string{"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
 			Stderr:      io.Discard,
 		}, viewer, nil, nil, true)
 
@@ -192,7 +194,7 @@ exit 65
 
 		exitCode, notes, err := runViewer(context.Background(), Options{
 			Workdir:     workdir,
-			Environment: []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
+			Environment: map[string]string{"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
 			Stderr:      io.Discard,
 		}, viewer, nil, nil, true)
 
@@ -308,7 +310,7 @@ exit %d
 			var stderr bytes.Buffer
 			gotCode, notes, err := runViewer(t.Context(), Options{
 				Workdir:     workdir,
-				Environment: []string{"PATH=" + binDir, "INVOCATION_SCOPE=isolated", "STEP_SCOPE=step"},
+				Environment: map[string]string{"PATH": binDir, "INVOCATION_SCOPE": "isolated", "STEP_SCOPE": "step"},
 				Stderr:      &stderr,
 			}, manual, []string{"argument with spaces"}, nil, true)
 			require.NotNil(t, gotCode)
@@ -392,7 +394,7 @@ while :; do sleep 0.05; done
 			go func() {
 				_, err := Open(Options{
 					Workdir:     workdir,
-					Environment: []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
+					Environment: map[string]string{"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH")},
 					Stderr:      io.Discard,
 				}, Request{
 					Context: ctx,
@@ -455,5 +457,59 @@ func TestIntegrationAdapterContractRunHunkBackedManualCommandCanceledBeforeStart
 	}
 	if notes != nil {
 		t.Fatalf("notes = %#v, want nil", notes)
+	}
+}
+
+func TestIntegrationAdapterContractViewerScopedLookupAndIsolation(t *testing.T) {
+	hostDir := testutil.CanonicalTempDir(t)
+	scopedDir := testutil.CanonicalTempDir(t)
+	workdir := testutil.CanonicalTempDir(t)
+	for _, binary := range []string{"git", "hunk"} {
+		hostScript := "#!/bin/sh\nprintf 'host:%s/%s/%s' \"$LESS\" \"$GIT_LITERAL_PATHSPECS\" \"${ORPHEUS_HOST_LEAK-unset}\"\n"
+		scopedScript := "#!/bin/sh\nprintf 'scoped:%s/%s/%s' \"$LESS\" \"$GIT_LITERAL_PATHSPECS\" \"${ORPHEUS_HOST_LEAK-unset}\"\n"
+		require.NoError(t, testguard.WriteExecutable(filepath.Join(hostDir, binary), []byte(hostScript)))
+		require.NoError(t, testguard.WriteExecutable(filepath.Join(scopedDir, binary), []byte(scopedScript)))
+	}
+	t.Setenv("PATH", hostDir)
+	t.Setenv("ORPHEUS_HOST_LEAK", "leaked")
+
+	// Nil environment inherits host PATH and applies git viewer overrides.
+	var out bytes.Buffer
+	_, err := Open(Options{Workdir: workdir, Stderr: &out}, Request{
+		Context: t.Context(), Viewer: "git", From: "base", To: "rev", ReadOnly: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "host:R/1/leaked", out.String())
+
+	// Scoped environment resolves the scoped binary rather than host PATH and isolates host variables.
+	out.Reset()
+	_, err = Open(Options{Workdir: workdir, Environment: map[string]string{"PATH": scopedDir}, Stderr: &out}, Request{
+		Context: t.Context(), Viewer: "git", From: "base", To: "rev", ReadOnly: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "scoped:R/1/unset", out.String())
+
+	// Scoped miss, absent PATH, and empty PATH must never fall back to host PATH.
+	emptyDir := testutil.CanonicalTempDir(t)
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
+		{name: "absent PATH", env: map[string]string{}},
+		{name: "empty PATH", env: map[string]string{"PATH": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, viewer := range []string{"git", "hunk"} {
+				_, openErr := Open(Options{Workdir: workdir, Environment: tc.env, Stderr: io.Discard}, Request{
+					Context: t.Context(), Viewer: viewer, From: "base", To: "rev", ReadOnly: false,
+				})
+				require.ErrorIs(t, openErr, exec.ErrNotFound)
+			}
+			_, sessionErr := findHunkSession(t.Context(), workdir, tc.env, 4242)
+			require.ErrorIs(t, sessionErr, exec.ErrNotFound)
+			_, notesErr := captureHunkUserNotes(t.Context(), workdir, tc.env, "session-1")
+			require.ErrorIs(t, notesErr, exec.ErrNotFound)
+		})
 	}
 }
