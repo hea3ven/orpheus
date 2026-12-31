@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"sort"
@@ -59,7 +60,7 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 
 	ctx := command.Context()
 	snapshot := taskCtx.Aggregator.Snapshot(ctx)
-	runStates, runStateFailures := taskRunStateIndex(deps, snapshot)
+	runStates, runStateFailures := taskRunStateIndex(deps, snapshot, nil)
 	logLocalTaskStateSummary(ctx, deps.logger, runStates, runStateFailures)
 	snapshot.Failures = append(snapshot.Failures, runStateFailures...)
 	projection := status.ProjectWithLocalTaskStates(deps.paths, snapshot, runStates)
@@ -91,99 +92,69 @@ func logLocalTaskStateSummary(ctx context.Context, logger *slog.Logger, states s
 	)
 }
 
-type taskStateReader interface {
-	TaskIDs(repoID string) ([]string, error)
-	Load(repoID, taskID string) (taskstate.TaskState, error)
-}
-
+// taskRunStateIndex loads persisted local state for applicable projection
+// candidates while retaining full relationship context for eligibility policy.
+// A nil selected map includes all snapshot tasks; a non-nil map limits loading
+// to the selected output candidates per repository.
 func taskRunStateIndex(
 	deps *invocationDependencies,
 	snapshot taskmodel.SnapshotResult,
-) (status.LocalTaskStateIndex, []taskmodel.RepoFailure) {
-	return taskRunStateIndexForStore(deps.paths, deps.taskStateStore, snapshot)
-}
-
-func taskRunStateIndexForStore(
-	paths state.Paths,
-	store taskStateReader,
-	snapshot taskmodel.SnapshotResult,
-) (status.LocalTaskStateIndex, []taskmodel.RepoFailure) {
-	return taskRunStateIndexForStoreCandidates(paths, store, snapshot, nil)
-}
-
-// taskRunStateIndexForCandidates loads persisted local state only for output
-// candidates while retaining full relationship context for eligibility policy.
-func taskRunStateIndexForCandidates(
-	deps *invocationDependencies,
-	snapshot taskmodel.SnapshotResult,
-	candidates []taskmodel.RepoTask,
-) (status.LocalTaskStateIndex, []taskmodel.RepoFailure) {
-	candidateIDs := make(map[string]map[string]bool, len(snapshot.Repositories))
-	for _, repository := range snapshot.Repositories {
-		candidateIDs[repository.Repository.ID] = make(map[string]bool)
-	}
-	for _, candidate := range candidates {
-		ids := candidateIDs[candidate.Repository.ID]
-		if ids == nil {
-			ids = make(map[string]bool)
-			candidateIDs[candidate.Repository.ID] = ids
-		}
-		ids[candidate.Task.ID] = true
-	}
-	return taskRunStateIndexForStoreCandidates(deps.paths, deps.taskStateStore, snapshot, candidateIDs)
-}
-
-func taskRunStateIndexForStoreCandidates(
-	paths state.Paths,
-	store taskStateReader,
-	snapshot taskmodel.SnapshotResult,
-	candidateIDs map[string]map[string]bool,
+	selected map[string]map[string]bool,
 ) (status.LocalTaskStateIndex, []taskmodel.RepoFailure) {
 	index := status.LocalTaskStateIndex{}
 	failures := make([]taskmodel.RepoFailure, 0)
 	for _, repoSnapshot := range snapshot.Repositories {
-		repoIndex, repoFailures := taskRunStateIndexForRepositoryCandidates(
-			paths,
-			store,
-			repoSnapshot,
-			candidateIDs[repoSnapshot.Repository.ID],
-		)
-		for key, localState := range repoIndex {
-			index[key] = localState
+		var selectedTaskIDs map[string]bool
+		if selected != nil {
+			selectedTaskIDs = selected[repoSnapshot.Repository.ID]
+			if len(selectedTaskIDs) == 0 {
+				continue
+			}
 		}
+		repoIndex, repoFailures := taskRunStateIndexForRepository(deps, repoSnapshot, selectedTaskIDs)
+		maps.Copy(index, repoIndex)
 		failures = append(failures, repoFailures...)
 	}
 	return index, failures
 }
 
-func taskRunStateIndexForRepositoryCandidates(
-	paths state.Paths,
-	store taskStateReader,
+func taskRunStateIndexForRepository(
+	deps *invocationDependencies,
 	repoSnapshot taskmodel.RepositorySnapshot,
 	selectedTaskIDs map[string]bool,
 ) (status.LocalTaskStateIndex, []taskmodel.RepoFailure) {
-	candidates := status.LocalTaskStateCandidates(repoSnapshot)
-	if selectedTaskIDs != nil && len(selectedTaskIDs) == 0 {
+	candidates := applicableLocalTaskStateCandidates(repoSnapshot, selectedTaskIDs)
+	if len(candidates) == 0 {
 		return status.LocalTaskStateIndex{}, nil
 	}
-	persistedTaskIDs, err := store.TaskIDs(repoSnapshot.Repository.ID)
+	persistedTaskIDs, err := deps.taskStateStore.TaskIDs(repoSnapshot.Repository.ID)
 	if err != nil {
-		return nil, taskStateInventoryFailure(repoSnapshot.Repository, candidates, err)
+		return nil, []taskmodel.RepoFailure{{
+			Repository: repoSnapshot.Repository,
+			Source:     "task_state",
+			Operation:  "list",
+			Err:        err,
+		}}
 	}
 
-	persisted := taskStateIDSet(persistedTaskIDs)
+	persisted := make(map[string]bool, len(persistedTaskIDs))
+	for _, taskID := range persistedTaskIDs {
+		persisted[taskID] = true
+	}
 	index := status.LocalTaskStateIndex{}
 	failures := make([]taskmodel.RepoFailure, 0)
 	for _, taskItem := range repoSnapshot.Tasks {
-		if selectedTaskIDs != nil && !selectedTaskIDs[taskItem.ID] {
-			continue
-		}
 		if !persisted[taskItem.ID] || !candidates[taskItem.ID] {
 			continue
 		}
-		localState, ok, err := loadLocalTaskState(paths, store, repoSnapshot.Repository, taskItem)
+		localState, ok, err := loadLocalTaskState(deps, repoSnapshot.Repository, taskItem)
 		if err != nil {
-			failures = append(failures, taskStateLoadFailure(repoSnapshot.Repository, err))
+			failures = append(failures, taskmodel.RepoFailure{
+				Repository: repoSnapshot.Repository,
+				Source:     "task_state",
+				Operation:  "load",
+				Err:        err,
+			})
 			continue
 		}
 		if ok {
@@ -193,50 +164,32 @@ func taskRunStateIndexForRepositoryCandidates(
 	return index, failures
 }
 
-func taskStateInventoryFailure(
-	repository taskmodel.Repository,
-	candidates map[string]bool,
-	err error,
-) []taskmodel.RepoFailure {
-	if len(candidates) == 0 {
-		return nil
+func applicableLocalTaskStateCandidates(
+	repoSnapshot taskmodel.RepositorySnapshot,
+	selectedTaskIDs map[string]bool,
+) map[string]bool {
+	candidates := status.LocalTaskStateCandidates(repoSnapshot)
+	if selectedTaskIDs == nil {
+		return candidates
 	}
-	return []taskmodel.RepoFailure{{
-		Repository: repository,
-		Source:     "task_state",
-		Operation:  "list",
-		Err:        err,
-	}}
-}
-
-func taskStateIDSet(taskIDs []string) map[string]bool {
-	persisted := make(map[string]bool, len(taskIDs))
-	for _, taskID := range taskIDs {
-		persisted[taskID] = true
+	for taskID := range candidates {
+		if !selectedTaskIDs[taskID] {
+			delete(candidates, taskID)
+		}
 	}
-	return persisted
-}
-
-func taskStateLoadFailure(repository taskmodel.Repository, err error) taskmodel.RepoFailure {
-	return taskmodel.RepoFailure{
-		Repository: repository,
-		Source:     "task_state",
-		Operation:  "load",
-		Err:        err,
-	}
+	return candidates
 }
 
 func loadLocalTaskState(
-	paths state.Paths,
-	store taskStateReader,
+	deps *invocationDependencies,
 	repository taskmodel.Repository,
 	taskItem taskmodel.Task,
 ) (status.LocalTaskState, bool, error) {
-	state, err := store.Load(repository.ID, taskItem.ID)
+	state, err := deps.taskStateStore.Load(repository.ID, taskItem.ID)
 	if err != nil {
 		return status.LocalTaskState{}, false, err
 	}
-	return projectLocalTaskState(paths, repository, taskItem, state)
+	return projectLocalTaskState(deps.paths, repository, taskItem, state)
 }
 
 func projectLocalTaskState(

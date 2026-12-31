@@ -430,6 +430,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 	ctx := command.Context()
 	var snapshot taskmodel.SnapshotResult
 	var candidates []taskmodel.RepoTask
+	var selected map[string]map[string]bool
 	if filter.sourceFilter.HasConstraints() {
 		filteredSnapshot, err := taskCtx.Aggregator.FilteredSnapshot(ctx, filter.sourceFilter)
 		if err != nil {
@@ -437,11 +438,12 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 		}
 		snapshot = filteredSnapshot.Snapshot
 		candidates = filteredSnapshot.Candidates
+		selected = selectedTaskIDsByRepo(candidates)
 	} else {
 		snapshot = taskCtx.Aggregator.Snapshot(ctx)
 		candidates = snapshotCandidates(snapshot)
 	}
-	runStates, runStateFailures := taskRunStateIndexForCandidates(deps, snapshot, candidates)
+	runStates, runStateFailures := taskRunStateIndex(deps, snapshot, selected)
 	logLocalTaskStateSummary(ctx, deps.logger, runStates, runStateFailures)
 	snapshot.Failures = append(snapshot.Failures, runStateFailures...)
 	projection := filteredTaskInventory(
@@ -520,6 +522,19 @@ func snapshotCandidates(snapshot taskmodel.SnapshotResult) []taskmodel.RepoTask 
 		}
 	}
 	return candidates
+}
+
+func selectedTaskIDsByRepo(candidates []taskmodel.RepoTask) map[string]map[string]bool {
+	selected := make(map[string]map[string]bool)
+	for _, candidate := range candidates {
+		ids := selected[candidate.Repository.ID]
+		if ids == nil {
+			ids = make(map[string]bool)
+			selected[candidate.Repository.ID] = ids
+		}
+		ids[candidate.Task.ID] = true
+	}
+	return selected
 }
 
 func taskListCandidateKey(repositoryID, taskID string) string {
