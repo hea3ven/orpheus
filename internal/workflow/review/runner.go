@@ -294,17 +294,14 @@ func launchAgentReview(
 		slog.String("harness", execution.Harness),
 	)
 	span := logging.Start(opts.Context, opts.Logger, "review command", attrs...)
-	attached := phaseexec.AttachedAgents{
-		Launcher: opts.AgentLauncher,
-		RecordPID: func(owner work.AttemptRef, pid int) error {
+	result := prepared.Run(opts.Context, opts.AgentLauncher, agent.PreparedRunOptions{
+		Execution: execution, Workdir: opts.Workdir, Branch: opts.Branch,
+		Stdout: output.Stdout, Stderr: output.Stderr,
+		RecordChildPID: func(pid int) error {
 			// Persist the child PID synchronously before yielding task ownership.
-			_, err := opts.Runner.Commit(context.Background(), ChildPIDChange(owner, pid))
+			_, err := opts.Runner.Commit(context.Background(), ChildPIDChange(execution.Address, pid))
 			return err
 		},
-	}
-	result := attached.Run(opts.Context, execution.Address, phaseexec.AgentRun{
-		Prepared: prepared, Execution: execution, Workdir: opts.Workdir, Branch: opts.Branch,
-		Stdout: output.Stdout, Stderr: output.Stderr,
 		UsageEnvironment: usageCaptureEnvironment(opts), CaptureUsage: opts.Effects.CaptureUsage,
 		Logger: opts.Logger, Attempt: opts.Attempt.Attempt,
 	})
