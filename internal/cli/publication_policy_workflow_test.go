@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/registry"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +20,7 @@ func TestIntegrationWorkflowConfiguredPublicationPolicyEndToEnd(t *testing.T) {
 			f.backend = f.withRegisteredGigRepos(taskWorkflowRepoRoot)["alpha"]
 			taskID := f.createOpenTask("Configure publication", "--external-ref", "  TREX-1234 ")
 			repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			completion := agent.CompleteOptions{CommitSubject: "Replaced the config for abc", CommitBody: "Replaced the config used for publication validation.", PRDescription: "## Configured publication\n\nReplaced the config used for publication validation.", TechnicalExplanation: "Technical explanation."}
+			completion := implementation.CompleteOptions{CommitSubject: "Replaced the config for abc", CommitBody: "Replaced the config used for publication validation.", PRDescription: "## Configured publication\n\nReplaced the config used for publication validation.", TechnicalExplanation: "Technical explanation."}
 			f.implementerEditsAndHandsOff(repo, func(w *memoryWorktree) { w.write("config.txt", "replacement\n") })
 			f.agent.outcomes[0].completion = &completion
 			pr := f.withPRDelivery(repo)

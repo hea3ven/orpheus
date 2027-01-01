@@ -114,7 +114,7 @@ func resolveGitDependencies(d *Dependencies) {
 	}
 	d.DispatchGit = cmp.Or[preparation.Git](d.DispatchGit, localCheckout{})
 	d.OutputGit = cmp.Or[implementation.OutputGit](d.OutputGit, gitmeta.Commands{})
-	d.AgentGit = cmp.Or[agent.GitStateReader](d.AgentGit, gitmeta.Commands{})
+	d.AgentGit = cmp.Or[implementation.CompletionGit](d.AgentGit, gitmeta.Commands{})
 	d.ReviewCandidateGit = cmp.Or[review.ReviewCandidateGit](d.ReviewCandidateGit, gitmeta.Commands{})
 }
 

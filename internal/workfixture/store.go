@@ -126,7 +126,7 @@ func (s Store) SeedManualDecision(ref work.AttemptRef, status taskstate.ReviewSt
 		return true, nil
 	}))
 }
-func (s Store) CompleteImplementation(ref work.AttemptRef, opts taskstate.CompleteRunOptions) (taskstate.RunAttempt, error) {
+func (s Store) CompleteImplementation(ref work.AttemptRef, opts implementation.CompleteOptions) (taskstate.RunAttempt, error) {
 	return runView(s.commit(ref.RepositoryID, ref.TaskID, implementation.CompletionChange(ref, opts, s.now().UTC())))
 }
 func (s Store) ObserveProcess(ref work.AttemptRef, result work.ProcessResult, pid int) (taskstate.RunAttempt, error) {

@@ -16,6 +16,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -90,7 +91,7 @@ func TestIntegrationWorkflowTaskResetSchedulesThenPreparationRetriesOneTargetAnd
 			assert.Empty(t, git.resolutions)
 			assert.Empty(t, git.applies)
 			assert.Len(t, f.agent.launches, 1)
-			_, err = f.taskStore.CompleteImplementation(oldRef, taskstate.CompleteRunOptions{CommitSubject: "stale child", CommitBody: "must not attach"})
+			_, err = f.taskStore.CompleteImplementation(oldRef, implementation.CompleteOptions{CommitSubject: "stale child", CommitBody: "must not attach"})
 			require.Error(t, err)
 			inspect, _, err := f.execute("task", "show", "workflow", taskID)
 			require.NoError(t, err)

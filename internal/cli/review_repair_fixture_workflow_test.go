@@ -5,11 +5,11 @@ package cli_test
 import (
 	"fmt"
 
-	"github.com/hea3ven/orpheus/internal/agent"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 )
 
-func (f *taskWorkflowFixture) queueRepair(repo *memoryWorktreeRepo, completion agent.CompleteOptions, edit func(*memoryWorktree)) {
+func (f *taskWorkflowFixture) queueRepair(repo *memoryWorktreeRepo, completion implementation.CompleteOptions, edit func(*memoryWorktree)) {
 	f.agent.outcomes = append(f.agent.outcomes, semanticAgentOutcome{completion: &completion, editWorktree: editFixtureCheckout(repo, edit)})
 }
 

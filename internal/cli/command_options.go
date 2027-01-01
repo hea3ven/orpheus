@@ -70,7 +70,7 @@ type Dependencies struct {
 	ReadAgentInputFile   func(string) ([]byte, error)
 	DispatchGit          preparation.Git
 	OutputGit            implementation.OutputGit
-	AgentGit             agent.GitStateReader
+	AgentGit             implementation.CompletionGit
 	ReviewCandidateGit   review.ReviewCandidateGit
 	ProcessProbe         phaseexec.ProcessProbe
 	// CaptureUsage reads session usage for implementation, review, sync conflict resolution, and doctor recovery.

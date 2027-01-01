@@ -58,7 +58,7 @@ func TestIntegrationWorkflowTaskReviewFreshBlockerDispositionsStartFreshCLIPipel
 	checkout.write("operator.txt", "direct operator repair\n")
 	continuation, err := fixture.taskStore.SeedImplementation("alpha", taskID, implementation.Reservation{Agent: "operator"})
 	must.NoError(err)
-	_, err = fixture.taskStore.CompleteImplementation(continuation.Address, taskstate.CompleteRunOptions{CommitSubject: "Fix lint", CommitBody: "Repair the configuration", PRDescription: "Search filters", TechnicalExplanation: "Validate the configuration"})
+	_, err = fixture.taskStore.CompleteImplementation(continuation.Address, implementation.CompleteOptions{CommitSubject: "Fix lint", CommitBody: "Repair the configuration", PRDescription: "Search filters", TechnicalExplanation: "Validate the configuration"})
 	must.NoError(err)
 	_, err = fixture.taskStore.ObserveProcess(continuation.Address, &work.ExitedProcess{Code: fixtureExitCode(0), At: time.Now().UTC()}, 0)
 	must.NoError(err)
