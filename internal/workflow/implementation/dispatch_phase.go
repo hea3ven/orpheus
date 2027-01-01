@@ -18,22 +18,11 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// Presentation supplies frontend-owned streams, output routing, and usage
-// warnings for Implementation without exposing execution or persistence.
+// Presentation supplies frontend-owned process presentation and interactive
+// input for Implementation without exposing execution or persistence.
 type Presentation struct {
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
-
-	OpenOutput           func(interactive bool) phaseexec.ProcessOutput
-	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
-}
-
-func (p Presentation) openOutput(interactive bool) phaseexec.ProcessOutput {
-	if p.OpenOutput != nil {
-		return p.OpenOutput(interactive)
-	}
-	return phaseexec.ProcessOutput{Stdout: p.Stdout, Stderr: p.Stderr}
+	phaseexec.ProcessPresentation
+	Stdin io.Reader
 }
 
 type ExecutionFinished struct {
@@ -138,15 +127,13 @@ func (s *Dispatch) executionOperation(runner phaseexec.Runner, opts DispatchStar
 				s.executed = true
 				return phaseexec.Result{Err: err}
 			}
-			output := s.Presentation.openOutput(start.Attempt.Execution.Interactive)
+			output := s.Presentation.Open(start.Attempt.Execution.Interactive)
 			var result agent.ExecutionResult
 			var finishOnce sync.Once
 			finishOutput := func(disposition phaseexec.OutputDisposition) {
 				finishOnce.Do(func() {
 					output.Close(disposition)
-					if s.Presentation.ReportAmbiguousUsage != nil {
-						s.Presentation.ReportAmbiguousUsage(start.Attempt.Execution.Harness, result.Usage)
-					}
+					s.Presentation.WarnAmbiguousUsage(start.Attempt.Execution.Harness, result.Usage)
 				})
 			}
 			defer finishOutput(phaseexec.OutputExpanded)

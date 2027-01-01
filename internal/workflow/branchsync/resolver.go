@@ -2,7 +2,6 @@ package branchsync
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"sync"
 
@@ -13,24 +12,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
-// Presentation supplies frontend-owned streams, output routing, and usage
-// warnings for conflict-resolution agents without exposing execution or
-// persistence.
-type Presentation struct {
-	Stdout io.Writer
-	Stderr io.Writer
-
-	OpenOutput           func() phaseexec.ProcessOutput
-	ReportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
-}
-
-func (p Presentation) openOutput() phaseexec.ProcessOutput {
-	if p.OpenOutput != nil {
-		return p.OpenOutput()
-	}
-	return phaseexec.ProcessOutput{Stdout: p.Stdout, Stderr: p.Stderr}
-}
-
 // ConflictResolver prepares and executes conflict-resolution agents directly
 // using Orpheus's agent configuration, attached launcher, and frontend
 // presentation.
@@ -39,7 +20,7 @@ type ConflictResolver struct {
 	Launcher         agentexec.Launcher
 	UsageEnvironment map[string]string
 	CaptureUsage     func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions
-	Presentation     Presentation
+	Presentation     phaseexec.ProcessPresentation
 	Logger           *slog.Logger
 }
 
@@ -107,7 +88,7 @@ func (r ConflictResolver) Execute(
 	execution taskstate.AgentExecution,
 	recordChildPID func(int) error,
 ) ConflictResolutionExecution {
-	output := r.Presentation.openOutput()
+	output := r.Presentation.Open(false)
 	env := make(map[string]string, 2)
 	r.Paths.PropagateEnvironment(env)
 	usageEnv := r.UsageEnvironment
@@ -130,9 +111,7 @@ func (r ConflictResolver) Execute(
 	finish := func(disposition phaseexec.OutputDisposition) {
 		finishOnce.Do(func() {
 			output.Close(disposition)
-			if r.Presentation.ReportAmbiguousUsage != nil {
-				r.Presentation.ReportAmbiguousUsage(execution.Harness, result.Usage)
-			}
+			r.Presentation.WarnAmbiguousUsage(execution.Harness, result.Usage)
 		})
 	}
 	return ConflictResolutionExecution{Result: result, finishOutput: finish}

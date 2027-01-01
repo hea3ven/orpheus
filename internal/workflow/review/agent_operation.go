@@ -55,7 +55,7 @@ func runReviewerStep(
 		_, recordErr := opts.Runner.Commit(context.WithoutCancel(ctx), ProcessChange(ProcessObservation{Address: execution.Address, Process: &work.StartFailedProcess{At: time.Now().UTC(), Reason: err.Error()}}))
 		return phaseexec.Result{Err: fmt.Errorf("task run %s: run agent_review step %q: %w", opts.TaskID, step.Name, errors.Join(err, recordErr))}
 	}
-	output := completion.launchReviewer(opts, execution.Address, execution.StartedAt, execution.Harness)
+	output := completion.launchReviewer(execution.Address, execution.StartedAt, execution.Harness)
 	runOpts := opts
 	runOpts.Context = ctx
 	result := launchAgentReview(runOpts, step, prepared, execution, output)

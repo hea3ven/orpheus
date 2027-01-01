@@ -50,7 +50,7 @@ func runCheckStep(
 	if err := announceStep(opts, heading); err != nil {
 		return phaseexec.Result{Update: checkResultChange(owner, nil, err, nil), Err: err}
 	}
-	output := completion.launchCheck(opts)
+	output := completion.launchCheck()
 	runOpts := opts
 	runOpts.Context = ctx
 	startedAt := time.Now()

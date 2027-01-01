@@ -13,6 +13,25 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func taskProcessPresentation(
+	command *cobra.Command,
+	terminal TerminalCapabilities,
+	logger *slog.Logger,
+	diagnostics *terminalDiagnostics,
+) phaseexec.ProcessPresentation {
+	return phaseexec.ProcessPresentation{
+		Stdout: command.OutOrStdout(),
+		Stderr: command.ErrOrStderr(),
+		OpenOutput: func(interactive bool) phaseexec.ProcessOutput {
+			mode := workflowOutputMode(command, logger, terminal)
+			return openProcessOutput(mode, diagnostics, !interactive)
+		},
+		ReportAmbiguousUsage: func(harness string, usage taskstate.RecordRunUsageOptions) {
+			reportAmbiguousUsageCapture(command.ErrOrStderr(), harness, usage)
+		},
+	}
+}
+
 type workflowOutputModeResult struct {
 	stdout      io.Writer
 	stderr      io.Writer
