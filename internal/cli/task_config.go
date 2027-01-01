@@ -68,7 +68,8 @@ func newTaskConfigCommand(opts *rootOptions) *cobra.Command {
 }
 
 func runTaskConfig(command *cobra.Command, opts *rootOptions, req workflow.ConfigureTaskOptions) error {
-	return withWorkflowController(command, opts, req.TaskID, func(controller workflow.Controller) error {
+	return withWorkflowController(command, opts, req.TaskID, func(_ *invocationDependencies, target resolvedTaskRunContext, controller workflow.Controller) error {
+		req.TaskID = target.Resolved.TaskID
 		result, err := controller.ConfigureTask(command.Context(), req)
 		if err != nil {
 			return err

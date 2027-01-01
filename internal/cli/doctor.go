@@ -43,11 +43,7 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix, recalculateUsage 
 	if err != nil {
 		return err
 	}
-	reg, err := deps.registryStore.Load()
-	if err != nil {
-		return err
-	}
-	sources, err := deps.registryStore.TaskRepositorySources(reg)
+	taskCtx, err := loadTaskContextFromInvocation(deps)
 	if err != nil {
 		return err
 	}
@@ -58,8 +54,8 @@ func runDoctor(command *cobra.Command, opts *rootOptions, fix, recalculateUsage 
 		CleanupGit:       deps.adapters.CleanupGit,
 		Probe:            deps.adapters.ProcessProbe,
 		Paths:            deps.paths,
-		Registry:         reg,
-		Sources:          sources,
+		Registry:         taskCtx.Registry,
+		Sources:          taskCtx.Sources,
 		BackendFactory:   deps.adapters.TaskBackendFactory,
 		Fix:              fix,
 		RecalculateUsage: recalculateUsage,

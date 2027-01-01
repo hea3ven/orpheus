@@ -20,7 +20,15 @@ func withTaskMutation(cmd *cobra.Command, opts *rootOptions, id string, mutate f
 	if err != nil {
 		return err
 	}
-	target, err := resolveTaskRunContextFromInvocation(deps, id)
+	taskCtx, err := loadTaskContextFromInvocation(deps)
+	if err != nil {
+		return err
+	}
+	return withOwnedTaskMutation(cmd, deps, taskCtx, id, mutate)
+}
+
+func withOwnedTaskMutation(cmd *cobra.Command, deps *invocationDependencies, taskCtx taskContext, id string, mutate func(*invocationDependencies, resolvedTaskRunContext) error) error {
+	target, err := taskCtx.resolveTarget(id)
 	if err != nil {
 		return err
 	}

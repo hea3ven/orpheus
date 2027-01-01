@@ -58,14 +58,11 @@ func runTaskCreate(command *cobra.Command, root *rootOptions, input taskCreateIn
 	if err != nil {
 		return err
 	}
-	registryCtx, err := loadRegistryContextFromInvocation(deps)
+	taskCtx, err := loadTaskContextFromInvocation(deps)
 	if err != nil {
 		return err
 	}
-	sources, err := registryCtx.Store.TaskRepositorySources(registryCtx.Registry)
-	if err != nil {
-		return err
-	}
+	sources := taskCtx.Sources
 	request, err := input.request()
 	if err != nil {
 		return err

@@ -57,7 +57,7 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 	reporter := newProgressRenderer(command, deps.adapters.Terminal, deps.noColor(), opts.log())
 	admitted := 0
 	for _, candidate := range candidates {
-		synced, failure, err := syncBatchCandidate(command, opts, candidate, reporter)
+		synced, failure, err := syncBatchCandidate(command, opts, deps, taskCtx, candidate, reporter)
 		if err != nil {
 			span.FinishError(ctx, err)
 			return err
@@ -87,15 +87,18 @@ func runTaskSync(command *cobra.Command, opts *rootOptions) error {
 func syncBatchCandidate(
 	command *cobra.Command,
 	opts *rootOptions,
+	deps *invocationDependencies,
+	taskCtx taskContext,
 	candidate workflow.SyncCandidate,
 	reporter progress.Reporter,
 ) (bool, *workflow.SyncFailure, error) {
 	var result workflow.AdvanceResult
-	advanceErr := withWorkflowController(command, opts, candidate.TaskID, func(controller workflow.Controller) error {
+	advanceErr := withOwnedTaskMutation(command, deps, taskCtx, candidate.TaskID, func(owned *invocationDependencies, target resolvedTaskRunContext) error {
+		controller := newTaskWorkflowController(command, opts, owned, target.TaskContext, newPromptInput(command.InOrStdin(), owned.adapters.Terminal))
 		controller.Reporter = reporter
 		var err error
 		result, err = controller.Advance(command.Context(), workflow.AdvanceOptions{
-			TaskID:    candidate.TaskID,
+			TaskID:    target.Resolved.TaskID,
 			BatchSync: true,
 		})
 		return err

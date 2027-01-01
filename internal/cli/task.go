@@ -419,7 +419,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 	if err != nil {
 		return err
 	}
-	taskCtx, err := loadTaskListContextFromInvocation(deps, listOpts.repo)
+	aggregator, err := loadTaskListAggregatorFromInvocation(deps, listOpts.repo)
 	if err != nil {
 		return err
 	}
@@ -429,7 +429,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 	var candidates []taskmodel.RepoTask
 	var selected map[string]map[string]bool
 	if filter.sourceFilter.HasConstraints() {
-		filteredSnapshot, err := taskCtx.Aggregator.FilteredSnapshot(ctx, filter.sourceFilter)
+		filteredSnapshot, err := aggregator.FilteredSnapshot(ctx, filter.sourceFilter)
 		if err != nil {
 			return fmt.Errorf("task list: normalize source filter: %w", err)
 		}
@@ -437,7 +437,7 @@ func runTaskList(command *cobra.Command, opts *rootOptions, listOpts taskListOpt
 		candidates = filteredSnapshot.Candidates
 		selected = selectedTaskIDsByRepo(candidates)
 	} else {
-		snapshot = taskCtx.Aggregator.Snapshot(ctx)
+		snapshot = aggregator.Snapshot(ctx)
 		candidates = snapshotCandidates(snapshot)
 	}
 	runStates, runStateFailures := taskRunStateIndex(deps, snapshot, selected)
@@ -619,7 +619,7 @@ func runAggregateTaskStats(command *cobra.Command, opts *rootOptions, statsOpts 
 	}
 
 	sources := filterTaskStatsRepositorySources(taskCtx.Sources, statsOpts.repos)
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.adapters.TaskBackendFactory, deps.logger, deps.paths)
+	aggregator, err := newTaskAggregator(deps, sources)
 	if err != nil {
 		return err
 	}
@@ -1178,12 +1178,7 @@ func runTaskEdit(command *cobra.Command, opts *rootOptions, taskID string, editO
 
 		updateOpts := buildTaskEditUpdateOptions(resolved.TaskID, editOpts)
 
-		taskCtx, err := loadTaskContextFromInvocation(deps)
-		if err != nil {
-			return err
-		}
-
-		service := taskEditUpdateService(deps, taskCtx)
+		service := taskEditUpdateService(deps, resolvedCtx.TaskContext)
 
 		relationships := updateOpts.ParentID != nil || len(updateOpts.AddBlockingIDs) > 0 || len(updateOpts.RemoveBlockingIDs) > 0
 		updated, err := deps.writeTask(command, relationships, func() (taskmodel.Task, error) {
@@ -1358,6 +1353,7 @@ type resolvedTaskContext struct {
 }
 
 type resolvedTaskRunContext struct {
+	TaskContext    taskContext
 	Resolved       taskmodel.ResolvedTaskSource
 	RegisteredRepo registry.Repo
 }
@@ -1377,22 +1373,12 @@ func resolveTaskContextWithScope(
 	taskID string,
 	requireActiveItem bool,
 ) (resolvedTaskContext, error) {
-	taskCtx, err := loadTaskContextFromInvocation(deps)
+	target, err := resolveTaskRunContextFromInvocation(deps, taskID)
 	if err != nil {
 		return resolvedTaskContext{}, err
 	}
 
-	resolved, err := taskmodel.ResolveTaskSource(taskCtx.Sources, taskID)
-	if err != nil {
-		return resolvedTaskContext{}, err
-	}
-
-	repo, err := registeredRepoForSource(taskCtx.Registry, resolved.Source.Repository.ID)
-	if err != nil {
-		return resolvedTaskContext{}, err
-	}
-
-	taskItem, err := queryResolvedTask(command, deps, operation, resolved)
+	taskItem, err := queryResolvedTask(command, deps, operation, target.Resolved)
 	if err != nil {
 		return resolvedTaskContext{}, err
 	}
@@ -1400,15 +1386,15 @@ func resolveTaskContextWithScope(
 		return resolvedTaskContext{}, fmt.Errorf(
 			"%s %s: item is out of scope for M2 task views; expected an active item, got issue_type=%s status=%s",
 			operation,
-			resolved.TaskID,
+			target.Resolved.TaskID,
 			formatTaskField(string(taskItem.IssueType)),
 			formatTaskField(string(taskItem.Status)),
 		)
 	}
 	return resolvedTaskContext{
-		Resolved:       resolved,
+		Resolved:       target.Resolved,
 		Task:           taskItem,
-		RegisteredRepo: repo,
+		RegisteredRepo: target.RegisteredRepo,
 	}, nil
 }
 
@@ -1417,21 +1403,7 @@ func resolveTaskRunContextFromInvocation(deps *invocationDependencies, taskID st
 	if err != nil {
 		return resolvedTaskRunContext{}, err
 	}
-
-	resolved, err := taskmodel.ResolveTaskSource(taskCtx.Sources, taskID)
-	if err != nil {
-		return resolvedTaskRunContext{}, err
-	}
-
-	repo, err := registeredRepoForSource(taskCtx.Registry, resolved.Source.Repository.ID)
-	if err != nil {
-		return resolvedTaskRunContext{}, err
-	}
-
-	return resolvedTaskRunContext{
-		Resolved:       resolved,
-		RegisteredRepo: repo,
-	}, nil
+	return taskCtx.resolveTarget(taskID)
 }
 
 func queryResolvedTask(

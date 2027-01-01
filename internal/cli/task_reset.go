@@ -29,12 +29,8 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 			"Pass --agent or --pipeline to override implementer or review pipeline settings; pass an empty string (\"\") to clear an override back to repository/global defaults.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			return withWorkflowController(command, opts, args[0], func(controller workflow.Controller) error {
-				deps, err := opts.invocation(command)
-				if err != nil {
-					return err
-				}
-				req := workflow.ResetOptions{TaskID: args[0], Delivery: delivery.overrides(command)}
+			return withWorkflowController(command, opts, args[0], func(deps *invocationDependencies, target resolvedTaskRunContext, controller workflow.Controller) error {
+				req := workflow.ResetOptions{TaskID: target.Resolved.TaskID, Delivery: delivery.overrides(command)}
 				if command.Flags().Changed("repo-root") {
 					req.RepoRoot = &repoRoot
 				}
@@ -56,7 +52,7 @@ func newTaskResetCommand(opts *rootOptions) *cobra.Command {
 				if !scheduled {
 					_, err = fmt.Fprintln(command.OutOrStdout(), "Restart not scheduled.")
 				} else {
-					_, err = fmt.Fprintf(command.OutOrStdout(), "Restart scheduled. Run task run %s to begin Preparation.\n", args[0])
+					_, err = fmt.Fprintf(command.OutOrStdout(), "Restart scheduled. Run task run %s to begin Preparation.\n", target.Resolved.TaskID)
 				}
 				return err
 			})

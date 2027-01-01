@@ -57,9 +57,13 @@ func runStatus(command *cobra.Command, opts *rootOptions, full bool, jsonOutput 
 	if err != nil {
 		return err
 	}
+	aggregator, err := taskCtx.aggregator(deps)
+	if err != nil {
+		return err
+	}
 
 	ctx := command.Context()
-	snapshot := taskCtx.Aggregator.Snapshot(ctx)
+	snapshot := aggregator.Snapshot(ctx)
 	runStates, runStateFailures := taskRunStateIndex(deps, snapshot, nil)
 	logLocalTaskStateSummary(ctx, deps.logger, runStates, runStateFailures)
 	snapshot.Failures = append(snapshot.Failures, runStateFailures...)

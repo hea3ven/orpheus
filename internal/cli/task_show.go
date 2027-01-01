@@ -51,8 +51,12 @@ func runTaskShow(command *cobra.Command, opts *rootOptions, taskID string, jsonO
 	if err != nil {
 		return err
 	}
+	aggregator, err := taskCtx.aggregator(deps)
+	if err != nil {
+		return err
+	}
 	candidate := task.RepoTask{Repository: resolved.Source.Repository, Task: item}
-	snapshot := taskCtx.Aggregator.SnapshotForTask(command.Context(), candidate)
+	snapshot := aggregator.SnapshotForTask(command.Context(), candidate)
 	if err := checkTaskShowSnapshot(command, snapshot); err != nil {
 		return err
 	}
@@ -76,7 +80,7 @@ func runTaskShow(command *cobra.Command, opts *rootOptions, taskID string, jsonO
 	if jsonOutput {
 		return json.NewEncoder(command.OutOrStdout()).Encode(record)
 	}
-	children, err := taskShowChildren(command, deps, taskCtx, row.Entry.Task, snapshot.Repositories[0])
+	children, err := taskShowChildren(command, deps, taskCtx, aggregator, row.Entry.Task, snapshot.Repositories[0])
 	if err != nil {
 		return err
 	}
@@ -157,7 +161,7 @@ type taskShowChild struct {
 	hasLocalState           bool
 }
 
-func taskShowChildren(command *cobra.Command, deps *invocationDependencies, taskCtx taskContext, parent task.Task, snapshot task.RepositorySnapshot) ([]taskShowChild, error) {
+func taskShowChildren(command *cobra.Command, deps *invocationDependencies, taskCtx taskContext, aggregator task.Aggregator, parent task.Task, snapshot task.RepositorySnapshot) ([]taskShowChild, error) {
 	if parent.IssueType != task.IssueTypeEpic {
 		return nil, nil
 	}
@@ -178,7 +182,7 @@ func taskShowChildren(command *cobra.Command, deps *invocationDependencies, task
 			children = append(children, taskShowChild{ID: id})
 			continue
 		}
-		child, err := projectTaskShowChild(command, deps, taskCtx, item)
+		child, err := projectTaskShowChild(command, deps, taskCtx, aggregator, item)
 		if err != nil {
 			return nil, fmt.Errorf("inspect child %s of %s: %w", id, parent.ID, err)
 		}
@@ -198,7 +202,7 @@ func taskShowChildren(command *cobra.Command, deps *invocationDependencies, task
 	return children, nil
 }
 
-func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, taskCtx taskContext, item task.Task) (taskShowChild, error) {
+func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, taskCtx taskContext, aggregator task.Aggregator, item task.Task) (taskShowChild, error) {
 	resolved, err := task.ResolveTaskSource(taskCtx.Sources, item.ID)
 	if err != nil {
 		return taskShowChild{}, err
@@ -210,7 +214,7 @@ func projectTaskShowChild(command *cobra.Command, deps *invocationDependencies, 
 		}
 	}
 	candidate := task.RepoTask{Repository: resolved.Source.Repository, Task: item}
-	snapshot := taskCtx.Aggregator.SnapshotForTaskStatus(command.Context(), candidate)
+	snapshot := aggregator.SnapshotForTaskStatus(command.Context(), candidate)
 	if err := checkTaskShowSnapshot(command, snapshot); err != nil {
 		return taskShowChild{}, err
 	}

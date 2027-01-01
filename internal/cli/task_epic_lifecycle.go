@@ -98,11 +98,7 @@ func runTaskStart(command *cobra.Command, opts *rootOptions, id string, flags ta
 			return runTaskEpicLifecycle(command, deps, resolvedCtx, true)
 		}
 
-		taskCtx, err := loadTaskContextFromInvocation(deps)
-		if err != nil {
-			return err
-		}
-		controller := newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.adapters.Terminal))
+		controller := newTaskWorkflowController(command, opts, deps, resolvedCtx.TaskContext, newPromptInput(command.InOrStdin(), deps.adapters.Terminal))
 		result, err := controller.StartTask(command.Context(), workflow.StartTaskOptions{
 			TaskID:       resolvedCtx.Resolved.TaskID,
 			RepoRoot:     flags.repoRoot,
@@ -136,13 +132,9 @@ func runTaskEpicLifecycle(command *cobra.Command, deps *invocationDependencies, 
 		return fmt.Errorf("%s %s: task source for repository %s does not support epic lifecycle commands", operation, resolvedCtx.Resolved.TaskID, resolvedCtx.Resolved.Source.Repository.ID)
 	}
 
-	taskCtx, err := loadTaskContextFromInvocation(deps)
-	if err != nil {
-		return err
-	}
 	service := workflow.EpicLifecycleService{
 		Relationships: task.RelationshipReader{
-			Sources: taskCtx.Sources,
+			Sources: resolvedCtx.TaskContext.Sources,
 			Factory: deps.adapters.TaskBackendFactory,
 		},
 	}
