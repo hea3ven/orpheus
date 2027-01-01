@@ -46,50 +46,13 @@ func TestIntegrationAdapterContractReviewCommandUsesScopedEnvironment(t *testing
 	assert.Equal(t, 0, *exitCode)
 	assert.Equal(t, "scoped:isolated/step/unset", output.String())
 
-	// Nil environment inherits host PATH and applies step overrides.
-	output.Reset()
-	exitCode, err = runStepCommandWithOutput(pipelineRunOptions{
+	// A scoped PATH miss must not fall back to host PATH.
+	code, runErr := runStepCommandWithOutput(pipelineRunOptions{
 		Context:      context.Background(),
 		Workdir:      testutil.CanonicalTempDir(t),
+		Environment:  map[string]string{"PATH": testutil.CanonicalTempDir(t)},
 		Presentation: Presentation{Stdout: io.Discard, Stderr: io.Discard},
-	}, Step{Command: "review-check"}, map[string]string{"INVOCATION_SCOPE": "host", "STEP_SCOPE": "step"}, &output, io.Discard)
-	require.NoError(t, err)
-	require.NotNil(t, exitCode)
-	assert.Equal(t, 0, *exitCode)
-	assert.Equal(t, "host:host/step/leaked", output.String())
-
-	// Explicit executable path runs even when PATH is absent.
-	output.Reset()
-	exitCode, err = runStepCommandWithOutput(pipelineRunOptions{
-		Context:      context.Background(),
-		Workdir:      testutil.CanonicalTempDir(t),
-		Environment:  map[string]string{"INVOCATION_SCOPE": "direct"},
-		Presentation: Presentation{Stdout: io.Discard, Stderr: io.Discard},
-	}, Step{Command: scopedBinary}, map[string]string{"STEP_SCOPE": "step"}, &output, io.Discard)
-	require.NoError(t, err)
-	require.NotNil(t, exitCode)
-	assert.Equal(t, 0, *exitCode)
-	assert.Equal(t, "scoped:direct/step/unset", output.String())
-
-	// Scoped miss, absent PATH, and empty PATH must not fall back to host PATH.
-	emptyDir := testutil.CanonicalTempDir(t)
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-	}{
-		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
-		{name: "absent PATH", env: map[string]string{}},
-		{name: "empty PATH", env: map[string]string{"PATH": ""}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			code, runErr := runStepCommandWithOutput(pipelineRunOptions{
-				Context:      context.Background(),
-				Workdir:      testutil.CanonicalTempDir(t),
-				Environment:  tc.env,
-				Presentation: Presentation{Stdout: io.Discard, Stderr: io.Discard},
-			}, Step{Command: "review-check"}, map[string]string{"STEP_SCOPE": "step"}, io.Discard, io.Discard)
-			assert.Nil(t, code)
-			require.ErrorIs(t, runErr, exec.ErrNotFound)
-		})
-	}
+	}, Step{Command: "review-check"}, map[string]string{"STEP_SCOPE": "step"}, io.Discard, io.Discard)
+	assert.Nil(t, code)
+	require.ErrorIs(t, runErr, exec.ErrNotFound)
 }

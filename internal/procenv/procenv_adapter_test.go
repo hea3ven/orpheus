@@ -17,12 +17,18 @@ import (
 
 func TestIntegrationAdapterContractEnvironmentConversionPreservesIsolationAndPrecedence(t *testing.T) {
 	t.Setenv("ORPHEUS_PROCENV_HOST", "host-value")
+	t.Setenv("ORPHEUS_PROCENV_EQ", "left=right")
+
+	snapshot := procenv.Snapshot()
+	assert.Equal(t, "host-value", snapshot["ORPHEUS_PROCENV_HOST"])
+	assert.Equal(t, "left=right", snapshot["ORPHEUS_PROCENV_EQ"])
+	snapshot["ORPHEUS_PROCENV_HOST"] = "mutated"
+	assert.Equal(t, "host-value", procenv.Snapshot()["ORPHEUS_PROCENV_HOST"], "mutating a snapshot must not affect future snapshots")
 
 	assert.Nil(t, procenv.Entries(nil), "nil map must return nil so exec.Cmd inherits the process environment")
 	emptyEntries := procenv.Entries(map[string]string{})
 	require.NotNil(t, emptyEntries, "non-nil empty map must produce a non-nil empty slice for isolation")
 	assert.Empty(t, emptyEntries)
-
 	assert.Equal(t, []string{"ALPHA=1", "BETA=2"}, procenv.Entries(map[string]string{"BETA": "2", "ALPHA": "1"}))
 
 	hostResolved := procenv.Resolve(nil)
@@ -32,19 +38,31 @@ func TestIntegrationAdapterContractEnvironmentConversionPreservesIsolationAndPre
 	assert.NotContains(t, isolated, "ORPHEUS_PROCENV_HOST")
 
 	base := map[string]string{"SHARED": "base", "KEEP": "yes"}
-	override := map[string]string{"SHARED": "override", "ADDED": "new"}
-	merged := procenv.Merge(base, override)
-	assert.Equal(t, map[string]string{"SHARED": "override", "KEEP": "yes", "ADDED": "new"}, merged)
+	resolvedBase := procenv.Resolve(base)
+	resolvedBase["SHARED"] = "mutated"
+	resolvedBase["EXTRA"] = "mutated"
+	assert.Equal(t, map[string]string{"SHARED": "base", "KEEP": "yes"}, base, "mutating resolved map must not alter caller input")
+
+	firstOverride := map[string]string{"SHARED": "first", "ORDER": "first", "ADDED": "new"}
+	secondOverride := map[string]string{"ORDER": "second"}
+	merged := procenv.Merge(base, nil, firstOverride, secondOverride)
+	assert.Equal(t, map[string]string{"SHARED": "first", "KEEP": "yes", "ORDER": "second", "ADDED": "new"}, merged)
 	assert.NotContains(t, merged, "ORPHEUS_PROCENV_HOST")
 
 	// Mutating the merged map must not alter caller-owned inputs.
 	merged["SHARED"] = "mutated"
+	merged["ORDER"] = "mutated"
 	merged["EXTRA"] = "mutated"
 	assert.Equal(t, map[string]string{"SHARED": "base", "KEEP": "yes"}, base)
-	assert.Equal(t, map[string]string{"SHARED": "override", "ADDED": "new"}, override)
+	assert.Equal(t, map[string]string{"SHARED": "first", "ORDER": "first", "ADDED": "new"}, firstOverride)
+	assert.Equal(t, map[string]string{"ORDER": "second"}, secondOverride)
 
-	hostMerged := procenv.Merge(nil, map[string]string{"ORPHEUS_PROCENV_HOST": "overridden"})
+	hostOverride := map[string]string{"ORPHEUS_PROCENV_HOST": "overridden"}
+	hostMerged := procenv.Merge(nil, hostOverride)
 	assert.Equal(t, "overridden", hostMerged["ORPHEUS_PROCENV_HOST"])
+	assert.Equal(t, "left=right", hostMerged["ORPHEUS_PROCENV_EQ"])
+	hostMerged["ORPHEUS_PROCENV_HOST"] = "mutated"
+	assert.Equal(t, map[string]string{"ORPHEUS_PROCENV_HOST": "overridden"}, hostOverride)
 }
 
 func TestIntegrationAdapterContractLookPathRespectsScopedPathAndExplicitPaths(t *testing.T) {
@@ -57,6 +75,10 @@ func TestIntegrationAdapterContractLookPathRespectsScopedPathAndExplicitPaths(t 
 	// segments would resolve to CWD if empty-segment skipping regressed.
 	cwdDir := testutil.CanonicalTempDir(t)
 	require.NoError(t, testguard.WriteExecutable(filepath.Join(cwdDir, "tool"), []byte("#!/bin/sh\nexit 0\n")))
+	relBinDir := filepath.Join(cwdDir, "relbin")
+	require.NoError(t, os.Mkdir(relBinDir, 0o755))
+	relBinary := filepath.Join(relBinDir, "tool")
+	require.NoError(t, testguard.WriteExecutable(relBinary, []byte("#!/bin/sh\nexit 0\n")))
 	t.Chdir(cwdDir)
 
 	// Nil environment falls back to the current process PATH.
@@ -64,7 +86,11 @@ func TestIntegrationAdapterContractLookPathRespectsScopedPathAndExplicitPaths(t 
 	require.NoError(t, err)
 	assert.Equal(t, hostBinary, got)
 
-	// Scoped PATH skips directories, non-executable files, and empty list entries.
+	missing, err := procenv.LookPath(nil, "missing-tool")
+	assert.Empty(t, missing)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+
+	// Scoped PATH preserves entry order and skips directories, non-executable files, and empty list entries.
 	dirSkipped := testutil.CanonicalTempDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(dirSkipped, "tool"), 0o755))
 	fileNonExec := testutil.CanonicalTempDir(t)
@@ -72,13 +98,22 @@ func TestIntegrationAdapterContractLookPathRespectsScopedPathAndExplicitPaths(t 
 	scopedDir := testutil.CanonicalTempDir(t)
 	scopedBinary := filepath.Join(scopedDir, "tool")
 	require.NoError(t, testguard.WriteExecutable(scopedBinary, []byte("#!/bin/sh\nexit 0\n")))
+	laterDir := testutil.CanonicalTempDir(t)
+	require.NoError(t, testguard.WriteExecutable(filepath.Join(laterDir, "tool"), []byte("#!/bin/sh\nexit 0\n")))
 
-	scopedPath := dirSkipped + string(os.PathListSeparator) + string(os.PathListSeparator) + fileNonExec + string(os.PathListSeparator) + scopedDir
+	sep := string(os.PathListSeparator)
+	scopedPath := dirSkipped + sep + sep + fileNonExec + sep + scopedDir + sep + laterDir
 	got, err = procenv.LookPath(map[string]string{"PATH": scopedPath}, "tool")
 	require.NoError(t, err)
 	assert.Equal(t, scopedBinary, got)
 
-	// Scoped miss, absent PATH, empty PATH, and empty segments must never fall back to host PATH or CWD.
+	// Relative PATH entries resolve to a clean absolute executable path.
+	got, err = procenv.LookPath(map[string]string{"PATH": "relbin"}, "tool")
+	require.NoError(t, err)
+	assert.Equal(t, relBinary, got)
+
+	// Scoped miss, absent PATH, empty PATH, empty segments, directories, non-executables,
+	// and empty command names must never fall back to host PATH or CWD.
 	emptyDir := testutil.CanonicalTempDir(t)
 	for _, tc := range []struct {
 		name string
@@ -88,7 +123,8 @@ func TestIntegrationAdapterContractLookPathRespectsScopedPathAndExplicitPaths(t 
 		{name: "scoped miss", env: map[string]string{"PATH": emptyDir}, cmd: "tool"},
 		{name: "absent PATH", env: map[string]string{}, cmd: "tool"},
 		{name: "empty PATH", env: map[string]string{"PATH": ""}, cmd: "tool"},
-		{name: "empty PATH segments only", env: map[string]string{"PATH": string(os.PathListSeparator)}, cmd: "tool"},
+		{name: "empty PATH segments only", env: map[string]string{"PATH": sep}, cmd: "tool"},
+		{name: "directory only", env: map[string]string{"PATH": dirSkipped}, cmd: "tool"},
 		{name: "non-executable only", env: map[string]string{"PATH": fileNonExec}, cmd: "tool"},
 		{name: "empty command name", env: map[string]string{"PATH": scopedDir}, cmd: ""},
 	} {
@@ -96,6 +132,9 @@ func TestIntegrationAdapterContractLookPathRespectsScopedPathAndExplicitPaths(t 
 			resolved, lookupErr := procenv.LookPath(tc.env, tc.cmd)
 			assert.Empty(t, resolved)
 			require.ErrorIs(t, lookupErr, exec.ErrNotFound)
+			var execErr *exec.Error
+			require.ErrorAs(t, lookupErr, &execErr)
+			assert.Equal(t, tc.cmd, execErr.Name)
 		})
 	}
 

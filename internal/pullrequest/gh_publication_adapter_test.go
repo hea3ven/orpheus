@@ -144,24 +144,12 @@ func TestIntegrationAdapterContractGHProviderResolvesBinaryFromScopedEnvironment
 	require.True(t, ok)
 	assert.Equal(t, "https://github.test/org/scoped/pull/9", found.URL)
 
-	emptyDir := testutil.CanonicalTempDir(t)
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-	}{
-		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
-		{name: "absent PATH", env: map[string]string{}},
-		{name: "empty PATH", env: map[string]string{"PATH": ""}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, ok, err = (pullrequest.GHProvider{
-				Environment: tc.env,
-			}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
-				RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
-			})
-			assert.False(t, ok)
-			require.ErrorIs(t, err, exec.ErrNotFound)
-			assert.ErrorContains(t, err, "gh CLI executable not found")
-		})
-	}
+	_, ok, err = (pullrequest.GHProvider{
+		Environment: map[string]string{"PATH": testutil.CanonicalTempDir(t)},
+	}).FindByBranch(context.Background(), pullrequest.FindByBranchRequest{
+		RepositoryPath: repoRoot, HeadBranch: "feature/task", BaseBranch: "main",
+	})
+	assert.False(t, ok)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	assert.ErrorContains(t, err, "gh CLI executable not found")
 }

@@ -473,43 +473,33 @@ func TestIntegrationAdapterContractViewerScopedLookupAndIsolation(t *testing.T) 
 	t.Setenv("PATH", hostDir)
 	t.Setenv("ORPHEUS_HOST_LEAK", "leaked")
 
-	// Nil environment inherits host PATH and applies git viewer overrides.
-	var out bytes.Buffer
-	_, err := Open(Options{Workdir: workdir, Stderr: &out}, Request{
-		Context: t.Context(), Viewer: "git", From: "base", To: "rev", ReadOnly: true,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "host:R/1/leaked", out.String())
-
-	// Scoped environment resolves the scoped binary rather than host PATH and isolates host variables.
-	out.Reset()
-	_, err = Open(Options{Workdir: workdir, Environment: map[string]string{"PATH": scopedDir}, Stderr: &out}, Request{
-		Context: t.Context(), Viewer: "git", From: "base", To: "rev", ReadOnly: true,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "scoped:R/1/unset", out.String())
-
-	// Scoped miss, absent PATH, and empty PATH must never fall back to host PATH.
-	emptyDir := testutil.CanonicalTempDir(t)
+	// Scoped environment resolves the scoped binary rather than host PATH,
+	// isolates host variables, and applies viewer-specific overrides.
 	for _, tc := range []struct {
-		name string
-		env  map[string]string
+		viewer string
+		want   string
 	}{
-		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
-		{name: "absent PATH", env: map[string]string{}},
-		{name: "empty PATH", env: map[string]string{"PATH": ""}},
+		{viewer: "git", want: "scoped:R/1/unset"},
+		{viewer: "hunk", want: "scoped:/1/unset"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, viewer := range []string{"git", "hunk"} {
-				_, openErr := Open(Options{Workdir: workdir, Environment: tc.env, Stderr: io.Discard}, Request{
-					Context: t.Context(), Viewer: viewer, From: "base", To: "rev", ReadOnly: false,
-				})
-				require.ErrorIs(t, openErr, exec.ErrNotFound)
-			}
-			_, sessionErr := findHunkSession(t.Context(), workdir, tc.env, 4242)
-			require.ErrorIs(t, sessionErr, exec.ErrNotFound)
-			_, notesErr := captureHunkUserNotes(t.Context(), workdir, tc.env, "session-1")
-			require.ErrorIs(t, notesErr, exec.ErrNotFound)
+		var out bytes.Buffer
+		_, err := Open(Options{Workdir: workdir, Environment: map[string]string{"PATH": scopedDir}, Stderr: &out}, Request{
+			Context: t.Context(), Viewer: tc.viewer, From: "base", To: "rev", ReadOnly: true,
 		})
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, out.String())
 	}
+
+	// A scoped PATH miss must not fall back to host PATH for viewer launches or Hunk session queries.
+	missingEnv := map[string]string{"PATH": testutil.CanonicalTempDir(t)}
+	for _, viewer := range []string{"git", "hunk"} {
+		_, openErr := Open(Options{Workdir: workdir, Environment: missingEnv, Stderr: io.Discard}, Request{
+			Context: t.Context(), Viewer: viewer, From: "base", To: "rev", ReadOnly: false,
+		})
+		require.ErrorIs(t, openErr, exec.ErrNotFound)
+	}
+	_, sessionErr := findHunkSession(t.Context(), workdir, missingEnv, 4242)
+	require.ErrorIs(t, sessionErr, exec.ErrNotFound)
+	_, notesErr := captureHunkUserNotes(t.Context(), workdir, missingEnv, "session-1")
+	require.ErrorIs(t, notesErr, exec.ErrNotFound)
 }
