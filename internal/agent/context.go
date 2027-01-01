@@ -41,26 +41,13 @@ const (
 	ExecutionTargetMain = tasktarget.TargetMainSolo
 )
 
-// ContextBackend is the backend-neutral read capability needed by agent context.
-type ContextBackend interface {
-	Get(ctx context.Context, id string) (taskmodel.Task, error)
-}
-
-// ContextBackendFactory creates a task backend for one registered repository source.
-type ContextBackendFactory func(taskmodel.RepositorySource) (ContextBackend, error)
-
-// ContextStateLoader is the task-state read capability needed by agent context.
-type ContextStateLoader interface {
-	Load(repoID, taskID string) (taskstate.TaskState, error)
-}
-
 // ActiveContextResolver validates and resolves the active Orpheus agent context.
 type ActiveContextResolver struct {
 	Paths          state.Paths
 	Registry       registry.Registry
 	Sources        []taskmodel.RepositorySource
-	BackendFactory ContextBackendFactory
-	RunStore       ContextStateLoader
+	BackendFactory taskmodel.BackendFactory
+	Store          taskstate.Store
 
 	Env map[string]string
 	CWD string
@@ -230,7 +217,7 @@ type conflictContextOwner struct {
 }
 
 func (r ActiveContextResolver) resolveConflictOwner(repoID, taskID, prURL string) (conflictContextOwner, error) {
-	snapshot, err := r.RunStore.Load(repoID, taskID)
+	snapshot, err := r.Store.Load(repoID, taskID)
 	if err != nil {
 		return conflictContextOwner{}, err
 	}
@@ -355,7 +342,7 @@ func (r ActiveContextResolver) resolveRunningRun(
 	repoID string,
 	taskID string,
 ) (taskstate.RunAttempt, taskstate.GitFacts, taskstate.TaskState, error) {
-	state, err := r.RunStore.Load(repoID, taskID)
+	state, err := r.Store.Load(repoID, taskID)
 	if err != nil {
 		return taskstate.RunAttempt{}, taskstate.GitFacts{}, taskstate.TaskState{}, fmt.Errorf(
 			"load latest Orpheus run for task %s/%s: %w",

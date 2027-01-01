@@ -37,6 +37,10 @@ func (b completionFakeBackend) Get(context.Context, string) (taskmodel.Task, err
 	return b.task, nil
 }
 
+func (b completionFakeBackend) List(context.Context) ([]taskmodel.Task, error) {
+	return []taskmodel.Task{b.task}, nil
+}
+
 func TestIntegrationAdapterContractChildPIDPersistenceAndImmediateCompletionPreserveBothFacts(t *testing.T) {
 	must := require.New(t)
 	root := testutil.CanonicalTempDir(t)
@@ -88,30 +92,28 @@ func TestIntegrationAdapterContractChildPIDPersistenceAndImmediateCompletionPres
 	store := taskstate.NewStore(paths)
 	parent, err := store.Workflows.Acquire(t.Context(), "alpha", "op-main", "task run")
 	must.NoError(err)
-	resolver := agent.ActiveContextResolver{
-		Paths:    paths,
-		Registry: registry.Registry{Repos: []registry.Repo{repo}},
-		Sources:  []taskmodel.RepositorySource{source},
-		BackendFactory: func(taskmodel.RepositorySource) (agent.ContextBackend, error) {
-			return completionFakeBackend{task: taskItem}, nil
-		},
-		RunStore: fixtureStore,
-		Env: map[string]string{
-			"ORPHEUS_WORKFLOW": "0",
-			"ORPHEUS_PHASE":    "1",
-			"ORPHEUS_REPO_ID":  "alpha",
-			"ORPHEUS_TASK_ID":  "op-main",
-			"ORPHEUS_WORKTREE": repoPath,
-			"ORPHEUS_BRANCH":   "main",
-		},
-		CWD: repoPath,
-	}
 	child := make(chan error, 1)
 	go func() {
 		child <- store.WithOwnership(t.Context(), "alpha", "op-main", "agent done", func(owned taskstate.Store) error {
-			resolver.RunStore = owned
 			completion := agent.CompletionService{
-				Resolver: resolver,
+				Resolver: agent.ActiveContextResolver{
+					Paths:    paths,
+					Registry: registry.Registry{Repos: []registry.Repo{repo}},
+					Sources:  []taskmodel.RepositorySource{source},
+					BackendFactory: func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+						return completionFakeBackend{task: taskItem}, nil
+					},
+					Store: owned,
+					Env: map[string]string{
+						"ORPHEUS_WORKFLOW": "0",
+						"ORPHEUS_PHASE":    "1",
+						"ORPHEUS_REPO_ID":  "alpha",
+						"ORPHEUS_TASK_ID":  "op-main",
+						"ORPHEUS_WORKTREE": repoPath,
+						"ORPHEUS_BRANCH":   "main",
+					},
+					CWD: repoPath,
+				},
 				RunStore: implementation.CompletionRecorder{Paths: paths, Store: owned.Workflows},
 				Git:      completionFakeGit{branch: "main"},
 			}

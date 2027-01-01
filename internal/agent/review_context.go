@@ -53,7 +53,7 @@ func (r ActiveContextResolver) ResolveReview(ctx context.Context) (ReviewContext
 	if err != nil {
 		return ReviewContext{}, err
 	}
-	snapshot, err := r.RunStore.Load(repo.ID, env.TaskID)
+	snapshot, err := r.Store.Load(repo.ID, env.TaskID)
 	if err != nil {
 		return ReviewContext{}, fmt.Errorf("load review history for task %s/%s: %w", repo.ID, env.TaskID, err)
 	}
