@@ -69,6 +69,10 @@ func (b *memoryTaskBackend) List(context.Context) ([]taskmodel.Task, error) {
 	return items, nil
 }
 
+func (b *memoryTaskBackend) ListFiltered(ctx context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
+	return listFilteredTasks(ctx, b, filter)
+}
+
 // The accepted dispatch states match the Beads MarkInProgress contract.
 func (b *memoryTaskBackend) MarkInProgress(_ context.Context, taskID, branch, worktree string) error {
 	b.mu.Lock()

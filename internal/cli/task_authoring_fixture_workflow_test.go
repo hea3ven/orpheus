@@ -404,15 +404,5 @@ func errorChainMessages(err error) string {
 }
 
 func (b *ownershipAuthoringBackend) ListFiltered(ctx context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
-	items, err := b.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var result []taskmodel.Task
-	for _, item := range items {
-		if filter.Matches(item) {
-			result = append(result, item)
-		}
-	}
-	return result, nil
+	return listFilteredTasks(ctx, b, filter)
 }

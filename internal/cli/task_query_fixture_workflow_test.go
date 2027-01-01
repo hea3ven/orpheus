@@ -3,10 +3,8 @@
 package cli_test
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -130,24 +128,6 @@ func taskWFClosed(value string) func(*taskmodel.Task) {
 func taskWFTimePtr(value string) *time.Time {
 	parsed := workflowTime(value)
 	return &parsed
-}
-
-func (b workflowReadBackend) ListFiltered(_ context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
-	b.reads.record(b.directory, "list_filtered", strings.TrimSpace(filter.ParentID))
-	if b.result.err != nil {
-		return nil, b.result.err
-	}
-	filter, err := filter.Normalized()
-	if err != nil {
-		return nil, err
-	}
-	items := make([]taskmodel.Task, 0, len(b.result.tasks))
-	for _, item := range b.result.tasks {
-		if filter.Matches(item) {
-			items = append(items, item.Clone())
-		}
-	}
-	return items, nil
 }
 
 func writeMismatchedTaskState(t *testing.T, fixture *workflowFixture, repoID, taskID string) {

@@ -39,17 +39,21 @@ func TestIntegrationWorkflowCrossRepositoryReadinessAgreesWithInitialDispatch(t 
 			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 				if source.Repository.ID == "alpha" {
 					return dispatchOnlyTaskBackend{
-						readOnlyTaskBackend: readOnlyTaskBackend{read: fixture.backend},
-						dispatch:            fixture.backend,
+						readOnlyTaskBackend: readOnlyTaskBackend{ReadBackend: fixture.backend},
+						DispatchMutator:     fixture.backend,
 					}, nil
 				}
 				if scenario == "unreadable" {
 					return nil, errors.New("owner unavailable")
 				}
 				if scenario == "unreadable detail" {
-					return readOnlyTaskBackend{read: owner, getError: errors.New("reference detail unavailable")}, nil
+					return readOnlyTaskBackend{ReadBackend: eligibilityReadFailureBackend{
+						memoryTaskBackend: owner,
+						id:                dependencyID,
+						err:               errors.New("reference detail unavailable"),
+					}}, nil
 				}
-				return readOnlyTaskBackend{read: owner}, nil
+				return readOnlyTaskBackend{ReadBackend: owner}, nil
 			}
 			wantStatus := "needs_attention"
 			if scenario == "open" || scenario == "in_progress" {
@@ -137,14 +141,14 @@ func TestIntegrationWorkflowCrossRepositoryParentReadinessAgreesWithDispatch(t *
 			fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 				if source.Repository.ID == "alpha" {
 					return dispatchOnlyTaskBackend{
-						readOnlyTaskBackend: readOnlyTaskBackend{read: fixture.backend},
-						dispatch:            fixture.backend,
+						readOnlyTaskBackend: readOnlyTaskBackend{ReadBackend: fixture.backend},
+						DispatchMutator:     fixture.backend,
 					}, nil
 				}
 				if scenario == "unreadable" {
 					return nil, errors.New("parent unavailable")
 				}
-				return readOnlyTaskBackend{read: beta}, nil
+				return readOnlyTaskBackend{ReadBackend: beta}, nil
 			}
 			want := "needs_attention"
 			if scenario == "open" {
@@ -192,12 +196,12 @@ func TestIntegrationWorkflowCrossRepositoryParentFailureDoesNotPreventInProgress
 	unavailable := false
 	fixture.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 		if source.Repository.ID == "alpha" {
-			return crossRepositoryReadBackend{memoryTaskBackend: fixture.backend}, nil
+			return fixture.backend, nil
 		}
 		if unavailable {
 			return nil, errors.New("parent unavailable")
 		}
-		return readOnlyTaskBackend{read: beta}, nil
+		return readOnlyTaskBackend{ReadBackend: beta}, nil
 	}
 	taskID := fixture.createOpenTask("Child", "--parent", "be-parent")
 	failure := errors.New("implementation failed")
@@ -300,13 +304,13 @@ func TestIntegrationWorkflowOverlappingPrefixesResolveCrossRepositoryReadinessAn
 					switch source.Repository.ID {
 					case "alpha":
 						return dispatchOnlyTaskBackend{
-							readOnlyTaskBackend: readOnlyTaskBackend{read: fixture.backend},
-							dispatch:            fixture.backend,
+							readOnlyTaskBackend: readOnlyTaskBackend{ReadBackend: fixture.backend},
+							DispatchMutator:     fixture.backend,
 						}, nil
 					case "luma":
-						return readOnlyTaskBackend{read: lumaBackend}, nil
+						return readOnlyTaskBackend{ReadBackend: lumaBackend}, nil
 					case "luma-core":
-						return readOnlyTaskBackend{read: lumaCoreBackend}, nil
+						return readOnlyTaskBackend{ReadBackend: lumaCoreBackend}, nil
 					default:
 						return nil, errors.New("unexpected repository " + source.Repository.ID)
 					}

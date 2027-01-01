@@ -208,11 +208,11 @@ func TestIntegrationWorkflowTaskSyncStreamsCrossRepoResultsAndReturnsNonZeroAfte
 			f.options.Dependencies.TaskBackendFactory = func(source taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
 				switch source.Repository.ID {
 				case "alpha":
-					return readOnlyTaskBackend{read: f.backend}, nil
+					return readOnlyTaskBackend{ReadBackend: f.backend}, nil
 				case "beta":
 					return closeOnlyTaskBackend{
-						readOnlyTaskBackend: readOnlyTaskBackend{read: betaTasks},
-						closer:              betaTasks,
+						readOnlyTaskBackend: readOnlyTaskBackend{ReadBackend: betaTasks},
+						CloseMutator:        betaTasks,
 					}, nil
 				case "gamma":
 					if factoryFailure {
