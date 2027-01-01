@@ -4,17 +4,19 @@ package cli_test
 
 import (
 	"context"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/registry"
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workfixture"
+	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -152,6 +154,32 @@ func writeMismatchedTaskState(t *testing.T, fixture *workflowFixture, repoID, ta
 	t.Helper()
 	rel := filepath.Join("repos", repoID, "tasks", taskID+".yaml")
 	require.NoError(t, fixture.paths.WriteDataYAML(rel, taskstate.TaskState{Work: &work.State{RepositoryID: "wrong", TaskID: taskID}}))
+}
+
+func seedWorkflowRun(t *testing.T, fixture *workflowFixture, repoID, taskID string) taskstate.RunAttempt {
+	t.Helper()
+	run, err := workfixture.NewStore(fixture.paths).SeedImplementation(repoID, taskID, implementation.Reservation{
+		Context: &work.WorkContext{
+			Directory:     "/fixture/work",
+			TaskBranch:    "task-branch",
+			CheckpointRef: "refs/orpheus/fixture-baseline",
+			Baseline:      work.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"},
+		},
+		Agent: "recorder",
+	})
+	require.NoError(t, err)
+	return run
+}
+
+func failTaskStateInventory(t *testing.T, fixture *workflowFixture, repoID, message string) {
+	t.Helper()
+	target := "repos/" + repoID + "/tasks"
+	require.NoError(t, state.SetMemoryDataListError(fixture.paths, func(rel string) error {
+		if rel == target {
+			return errors.New(message)
+		}
+		return nil
+	}))
 }
 
 // recordStatsRun supplies one historical execution to the stats reader. No live agent is needed.
