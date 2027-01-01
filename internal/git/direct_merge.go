@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-func (Commands) Resolve(ctx context.Context, dir string, ref string) (string, error) {
-	output, err := runGitContext(ctx, dir, "rev-parse", ref)
+func (c Commands) Resolve(ctx context.Context, dir string, ref string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "rev-parse", ref)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s: %w%s", ref, err, gitOutputSuffix(output))
 	}
@@ -25,15 +25,15 @@ func branchFetchRefspec(branch string) string {
 }
 
 // ObserveRemoteBranch returns the actual origin branch commit, not a local guess.
-func (Commands) ObserveRemoteBranch(ctx context.Context, repoPath string, branch string) (string, error) {
+func (c Commands) ObserveRemoteBranch(ctx context.Context, repoPath string, branch string) (string, error) {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return "", errors.New("integration destination branch is required")
 	}
-	if err := validateBranchRef(ctx, repoPath, "integration destination branch", branch); err != nil {
+	if err := c.validateBranchRef(ctx, repoPath, "integration destination branch", branch); err != nil {
 		return "", err
 	}
-	output, err := runGitContext(ctx, repoPath, "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+branch)
+	output, err := c.runGitContext(ctx, repoPath, "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+branch)
 	if err != nil {
 		if gitExitCode(err) == 2 {
 			return "", fmt.Errorf("integration destination branch %q does not exist on origin; select an existing remote branch", branch)
@@ -51,14 +51,14 @@ func (Commands) ObserveRemoteBranch(ctx context.Context, repoPath string, branch
 }
 
 func (c Commands) FetchDestination(ctx context.Context, dir, destinationBranch string) (string, error) {
-	if output, err := runGitContext(ctx, dir, "fetch", "origin", branchFetchRefspec(destinationBranch)); err != nil {
+	if output, err := c.runGitContext(ctx, dir, "fetch", "origin", branchFetchRefspec(destinationBranch)); err != nil {
 		return "", fmt.Errorf("fetch integration destination origin/%s: %w%s", destinationBranch, err, gitOutputSuffix(output))
 	}
 	return c.Resolve(ctx, dir, "refs/remotes/origin/"+destinationBranch)
 }
 
-func (Commands) FastForward(ctx context.Context, dir, branch, commit string) error {
-	output, err := runGitContext(ctx, dir, "merge", "--ff-only", commit)
+func (c Commands) FastForward(ctx context.Context, dir, branch, commit string) error {
+	output, err := c.runGitContext(ctx, dir, "merge", "--ff-only", commit)
 	if err == nil {
 		logMutation(ctx, dir, "fast_forward", "branch fast-forwarded", slog.String("branch", branch), commitAttr(commit))
 	}

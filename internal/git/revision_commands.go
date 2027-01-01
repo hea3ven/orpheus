@@ -17,15 +17,15 @@ type ReflogEntry struct {
 	Action string
 }
 
-func (Commands) CreateRef(ctx context.Context, dir, ref, commit string) error {
-	if output, err := runGitContext(ctx, dir, "update-ref", "--create-reflog", ref, commit, ""); err != nil {
+func (c Commands) CreateRef(ctx context.Context, dir, ref, commit string) error {
+	if output, err := c.runGitContext(ctx, dir, "update-ref", "--create-reflog", ref, commit, ""); err != nil {
 		return fmt.Errorf("retain revision %q: %w: %s", ref, err, strings.TrimSpace(output))
 	}
 	return nil
 }
 
-func (Commands) IndexTree(ctx context.Context, dir string) (string, error) {
-	output, err := runGitContext(ctx, dir, "write-tree")
+func (c Commands) IndexTree(ctx context.Context, dir string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "write-tree")
 	if err != nil {
 		return "", fmt.Errorf("inspect staged revision: %w", err)
 	}
@@ -35,9 +35,9 @@ func (Commands) IndexTree(ctx context.Context, dir string) (string, error) {
 // CommitIndex returns the verified checkpoint even when the commit process
 // failed after updating the branch. Callers must still report that error.
 func (c Commands) CommitIndex(ctx context.Context, dir string, input CheckoutIdentity, message, reflogAction string) (string, error) {
-	output, commitErr := runCommand(ctx, loggerFromContext(ctx), "capture_revision", Command{
-		Directory: dir, Args: []string{"commit", "--file=-"}, Input: message,
-		Environment: map[string]string{"GIT_REFLOG_ACTION": reflogAction},
+	output, commitErr := c.runCommand(ctx, loggerFromContext(ctx), "capture_revision", gitCommand{
+		directory: dir, args: []string{"commit", "--file=-"}, input: message,
+		environment: map[string]string{"GIT_REFLOG_ACTION": reflogAction},
 	})
 	if commitErr != nil {
 		commitErr = fmt.Errorf("%w%s", commitErr, gitOutputSuffix(output))
@@ -90,8 +90,8 @@ func VerifyCheckpoint(ctx context.Context, commands interface {
 	return nil
 }
 
-func (Commands) CommitParents(ctx context.Context, dir, commit string) ([]string, error) {
-	output, err := runGitContext(ctx, dir, "rev-list", "--parents", "-n", "1", commit, "--")
+func (c Commands) CommitParents(ctx context.Context, dir, commit string) ([]string, error) {
+	output, err := c.runGitContext(ctx, dir, "rev-list", "--parents", "-n", "1", commit, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +102,8 @@ func (Commands) CommitParents(ctx context.Context, dir, commit string) ([]string
 	return fields[1:], nil
 }
 
-func (Commands) LatestReflogEntry(ctx context.Context, dir, ref string) (ReflogEntry, error) {
-	output, err := runGitContext(ctx, dir, "reflog", "show", "-1", "--format=%H%n%gs", ref)
+func (c Commands) LatestReflogEntry(ctx context.Context, dir, ref string) (ReflogEntry, error) {
+	output, err := c.runGitContext(ctx, dir, "reflog", "show", "-1", "--format=%H%n%gs", ref)
 	if err != nil {
 		return ReflogEntry{}, fmt.Errorf("reconcile revision reflog: %w", err)
 	}
@@ -115,16 +115,16 @@ func (Commands) LatestReflogEntry(ctx context.Context, dir, ref string) (ReflogE
 	return entry, nil
 }
 
-func (Commands) MergeBase(ctx context.Context, dir, left, right string) (string, error) {
-	output, err := runGitContext(ctx, dir, "merge-base", left, right)
+func (c Commands) MergeBase(ctx context.Context, dir, left, right string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "merge-base", left, right)
 	if gitExitCode(err) == 1 {
 		return "", nil
 	}
 	return strings.TrimSpace(output), err
 }
 
-func (Commands) CommitSummaries(ctx context.Context, dir, from, to string) ([]string, error) {
-	output, err := runGitContext(ctx, dir, "log", "--no-notes", "--no-show-signature", "--no-color",
+func (c Commands) CommitSummaries(ctx context.Context, dir, from, to string) ([]string, error) {
+	output, err := c.runGitContext(ctx, dir, "log", "--no-notes", "--no-show-signature", "--no-color",
 		"--format=%h %s", from+".."+to, "--")
 	if err != nil {
 		return nil, fmt.Errorf("list commits added to review history: %w", err)
@@ -135,8 +135,8 @@ func (Commands) CommitSummaries(ctx context.Context, dir, from, to string) ([]st
 	return strings.Split(output, "\n"), nil
 }
 
-func (Commands) DirectRef(ctx context.Context, dir, ref string) (string, error) {
-	output, err := runGitContext(ctx, dir, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--", ref)
+func (c Commands) DirectRef(ctx context.Context, dir, ref string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--", ref)
 	if err != nil {
 		return "", fmt.Errorf("inspect owned revision ref %q: %w: %s", ref, err, strings.TrimSpace(output))
 	}
@@ -161,8 +161,8 @@ func (Commands) DirectRef(ctx context.Context, dir, ref string) (string, error) 
 	return "", nil
 }
 
-func (Commands) CommitTree(ctx context.Context, dir, commit string) (string, error) {
-	output, err := runGitContext(ctx, dir, "rev-parse", "--verify", commit+"^{tree}")
+func (c Commands) CommitTree(ctx context.Context, dir, commit string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "rev-parse", "--verify", commit+"^{tree}")
 	if err != nil {
 		return "", fmt.Errorf("inspect revision tree: %w", err)
 	}
@@ -184,9 +184,9 @@ func ValidObjectID(value string) bool {
 // requireNoGitOperation protects commit/history rewriting from incorporating an
 // unfinished operation into Orpheus output. Observation and retained recovery do
 // not need this check. Native Git handles index locking itself.
-func (Commands) CheckNoOperation(ctx context.Context, dir string) error {
+func (c Commands) CheckNoOperation(ctx context.Context, dir string) error {
 	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
-		output, err := runGitContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", name)
+		output, err := c.runGitContext(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", name)
 		if err != nil {
 			return fmt.Errorf("inspect unfinished Git operation: %w", err)
 		}

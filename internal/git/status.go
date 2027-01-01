@@ -9,12 +9,12 @@ import (
 )
 
 // HasStagedChanges reports whether dir has changes staged in the Git index.
-func (Commands) HasStagedChanges(ctx context.Context, dir string) (bool, error) {
+func (c Commands) HasStagedChanges(ctx context.Context, dir string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContext(ctx, dir, "diff", "--cached", "--quiet", "--")
+	output, err := c.runGitContext(ctx, dir, "diff", "--cached", "--quiet", "--")
 	if err == nil {
 		return false, nil
 	}
@@ -25,12 +25,12 @@ func (Commands) HasStagedChanges(ctx context.Context, dir string) (bool, error) 
 }
 
 // ShortStatus returns git status --short output for dir.
-func (Commands) ShortStatus(ctx context.Context, dir string) (string, error) {
+func (c Commands) ShortStatus(ctx context.Context, dir string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContext(ctx, dir, "status", "--short")
+	output, err := c.runGitContext(ctx, dir, "status", "--short")
 	if err != nil {
 		return "", fmt.Errorf("git status --short: %w: %s", err, strings.TrimSpace(output))
 	}
@@ -43,23 +43,23 @@ type DiffFile struct {
 	Binary         bool
 }
 
-func (Commands) CommitSubject(ctx context.Context, dir, commit string) (string, error) {
-	result, err := runCommandResult(ctx, loggerFromContext(ctx), "show", Command{Directory: dir, Args: []string{"show", "-s", "--format=%s", commit, "--"}})
-	return strings.TrimSpace(result.Stdout), err
+func (c Commands) CommitSubject(ctx context.Context, dir, commit string) (string, error) {
+	result, err := c.runCommandResult(ctx, loggerFromContext(ctx), "show", gitCommand{directory: dir, args: []string{"show", "-s", "--format=%s", commit, "--"}})
+	return strings.TrimSpace(result.stdout), err
 }
 
 // DiffFiles deliberately treats renames as delete/add, so every path is a
 // literal, independently selectable file even with tabs or newlines.
-func (Commands) DiffFiles(ctx context.Context, dir, from, to string) ([]DiffFile, error) {
+func (c Commands) DiffFiles(ctx context.Context, dir, from, to string) ([]DiffFile, error) {
 	if from == "" || to == "" {
 		return nil, fmt.Errorf("git diff requires both commits")
 	}
-	result, err := runCommandResult(ctx, loggerFromContext(ctx), "diff", Command{Directory: dir, Args: []string{"diff", "--numstat", "-z", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", from, to, "--"}})
+	result, err := c.runCommandResult(ctx, loggerFromContext(ctx), "diff", gitCommand{directory: dir, args: []string{"diff", "--numstat", "-z", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", from, to, "--"}})
 	if err != nil {
-		return nil, fmt.Errorf("git diff --numstat %s %s: %w: %s", from, to, err, strings.TrimSpace(result.Stderr))
+		return nil, fmt.Errorf("git diff --numstat %s %s: %w: %s", from, to, err, strings.TrimSpace(result.stderr))
 	}
 	var files []DiffFile
-	for _, entry := range splitNUL([]byte(result.Stdout)) {
+	for _, entry := range splitNUL([]byte(result.stdout)) {
 		a, rest, _ := strings.Cut(entry, "\t")
 		d, path, _ := strings.Cut(rest, "\t")
 		added, e1 := strconv.Atoi(a)
@@ -74,12 +74,12 @@ func (Commands) DiffFiles(ctx context.Context, dir, from, to string) ([]DiffFile
 }
 
 // Status returns the porcelain status used to detect review candidate changes.
-func (ops Commands) Status(ctx context.Context, dir string) ([]byte, error) {
+func (c Commands) Status(ctx context.Context, dir string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContextLogger(
+	output, err := c.runGitContextLogger(
 		ctx,
 		loggerFromContext(ctx),
 		dir,
@@ -111,12 +111,12 @@ func splitNUL(output []byte) []string {
 }
 
 // UntrackedFiles returns unignored untracked file paths using slash-separated Git paths.
-func (ops Commands) UntrackedFiles(ctx context.Context, dir string) ([]string, error) {
+func (c Commands) UntrackedFiles(ctx context.Context, dir string) ([]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContextLogger(
+	output, err := c.runGitContextLogger(
 		ctx,
 		loggerFromContext(ctx),
 		dir,
@@ -133,12 +133,12 @@ func (ops Commands) UntrackedFiles(ctx context.Context, dir string) ([]string, e
 }
 
 // CleanUntrackedFiles removes untracked files and directories from dir.
-func (ops Commands) CleanUntrackedFiles(ctx context.Context, dir string) error {
+func (c Commands) CleanUntrackedFiles(ctx context.Context, dir string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runClean(ctx, dir, "candidate_clean_untracked", "--")
+	output, err := c.runClean(ctx, dir, "candidate_clean_untracked", "--")
 	if err != nil {
 		return fmt.Errorf("remove new untracked files: %w: %s", err, strings.TrimSpace(output))
 	}

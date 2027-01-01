@@ -3,12 +3,15 @@
 package git_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/testguard"
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,6 +59,108 @@ func TestIntegrationAdapterContractInspectionCommandsReadNativeRepositoryFacts(t
 	assert.Error(t, err)
 	_, err = commands.RepositoryRoot(ctx, testutil.CanonicalTempDir(t))
 	assert.ErrorIs(t, err, gitmeta.ErrNotRepository)
+}
+
+func TestIntegrationAdapterContractCommandsUseScopedEnvironment(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	repo := newGitRepo(t)
+	before, err := (gitmeta.Commands{}).CheckoutIdentity(ctx, repo)
+	require.NoError(t, err)
+	untracked := filepath.Join(repo, "untracked.txt")
+	require.NoError(t, os.WriteFile(untracked, []byte("remove me\n"), 0o644))
+
+	t.Setenv("ORPHEUS_HOST_LEAK", "leaked")
+	t.Setenv("LANGUAGE", "fr_FR")
+
+	hostDir := testutil.CanonicalTempDir(t)
+	require.NoError(t, testguard.WriteExecutable(filepath.Join(hostDir, "git"), []byte(
+		"#!/bin/sh\n"+
+			"printf 'host-stdout|%s|%s\\n' \"${ORPHEUS_HOST_LEAK-unset}\" \"${LANGUAGE-unset}\"\n"+
+			"printf 'host-stderr\\n' >&2\n"+
+			"exit 17\n",
+	)))
+	t.Setenv("PATH", hostDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	scopedDir := testutil.CanonicalTempDir(t)
+	logFile := filepath.Join(testutil.CanonicalTempDir(t), "git.log")
+	require.NoError(t, testguard.WriteExecutable(filepath.Join(scopedDir, "git"), []byte(
+		"#!/bin/sh\n"+
+			"printf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"$(pwd)\" \"${GIT_SCOPE-unset}\" \"${ORPHEUS_HOST_LEAK-unset}\" \"${LANGUAGE-unset}\" \"${GIT_REFLOG_ACTION-unset}\" >> "+shellQuote(logFile)+"\n"+
+			"exec "+shellQuote(realGit)+" \"$@\"\n",
+	)))
+
+	scopedHome := testutil.CanonicalTempDir(t)
+	scopedEnv := map[string]string{
+		"PATH":              scopedDir,
+		"HOME":              scopedHome,
+		"GIT_SCOPE":         "isolated",
+		"LANGUAGE":          "fr_FR",
+		"GIT_REFLOG_ACTION": "stale",
+	}
+	scoped := gitmeta.Commands{Environment: scopedEnv}
+
+	head, err := scoped.HeadCommit(ctx, repo)
+	require.NoError(t, err)
+	assert.Equal(t, before.Commit, head)
+
+	require.NoError(t, scoped.CleanUntrackedFiles(ctx, repo))
+	assert.NoFileExists(t, untracked)
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "staged.txt"), []byte("scoped change\n"), 0o644))
+	require.NoError(t, scoped.StageAll(ctx, repo))
+	committed, err := scoped.CommitIndex(ctx, repo, before, "feat: scoped commit\n", "orpheus capture")
+	require.NoError(t, err)
+
+	subject, err := scoped.CommitSubject(ctx, repo, committed)
+	require.NoError(t, err)
+	assert.Equal(t, "feat: scoped commit", subject)
+	reflog, err := scoped.LatestReflogEntry(ctx, repo, before.Ref)
+	require.NoError(t, err)
+	assert.Equal(t, gitmeta.ReflogEntry{Commit: committed, Action: "orpheus capture"}, reflog)
+
+	loggedBytes, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	logged := string(loggedBytes)
+	assert.Contains(t, logged, "rev-parse|"+repo+"|isolated|unset|fr_FR|stale\n")
+	assert.Contains(t, logged, "clean|"+repo+"|isolated|unset|C|stale\n")
+	assert.Contains(t, logged, "commit|"+repo+"|isolated|unset|fr_FR|orpheus capture\n")
+	assert.Equal(t, map[string]string{
+		"PATH":              scopedDir,
+		"HOME":              scopedHome,
+		"GIT_SCOPE":         "isolated",
+		"LANGUAGE":          "fr_FR",
+		"GIT_REFLOG_ACTION": "stale",
+	}, scopedEnv, "Git execution must not mutate caller environment map")
+
+	// Scoped PATH miss must never fall back to host PATH.
+	missing := gitmeta.Commands{Environment: map[string]string{"PATH": testutil.CanonicalTempDir(t)}}
+	_, err = missing.RepositoryRoot(ctx, repo)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+
+	// Nil environment retains host PATH, host variables, separate streams, and exit status.
+	stdoutOnly, err := (gitmeta.Commands{}).CommitSubject(ctx, repo, "HEAD")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 17, exitErr.ExitCode())
+	assert.Equal(t, "host-stdout|leaked|fr_FR", stdoutOnly)
+
+	err = (gitmeta.Commands{}).CleanUntrackedFiles(ctx, repo)
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 17, exitErr.ExitCode())
+	assert.ErrorContains(t, err, "host-stdout|leaked|C")
+	assert.ErrorContains(t, err, "host-stderr")
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = scoped.HeadCommit(canceled, repo)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 func newGitRepo(t *testing.T) string {
