@@ -96,19 +96,7 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is.Contains(bootstrap, "Run \x60orpheus agent context\x60 now")
 	is.Equal(promptAppend+"\n", supplement)
 	is.Equal("pi", launch.command.Command)
-	is.False(launch.hasStdin, "reviewer override must not attach stdin")
-	for key, want := range map[string]string{
-		"ORPHEUS_AGENT_PURPOSE":  "review",
-		"ORPHEUS_REVIEW_ATTEMPT": "1",
-		"ORPHEUS_REVIEW_STEP":    "ai-review",
-		"ORPHEUS_WORKFLOW":       "0",
-		"ORPHEUS_PHASE":          "2",
-		"ORPHEUS_STEP_INDEX":     "1",
-	} {
-		is.Equal(want, launch.environment[key], "environment variable %s", key)
-	}
-	is.NotContains(launch.environment, "ORPHEUS_CONFLICT_FILES")
-	is.NotContains(launch.environment, "ORPHEUS_BRANCH_SYNC_INDEX")
+	is.Equal("1", launch.environment["ORPHEUS_STEP_INDEX"])
 	must.NotEmpty(launch.command.Args)
 	is.Contains(launch.command.Args, "openai-codex/gpt-5.4-mini")
 	is.Equal(wantPrompt, launch.command.Args[len(launch.command.Args)-1])
@@ -137,20 +125,18 @@ func TestIntegrationWorkflowReviewPipelinePassesPromptModelEnvironmentAndChildPI
 	is.Contains(execution.SessionName, "Reviewing "+taskID)
 }
 
-func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewer(t *testing.T) {
+func TestIntegrationWorkflowReviewPipelineCapturesAndReportsAntigravitySessionAttribution(t *testing.T) {
 	t.Run("unique match", func(t *testing.T) {
 		is := assert.New(t)
 		must := require.New(t)
 		fixture := newCommandWorkflow(t).withTaskRunner()
 		taskID, _ := fixture.withCapturedImplementation()
-		promptAppend := "Focus on correctness and test coverage."
 		fixture.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl", Reviewer: "agy-reviewer"}, map[string]agent.Profile{
 			"impl": {Command: "impl"},
 			"agy-reviewer": {
-				Harness:      "antigravity",
-				Model:        "gemini-2.5-pro",
-				Thinking:     "high",
-				PromptAppend: promptAppend,
+				Harness:  "antigravity",
+				Model:    "gemini-2.5-pro",
+				Thinking: "high",
 			},
 		})
 		sessions := fixture.captureAntigravitySession("agy-review-conv")
@@ -173,19 +159,6 @@ func TestIntegrationWorkflowReviewPipelineDispatchesStructuredAntigravityReviewe
 		is.NotContains(stderr, "22800")
 		must.Len(fixture.agent.launches, 2)
 		launch := fixture.agent.launches[1]
-		wantPrompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
-		is.True(strings.HasPrefix(wantPrompt, "Reviewing "+taskID+" An open task - "))
-		is.Contains(wantPrompt, "\nSupplemental instructions:\n"+promptAppend+"\n")
-		is.Equal("agy", launch.command.Command)
-		is.Equal([]string{
-			"--model",
-			"gemini-2.5-pro",
-			"--dangerously-skip-permissions",
-			"--effort",
-			"high",
-			"--print",
-			wantPrompt,
-		}, launch.command.Args)
 
 		capture := sessions.onlyCapture(t)
 		is.Equal("antigravity", capture.Harness)

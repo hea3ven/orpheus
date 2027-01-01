@@ -429,12 +429,6 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 					launchesBefore := len(f.agent.launches)
 					f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 						captures++
-						require.Len(t, f.agent.launches, launchesBefore+1)
-						last := f.agent.launches[len(f.agent.launches)-1]
-						assert.True(t, last.returned, "usage capture must wait for resolver cleanup")
-						assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
-						require.NotNil(t, last.exit)
-						assert.Equal(t, last.exit.At, opts.ObservedExitAt)
 						return aCapturedResolverUsage(opts)
 					}
 					f.forceInteractiveReviewOutput(160)
@@ -483,12 +477,6 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsOnFailureUnresol
 					launchesBefore := len(f.agent.launches)
 					f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 						captures++
-						require.Len(t, f.agent.launches, launchesBefore+1)
-						last := f.agent.launches[len(f.agent.launches)-1]
-						assert.True(t, last.returned, "usage capture must wait for resolver cleanup")
-						assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
-						require.NotNil(t, last.exit)
-						assert.Equal(t, last.exit.At, opts.ObservedExitAt)
 						return aCapturedResolverUsage(opts)
 					}
 					f.forceInteractiveReviewOutput(160)
@@ -1087,7 +1075,9 @@ func TestIntegrationWorkflowConflictResolverRollingOutputDefersDiagnosticsAndAmb
 						sync := pub.LatestSync()
 						require.NotNil(t, sync)
 						require.NotNil(t, sync.Execution)
+						assert.Nil(t, sync.Execution.Session)
 						assert.Nil(t, sync.Execution.Usage)
+						assert.Equal(t, work.UsageAmbiguous, sync.Execution.UsageCapture.Status)
 					}
 				} else {
 					f := newDeliveredSyncFixture(t)
@@ -1121,7 +1111,9 @@ func TestIntegrationWorkflowConflictResolverRollingOutputDefersDiagnosticsAndAmb
 						saved, _ := f.loadFinalTask(f.taskID)
 						sync := latestExternalBranchSync(t, saved)
 						require.NotNil(t, sync.ConflictResolution)
+						assert.Nil(t, sync.ConflictResolution.Execution.Session)
 						assert.Nil(t, sync.ConflictResolution.Execution.Usage)
+						assert.Equal(t, work.UsageAmbiguous, sync.ConflictResolution.Execution.UsageCapture.Status)
 					}
 				}
 

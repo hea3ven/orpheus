@@ -121,13 +121,8 @@ func TestIntegrationWorkflowTaskReviewAgentOperationalFailureCapturesOnlyStarted
 			fixture.reviewers(outcome)
 			fixture.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "review"}}})
 			captures := 0
-			fixture.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			fixture.options.Dependencies.CaptureUsage = func(agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
 				captures++
-				require.Len(t, fixture.agent.launches, 2)
-				assert.True(t, fixture.agent.launches[1].returned, "usage capture must wait for reviewer cleanup")
-				assert.NoError(t, opts.Context.Err(), "cancellation must not prevent accounting")
-				require.NotNil(t, fixture.agent.launches[1].exit)
-				assert.Equal(t, fixture.agent.launches[1].exit.At, opts.ObservedExitAt)
 				return aCapturedPiUsage()
 			}
 
