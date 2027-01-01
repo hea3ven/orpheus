@@ -22,10 +22,10 @@ import (
 //     for a verified pass or approval, and
 //   - each applicable terminal receipt is emitted once.
 type automatedStepCompletion struct {
-	taskID               string
-	reporter             progress.Reporter
-	reportAmbiguousUsage func(string, taskstate.RecordRunUsageOptions)
-	verification         *checkoutVerification
+	taskID       string
+	reporter     progress.Reporter
+	presentation phaseexec.ProcessPresentation
+	verification *checkoutVerification
 
 	output          phaseexec.ProcessOutput
 	outputFinished  bool
@@ -57,10 +57,10 @@ type reviewerCompletion struct {
 
 func newAutomatedStepCompletion(opts pipelineRunOptions, verification *checkoutVerification) *automatedStepCompletion {
 	return &automatedStepCompletion{
-		taskID:               opts.TaskID,
-		reporter:             progress.OrNop(opts.Reporter),
-		reportAmbiguousUsage: opts.Presentation.ReportAmbiguousUsage,
-		verification:         verification,
+		taskID:       opts.TaskID,
+		reporter:     progress.OrNop(opts.Reporter),
+		presentation: opts.Presentation.ProcessPresentation,
+		verification: verification,
 	}
 }
 
@@ -68,15 +68,15 @@ func (c *automatedStepCompletion) launched() bool {
 	return c.check != nil || c.reviewer != nil
 }
 
-func (c *automatedStepCompletion) beginLaunch(opts pipelineRunOptions) phaseexec.ProcessOutput {
-	c.output = openStepOutput(opts)
+func (c *automatedStepCompletion) beginLaunch() phaseexec.ProcessOutput {
+	c.output = c.presentation.Open(false)
 	*c.verification = checkoutUnverified
 	return c.output
 }
 
-func (c *automatedStepCompletion) launchCheck(opts pipelineRunOptions) phaseexec.ProcessOutput {
+func (c *automatedStepCompletion) launchCheck() phaseexec.ProcessOutput {
 	c.check = &checkCompletion{}
-	return c.beginLaunch(opts)
+	return c.beginLaunch()
 }
 
 func (c *automatedStepCompletion) recordCheckObservation(
@@ -102,7 +102,6 @@ func (c *automatedStepCompletion) checkResult() (interface{ ExitCode() int }, er
 }
 
 func (c *automatedStepCompletion) launchReviewer(
-	opts pipelineRunOptions,
 	address work.AttemptRef,
 	startedAt time.Time,
 	harness string,
@@ -112,7 +111,7 @@ func (c *automatedStepCompletion) launchReviewer(
 		startedAt: startedAt,
 		harness:   harness,
 	}
-	return c.beginLaunch(opts)
+	return c.beginLaunch()
 }
 
 func (c *automatedStepCompletion) recordReviewerCheckoutVerification(err error) {
@@ -149,8 +148,8 @@ func (c *automatedStepCompletion) finalizeOutput(disposition phaseexec.OutputDis
 	}
 	c.outputFinished = true
 	c.output.Close(disposition)
-	if c.reviewer != nil && c.reportAmbiguousUsage != nil && c.reviewer.result.Usage.UsageCapture.Status == taskstate.UsageCaptureAmbiguous {
-		c.reportAmbiguousUsage(c.reviewer.harness, c.reviewer.result.Usage)
+	if c.reviewer != nil {
+		c.presentation.WarnAmbiguousUsage(c.reviewer.harness, c.reviewer.result.Usage)
 	}
 }
 

@@ -36,10 +36,9 @@ func TestIntegrationAdapterContractReviewCommandUsesScopedEnvironment(t *testing
 
 	var output bytes.Buffer
 	exitCode, err := runStepCommandWithOutput(pipelineRunOptions{
-		Context:      context.Background(),
-		Workdir:      testutil.CanonicalTempDir(t),
-		Environment:  map[string]string{"PATH": scopedDir, "INVOCATION_SCOPE": "isolated", "STEP_SCOPE": "stale"},
-		Presentation: Presentation{Stdout: io.Discard, Stderr: io.Discard},
+		Context:     context.Background(),
+		Workdir:     testutil.CanonicalTempDir(t),
+		Environment: map[string]string{"PATH": scopedDir, "INVOCATION_SCOPE": "isolated", "STEP_SCOPE": "stale"},
 	}, Step{Command: "review-check"}, map[string]string{"STEP_SCOPE": "step"}, &output, io.Discard)
 	require.NoError(t, err)
 	require.NotNil(t, exitCode)
@@ -48,10 +47,9 @@ func TestIntegrationAdapterContractReviewCommandUsesScopedEnvironment(t *testing
 
 	// A scoped PATH miss must not fall back to host PATH.
 	code, runErr := runStepCommandWithOutput(pipelineRunOptions{
-		Context:      context.Background(),
-		Workdir:      testutil.CanonicalTempDir(t),
-		Environment:  map[string]string{"PATH": testutil.CanonicalTempDir(t)},
-		Presentation: Presentation{Stdout: io.Discard, Stderr: io.Discard},
+		Context:     context.Background(),
+		Workdir:     testutil.CanonicalTempDir(t),
+		Environment: map[string]string{"PATH": testutil.CanonicalTempDir(t)},
 	}, Step{Command: "review-check"}, map[string]string{"STEP_SCOPE": "step"}, io.Discard, io.Discard)
 	assert.Nil(t, code)
 	require.ErrorIs(t, runErr, exec.ErrNotFound)

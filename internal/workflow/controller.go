@@ -52,7 +52,7 @@ type Controller struct {
 	InspectResumeSession       agent.ResumeSessionInspector
 	ImplementationPresentation implementation.Presentation
 	ReviewPresentation         review.Presentation
-	BranchSyncPresentation     branchsync.Presentation
+	BranchSyncPresentation     phaseexec.ProcessPresentation
 	PublicationPrompt          delivery.RecoveryPrompt
 	PublicationGit             delivery.Git
 	DirectGit                  delivery.DirectGit
