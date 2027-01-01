@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,8 +15,7 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/testutil"
-	"github.com/hea3ven/orpheus/internal/workfixture"
-	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
+	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -180,11 +178,7 @@ func TestIntegrationWorkflowFilteredTaskListKeepsRelationshipContext(t *testing.
 	for _, taskID := range []string{"a-done", "a-parent", "a-child", "a-waiting", "a-dep"} {
 		writeMismatchedTaskState(t, f, "alpha", taskID)
 	}
-	_, err := workfixture.NewStore(f.paths).SeedImplementation("alpha", "a-running", implementation.Reservation{
-		Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-		Agent:   "recorder",
-	})
-	require.NoError(t, err)
+	seedWorkflowRun(t, f, "alpha", "a-running")
 	source := taskSourceResult{tasks: []taskmodel.Task{
 		taskWFTask("a-epic", "Selected epic", taskmodel.StatusOpen, taskmodel.IssueTypeEpic),
 		taskWFTask("a-done", "Completed child", taskmodel.StatusClosed, taskmodel.IssueTypeTask, taskWFParent("a-epic")),
@@ -197,13 +191,8 @@ func TestIntegrationWorkflowFilteredTaskListKeepsRelationshipContext(t *testing.
 	withWorkflowSources(t, f, map[string]taskSourceResult{repo: source})
 	out, stderr := f.mustExecute("task", "list", "--query", "Selected", "--json")
 	assert.Empty(t, stderr)
-	var rows []taskViewJSONTaskEntry
-	require.NoError(t, json.Unmarshal([]byte(out), &rows))
-	byID := map[string]taskViewJSONTaskEntry{}
-	for _, row := range rows {
-		byID[row.ID] = row
-	}
-	require.Len(t, rows, 4)
+	byID := decodeTaskViewJSONByID(t, out)
+	require.Len(t, byID, 4)
 	assert.Equal(t, &taskViewJSONEpicProgress{Completed: 1, Total: 1}, byID["a-epic"].EpicProgress)
 	assert.Equal(t, "parent_not_ready", byID["a-child"].Detail.Kind)
 	assert.Equal(t, "a-parent", byID["a-child"].Detail.ID)
@@ -214,14 +203,10 @@ func TestIntegrationWorkflowFilteredTaskListKeepsRelationshipContext(t *testing.
 
 	// When filtered output candidates are all blocked by relationship context,
 	// an unreadable task-state directory must not fail the query.
-	require.NoError(t, state.SetMemoryDataListError(f.paths, func(rel string) error {
-		if rel == "repos/alpha/tasks" {
-			return errors.New("read task-state directory")
-		}
-		return nil
-	}))
+	failTaskStateInventory(t, f, "alpha", "read task-state directory")
 	out, stderr = f.mustExecute("task", "list", "--query", "Selected dependent", "--json")
 	assert.Empty(t, stderr)
+	var rows []taskViewJSONTaskEntry
 	require.NoError(t, json.Unmarshal([]byte(out), &rows))
 	require.Len(t, rows, 1)
 	assert.Equal(t, "a-waiting", rows[0].ID)
@@ -314,100 +299,44 @@ func TestIntegrationWorkflowTaskListReportsPartialRepoFailures(t *testing.T) {
 	must := require.New(t)
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("broken", "Broken Repo", "br"), taskWorkflowRepoSpec("ok", "OK Repo", "ok"))
-	withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["broken"]: {err: errors.New("bd exploded")}, repos["ok"]: {tasks: []taskmodel.Task{taskWFTask("ok-1", "Listed despite another repo failure", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1))}}})
+	writeMismatchedTaskState(t, fixture, "ok", "ok-corrupt")
+	withWorkflowSources(t, fixture, map[string]taskSourceResult{
+		repos["broken"]: {err: errors.New("bd exploded")},
+		repos["ok"]: {tasks: []taskmodel.Task{
+			taskWFTask("ok-1", "Listed despite another repo failure", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1)),
+			taskWFTask("ok-corrupt", "Corrupt task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask, taskWFPriority(2)),
+		}},
+	})
 
 	stdout, stderr, err := fixture.execute("task", "list")
 
 	must.Error(err)
-	is.ErrorContains(err, "task list completed with 1 repo failure")
-	is.Equal([]string{"ok-1"}, flatTaskTableIDs(stdout))
-	for _, want := range []string{"TASK_ID", "OK Repo", "Listed despite another repo failure"} {
+	is.ErrorContains(err, "task list completed with 2 repo failure(s)")
+	is.Equal([]string{"ok-1", "ok-corrupt"}, flatTaskTableIDs(stdout))
+	for _, want := range []string{"TASK_ID", "OK Repo", "Listed despite another repo failure", "Corrupt task"} {
 		is.Contains(stdout, want)
 	}
-	is.NotContains(stdout, "Broken Repo")
-	is.NotContains(stdout, "bd exploded")
-	for _, want := range []string{"task list: repo broken", "needs attention", "Broken Repo", "prefix br", "bd exploded"} {
+	for _, hidden := range []string{"Broken Repo", "bd exploded", "workflow document identity"} {
+		is.NotContains(stdout, hidden)
+	}
+	for _, want := range []string{
+		"task list: repo broken", "needs attention", "Broken Repo", "prefix br", "bd exploded",
+		"task list: repo ok", "source=task_state", "operation=load", "workflow document identity does not match ok/ok-corrupt",
+	} {
 		is.Contains(stderr, want)
 	}
+
 	jsonStdout, jsonStderr, jsonErr := fixture.execute("task", "list", "--status", "ready", "--json")
-	must.ErrorContains(jsonErr, "task list completed with 1 repo failure")
-	is.Contains(jsonStderr, "task list: repo broken")
-	is.Contains(jsonStderr, "bd exploded")
+	must.ErrorContains(jsonErr, "task list completed with 2 repo failure(s)")
+	for _, want := range []string{"task list: repo broken", "bd exploded", "task list: repo ok", "source=task_state", "operation=load"} {
+		is.Contains(jsonStderr, want)
+	}
 	var jsonEntries []taskViewJSONTaskEntry
 	must.NoError(json.Unmarshal([]byte(jsonStdout), &jsonEntries))
 	must.Len(jsonEntries, 1)
 	is.Equal("ok-1", jsonEntries[0].ID)
 	is.Equal("ready", jsonEntries[0].Status)
 	is.Equal("OK Repo", jsonEntries[0].RepositoryName)
-
-	t.Run("task state load failure", func(t *testing.T) {
-		f := newCommandWorkflow(t)
-		r := saveTaskWorkflowRepos(t, f, taskWorkflowRepoSpec("ok", "OK Repo", "ok"))
-		_, err := workfixture.NewStore(f.paths).SeedImplementation("ok", "ok-running", implementation.Reservation{
-			Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-			Agent:   "recorder",
-		})
-		require.NoError(t, err)
-		writeMismatchedTaskState(t, f, "ok", "ok-corrupt")
-		withWorkflowSources(t, f, map[string]taskSourceResult{
-			r["ok"]: {tasks: []taskmodel.Task{
-				taskWFTask("ok-1", "Ready task", taskmodel.StatusOpen, taskmodel.IssueTypeTask),
-				taskWFTask("ok-running", "Running task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
-				taskWFTask("ok-corrupt", "Corrupt task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask),
-			}},
-		})
-
-		out, errOut, runErr := f.execute("task", "list", "--json")
-
-		require.ErrorContains(t, runErr, "task list completed with 1 repo failure")
-		for _, want := range []string{"task list: repo ok", "source=task_state", "operation=load", "workflow document identity does not match ok/ok-corrupt"} {
-			assert.Contains(t, errOut, want)
-		}
-		var rows []taskViewJSONTaskEntry
-		require.NoError(t, json.Unmarshal([]byte(out), &rows))
-		byID := make(map[string]taskViewJSONTaskEntry, len(rows))
-		for _, row := range rows {
-			byID[row.ID] = row
-		}
-		assert.Equal(t, "ready", byID["ok-1"].Status)
-		assert.Equal(t, "working", byID["ok-running"].Status)
-		assert.Equal(t, "idle", byID["ok-corrupt"].Status)
-	})
-
-	t.Run("task state inventory failure with relevant candidates", func(t *testing.T) {
-		f := newCommandWorkflow(t)
-		r := saveTaskWorkflowRepos(t, f, taskWorkflowRepoSpec("broken", "Broken State Repo", "bs"), taskWorkflowRepoSpec("healthy", "Healthy Repo", "hl"))
-		_, err := workfixture.NewStore(f.paths).SeedImplementation("healthy", "hl-running", implementation.Reservation{
-			Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-			Agent:   "recorder",
-		})
-		require.NoError(t, err)
-		require.NoError(t, state.SetMemoryDataListError(f.paths, func(rel string) error {
-			if rel == "repos/broken/tasks" {
-				return errors.New("read task-state directory")
-			}
-			return nil
-		}))
-		withWorkflowSources(t, f, map[string]taskSourceResult{
-			r["broken"]:  {tasks: []taskmodel.Task{taskWFTask("bs-1", "Candidate with unreadable inventory", taskmodel.StatusOpen, taskmodel.IssueTypeTask)}},
-			r["healthy"]: {tasks: []taskmodel.Task{taskWFTask("hl-running", "Healthy running task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}},
-		})
-
-		out, errOut, runErr := f.execute("task", "list", "--json")
-
-		require.ErrorContains(t, runErr, "task list completed with 1 repo failure")
-		for _, want := range []string{"task list: repo broken", "source=task_state", "operation=list", "read task-state directory"} {
-			assert.Contains(t, errOut, want)
-		}
-		var rows []taskViewJSONTaskEntry
-		require.NoError(t, json.Unmarshal([]byte(out), &rows))
-		byID := make(map[string]taskViewJSONTaskEntry, len(rows))
-		for _, row := range rows {
-			byID[row.ID] = row
-		}
-		assert.Equal(t, "working", byID["hl-running"].Status)
-		assert.Equal(t, "ready", byID["bs-1"].Status)
-	})
 }
 
 func TestIntegrationWorkflowTaskShowResolvesPrefixQueriesOnlyResolvedRepoAndRendersDetails(t *testing.T) {

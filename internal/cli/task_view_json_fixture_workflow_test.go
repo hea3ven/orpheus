@@ -2,7 +2,13 @@
 
 package cli_test
 
-import "time"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
 
 // These independent DTOs describe the JSON protocol asserted by command workflows.
 type taskViewJSONDetail struct {
@@ -37,4 +43,17 @@ type taskViewJSONTaskEntry struct {
 	Relationships  struct {
 		Parent *string `json:"parent"`
 	} `json:"relationships"`
+}
+
+func decodeTaskViewJSONByID(t *testing.T, raw string) map[string]taskViewJSONTaskEntry {
+	t.Helper()
+	var entries []taskViewJSONTaskEntry
+	require.NoError(t, json.Unmarshal([]byte(raw), &entries))
+	byID := make(map[string]taskViewJSONTaskEntry, len(entries))
+	for _, entry := range entries {
+		_, duplicate := byID[entry.ID]
+		require.False(t, duplicate, "duplicate JSON entry for %s", entry.ID)
+		byID[entry.ID] = entry
+	}
+	return byID
 }

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
@@ -29,7 +28,6 @@ func TestIntegrationWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T) {
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
-	must := require.New(t)
 	paths, repoDir, reads := setupWorkflowStatusGroupsLocalTaskSnapshots(t, fixture)
 	_ = paths
 
@@ -59,12 +57,7 @@ func TestIntegrationWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T) {
 
 	jsonStdout, jsonStderr := fixture.mustExecute("status", "--json")
 	is.Empty(jsonStderr)
-	var jsonEntries []taskViewJSONTaskEntry
-	must.NoError(json.Unmarshal([]byte(jsonStdout), &jsonEntries))
-	jsonEntriesByID := make(map[string]taskViewJSONTaskEntry, len(jsonEntries))
-	for _, entry := range jsonEntries {
-		jsonEntriesByID[entry.ID] = entry
-	}
+	jsonEntriesByID := decodeTaskViewJSONByID(t, jsonStdout)
 	for _, taskID := range []string{"ar-ready", "ar-dep", "ar-idle", "ar-running", "ar-failed", "ar-succeeded", "ar-review", "ar-missing", "ar-blocked", "ar-held"} {
 		_, ok := jsonEntriesByID[taskID]
 		is.True(ok, "JSON output must contain visible task %s", taskID)
@@ -83,12 +76,7 @@ func TestIntegrationWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T) {
 
 	fullJSONStdout, fullJSONStderr := fixture.mustExecute("status", "--full", "--json")
 	is.Empty(fullJSONStderr)
-	var fullJSONEntries []taskViewJSONTaskEntry
-	must.NoError(json.Unmarshal([]byte(fullJSONStdout), &fullJSONEntries))
-	fullJSONEntriesByID := make(map[string]taskViewJSONTaskEntry, len(fullJSONEntries))
-	for _, entry := range fullJSONEntries {
-		fullJSONEntriesByID[entry.ID] = entry
-	}
+	fullJSONEntriesByID := decodeTaskViewJSONByID(t, fullJSONStdout)
 	_, hasBlocked := fullJSONEntriesByID["ar-blocked"]
 	_, hasClosed := fullJSONEntriesByID["ar-closed"]
 	is.True(hasBlocked)
@@ -105,14 +93,11 @@ func setupWorkflowStatusGroupsLocalTaskSnapshots(t *testing.T, fixture *workflow
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "ar"))
 	repoDir := repos["alpha"]
 	stateStore := workfixture.NewStore(fixture.paths)
-	_, err := stateStore.SeedImplementation("alpha", "ar-running", implementation.Reservation{Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "recorder"})
+	seedWorkflowRun(t, fixture, "alpha", "ar-running")
+	failedRun := seedWorkflowRun(t, fixture, "alpha", "ar-failed")
+	_, err := seedFixtureExit(stateStore, "alpha", "ar-failed", failedRun.Attempt, 1)
 	require.NoError(t, err)
-	failedRun, err := stateStore.SeedImplementation("alpha", "ar-failed", implementation.Reservation{Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "recorder"})
-	require.NoError(t, err)
-	_, err = seedFixtureExit(stateStore, "alpha", "ar-failed", failedRun.Attempt, 1)
-	require.NoError(t, err)
-	succeededRun, err := stateStore.SeedImplementation("alpha", "ar-succeeded", implementation.Reservation{Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "recorder"})
-	require.NoError(t, err)
+	succeededRun := seedWorkflowRun(t, fixture, "alpha", "ar-succeeded")
 	_, err = seedFixtureExit(stateStore, "alpha", "ar-succeeded", succeededRun.Attempt, 0)
 	require.NoError(t, err)
 	seedPublishedPollingTask(t, fixture, "alpha", "ar-review", repoDir, "https://example.test/pr/3")
@@ -158,12 +143,7 @@ func TestIntegrationWorkflowStatusLimitsStateLoadingToApplicableCandidates(t *te
 		repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "ar"))
 		writeMismatchedTaskState(t, fixture, "alpha", "ar-closed")
 		writeMismatchedTaskState(t, fixture, "alpha", "ar-cancelled")
-		require.NoError(t, state.SetMemoryDataListError(fixture.paths, func(rel string) error {
-			if rel == "repos/alpha/tasks" {
-				return errors.New("read task-state directory")
-			}
-			return nil
-		}))
+		failTaskStateInventory(t, fixture, "alpha", "read task-state directory")
 		withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["alpha"]: {tasks: []taskmodel.Task{
 			taskWFTask("ar-closed", "Closed task", taskmodel.StatusClosed, taskmodel.IssueTypeTask),
 			taskWFTask("ar-cancelled", "Cancelled task", taskmodel.StatusCancelled, taskmodel.IssueTypeTask),
@@ -184,12 +164,8 @@ func TestIntegrationWorkflowStatusLimitsStateLoadingToApplicableCandidates(t *te
 		repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "ar"))
 		repoDir := repos["alpha"]
 		stateStore := workfixture.NewStore(fixture.paths)
-		failedRun, err := stateStore.SeedImplementation("alpha", "ar-open-history", implementation.Reservation{
-			Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-			Agent:   "recorder",
-		})
-		must.NoError(err)
-		_, err = seedFixtureExit(stateStore, "alpha", "ar-open-history", failedRun.Attempt, 1)
+		failedRun := seedWorkflowRun(t, fixture, "alpha", "ar-open-history")
+		_, err := seedFixtureExit(stateStore, "alpha", "ar-open-history", failedRun.Attempt, 1)
 		must.NoError(err)
 
 		completionRun, err := stateStore.SeedImplementation("alpha", "ar-completion", implementation.Reservation{
@@ -219,12 +195,7 @@ func TestIntegrationWorkflowStatusLimitsStateLoadingToApplicableCandidates(t *te
 		jsonStdout, jsonStderr := fixture.mustExecute("status", "--full", "--json")
 
 		is.Empty(jsonStderr)
-		var entries []taskViewJSONTaskEntry
-		must.NoError(json.Unmarshal([]byte(jsonStdout), &entries))
-		byID := make(map[string]taskViewJSONTaskEntry, len(entries))
-		for _, entry := range entries {
-			byID[entry.ID] = entry
-		}
+		byID := decodeTaskViewJSONByID(t, jsonStdout)
 		is.Equal("ready", byID["ar-dep"].Status)
 		is.Equal("ready", byID["ar-no-state"].Status)
 		is.Equal("blocked", byID["ar-blocked"].Status)
@@ -274,11 +245,9 @@ func TestIntegrationWorkflowStatusAndTaskListUseLocalRunHistoryOnOpenTaskAsNeeds
 	fixture := newCommandWorkflow(t)
 	t.Parallel()
 	is := assert.New(t)
-	must := require.New(t)
 
 	repos := saveTaskWorkflowRepos(t, fixture, taskWorkflowRepoSpec("alpha", "Alpha Repo", "ar"))
-	_, err := workfixture.NewStore(fixture.paths).SeedImplementation("alpha", "ar-running", implementation.Reservation{Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "recorder"})
-	must.NoError(err)
+	seedWorkflowRun(t, fixture, "alpha", "ar-running")
 	withWorkflowSources(t, fixture, map[string]taskSourceResult{repos["alpha"]: {tasks: []taskmodel.Task{
 		taskWFTask("ar-running", "Already running", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(2)),
 		taskWFTask("ar-ready", "Ready task", taskmodel.StatusOpen, taskmodel.IssueTypeTask, taskWFPriority(1)),
@@ -491,11 +460,7 @@ func TestIntegrationWorkflowStatusReportsRepoFailuresOnlyOnStderr(t *testing.T) 
 	t.Run("task state load failure", func(t *testing.T) {
 		f := newCommandWorkflow(t)
 		r := saveTaskWorkflowRepos(t, f, taskWorkflowRepoSpec("ok", "OK Repo", "ok"))
-		_, err := workfixture.NewStore(f.paths).SeedImplementation("ok", "ok-running", implementation.Reservation{
-			Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-			Agent:   "recorder",
-		})
-		require.NoError(t, err)
+		seedWorkflowRun(t, f, "ok", "ok-running")
 		writeMismatchedTaskState(t, f, "ok", "ok-corrupt")
 		withWorkflowSources(t, f, map[string]taskSourceResult{
 			r["ok"]: {tasks: []taskmodel.Task{
@@ -511,12 +476,7 @@ func TestIntegrationWorkflowStatusReportsRepoFailuresOnlyOnStderr(t *testing.T) 
 		for _, want := range []string{"status: repo ok", "source=task_state", "operation=load", "workflow document identity does not match ok/ok-corrupt"} {
 			assert.Contains(t, errOut, want)
 		}
-		var rows []taskViewJSONTaskEntry
-		require.NoError(t, json.Unmarshal([]byte(out), &rows))
-		byID := make(map[string]taskViewJSONTaskEntry, len(rows))
-		for _, row := range rows {
-			byID[row.ID] = row
-		}
+		byID := decodeTaskViewJSONByID(t, out)
 		assert.Equal(t, "ready", byID["ok-1"].Status)
 		assert.Equal(t, "working", byID["ok-running"].Status)
 		assert.Equal(t, "idle", byID["ok-corrupt"].Status)
@@ -525,17 +485,8 @@ func TestIntegrationWorkflowStatusReportsRepoFailuresOnlyOnStderr(t *testing.T) 
 	t.Run("task state inventory failure with relevant candidates", func(t *testing.T) {
 		f := newCommandWorkflow(t)
 		r := saveTaskWorkflowRepos(t, f, taskWorkflowRepoSpec("broken", "Broken State Repo", "bs"), taskWorkflowRepoSpec("healthy", "Healthy Repo", "hl"))
-		_, err := workfixture.NewStore(f.paths).SeedImplementation("healthy", "hl-running", implementation.Reservation{
-			Context: &workmodel.WorkContext{Directory: "/fixture/work", TaskBranch: "task-branch", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}},
-			Agent:   "recorder",
-		})
-		require.NoError(t, err)
-		require.NoError(t, state.SetMemoryDataListError(f.paths, func(rel string) error {
-			if rel == "repos/broken/tasks" {
-				return errors.New("read task-state directory")
-			}
-			return nil
-		}))
+		seedWorkflowRun(t, f, "healthy", "hl-running")
+		failTaskStateInventory(t, f, "broken", "read task-state directory")
 		withWorkflowSources(t, f, map[string]taskSourceResult{
 			r["broken"]:  {tasks: []taskmodel.Task{taskWFTask("bs-1", "Candidate with unreadable inventory", taskmodel.StatusOpen, taskmodel.IssueTypeTask)}},
 			r["healthy"]: {tasks: []taskmodel.Task{taskWFTask("hl-running", "Healthy running task", taskmodel.StatusInProgress, taskmodel.IssueTypeTask)}},
@@ -547,12 +498,7 @@ func TestIntegrationWorkflowStatusReportsRepoFailuresOnlyOnStderr(t *testing.T) 
 		for _, want := range []string{"status: repo broken", "source=task_state", "operation=list", "read task-state directory"} {
 			assert.Contains(t, errOut, want)
 		}
-		var rows []taskViewJSONTaskEntry
-		require.NoError(t, json.Unmarshal([]byte(out), &rows))
-		byID := make(map[string]taskViewJSONTaskEntry, len(rows))
-		for _, row := range rows {
-			byID[row.ID] = row
-		}
+		byID := decodeTaskViewJSONByID(t, out)
 		assert.Equal(t, "working", byID["hl-running"].Status)
 		assert.Equal(t, "ready", byID["bs-1"].Status)
 	})
