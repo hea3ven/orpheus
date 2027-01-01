@@ -82,11 +82,11 @@ func withThreadWriter(cmd *cobra.Command, opts *rootOptions, reviewerOnly bool, 
 	if err != nil {
 		return err
 	}
-	return deps.withAgentMutation(cmd, func(deps *invocationDependencies) error {
-		resolver := activeAgentContextResolver(deps, taskCtx, deps.taskStateStore)
+	return deps.withAgentMutation(cmd, func(owned *invocationDependencies) error {
+		resolver := activeAgentContextResolver(owned, taskCtx)
 		var owner work.AttemptRef
-		checkout := deps.environmentValue("ORPHEUS_WORKTREE")
-		if reviewerOnly || strings.TrimSpace(deps.environmentValue("ORPHEUS_AGENT_PURPOSE")) == "review" {
+		checkout := owned.environmentValue("ORPHEUS_WORKTREE")
+		if reviewerOnly || strings.TrimSpace(owned.environmentValue("ORPHEUS_AGENT_PURPOSE")) == "review" {
 			active, err := resolver.ResolveReview(cmd.Context())
 			if err != nil {
 				return err
@@ -99,11 +99,11 @@ func withThreadWriter(cmd *cobra.Command, opts *rootOptions, reviewerOnly bool, 
 			}
 			owner, checkout = active.Run.Address, active.Target.Path
 		}
-		change, err := prepare(deps, owner, checkout)
+		change, err := prepare(owned, owner, checkout)
 		if err != nil {
 			return err
 		}
-		runner := phaseexec.Runner{Paths: deps.paths, Store: deps.taskStateStore.Workflows, RepositoryID: owner.RepositoryID, TaskID: owner.TaskID, Logger: deps.logger}
+		runner := phaseexec.Runner{Paths: owned.paths, Store: owned.taskStateStore.Workflows, RepositoryID: owner.RepositoryID, TaskID: owner.TaskID, Logger: owned.logger}
 		_, err = runner.Commit(cmd.Context(), change)
 		return err
 	})

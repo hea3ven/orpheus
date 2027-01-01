@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/spf13/cobra"
 )
@@ -106,7 +105,7 @@ func runAgentContext(command *cobra.Command, opts *rootOptions) error {
 	if err != nil {
 		return err
 	}
-	resolver := activeAgentContextResolver(deps, taskCtx, deps.taskStateStore)
+	resolver := activeAgentContextResolver(deps, taskCtx)
 	switch strings.TrimSpace(deps.environmentValue("ORPHEUS_AGENT_PURPOSE")) {
 	case "", "implementation":
 	case "review":
@@ -256,10 +255,9 @@ func (o agentDoneOptions) resolve(command *cobra.Command, readFile func(string) 
 }
 
 func newAgentCompletionService(deps *invocationDependencies, taskCtx taskContext) agent.CompletionService {
-	store := deps.taskStateStore
 	return agent.CompletionService{
-		Resolver: activeAgentContextResolver(deps, taskCtx, store),
-		RunStore: implementation.CompletionRecorder{Paths: deps.paths, Store: store.Workflows},
+		Resolver: activeAgentContextResolver(deps, taskCtx),
+		RunStore: implementation.CompletionRecorder{Paths: deps.paths, Store: deps.taskStateStore.Workflows},
 		Git:      deps.adapters.AgentGit,
 		Logger:   deps.logger,
 	}
@@ -320,25 +318,14 @@ func resolveDoneField(command *cobra.Command, flag, inline, filePath string, rea
 func activeAgentContextResolver(
 	deps *invocationDependencies,
 	taskCtx taskContext,
-	runStore agent.ContextStateLoader,
 ) agent.ActiveContextResolver {
 	return agent.ActiveContextResolver{
-		Paths:    deps.paths,
-		Registry: taskCtx.Registry,
-		Sources:  taskCtx.Sources,
-		BackendFactory: func(source taskmodel.RepositorySource) (agent.ContextBackend, error) {
-			backend, err := deps.adapters.TaskBackendFactory(source)
-			if err != nil {
-				return nil, err
-			}
-			contextBackend, ok := backend.(agent.ContextBackend)
-			if !ok {
-				return nil, fmt.Errorf("backend for repo %s does not support agent context", source.Repository.ID)
-			}
-			return contextBackend, nil
-		},
-		RunStore: runStore,
-		Env:      deps.environment,
-		CWD:      deps.agentCWD,
+		Paths:          deps.paths,
+		Registry:       taskCtx.Registry,
+		Sources:        taskCtx.Sources,
+		BackendFactory: deps.adapters.TaskBackendFactory,
+		Store:          deps.taskStateStore,
+		Env:            deps.environment,
+		CWD:            deps.agentCWD,
 	}
 }
