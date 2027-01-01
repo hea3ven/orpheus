@@ -202,11 +202,18 @@ func runAgentDone(
 		return err
 	}
 
-	var completed agent.CompleteResult
+	var completed implementation.CompletionResult
 	err = deps.withAgentMutation(command, func(owned *invocationDependencies) error {
-		service := newAgentCompletionService(owned, taskCtx)
 		var err error
-		completed, err = service.Complete(command.Context(), completion)
+		completed, err = implementation.RecordCompletion(
+			command.Context(),
+			owned.paths,
+			owned.taskStateStore.Workflows,
+			activeAgentContextResolver(owned, taskCtx),
+			owned.adapters.AgentGit,
+			owned.logger,
+			completion,
+		)
 		return err
 	})
 	if err != nil {
@@ -216,35 +223,35 @@ func runAgentDone(
 	logger.DebugContext(
 		command.Context(),
 		"recorded agent completion",
-		slog.String("repo_id", completed.Context.Repository.ID),
-		slog.String("task_id", completed.Context.Task.ID),
-		slog.Int("attempt", completed.Run.Attempt),
+		slog.String("repo_id", completed.RepositoryID),
+		slog.String("task_id", completed.TaskID),
+		slog.Int("attempt", completed.Attempt),
 	)
 	return renderAgentDoneResult(command, completed)
 }
 
-func (o agentDoneOptions) resolve(command *cobra.Command, readFile func(string) ([]byte, error)) (agent.CompleteOptions, error) {
+func (o agentDoneOptions) resolve(command *cobra.Command, readFile func(string) ([]byte, error)) (implementation.CompleteOptions, error) {
 	commitBody, err := resolveDoneField(command, "commit-body", o.commitBody, o.commitBodyFile, readFile)
 	if err != nil {
-		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+		return implementation.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
 	}
 	publicationBody, err := resolveOptionalDoneText(command, "publication-commit-body", o.publicationCommitBody, o.publicationCommitBodyFile, readFile)
 	if err != nil {
-		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+		return implementation.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
 	}
 	prDescription, err := resolveOptionalDoneText(command, "pr-description", o.prDescription, o.prDescriptionFile, readFile)
 	if err != nil {
-		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+		return implementation.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
 	}
 	if command.Flags().Changed("publication-commit-subject") && strings.TrimSpace(o.publicationCommitSubject) == "" {
-		return agent.CompleteOptions{}, errors.New("publication commit subject is required when supplied")
+		return implementation.CompleteOptions{}, errors.New("publication commit subject is required when supplied")
 	}
 	technicalExplanation, err := resolveDoneField(command, "technical-explanation", o.technicalExplanation, o.technicalExplanationFile, readFile)
 	if err != nil {
-		return agent.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
+		return implementation.CompleteOptions{}, fmt.Errorf("agent done: %w", err)
 	}
 
-	return agent.CompleteOptions{
+	return implementation.CompleteOptions{
 		CommitSubject:            o.commitSubject,
 		CommitBody:               commitBody,
 		PublicationCommitSubject: o.publicationCommitSubject,
@@ -254,46 +261,27 @@ func (o agentDoneOptions) resolve(command *cobra.Command, readFile func(string) 
 	}, nil
 }
 
-func newAgentCompletionService(deps *invocationDependencies, taskCtx taskContext) agent.CompletionService {
-	return agent.CompletionService{
-		Resolver: activeAgentContextResolver(deps, taskCtx),
-		RunStore: implementation.CompletionRecorder{Paths: deps.paths, Store: deps.taskStateStore.Workflows},
-		Git:      deps.adapters.AgentGit,
-		Logger:   deps.logger,
-	}
-}
-
-func renderAgentDoneResult(command *cobra.Command, completed agent.CompleteResult) error {
+func renderAgentDoneResult(command *cobra.Command, completed implementation.CompletionResult) error {
 	if completed.Repeated {
 		_, err := fmt.Fprintf(
 			command.OutOrStdout(),
 			"Completion for %s was already recorded for this Orpheus run; no action taken. "+
 				"Do not run `orpheus agent done` again after it succeeds. "+
-				"The first completion remains authoritative, and post-done edits are not captured by this no-op. "+
-				"A local diagnostic was recorded.\n",
-			completed.Context.Task.ID,
+				"The first completion remains authoritative, and post-done edits are not captured by this no-op.\n",
+			completed.TaskID,
 		)
 		return err
 	}
-	if completed.CommitError != nil {
-		_, err := fmt.Fprintf(
-			command.OutOrStdout(),
-			"Recorded completion for %s, but commit creation failed: %v\n",
-			completed.Context.Task.ID,
-			completed.CommitError,
-		)
-		return err
-	}
-	if completed.Context.Target.Kind != agent.ExecutionTargetMain {
+	if completed.TargetKind != agent.ExecutionTargetMain {
 		_, err := fmt.Fprintf(
 			command.OutOrStdout(),
 			"Recorded completion for %s; advance the workflow with `orpheus task run %s`.\n",
-			completed.Context.Task.ID,
-			completed.Context.Task.ID,
+			completed.TaskID,
+			completed.TaskID,
 		)
 		return err
 	}
-	_, err := fmt.Fprintf(command.OutOrStdout(), "Recorded completion for %s; ready for local review.\n", completed.Context.Task.ID)
+	_, err := fmt.Fprintf(command.OutOrStdout(), "Recorded completion for %s; ready for local review.\n", completed.TaskID)
 	return err
 }
 

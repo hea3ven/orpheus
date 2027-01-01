@@ -15,7 +15,6 @@ import (
 	"time"
 
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	workmodel "github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
 	implementation "github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -223,7 +222,7 @@ func TestIntegrationWorkflowStatusShowsSuccessfulHandoffAwaitingOutputCapture(t 
 	runStore := workfixture.NewStore(fixture.paths)
 	attempt, err := runStore.SeedImplementation("alpha", "ar-main", implementation.Reservation{Context: &workmodel.WorkContext{Directory: repoDir, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "recorder", Branch: "main", Worktree: repoDir})
 	must.NoError(err)
-	_, err = seedFixtureHandoff(runStore, "alpha", "ar-main", attempt.Attempt, taskstate.CompleteRunOptions{CommitSubject: "Ready", CommitBody: "Ready for local review.", PRDescription: "Detailed PR body.", TechnicalExplanation: "Technical explanation."})
+	_, err = seedFixtureHandoff(runStore, "alpha", "ar-main", attempt.Attempt, implementation.CompleteOptions{CommitSubject: "Ready", CommitBody: "Ready for local review.", PRDescription: "Detailed PR body.", TechnicalExplanation: "Technical explanation."})
 	must.NoError(err)
 	_, err = seedFixtureExit(runStore, "alpha", "ar-main", attempt.Attempt, 0)
 	must.NoError(err)

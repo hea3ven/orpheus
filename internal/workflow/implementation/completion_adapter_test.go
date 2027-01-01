@@ -1,6 +1,6 @@
 //go:build adapter
 
-package agent_test
+package implementation_test
 
 import (
 	"context"
@@ -95,29 +95,25 @@ func TestIntegrationAdapterContractChildPIDPersistenceAndImmediateCompletionPres
 	child := make(chan error, 1)
 	go func() {
 		child <- store.WithOwnership(t.Context(), "alpha", "op-main", "agent done", func(owned taskstate.Store) error {
-			completion := agent.CompletionService{
-				Resolver: agent.ActiveContextResolver{
-					Paths:    paths,
-					Registry: registry.Registry{Repos: []registry.Repo{repo}},
-					Sources:  []taskmodel.RepositorySource{source},
-					BackendFactory: func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-						return completionFakeBackend{task: taskItem}, nil
-					},
-					Store: owned,
-					Env: map[string]string{
-						"ORPHEUS_WORKFLOW": "0",
-						"ORPHEUS_PHASE":    "1",
-						"ORPHEUS_REPO_ID":  "alpha",
-						"ORPHEUS_TASK_ID":  "op-main",
-						"ORPHEUS_WORKTREE": repoPath,
-						"ORPHEUS_BRANCH":   "main",
-					},
-					CWD: repoPath,
+			resolver := agent.ActiveContextResolver{
+				Paths:    paths,
+				Registry: registry.Registry{Repos: []registry.Repo{repo}},
+				Sources:  []taskmodel.RepositorySource{source},
+				BackendFactory: func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
+					return completionFakeBackend{task: taskItem}, nil
 				},
-				RunStore: implementation.CompletionRecorder{Paths: paths, Store: owned.Workflows},
-				Git:      completionFakeGit{branch: "main"},
+				Store: owned,
+				Env: map[string]string{
+					"ORPHEUS_WORKFLOW": "0",
+					"ORPHEUS_PHASE":    "1",
+					"ORPHEUS_REPO_ID":  "alpha",
+					"ORPHEUS_TASK_ID":  "op-main",
+					"ORPHEUS_WORKTREE": repoPath,
+					"ORPHEUS_BRANCH":   "main",
+				},
+				CWD: repoPath,
 			}
-			_, err := completion.Complete(t.Context(), agent.CompleteOptions{
+			_, err := implementation.RecordCompletion(t.Context(), paths, owned.Workflows, resolver, completionFakeGit{branch: "main"}, nil, implementation.CompleteOptions{
 				CommitSubject:        "Implemented main completion",
 				CommitBody:           "Recorded local review completion data.",
 				PRDescription:        "Detailed PR body.",

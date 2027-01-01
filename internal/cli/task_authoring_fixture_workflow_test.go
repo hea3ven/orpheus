@@ -368,7 +368,7 @@ func recordOwnershipMainCompletion(t *testing.T, store workfixture.Store, repoID
 	t.Helper()
 	attempt, err := store.SeedImplementation(repoID, taskID, implementation.Reservation{Context: &workmodel.WorkContext{Directory: repoPath, TaskBranch: "main", CheckpointRef: "refs/orpheus/fixture-baseline", Baseline: workmodel.CodeIdentity{Commit: "initial-commit", Tree: "initial-tree"}}, Agent: "recorder", Branch: "main", Worktree: repoPath})
 	require.NoError(t, err)
-	_, err = seedFixtureHandoff(store, repoID, taskID, attempt.Attempt, taskstate.CompleteRunOptions{
+	_, err = seedFixtureHandoff(store, repoID, taskID, attempt.Attempt, implementation.CompleteOptions{
 		CommitSubject:        summary,
 		CommitBody:           description,
 		PRDescription:        "Detailed PR body.",

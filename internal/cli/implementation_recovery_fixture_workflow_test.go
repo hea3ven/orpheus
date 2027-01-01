@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/hea3ven/orpheus/internal/agent"
-	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/tasktarget"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/implementation"
@@ -17,7 +16,7 @@ import (
 // seedUnresolvedImplementation represents a checkpoint after source activation,
 // child PID recording, and optionally the handoff. Orpheus stopped before it
 // persisted an exit result, so the checkout may contain edits but no captured output.
-func (f *taskWorkflowFixture) seedUnresolvedImplementation(taskID string, repo *memoryWorktreeRepo, repoRoot bool, handoff *agent.CompleteOptions) *memoryWorktree {
+func (f *taskWorkflowFixture) seedUnresolvedImplementation(taskID string, repo *memoryWorktreeRepo, repoRoot bool, handoff *implementation.CompleteOptions) *memoryWorktree {
 	f.t.Helper()
 	ctx := context.Background()
 	branch, dir := f.expectedTarget(taskID)
@@ -45,10 +44,7 @@ func (f *taskWorkflowFixture) seedUnresolvedImplementation(taskID string, repo *
 	_, err = seedFixtureChildPID(f.taskStore, "alpha", taskID, run.Attempt, 101)
 	require.NoError(f.t, err)
 	if handoff != nil {
-		_, err = seedFixtureHandoff(f.taskStore, "alpha", taskID, run.Attempt, taskstate.CompleteRunOptions{
-			CommitSubject: handoff.CommitSubject, CommitBody: handoff.CommitBody,
-			PRDescription: handoff.PRDescription, TechnicalExplanation: handoff.TechnicalExplanation,
-		})
+		_, err = seedFixtureHandoff(f.taskStore, "alpha", taskID, run.Attempt, *handoff)
 		require.NoError(f.t, err)
 	}
 	checkout, err := repo.checkout(dir)

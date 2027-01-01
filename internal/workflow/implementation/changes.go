@@ -1,6 +1,7 @@
 package implementation
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -134,6 +135,12 @@ func ChildPIDChange(owner work.AttemptRef, pid int) phaseexec.Change {
 	}
 }
 
+// RecordChildPID is the mandatory synchronous attached-launch checkpoint.
+func RecordChildPID(runner phaseexec.Runner, owner work.AttemptRef, pid int) error {
+	_, err := runner.Commit(context.Background(), ChildPIDChange(owner, pid))
+	return err
+}
+
 func ProcessChange(owner work.AttemptRef, result work.ProcessResult, pid int) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
 		p, err := currentImplementation(current, owner)
@@ -161,7 +168,7 @@ func UsageChange(owner work.AttemptRef, opts taskstate.RecordRunUsageOptions) ph
 
 // CompletionChange records a handoff independently of the attached process.
 // The first accepted handoff remains authoritative for this exact owner.
-func CompletionChange(owner work.AttemptRef, opts taskstate.CompleteRunOptions, at time.Time) phaseexec.Change {
+func CompletionChange(owner work.AttemptRef, opts CompleteOptions, at time.Time) phaseexec.Change {
 	return func(current *work.State) (bool, error) {
 		p, err := currentImplementation(current, owner)
 		if err != nil {

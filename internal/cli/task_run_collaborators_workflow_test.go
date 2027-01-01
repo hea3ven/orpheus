@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/cli"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 )
 
 type memoryTaskBackend struct {
@@ -195,7 +195,7 @@ type semanticAgentOutcome struct {
 	findings              []taskstate.ReviewFinding // legacy fixture shorthand for a review thread and verdict
 	verdict               string
 	noVerdict             bool
-	completion            *agent.CompleteOptions
+	completion            *implementation.CompleteOptions
 	startFailure          error
 	captureContext        bool
 	readStdin             bool
@@ -342,7 +342,7 @@ func (l *semanticAgentLauncher) captureContext(opts agentexec.LaunchOptions, env
 	return nil
 }
 
-func (l *semanticAgentLauncher) recordCompletion(opts agentexec.LaunchOptions, environment map[string]string, completion agent.CompleteOptions) error {
+func (l *semanticAgentLauncher) recordCompletion(opts agentexec.LaunchOptions, environment map[string]string, completion implementation.CompleteOptions) error {
 	command := cli.NewRootCommandWithOptions(l.childOptions(opts.Dir, environment))
 	command.SetIn(opts.Stdin)
 	command.SetOut(opts.Stdout)

@@ -15,6 +15,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/cli"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -518,7 +519,7 @@ func TestIntegrationWorkflowImplementationRollingOutputPreservesTailAcrossCaptur
 	assert.Less(t, strings.Index(visible2, "followup line 14"), strings.Index(visible2, "  ✓ Agent finished successfully ("))
 }
 
-func recordAgentCompletion(options cli.CommandOptions, completion agent.CompleteOptions) error {
+func recordAgentCompletion(options cli.CommandOptions, completion implementation.CompleteOptions) error {
 	args := []string{
 		"agent", "done",
 		"--commit-subject", completion.CommitSubject,

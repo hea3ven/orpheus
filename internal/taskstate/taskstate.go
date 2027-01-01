@@ -681,18 +681,6 @@ func (e Event) DisplayName() string {
 	}
 }
 
-// CompleteRunOptions describes the agent-authored completion payload.
-type CompleteRunOptions struct {
-	PublicationCommitSubject string
-	PublicationCommitBody    string
-	CommitSubject            string
-	CommitBody               string
-	PRDescription            string
-	TechnicalExplanation     string
-	Commit                   string
-	CommitError              string
-}
-
 // RecordRunUsageOptions describes usage and correlation facts to attach to a run.
 type RecordRunUsageOptions struct {
 	Timing    *work.ExecutionTiming

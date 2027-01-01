@@ -189,6 +189,7 @@ func TestIntegrationWorkflowAgentDoneRepeatedMainCompletionIsNoopWithGuidance(t 
 		assert.Contains(t, stdout, "already recorded")
 		assert.Contains(t, stdout, "Do not run `orpheus agent done` again")
 		assert.Contains(t, stdout, "first completion remains authoritative")
+		assert.NotContains(t, strings.ToLower(stdout), "diagnostic")
 		after := assertHandoffHasNotCaptured(t, f, taskID, checkout)
 		assert.Equal(t, before, after, "a repeated handoff changes neither content nor history")
 	})

@@ -16,6 +16,7 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
 	"github.com/hea3ven/orpheus/internal/work"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -47,8 +48,8 @@ func anOpenChildTask(id, parentID string) taskmodel.Task {
 	return item
 }
 
-func aCompletion() agent.CompleteOptions {
-	return agent.CompleteOptions{
+func aCompletion() implementation.CompleteOptions {
+	return implementation.CompleteOptions{
 		CommitSubject:        "feat: add search filters",
 		CommitBody:           "Filter search results by repository.",
 		PRDescription:        "## Search filters\n\nUsers can limit results to one repository.",
@@ -56,8 +57,8 @@ func aCompletion() agent.CompleteOptions {
 	}
 }
 
-func aRepairCompletion() agent.CompleteOptions {
-	return agent.CompleteOptions{
+func aRepairCompletion() implementation.CompleteOptions {
+	return implementation.CompleteOptions{
 		CommitSubject:        "fix: handle missing repositories",
 		CommitBody:           "Return an empty result for unknown repositories.",
 		TechnicalExplanation: "Validate the repository before querying.",
@@ -192,7 +193,7 @@ func (f *taskWorkflowFixture) onlyAgentLaunch() semanticAgentLaunch {
 	return f.agent.launches[0]
 }
 
-func assertCompletionRecorded(t *testing.T, want agent.CompleteOptions, got *taskstate.Completion) {
+func assertCompletionRecorded(t *testing.T, want implementation.CompleteOptions, got *taskstate.Completion) {
 	t.Helper()
 	require.NotNil(t, got, "recorded completion")
 	assert.Equal(t, want.CommitSubject, got.CommitSubject)

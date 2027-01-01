@@ -14,6 +14,7 @@ import (
 	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workfixture"
+	"github.com/hea3ven/orpheus/internal/workflow/implementation"
 	"github.com/hea3ven/orpheus/internal/workflow/review"
 	"github.com/hea3ven/orpheus/internal/workstate"
 	"github.com/stretchr/testify/assert"
@@ -36,7 +37,7 @@ func fixtureImplementationAddress(store workfixture.Store, repoID, taskID string
 	}
 	return work.AttemptRef{}, errors.New("fixture implementation owner not found")
 }
-func seedFixtureHandoff(store workfixture.Store, repoID, taskID string, number int, opts taskstate.CompleteRunOptions) (taskstate.RunAttempt, error) {
+func seedFixtureHandoff(store workfixture.Store, repoID, taskID string, number int, opts implementation.CompleteOptions) (taskstate.RunAttempt, error) {
 	ref, err := fixtureImplementationAddress(store, repoID, taskID, number)
 	if err != nil {
 		return taskstate.RunAttempt{}, err
