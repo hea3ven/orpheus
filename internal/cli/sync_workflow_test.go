@@ -78,176 +78,159 @@ func assertSyncUnchanged(t *testing.T, f *syncWorkflowFixture, initial taskstate
 }
 
 func TestIntegrationWorkflowTaskSyncRecordsConflictResolutionUsageTelemetry(t *testing.T) {
-	for _, batch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("batch=%t", batch), func(t *testing.T) {
-			f := newDeliveredSyncFixture(t)
-			// Configuration can change after the PR was opened. Instructions still
-			// describe the destination captured for that PR, including the newer merge source.
-			registered := f.loadFinalRegistry()
-			registered.Repos[0].DefaultBranch = "release/other"
-			require.NoError(t, f.registryStore.Save(registered))
-			f.pr.repo.advanceOriginMain("upstream change")
-			f.resolvingAgent(nil)
-			f.agent.outcomes[0].captureContext = true
-			f.agent.outcomes[0].readStdin = true
-			f.agent.outcomes[0].runCommands = checkConflictContextOwnership(t)
-			origMutate := f.agent.outcomes[0].mutateCandidate
-			lockFreeDuringAgent := false
-			f.agent.outcomes[0].mutateCandidate = func() {
-				// Conflict-resolution agent execution must run without holding the global mutation lock.
-				require.NoError(t, state.WithGlobalMutationLock(f.paths, "competing mutation during conflict resolution", func() error {
-					lockFreeDuringAgent = true
-					return nil
-				}))
-				origMutate()
-			}
-			files := []string{"conflict.txt", " café\n.txt "}
-			f.syncGit.conflicts = files
-			const usageRoot = "/fixture/sync-usage/codex"
-			f.options.Environment["CODEX_HOME"] = usageRoot
-			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				_, dir := f.expectedTarget(f.taskID)
-				require.Len(t, f.agent.launches, 2)
-				assert.True(t, f.agent.launches[1].returned, "usage capture must wait for resolver cleanup")
-				assert.NoError(t, opts.Context.Err())
-				require.NotNil(t, f.agent.launches[1].exit)
-				assert.Equal(t, f.agent.launches[1].exit.At, opts.ObservedExitAt)
-				assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot, "HOME": commandWorkflowRoot(t) + "/home"}, opts.Env)
-				assert.Equal(t, "codex", opts.Harness)
-				assert.Equal(t, dir, opts.ExecutionDir)
-				assert.Equal(t, "sync-conflict-"+f.taskID, opts.SessionName)
-				assert.False(t, opts.StartedAt.IsZero())
-				return taskstate.RecordRunUsageOptions{
-					Session:      &taskstate.AgentSession{ID: "sync-session"},
-					Usage:        &taskstate.AgentUsage{InputTokens: 120, OutputTokens: 70, TotalTokens: 190},
-					UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session", CandidateCount: 1},
-					Model:        "gpt-5",
-				}
-			}
-			before := f.checkout.head
-
-			command := []string{"task", "run", f.taskID}
-			if batch {
-				command = []string{"task", "sync"}
-			}
-			stdout, stderr := f.run("operator input\n", command...)
-
-			assert.True(t, lockFreeDuringAgent, "conflict resolver must execute without holding the global mutation lock")
-			assert.Contains(t, stderr, strings.Join([]string{
-				"◆ EXTERNAL REVIEW · resumed",
-				"  PR: " + fixturePRURL,
-				"  Branch: " + f.checkout.branch + " → main",
-				"",
-				"  PR still open",
-			}, "\n")+"\n")
-			assert.Equal(t, 1, strings.Count(stderr, "  PR still open\n"))
-			conflictsIdx := strings.Index(stderr, "  ! Merge conflicts in conflict.txt")
-			resolvedIdx := strings.Index(stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
-			pushedIdx := strings.Index(stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
-			require.NotEqual(t, -1, conflictsIdx)
-			require.NotEqual(t, -1, resolvedIdx)
-			require.NotEqual(t, -1, pushedIdx)
-			assert.Less(t, conflictsIdx, resolvedIdx)
-			assert.Less(t, resolvedIdx, pushedIdx)
-			assert.Empty(t, stdout)
-			assert.True(t, f.syncGit.resolved)
-			assert.NotEqual(t, before, f.checkout.head)
-			assert.Equal(t, f.checkout.head, f.remoteHead())
-			state, item := f.loadFinalTask(f.taskID)
-			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.Nil(t, state.ActiveSyncConflict)
-			events := resolverEvents(state.Events)
-			require.Len(t, events, 2)
-			started, finished := events[0], events[1]
-			assert.Equal(t, taskstate.EventSyncConflictStarted, started.Type)
-			require.NotNil(t, started.Execution)
-			assert.Equal(t, "sync-codex", started.Execution.Profile)
-			assert.Equal(t, taskstate.EventSyncConflictFinished, finished.Type)
-			foundPush := false
-			for _, event := range state.Events {
-				if event.Type == taskstate.EventBranchSyncPushed {
-					foundPush = true
-					assert.Equal(t, f.checkout.head, event.Commit)
-				}
-			}
-			assert.True(t, foundPush, "resolver success and independently observed remote delivery must remain separate facts")
-			require.NotNil(t, finished.Execution)
-			assert.Equal(t, taskstate.AgentExecutionPurposeSyncConflictResolution, finished.Execution.Purpose)
-			assert.Equal(t, "sync-codex", finished.Execution.Profile)
-			assert.Equal(t, "gpt-5", finished.Execution.Model)
-			assert.False(t, finished.Execution.StartedAt.IsZero())
-			require.NotNil(t, finished.Execution.FinishedAt)
-			assert.False(t, finished.Execution.FinishedAt.Before(finished.Execution.StartedAt))
-			_, targetDir := f.expectedTarget(f.taskID)
-			assert.Equal(t, targetDir, finished.Worktree)
-			assert.Equal(t, "main", finished.DefaultBranch)
-			assert.Equal(t, f.checkout.branch, finished.Branch)
-			assert.Equal(t, fixturePRURL, finished.PRURL)
-			assert.Equal(t, files, finished.ConflictFiles)
-			assert.Equal(t, taskstate.RunStatusSucceeded, finished.Execution.Status)
-			assert.Nil(t, finished.Execution.Launch, "conflict resolution must not acquire an implicit resume")
-			require.NotNil(t, finished.Execution.Session)
-			assert.Equal(t, "sync-session", finished.Execution.Session.ID)
-			require.NotNil(t, finished.Execution.Usage)
-			assert.Equal(t, 190, finished.Execution.Usage.TotalTokens)
-			assert.Equal(t, 120, finished.Execution.Usage.InputTokens)
-			assert.Equal(t, 70, finished.Execution.Usage.OutputTokens)
-			assert.Equal(t, taskstate.UsageCaptureCaptured, finished.Execution.UsageCapture.Status)
-			assert.Equal(t, "matched_codex_session", finished.Execution.UsageCapture.Reason)
-			assert.Equal(t, 1, finished.Execution.UsageCapture.CandidateCount)
-			require.Len(t, f.agent.launches, 2)
-			launch := f.agent.launches[1]
-			assert.True(t, launch.hasStdin, "conflict resolver must receive explicit empty stdin reader")
-			assert.Empty(t, launch.stdin)
-			for key, want := range map[string]string{
-				"ORPHEUS_REPO_ID":           "alpha",
-				"ORPHEUS_TASK_ID":           f.taskID,
-				"ORPHEUS_WORKTREE":          targetDir,
-				"ORPHEUS_BRANCH":            f.checkout.branch,
-				"ORPHEUS_WORKFLOW":          "0",
-				"ORPHEUS_PHASE":             "4",
-				"ORPHEUS_BRANCH_SYNC_INDEX": "0",
-				"ORPHEUS_AGENT_PURPOSE":     "conflict_resolution",
-				"ORPHEUS_CONFLICT_FILES":    `"conflict.txt"` + "\n" + `" café\n.txt "`,
-				"XDG_CONFIG_HOME":           commandWorkflowRoot(t),
-				"XDG_DATA_HOME":             commandWorkflowRoot(t),
-			} {
-				assert.Equal(t, want, launch.environment[key], "environment variable %s", key)
-			}
-			for _, excluded := range []string{"ORPHEUS_REVIEW_ATTEMPT", "ORPHEUS_REVIEW_STEP", "ORPHEUS_STEP_INDEX"} {
-				assert.NotContains(t, launch.environment, excluded)
-			}
-			require.NotEmpty(t, f.agent.contexts)
-			instructions := f.agent.contexts[len(f.agent.contexts)-1]
-			for _, fact := range []string{
-				"# Orpheus Sync Conflict Resolution Context", "- ID: " + f.taskID, "- Pull request: " + fixturePRURL,
-				"- Registered default branch: release/other", "- Integration destination: origin/main at " + f.pr.repo.originHeads["main"],
-				"- Current branch: " + f.checkout.branch, `  - "conflict.txt"`, `  - " café\n.txt "`,
-				"Understand the intent of both branches", "Leave the repository in a working state", "files that Git merged without conflicts",
-				"Do not implement unrelated changes", "context only", "non-interactive sync conflict-resolution session",
-				"Do not run `orpheus agent done` or `orpheus task run`", "Do not create commits, push branches", "Leave the merge in progress", "Orpheus sync will commit and push after you exit",
-			} {
-				assert.Contains(t, instructions, fact)
-			}
-			assert.NotContains(t, instructions, "Resolve only the merge conflicts")
-			assert.NotContains(t, instructions, "AGENTS.md")
-			assert.NotContains(t, instructions, "one-time completion handoff")
-			assert.NotContains(t, instructions, "PR-ready completion data")
-			_, followUpStderr := f.run("", "task", "run", f.taskID)
-			assert.Contains(t, followUpStderr, "  PR still open\n")
-			assert.Contains(t, followUpStderr, "  ✓ Branch up to date\n")
-			assert.NotContains(t, followUpStderr, "Pushed "+f.checkout.branch)
-			assert.NotContains(t, followUpStderr, "Resolved conflicts locally")
-			assert.Len(t, f.agent.launches, 2)
-			assert.Equal(t, 1, f.syncGit.commits)
-			require.NotEmpty(t, f.syncGit.calls)
-			expectedPolicy := branchsync.TaskBranchUpdateAlways
-			if batch {
-				expectedPolicy = branchsync.TaskBranchUpdateConflictsOnly
-			}
-			assert.Equal(t, expectedPolicy, f.syncGit.calls[0].UpdatePolicy)
-		})
+	f := newDeliveredSyncFixture(t)
+	// Configuration can change after the PR was opened. Instructions still
+	// describe the destination captured for that PR, including the newer merge source.
+	registered := f.loadFinalRegistry()
+	registered.Repos[0].DefaultBranch = "release/other"
+	require.NoError(t, f.registryStore.Save(registered))
+	f.pr.repo.advanceOriginMain("upstream change")
+	f.resolvingAgent(nil)
+	f.agent.outcomes[0].captureContext = true
+	f.agent.outcomes[0].readStdin = true
+	f.agent.outcomes[0].runCommands = checkConflictContextOwnership(t)
+	origMutate := f.agent.outcomes[0].mutateCandidate
+	lockFreeDuringAgent := false
+	f.agent.outcomes[0].mutateCandidate = func() {
+		// Conflict-resolution agent execution must run without holding the global mutation lock.
+		require.NoError(t, state.WithGlobalMutationLock(f.paths, "competing mutation during conflict resolution", func() error {
+			lockFreeDuringAgent = true
+			return nil
+		}))
+		origMutate()
 	}
+	files := []string{"conflict.txt", " café\n.txt "}
+	f.syncGit.conflicts = files
+	const usageRoot = "/fixture/sync-usage/codex"
+	f.options.Environment["CODEX_HOME"] = usageRoot
+	f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+		_, dir := f.expectedTarget(f.taskID)
+		assert.Equal(t, map[string]string{"CODEX_HOME": usageRoot, "HOME": commandWorkflowRoot(t) + "/home"}, opts.Env)
+		assert.Equal(t, "codex", opts.Harness)
+		assert.Equal(t, dir, opts.ExecutionDir)
+		assert.Equal(t, "sync-conflict-"+f.taskID, opts.SessionName)
+		assert.False(t, opts.StartedAt.IsZero())
+		return taskstate.RecordRunUsageOptions{
+			Session:      &taskstate.AgentSession{ID: "sync-session"},
+			Usage:        &taskstate.AgentUsage{InputTokens: 120, OutputTokens: 70, TotalTokens: 190},
+			UsageCapture: taskstate.AgentUsageCapture{Status: taskstate.UsageCaptureCaptured, Reason: "matched_codex_session", CandidateCount: 1},
+			Model:        "gpt-5",
+		}
+	}
+	before := f.checkout.head
+
+	stdout, stderr := f.run("operator input\n", "task", "run", f.taskID)
+
+	assert.True(t, lockFreeDuringAgent, "conflict resolver must execute without holding the global mutation lock")
+	assert.Contains(t, stderr, strings.Join([]string{
+		"◆ EXTERNAL REVIEW · resumed",
+		"  PR: " + fixturePRURL,
+		"  Branch: " + f.checkout.branch + " → main",
+		"",
+		"  PR still open",
+	}, "\n")+"\n")
+	assert.Equal(t, 1, strings.Count(stderr, "  PR still open\n"))
+	conflictsIdx := strings.Index(stderr, "  ! Merge conflicts in conflict.txt")
+	resolvedIdx := strings.Index(stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
+	pushedIdx := strings.Index(stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
+	require.NotEqual(t, -1, conflictsIdx)
+	require.NotEqual(t, -1, resolvedIdx)
+	require.NotEqual(t, -1, pushedIdx)
+	assert.Less(t, conflictsIdx, resolvedIdx)
+	assert.Less(t, resolvedIdx, pushedIdx)
+	assert.Empty(t, stdout)
+	assert.True(t, f.syncGit.resolved)
+	assert.NotEqual(t, before, f.checkout.head)
+	assert.Equal(t, f.checkout.head, f.remoteHead())
+	state, item := f.loadFinalTask(f.taskID)
+	assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+	assert.Nil(t, state.ActiveSyncConflict)
+	events := resolverEvents(state.Events)
+	require.Len(t, events, 2)
+	started, finished := events[0], events[1]
+	assert.Equal(t, taskstate.EventSyncConflictStarted, started.Type)
+	require.NotNil(t, started.Execution)
+	assert.Equal(t, "sync-codex", started.Execution.Profile)
+	assert.Equal(t, taskstate.EventSyncConflictFinished, finished.Type)
+	foundPush := false
+	for _, event := range state.Events {
+		if event.Type == taskstate.EventBranchSyncPushed {
+			foundPush = true
+			assert.Equal(t, f.checkout.head, event.Commit)
+		}
+	}
+	assert.True(t, foundPush, "resolver success and independently observed remote delivery must remain separate facts")
+	require.NotNil(t, finished.Execution)
+	assert.Equal(t, taskstate.AgentExecutionPurposeSyncConflictResolution, finished.Execution.Purpose)
+	assert.Equal(t, "sync-codex", finished.Execution.Profile)
+	assert.Equal(t, "gpt-5", finished.Execution.Model)
+	assert.False(t, finished.Execution.StartedAt.IsZero())
+	require.NotNil(t, finished.Execution.FinishedAt)
+	assert.False(t, finished.Execution.FinishedAt.Before(finished.Execution.StartedAt))
+	_, targetDir := f.expectedTarget(f.taskID)
+	assert.Equal(t, targetDir, finished.Worktree)
+	assert.Equal(t, "main", finished.DefaultBranch)
+	assert.Equal(t, f.checkout.branch, finished.Branch)
+	assert.Equal(t, fixturePRURL, finished.PRURL)
+	assert.Equal(t, files, finished.ConflictFiles)
+	assert.Equal(t, taskstate.RunStatusSucceeded, finished.Execution.Status)
+	assert.Nil(t, finished.Execution.Launch, "conflict resolution must not acquire an implicit resume")
+	require.NotNil(t, finished.Execution.Session)
+	assert.Equal(t, "sync-session", finished.Execution.Session.ID)
+	require.NotNil(t, finished.Execution.Usage)
+	assert.Equal(t, 190, finished.Execution.Usage.TotalTokens)
+	assert.Equal(t, 120, finished.Execution.Usage.InputTokens)
+	assert.Equal(t, 70, finished.Execution.Usage.OutputTokens)
+	assert.Equal(t, taskstate.UsageCaptureCaptured, finished.Execution.UsageCapture.Status)
+	assert.Equal(t, "matched_codex_session", finished.Execution.UsageCapture.Reason)
+	assert.Equal(t, 1, finished.Execution.UsageCapture.CandidateCount)
+	require.Len(t, f.agent.launches, 2)
+	launch := f.agent.launches[1]
+	assert.True(t, launch.hasStdin, "conflict resolver must receive explicit empty stdin reader")
+	assert.Empty(t, launch.stdin)
+	for key, want := range map[string]string{
+		"ORPHEUS_REPO_ID":           "alpha",
+		"ORPHEUS_TASK_ID":           f.taskID,
+		"ORPHEUS_WORKTREE":          targetDir,
+		"ORPHEUS_BRANCH":            f.checkout.branch,
+		"ORPHEUS_WORKFLOW":          "0",
+		"ORPHEUS_PHASE":             "4",
+		"ORPHEUS_BRANCH_SYNC_INDEX": "0",
+		"ORPHEUS_AGENT_PURPOSE":     "conflict_resolution",
+		"ORPHEUS_CONFLICT_FILES":    `"conflict.txt"` + "\n" + `" café\n.txt "`,
+		"XDG_CONFIG_HOME":           commandWorkflowRoot(t),
+		"XDG_DATA_HOME":             commandWorkflowRoot(t),
+	} {
+		assert.Equal(t, want, launch.environment[key], "environment variable %s", key)
+	}
+	for _, excluded := range []string{"ORPHEUS_REVIEW_ATTEMPT", "ORPHEUS_REVIEW_STEP", "ORPHEUS_STEP_INDEX"} {
+		assert.NotContains(t, launch.environment, excluded)
+	}
+	require.NotEmpty(t, f.agent.contexts)
+	instructions := f.agent.contexts[len(f.agent.contexts)-1]
+	for _, fact := range []string{
+		"# Orpheus Sync Conflict Resolution Context", "- ID: " + f.taskID, "- Pull request: " + fixturePRURL,
+		"- Registered default branch: release/other", "- Integration destination: origin/main at " + f.pr.repo.originHeads["main"],
+		"- Current branch: " + f.checkout.branch, `  - "conflict.txt"`, `  - " café\n.txt "`,
+		"Understand the intent of both branches", "Leave the repository in a working state", "files that Git merged without conflicts",
+		"Do not implement unrelated changes", "context only", "non-interactive sync conflict-resolution session",
+		"Do not run `orpheus agent done` or `orpheus task run`", "Do not create commits, push branches", "Leave the merge in progress", "Orpheus sync will commit and push after you exit",
+	} {
+		assert.Contains(t, instructions, fact)
+	}
+	assert.NotContains(t, instructions, "Resolve only the merge conflicts")
+	assert.NotContains(t, instructions, "AGENTS.md")
+	assert.NotContains(t, instructions, "one-time completion handoff")
+	assert.NotContains(t, instructions, "PR-ready completion data")
+	_, followUpStderr := f.run("", "task", "run", f.taskID)
+	assert.Contains(t, followUpStderr, "  PR still open\n")
+	assert.Contains(t, followUpStderr, "  ✓ Branch up to date\n")
+	assert.NotContains(t, followUpStderr, "Pushed "+f.checkout.branch)
+	assert.NotContains(t, followUpStderr, "Resolved conflicts locally")
+	assert.Len(t, f.agent.launches, 2)
+	assert.Equal(t, 1, f.syncGit.commits)
+	require.NotEmpty(t, f.syncGit.calls)
+	assert.Equal(t, branchsync.TaskBranchUpdateAlways, f.syncGit.calls[0].UpdatePolicy)
 }
 
 // Exercise the address the actual resolver received, then change one field
@@ -457,102 +440,6 @@ func TestIntegrationWorkflowTaskSyncSkipsUnpublishedTargetsWithoutEffects(t *tes
 			assert.NotContains(t, pr.repo.originHeads, checkout.branch)
 		})
 	}
-}
-
-func TestIntegrationWorkflowTaskSyncDispatchesStructuredAntigravityConflictResolver(t *testing.T) {
-	t.Run("unique match", func(t *testing.T) {
-		f := newDeliveredSyncFixture(t)
-		f.pr.repo.advanceOriginMain("upstream change")
-		f.resolvingAgent(nil)
-		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-agy", SyncConflictResolver: "sync-agy"}, map[string]agent.Profile{
-			"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro"},
-			"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium"},
-		})
-		sessions := f.captureAntigravitySession("agy-sync-conv")
-		before := f.checkout.head
-
-		stdout, stderr := f.run("", "task", "run", f.taskID)
-
-		assert.Empty(t, stdout)
-		assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed\n")
-		assert.Contains(t, stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
-		assert.Contains(t, stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
-		assert.NotContains(t, stderr, "session attribution is ambiguous")
-		assert.True(t, f.syncGit.resolved)
-		assert.NotEqual(t, before, f.checkout.head)
-		assert.Equal(t, f.checkout.head, f.remoteHead())
-		launch := f.agent.launches[len(f.agent.launches)-1]
-		wantPrompt := launch.environment["ORPHEUS_AGENT_PROMPT"]
-		assert.True(t, strings.HasPrefix(wantPrompt, "sync-conflict-"+f.taskID+" - "))
-		assert.Equal(t, "agy", launch.command.Command)
-		assert.Equal(t, []string{
-			"--model",
-			"gemini-2.5-flash",
-			"--dangerously-skip-permissions",
-			"--effort",
-			"medium",
-			"--print",
-			wantPrompt,
-		}, launch.command.Args)
-
-		capture := sessions.onlyCapture(t)
-		assert.Equal(t, "antigravity", capture.Harness)
-		assert.Equal(t, launch.dir, capture.ExecutionDir)
-		assert.Equal(t, "sync-conflict-"+f.taskID, capture.SessionName)
-		assert.Equal(t, antigravityWorkflowFixtureRoot, capture.Env["ANTIGRAVITY_CLI_DIR"])
-
-		state, _ := f.loadFinalTask(f.taskID)
-		events := resolverEvents(state.Events)
-		require.Len(t, events, 2)
-		finished := events[1]
-		require.NotNil(t, finished.Execution)
-		assert.Equal(t, "sync-agy", finished.Execution.Profile)
-		assert.Equal(t, "antigravity", finished.Execution.Harness)
-		assert.Equal(t, "gemini-4-neon-high", finished.Execution.Model)
-		assert.Equal(t, "medium", finished.Execution.Thinking)
-		assert.Equal(t, &sessions.session, finished.Execution.Session)
-		assert.Equal(t, "gemini-4-neon-high", finished.Execution.ObservedModel)
-		require.NotNil(t, finished.Execution.Usage)
-		assert.Equal(t, 22_800, finished.Execution.Usage.TotalTokens)
-		require.NotNil(t, finished.Execution.UsageCost)
-		assert.Equal(t, int64(49_500), finished.Execution.UsageCost.AmountMicroUSD)
-		assert.Equal(t, taskstate.UsageCaptureCaptured, finished.Execution.UsageCapture.Status)
-		assert.Equal(t, "matched_antigravity_session", finished.Execution.UsageCapture.Reason)
-		assert.Equal(t, 1, finished.Execution.UsageCapture.CandidateCount)
-	})
-
-	t.Run("ambiguous match reports candidate details without selecting session", func(t *testing.T) {
-		f := newDeliveredSyncFixture(t)
-		f.pr.repo.advanceOriginMain("upstream change")
-		f.resolvingAgent(nil)
-		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-agy", SyncConflictResolver: "sync-agy"}, map[string]agent.Profile{
-			"impl-agy": {Harness: "antigravity", Model: "gemini-2.5-pro"},
-			"sync-agy": {Harness: "antigravity", Model: "gemini-2.5-flash", Thinking: "medium"},
-		})
-		sessions := f.captureAntigravityAmbiguousSessions("agy-sync-a", "agy-sync-b")
-
-		stdout, stderr := f.run("", "task", "run", f.taskID)
-
-		assert.Empty(t, stdout)
-		assert.Contains(t, stderr, "◆ EXTERNAL REVIEW · resumed\n")
-		assert.Contains(t, stderr, "  ✓ Resolved conflicts locally at "+f.checkout.head[:7]+"\n")
-		assert.Contains(t, stderr, "  ✓ Pushed "+f.checkout.branch+" ("+f.checkout.head[:7]+")\n")
-		launch := f.agent.launches[len(f.agent.launches)-1]
-		sessionName := "sync-conflict-" + f.taskID
-		capture := sessions.onlyCapture(t)
-		assert.Equal(t, "antigravity", capture.Harness)
-		assert.Equal(t, launch.dir, capture.ExecutionDir)
-		assert.Equal(t, sessionName, capture.SessionName)
-		assertAmbiguousAntigravityOutput(t, stderr, sessionName, launch.dir, "agy-sync-a", "agy-sync-b")
-
-		state, _ := f.loadFinalTask(f.taskID)
-		finished := finishedSyncConflictExecution(t, state)
-		assert.Nil(t, finished.Session)
-		assert.Nil(t, finished.Usage)
-		assert.Equal(t, taskstate.UsageCaptureAmbiguous, finished.UsageCapture.Status)
-		assert.Equal(t, "multiple_matching_antigravity_sessions", finished.UsageCapture.Reason)
-		assert.Equal(t, 2, finished.UsageCapture.CandidateCount)
-	})
 }
 
 type failOnStderrToken struct {

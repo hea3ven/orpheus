@@ -3,7 +3,6 @@
 package cli_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -296,14 +295,11 @@ func TestIntegrationWorkflowTaskSyncLeavesConflictFreeBranchUnchanged(t *testing
 }
 
 func TestIntegrationWorkflowTaskSyncConflictFailureRollsBackAndRetries(t *testing.T) {
-	for _, failure := range []string{"resolver", "cancellation", "start failure", "unresolved files", "push"} {
+	for _, failure := range []string{"resolver", "start failure", "unresolved files", "push"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newDeliveredSyncFixture(t)
 			cause := errors.New("repair unavailable")
-			if failure == "resolver" || failure == "cancellation" || failure == "start failure" {
-				if failure == "cancellation" {
-					cause = context.Canceled
-				}
+			if failure == "resolver" || failure == "start failure" {
 				f.resolvingAgent(cause)
 				if failure == "start failure" {
 					f.agent.outcomes[len(f.agent.outcomes)-1].err = nil

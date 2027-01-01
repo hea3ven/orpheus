@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -140,6 +141,92 @@ func TestExecuteRequiresAnObservedExitFromItsOwnChild(t *testing.T) {
 			assert.Equal(t, 1, launches, "usage capture must never rerun an agent")
 			assert.Equal(t, 1, captures, "uncertain process outcomes do not erase usage")
 			assert.Equal(t, 18, result.Usage.Usage.TotalTokens)
+		})
+	}
+}
+
+func TestExecuteAccountsUsageAfterCleanupDespiteFailureOrCancellation(t *testing.T) {
+	runtimeErr := errors.New("agent exited with status 1")
+	for _, tc := range []struct {
+		name           string
+		exitCode       int
+		launchErr      error
+		cancelCtx      bool
+		expireDeadline bool
+	}{
+		{name: "clean exit", exitCode: 0},
+		{name: "runtime failure", exitCode: 1, launchErr: runtimeErr},
+		{name: "canceled", exitCode: -1, launchErr: context.Canceled, cancelCtx: true},
+		{name: "deadline exceeded", exitCode: -1, launchErr: context.DeadlineExceeded, expireDeadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCase := func(t *testing.T) {
+				t.Helper()
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if tc.expireDeadline {
+					ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+				} else {
+					ctx, cancel = context.WithCancel(t.Context())
+				}
+				defer cancel()
+
+				var launches, captures int
+				var launcherReturned bool
+				var observedExit agentexec.ProcessExit
+				command := agentexec.Command{
+					Name:    "test-agent",
+					Harness: "pi",
+					Command: "pi",
+					Args:    []string{"--model", "gpt-5", "prompt"},
+				}
+				launcher := executionLauncherFunc(func(runCtx context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
+					launches++
+					defer func() { launcherReturned = true }()
+					require.NoError(t, opts.OnStart(4321))
+					if tc.cancelCtx {
+						cancel()
+					} else if tc.expireDeadline {
+						<-runCtx.Done()
+					}
+					observedExit = agentexec.ProcessExit{PID: 4321, Code: tc.exitCode, At: time.Now().UTC()}
+					opts.OnExit(observedExit)
+					return tc.launchErr
+				})
+
+				result := agent.Execute(ctx, launcher, agent.ExecutionOptions{
+					Command: command,
+					Launch:  agentexec.LaunchOptions{Dir: "/fixture/worktree"},
+					CaptureUsage: func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+						captures++
+						assert.True(t, launcherReturned, "usage capture must wait for launcher cleanup")
+						assert.NoError(t, opts.Context.Err(), "cancellation must not prevent usage accounting")
+						assert.Equal(t, observedExit.At, opts.ObservedExitAt)
+						assert.Equal(t, command.Harness, opts.Harness)
+						assert.Equal(t, command.Command, opts.Command)
+						assert.Equal(t, command.Args, opts.Args)
+						assert.Equal(t, "/fixture/worktree", opts.ExecutionDir)
+						return executionCapturedUsage()
+					},
+				})
+
+				assert.Equal(t, 1, launches, "usage capture must never rerun an agent")
+				assert.Equal(t, 1, captures)
+				assert.True(t, result.Started)
+				require.NotNil(t, result.Exit)
+				assert.Equal(t, observedExit, *result.Exit)
+				if tc.launchErr != nil {
+					require.ErrorIs(t, result.Err, tc.launchErr)
+				} else {
+					require.NoError(t, result.Err)
+				}
+				assert.Equal(t, executionCapturedUsage(), result.Usage)
+			}
+			if tc.expireDeadline {
+				synctest.Test(t, runCase)
+			} else {
+				runCase(t)
+			}
 		})
 	}
 }

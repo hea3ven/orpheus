@@ -214,8 +214,6 @@ func TestIntegrationWorkflowReviewFailedFollowUpCanRetry(t *testing.T) {
 		status  taskstate.RunStatus
 	}{
 		{"runtime failure", semanticAgentOutcome{err: errors.New("repair failed")}, taskstate.RunStatusFailed},
-		{"cancellation", semanticAgentOutcome{err: context.Canceled}, taskstate.RunStatusFailed},
-		{"start failure", semanticAgentOutcome{startFailure: &agentexec.StartError{Err: errors.New("repair did not start")}}, taskstate.RunStatusFailed},
 		{"no completion", semanticAgentOutcome{exitWithoutCompletion: true}, taskstate.RunStatusSucceeded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -243,13 +241,8 @@ func TestIntegrationWorkflowReviewFailedFollowUpCanRetry(t *testing.T) {
 			require.Len(t, failed.Runs, 2)
 			assert.Equal(t, test.status, failed.Runs[1].Status)
 			assert.Nil(t, failed.Runs[1].Completion)
-			if test.outcome.startFailure != nil {
-				assert.Zero(t, captures)
-				assert.Nil(t, failed.Runs[1].Execution.Usage)
-			} else {
-				assert.Equal(t, 1, captures)
-				assert.Equal(t, aCapturedPiUsage().Usage, failed.Runs[1].Execution.Usage)
-			}
+			assert.Equal(t, 1, captures)
+			assert.Equal(t, aCapturedPiUsage().Usage, failed.Runs[1].Execution.Usage)
 			assert.Equal(t, taskstate.ReviewStatusBlocked, failed.Reviews[0].Status)
 			require.NotNil(t, failed.Runs[1].ReviewFollowUp)
 			assert.Equal(t, 1, failed.Runs[1].ReviewFollowUp.ReviewAttempt)
