@@ -20,7 +20,11 @@ func TestIntegrationWorkflowReviewApprovalContinuesToVerifiedPRDelivery(t *testi
 	f := newCommandWorkflow(t).withTaskRunner()
 	taskID := f.withOpenTask()
 	f.options.Dependencies.TaskBackendFactory = func(taskmodel.RepositorySource) (taskmodel.ReadBackend, error) {
-		return progressionOnlyTaskBackend{backend: f.backend}, nil
+		return progressionOnlyTaskBackend{
+			ReadBackend:     f.backend,
+			DispatchMutator: f.backend,
+			PRURLMutator:    f.backend,
+		}, nil
 	}
 	repo := f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, map[string]string{"filters.conf": "all\n"})
 	completion := aCompletion()

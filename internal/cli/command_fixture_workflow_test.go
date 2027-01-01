@@ -5,6 +5,7 @@ package cli_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,6 +92,13 @@ func (b workflowReadBackend) List(context.Context) ([]taskmodel.Task, error) {
 	}
 	return tasks, nil
 }
+func (b workflowReadBackend) ListFiltered(_ context.Context, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
+	b.reads.record(b.directory, "list_filtered", strings.TrimSpace(filter.ParentID))
+	if b.result.err != nil {
+		return nil, b.result.err
+	}
+	return filterTasks(b.result.tasks, filter)
+}
 func withWorkflowSources(t *testing.T, fixture *workflowFixture, sources map[string]taskSourceResult) *taskSourceReads {
 	t.Helper()
 	reads := &taskSourceReads{}
@@ -128,4 +136,26 @@ func taskWFDetail(item taskmodel.Task, tasks []taskmodel.Task) taskmodel.Task {
 		}
 	}
 	return item
+}
+
+func filterTasks(items []taskmodel.Task, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
+	filter, err := filter.Normalized()
+	if err != nil {
+		return nil, err
+	}
+	matched := make([]taskmodel.Task, 0, len(items))
+	for _, item := range items {
+		if filter.Matches(item) {
+			matched = append(matched, item.Clone())
+		}
+	}
+	return matched, nil
+}
+
+func listFilteredTasks(ctx context.Context, lister taskmodel.Lister, filter taskmodel.ListFilter) ([]taskmodel.Task, error) {
+	items, err := lister.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return filterTasks(items, filter)
 }
