@@ -5,11 +5,12 @@ import (
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 )
 
+// taskContext holds stable repository registration and source projections for
+// one CLI operation. Inventory aggregators are constructed only when projecting
+// task snapshots.
 type taskContext struct {
-	Store      registry.Store
-	Registry   registry.Registry
-	Sources    []taskmodel.RepositorySource
-	Aggregator taskmodel.Aggregator
+	Registry registry.Registry
+	Sources  []taskmodel.RepositorySource
 }
 
 func loadTaskContextFromInvocation(deps *invocationDependencies) (taskContext, error) {
@@ -22,59 +23,73 @@ func loadTaskContextFromInvocation(deps *invocationDependencies) (taskContext, e
 	if err != nil {
 		return taskContext{}, err
 	}
-	return newTaskContext(deps, registryCtx, sources)
+	return taskContext{
+		Registry: registryCtx.Registry,
+		Sources:  sources,
+	}, nil
 }
 
-// loadTaskListContextFromInvocation resolves an optional repository filter
-// before projecting task sources, so excluded repositories never reach the
+func (c taskContext) aggregator(deps *invocationDependencies) (taskmodel.Aggregator, error) {
+	return newTaskAggregator(deps, c.Sources)
+}
+
+func (c taskContext) resolveTarget(taskID string) (resolvedTaskRunContext, error) {
+	resolved, err := taskmodel.ResolveTaskSource(c.Sources, taskID)
+	if err != nil {
+		return resolvedTaskRunContext{}, err
+	}
+	repo, err := registeredRepoForSource(c.Registry, resolved.Source.Repository.ID)
+	if err != nil {
+		return resolvedTaskRunContext{}, err
+	}
+	return resolvedTaskRunContext{
+		TaskContext:    c,
+		Resolved:       resolved,
+		RegisteredRepo: repo,
+	}, nil
+}
+
+// loadTaskListAggregatorFromInvocation resolves an optional repository filter
+// before projecting task inventory, so excluded repositories never reach the
 // inventory. Referenced repositories remain available for targeted reads.
-func loadTaskListContextFromInvocation(deps *invocationDependencies, repository string) (taskContext, error) {
+func loadTaskListAggregatorFromInvocation(deps *invocationDependencies, repository string) (taskmodel.Aggregator, error) {
 	registryCtx, err := loadRegistryContextFromInvocation(deps)
 	if err != nil {
-		return taskContext{}, err
+		return taskmodel.Aggregator{}, err
 	}
 	if repository == "" {
 		sources, err := registryCtx.Store.TaskRepositorySources(registryCtx.Registry)
 		if err != nil {
-			return taskContext{}, err
+			return taskmodel.Aggregator{}, err
 		}
-		return newTaskContext(deps, registryCtx, sources)
+		return newTaskAggregator(deps, sources)
 	}
 
 	repo, err := registryCtx.Registry.Resolve(repository)
 	if err != nil {
-		return taskContext{}, err
-	}
-	source, err := registryCtx.Store.TaskRepositorySource(repo)
-	if err != nil {
-		return taskContext{}, err
-	}
-	ctx, err := newTaskContext(deps, registryCtx, []taskmodel.RepositorySource{source})
-	if err != nil {
-		return taskContext{}, err
+		return taskmodel.Aggregator{}, err
 	}
 	allSources, err := registryCtx.Store.TaskRepositorySources(registryCtx.Registry)
 	if err != nil {
-		return taskContext{}, err
+		return taskmodel.Aggregator{}, err
 	}
-	ctx.Aggregator = ctx.Aggregator.WithReferenceSources(allSources)
-	return ctx, nil
+	selected := make([]taskmodel.RepositorySource, 0, 1)
+	for _, source := range allSources {
+		if source.Repository.ID == repo.ID {
+			selected = append(selected, source)
+			break
+		}
+	}
+	aggregator, err := newTaskAggregator(deps, selected)
+	if err != nil {
+		return taskmodel.Aggregator{}, err
+	}
+	return aggregator.WithReferenceSources(allSources), nil
 }
 
-func newTaskContext(
+func newTaskAggregator(
 	deps *invocationDependencies,
-	registryCtx registryContext,
 	sources []taskmodel.RepositorySource,
-) (taskContext, error) {
-	aggregator, err := taskmodel.NewAggregatorWithLogger(sources, deps.adapters.TaskBackendFactory, deps.logger, deps.paths)
-	if err != nil {
-		return taskContext{}, err
-	}
-
-	return taskContext{
-		Store:      registryCtx.Store,
-		Registry:   registryCtx.Registry,
-		Sources:    sources,
-		Aggregator: aggregator,
-	}, nil
+) (taskmodel.Aggregator, error) {
+	return taskmodel.NewAggregatorWithLogger(sources, deps.adapters.TaskBackendFactory, deps.logger, deps.paths)
 }

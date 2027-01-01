@@ -31,14 +31,10 @@ func runTaskRun(
 	taskID string,
 ) error {
 	return withTaskMutation(command, opts, taskID, func(deps *invocationDependencies, target resolvedTaskRunContext) error {
-		taskCtx, err := loadTaskContextFromInvocation(deps)
-		if err != nil {
-			return err
-		}
 		reader := newPromptInput(command.InOrStdin(), deps.adapters.Terminal)
-		controller := newTaskWorkflowController(command, opts, deps, taskCtx, reader)
+		controller := newTaskWorkflowController(command, opts, deps, target.TaskContext, reader)
 		controller.PublicationPrompt = publicationRecoveryPrompt(command, reader, deps.adapters.Terminal)
-		_, err = controller.Advance(command.Context(), workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
+		_, err := controller.Advance(command.Context(), workflow.AdvanceOptions{TaskID: target.Resolved.TaskID})
 		return err
 	})
 }

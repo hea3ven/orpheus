@@ -95,13 +95,15 @@ func renderWorkflowExperiments(output io.Writer, selections map[string]string) e
 	return nil
 }
 
-func withWorkflowController(command *cobra.Command, opts *rootOptions, id string, mutate func(workflow.Controller) error) error {
-	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, _ resolvedTaskRunContext) error {
-		taskCtx, err := loadTaskContextFromInvocation(deps)
-		if err != nil {
-			return err
-		}
-		return mutate(newTaskWorkflowController(command, opts, deps, taskCtx, newPromptInput(command.InOrStdin(), deps.adapters.Terminal)))
+func withWorkflowController(
+	command *cobra.Command,
+	opts *rootOptions,
+	id string,
+	mutate func(*invocationDependencies, resolvedTaskRunContext, workflow.Controller) error,
+) error {
+	return withTaskMutation(command, opts, id, func(deps *invocationDependencies, target resolvedTaskRunContext) error {
+		controller := newTaskWorkflowController(command, opts, deps, target.TaskContext, newPromptInput(command.InOrStdin(), deps.adapters.Terminal))
+		return mutate(deps, target, controller)
 	})
 }
 
