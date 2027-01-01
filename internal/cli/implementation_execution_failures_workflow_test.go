@@ -322,70 +322,41 @@ func TestIntegrationWorkflowTaskRunExecutionBookkeepingUnknownStatesAndOutcomeWr
 		assert.Empty(t, final.Reviews, "process save failure must not proceed to capture or review")
 	})
 
-	t.Run("PID checkpoint save failure keeps ownership intact while reaping and records exit and usage", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f := newCommandWorkflow(t).withTaskRunner()
-			taskID := f.withOpenTask()
-			f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
-			f.configureImplementer("builder", agent.Profile{Command: "builder"})
-			checkpointErr := errors.New("pid checkpoint store unavailable")
-			f.rejectWorkWrite(taskID, checkpointErr, func(w *work.Workflow) bool {
-				p, ok := w.LastPhase().(*work.ImplementationPhase)
-				if !ok {
-					return false
-				}
-				_, stillRunning := p.Execution.Process.(*work.RunningProcess)
-				return stillRunning && p.Execution.ChildPID > 0
-			})
-			var launches, captures int
-			var returned bool
-			var observedExitAt time.Time
-			f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
-				captures++
-				assert.True(t, returned, "usage capture must wait for launcher cleanup")
-				assert.NoError(t, opts.Context.Err())
-				assert.Equal(t, observedExitAt, opts.ObservedExitAt)
-				return aCapturedPiUsage()
-			}
-			reaped := false
-			f.options.Dependencies.AgentLauncher = progressTestLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
-				launches++
-				defer func() { returned = true }()
-				require.NotNil(t, opts.OnStart)
-				err := opts.OnStart(6666)
-				require.ErrorIs(t, err, checkpointErr)
-				_, _, lockErr := f.execute("task", "edit", taskID, "--title", "must stay locked while reaping")
-				var busy *state.LockAcquisitionError
-				require.ErrorAs(t, lockErr, &busy, "PID checkpoint failure must not release task ownership")
-				reaped = true
-				if opts.OnExit != nil {
-					observedExitAt = time.Now().UTC()
-					opts.OnExit(agentexec.ProcessExit{PID: 6666, Code: -1, At: observedExitAt})
-				}
-				return err
-			})
+	t.Run("PID checkpoint save failure keeps ownership during cleanup and records exit and usage", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		taskID := f.withOpenTask()
+		f.withMemoryWorktreeRepo(taskWorkflowRepoRoot, nil)
+		f.configureImplementer("builder", agent.Profile{Command: "builder"})
+		checkpointErr := errors.New("pid checkpoint store unavailable")
+		failure := f.withPIDCheckpointFailure(taskID, checkpointErr)
+		var captures int
+		f.options.Dependencies.CaptureUsage = func(opts agent.UsageCaptureOptions) taskstate.RecordRunUsageOptions {
+			captures++
+			assert.True(t, failure.returned, "usage capture must wait for launcher cleanup")
+			assert.NoError(t, opts.Context.Err())
+			assert.Equal(t, failure.observedExitAt, opts.ObservedExitAt)
+			return aCapturedPiUsage()
+		}
 
-			_, stderr, err := f.execute("task", "run", taskID)
-			require.ErrorIs(t, err, checkpointErr)
-			assert.True(t, reaped)
-			assert.Equal(t, 1, launches, "usage capture must never rerun an agent")
-			assert.Equal(t, 1, captures)
-			assert.Contains(t, stderr, "  ✗ Agent exited with error without completion (")
-			assert.Contains(t, stderr, "  ✓ Captured agent usage and costs\n")
+		_, stderr, err := f.execute("task", "run", taskID)
+		require.ErrorIs(t, err, checkpointErr)
+		assert.Equal(t, 1, failure.launches, "usage capture must never rerun an agent")
+		assert.Equal(t, 1, captures)
+		assert.Contains(t, stderr, "  ✗ Agent exited with error without completion (")
+		assert.Contains(t, stderr, "  ✓ Captured agent usage and costs\n")
 
-			final, _ := f.loadFinalTask(taskID)
-			require.Len(t, final.Runs, 1)
-			assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
-			assert.Equal(t, 6666, final.Runs[0].Execution.ChildPID)
-			require.IsType(t, &work.ExitedProcess{}, final.Runs[0].Execution.Process)
-			assert.Equal(t, -1, *final.Runs[0].Execution.Process.(*work.ExitedProcess).Code)
-			assert.Equal(t, aCapturedPiUsage().Usage, final.Runs[0].Execution.Usage)
-			assert.Nil(t, final.Runs[0].Completion)
-			assert.Empty(t, final.Reviews)
+		final, _ := f.loadFinalTask(taskID)
+		require.Len(t, final.Runs, 1)
+		assert.Equal(t, taskstate.RunStatusFailed, final.Runs[0].Status)
+		assert.Equal(t, failure.pid, final.Runs[0].Execution.ChildPID)
+		require.IsType(t, &work.ExitedProcess{}, final.Runs[0].Execution.Process)
+		assert.Equal(t, -1, *final.Runs[0].Execution.Process.(*work.ExitedProcess).Code)
+		assert.Equal(t, aCapturedPiUsage().Usage, final.Runs[0].Execution.Usage)
+		assert.Nil(t, final.Runs[0].Completion)
+		assert.Empty(t, final.Reviews)
 
-			// Ownership is released once task run returns.
-			f.mustExecute("task", "edit", taskID, "--title", "Unlocked after run")
-		})
+		// Ownership is released once task run returns.
+		f.mustExecute("task", "edit", taskID, "--title", "Unlocked after run")
 	})
 
 	t.Run("outcome write failure does not interrupt saving or review", func(t *testing.T) {
