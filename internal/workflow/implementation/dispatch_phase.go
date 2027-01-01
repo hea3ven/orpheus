@@ -169,23 +169,21 @@ func (s *Dispatch) launchAgent(
 	output phaseexec.ProcessOutput,
 ) agent.ExecutionResult {
 	span := logging.Start(ctx, s.Logger, "attached agent process", processAttrs(repoID, taskID, start)...)
-	attached := phaseexec.AttachedAgents{
-		Launcher: s.AgentLauncher,
-		RecordPID: func(owner work.AttemptRef, pid int) error {
-			return RecordChildPID(runner, owner, pid)
-		},
-	}
 	env := make(map[string]string, 2)
 	s.Paths.PropagateEnvironment(env)
-	result := attached.Run(ctx, start.Attempt.Address, phaseexec.AgentRun{
-		Prepared:         start.Prepared,
-		Execution:        start.Attempt.Execution,
-		Workdir:          start.ExecutionDir,
-		Branch:           start.Setup.Branch,
-		Environment:      env,
-		Stdin:            s.Presentation.Stdin,
-		Stdout:           output.Stdout,
-		Stderr:           output.Stderr,
+	execution := start.Attempt.Execution
+	result := start.Prepared.Run(ctx, s.AgentLauncher, agent.PreparedRunOptions{
+		Execution:   execution,
+		Workdir:     start.ExecutionDir,
+		Branch:      start.Setup.Branch,
+		Environment: env,
+		Stdin:       s.Presentation.Stdin,
+		Stdout:      output.Stdout,
+		Stderr:      output.Stderr,
+		RecordChildPID: func(pid int) error {
+			// Persist the child PID synchronously before yielding task ownership.
+			return RecordChildPID(runner, execution.Address, pid)
+		},
 		UsageEnvironment: s.usageCaptureEnvironment(),
 		CaptureUsage:     s.CaptureUsage,
 		Logger:           s.Logger,

@@ -10,7 +10,6 @@ import (
 	"github.com/hea3ven/orpheus/internal/agentexec"
 	"github.com/hea3ven/orpheus/internal/state"
 	"github.com/hea3ven/orpheus/internal/taskstate"
-	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/hea3ven/orpheus/internal/workflow/phaseexec"
 )
 
@@ -106,27 +105,23 @@ func (r ConflictResolver) Execute(
 	ctx context.Context,
 	prepared PreparedConflictResolution,
 	execution taskstate.AgentExecution,
-	recordChildPID func(work.AttemptRef, int) error,
+	recordChildPID func(int) error,
 ) ConflictResolutionExecution {
 	output := r.Presentation.openOutput()
-	attached := phaseexec.AttachedAgents{
-		Launcher:  r.Launcher,
-		RecordPID: recordChildPID,
-	}
 	env := make(map[string]string, 2)
 	r.Paths.PropagateEnvironment(env)
 	usageEnv := r.UsageEnvironment
 	if usageEnv == nil {
 		usageEnv = agent.UsageCaptureEnvironment()
 	}
-	result := attached.Run(ctx, execution.Address, phaseexec.AgentRun{
-		Prepared:         prepared.prepared,
+	result := prepared.prepared.Run(ctx, r.Launcher, agent.PreparedRunOptions{
 		Execution:        execution,
 		Workdir:          prepared.workdir,
 		Branch:           prepared.branch,
 		Environment:      env,
 		Stdout:           output.Stdout,
 		Stderr:           output.Stderr,
+		RecordChildPID:   recordChildPID,
 		UsageEnvironment: usageEnv,
 		CaptureUsage:     r.CaptureUsage,
 		Logger:           r.Logger,

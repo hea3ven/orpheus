@@ -84,7 +84,9 @@ func (s *Service) executeResolver(
 		}
 		return s.recoverFailure(ctx, recovery, err)
 	}
-	exec := s.ConflictResolver.Execute(ctx, prepared, execution, s.recordResolverChildPID)
+	exec := s.ConflictResolver.Execute(ctx, prepared, execution, func(pid int) error {
+		return s.recordResolverChildPID(execution.Address, pid)
+	})
 	result := exec.Result
 	s.pendingResolver.Retain(ctx, branchsync.PendingConflictResolutionOptions{
 		TaskID:        s.Task.ID,
