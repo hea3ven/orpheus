@@ -3,15 +3,19 @@
 package cli_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
 	"github.com/hea3ven/orpheus/internal/agentexec"
+	"github.com/hea3ven/orpheus/internal/state"
 	taskmodel "github.com/hea3ven/orpheus/internal/task"
 	"github.com/hea3ven/orpheus/internal/taskstate"
+	"github.com/hea3ven/orpheus/internal/work"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -93,6 +97,92 @@ func (f *taskWorkflowFixture) withAbsentProcesses(pids ...int) {
 			return agentexec.ProcessUnknown, fmt.Errorf("unexpected process probe for PID %d", pid)
 		}
 		return agentexec.ProcessAbsent, nil
+	}
+}
+
+type pidCheckpointFailure struct {
+	pid            int
+	launches       int
+	returned       bool
+	observedExitAt time.Time
+}
+
+func (f *taskWorkflowFixture) withPIDCheckpointFailure(taskID string, fault error) *pidCheckpointFailure {
+	f.t.Helper()
+	return f.withPIDCheckpointFailureOutput(taskID, fault, "", "")
+}
+
+func (f *taskWorkflowFixture) withPIDCheckpointFailureOutput(taskID string, fault error, stdout, stderr string) *pidCheckpointFailure {
+	f.t.Helper()
+	f.rejectWorkWrite(taskID, fault, isRunningPIDCheckpointWrite)
+	failure := &pidCheckpointFailure{pid: 6666}
+	f.options.Dependencies.AgentLauncher = progressTestLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
+		failure.launches++
+		defer func() { failure.returned = true }()
+		require.NotNil(f.t, opts.OnStart)
+		err := opts.OnStart(failure.pid)
+		require.ErrorIs(f.t, err, fault)
+		f.assertTaskOwnershipHeld(taskID)
+		if stdout != "" {
+			_, _ = fmt.Fprint(opts.Stdout, stdout)
+		}
+		if stderr != "" {
+			_, _ = fmt.Fprint(opts.Stderr, stderr)
+		}
+		require.NotNil(f.t, opts.OnExit)
+		failure.observedExitAt = time.Now().UTC()
+		opts.OnExit(agentexec.ProcessExit{PID: failure.pid, Code: -1, At: failure.observedExitAt})
+		return err
+	})
+	return failure
+}
+
+func (f *taskWorkflowFixture) assertTaskOwnershipHeld(taskID string) {
+	f.t.Helper()
+	_, _, err := f.executeContended("task", "edit", taskID, "--title", "must stay locked while terminating")
+	var busy *state.LockAcquisitionError
+	require.ErrorAs(f.t, err, &busy, "PID checkpoint failure must not release task ownership")
+}
+
+func isRunningPIDCheckpointWrite(w *work.Workflow) bool {
+	exec := latestAgentExecution(w)
+	if exec == nil {
+		return false
+	}
+	_, stillRunning := exec.Process.(*work.RunningProcess)
+	return stillRunning && exec.ChildPID > 0
+}
+
+func latestAgentExecution(w *work.Workflow) *work.AgentExecution {
+	switch p := w.LastPhase().(type) {
+	case *work.ImplementationPhase:
+		return &p.Execution
+	case *work.ReviewPhase:
+		if len(p.Steps) == 0 {
+			return nil
+		}
+		step, ok := p.Steps[len(p.Steps)-1].(*work.AgentReviewStep)
+		if !ok {
+			return nil
+		}
+		return &step.Execution
+	case *work.PublicationPhase:
+		sync := p.LatestSync()
+		if sync == nil {
+			return nil
+		}
+		return sync.Execution
+	case *work.ExternalReviewPhase:
+		if len(p.BranchSyncs) == 0 {
+			return nil
+		}
+		sync := p.BranchSyncs[len(p.BranchSyncs)-1]
+		if sync.ConflictResolution == nil {
+			return nil
+		}
+		return &sync.ConflictResolution.Execution
+	default:
+		return nil
 	}
 }
 

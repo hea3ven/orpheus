@@ -10,7 +10,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/hea3ven/orpheus/internal/agent"
@@ -1367,172 +1366,94 @@ func TestIntegrationWorkflowConflictResolverRollingOutputExpandsAndOmitsUsageWhe
 		assert.NotNil(t, sync.ConflictResolution.Execution.Usage, "independent usage save must persist despite process save failure")
 	})
 
-	t.Run("direct resolver PID checkpoint failure keeps ownership intact while reaping and records exit and usage", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f := newCommandWorkflow(t).withTaskRunner()
-			id, checkout, direct := f.withCapturedDirectInput()
-			baseline := checkout.initial
-			root := direct.worktrees[direct.root]
-			direct.conflictFile = "feature.txt"
-			configureDirectResolverProfiles(f)
-			f.forceInteractiveReviewOutput(120)
-			f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
+	t.Run("direct resolver PID checkpoint failure keeps ownership during cleanup and records exit and usage", func(t *testing.T) {
+		f := newCommandWorkflow(t).withTaskRunner()
+		id, checkout, direct := f.withCapturedDirectInput()
+		baseline := checkout.initial
+		root := direct.worktrees[direct.root]
+		direct.conflictFile = "feature.txt"
+		configureDirectResolverProfiles(f)
+		f.forceInteractiveReviewOutput(120)
+		f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
 
-			checkpointErr := errors.New("direct resolver pid checkpoint unavailable")
-			require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
-				snapshot, err := workstate.Decode(data)
-				if err != nil {
-					return nil
-				}
-				p, ok := snapshot.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-				if !ok {
-					return nil
-				}
-				sync := p.LatestSync()
-				if sync == nil || sync.Execution == nil {
-					return nil
-				}
-				_, stillRunning := sync.Execution.Process.(*work.RunningProcess)
-				if stillRunning && sync.Execution.ChildPID > 0 {
-					return checkpointErr
-				}
-				return nil
-			}))
+		checkpointErr := errors.New("direct resolver pid checkpoint unavailable")
+		failure := f.withPIDCheckpointFailureOutput(id, checkpointErr, numberedLines("direct pid fail line", 10), "direct pid fail partial 11")
 
-			reaped := false
-			f.options.Dependencies.AgentLauncher = progressTestLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
-				require.NotNil(t, opts.OnStart)
-				err := opts.OnStart(6666)
-				require.ErrorIs(t, err, checkpointErr)
-				_, _, lockErr := f.execute("task", "edit", id, "--title", "must stay locked while reaping")
-				var busy *state.LockAcquisitionError
-				require.ErrorAs(t, lockErr, &busy, "PID checkpoint failure must not release task ownership")
-				_, _ = fmt.Fprint(opts.Stdout, numberedLines("direct pid fail line", 10))
-				_, _ = fmt.Fprint(opts.Stderr, "direct pid fail partial 11")
-				reaped = true
-				if opts.OnExit != nil {
-					opts.OnExit(agentexec.ProcessExit{PID: 6666, Code: -1, At: time.Now().UTC()})
-				}
-				return err
-			})
+		var stdout bytes.Buffer
+		stderr := newCLIVisualTerminal(120)
+		err := f.runWithWriters("a\n", &stdout, stderr, "task", "run", id)
+		require.ErrorIs(t, err, checkpointErr)
 
-			var stdout bytes.Buffer
-			stderr := newCLIVisualTerminal(120)
-			err := f.runWithWriters("a\n", &stdout, stderr, "task", "run", id)
-			require.ErrorIs(t, err, checkpointErr)
-			assert.True(t, reaped)
+		visible := stderr.Visible()
+		assert.Contains(t, visible, "direct pid fail line 01")
+		assert.Contains(t, visible, "direct pid fail partial 11")
+		assert.Contains(t, visible, "  ✗ Conflict resolver terminated by signal (")
+		assert.Contains(t, visible, "  ✓ Captured agent usage and costs")
 
-			visible := stderr.Visible()
-			assert.Contains(t, visible, "direct pid fail line 01")
-			assert.Contains(t, visible, "direct pid fail partial 11")
-			assert.Contains(t, visible, "  ✗ Conflict resolver terminated by signal (")
-			assert.Contains(t, visible, "  ✓ Captured agent usage and costs")
+		assert.Equal(t, baseline, root.head)
+		assert.Equal(t, baseline, direct.originHeads["main"])
+		saved, item := f.loadFinalTask(id)
+		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+		pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
+		sync := pub.LatestSync()
+		require.NotNil(t, sync)
+		assert.Nil(t, sync.Result)
+		assert.Empty(t, pub.Integrations)
+		assert.Nil(t, pub.Delivery)
+		require.NotNil(t, sync.Execution)
+		assert.Equal(t, failure.pid, sync.Execution.ChildPID)
+		require.IsType(t, &work.ExitedProcess{}, sync.Execution.Process)
+		assert.Equal(t, -1, *sync.Execution.Process.(*work.ExitedProcess).Code)
+		assert.NotNil(t, sync.Execution.Usage)
 
-			assert.Equal(t, baseline, root.head)
-			assert.Equal(t, baseline, direct.originHeads["main"])
-			saved, item := f.loadFinalTask(id)
-			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			pub := saved.Work.ActiveWorkflow().LastPhase().(*work.PublicationPhase)
-			sync := pub.LatestSync()
-			require.NotNil(t, sync)
-			assert.Nil(t, sync.Result)
-			assert.Empty(t, pub.Integrations)
-			assert.Nil(t, pub.Delivery)
-			require.NotNil(t, sync.Execution)
-			assert.Equal(t, 6666, sync.Execution.ChildPID)
-			require.IsType(t, &work.ExitedProcess{}, sync.Execution.Process)
-			assert.Equal(t, -1, *sync.Execution.Process.(*work.ExitedProcess).Code)
-			assert.NotNil(t, sync.Execution.Usage)
-
-			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-			f.mustExecute("task", "edit", id, "--title", "Unlocked after direct resolver PID failure")
-		})
+		f.mustExecute("task", "edit", id, "--title", "Unlocked after direct resolver PID failure")
 	})
 
-	t.Run("external resolver PID checkpoint failure keeps ownership intact while reaping, rolls back, and records exit and usage", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f := newDeliveredSyncFixture(t)
-			initialHead := f.checkout.head
-			initialRemote := f.remoteHead()
-			f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-codex", SyncConflictResolver: "sync-codex"}, map[string]agent.Profile{
-				"impl-codex": {Harness: "codex", Model: "gpt-5"},
-				"sync-codex": {Harness: "codex", Model: "gpt-5"},
-			})
-			f.syncGit.behind = true
-			f.syncGit.conflicts = []string{"conflict.txt"}
-			f.forceInteractiveReviewOutput(120)
-			f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
-
-			checkpointErr := errors.New("external resolver pid checkpoint unavailable")
-			require.NoError(t, state.SetMemoryDataWriteError(f.paths, func(_ string, data []byte) error {
-				snapshot, err := workstate.Decode(data)
-				if err != nil {
-					return nil
-				}
-				ext, ok := snapshot.ActiveWorkflow().LastPhase().(*work.ExternalReviewPhase)
-				if !ok || len(ext.BranchSyncs) == 0 {
-					return nil
-				}
-				sync := ext.BranchSyncs[len(ext.BranchSyncs)-1]
-				if sync.ConflictResolution == nil {
-					return nil
-				}
-				_, stillRunning := sync.ConflictResolution.Execution.Process.(*work.RunningProcess)
-				if stillRunning && sync.ConflictResolution.Execution.ChildPID > 0 {
-					return checkpointErr
-				}
-				return nil
-			}))
-
-			reaped := false
-			f.options.Dependencies.AgentLauncher = progressTestLauncherFunc(func(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
-				require.NotNil(t, opts.OnStart)
-				err := opts.OnStart(6666)
-				require.ErrorIs(t, err, checkpointErr)
-				_, _, lockErr := f.execute("task", "edit", f.taskID, "--title", "must stay locked while reaping")
-				var busy *state.LockAcquisitionError
-				require.ErrorAs(t, lockErr, &busy, "PID checkpoint failure must not release task ownership")
-				_, _ = fmt.Fprint(opts.Stdout, numberedLines("ext pid fail line", 10))
-				_, _ = fmt.Fprint(opts.Stderr, "ext pid fail partial 11")
-				reaped = true
-				if opts.OnExit != nil {
-					opts.OnExit(agentexec.ProcessExit{PID: 6666, Code: -1, At: time.Now().UTC()})
-				}
-				return err
-			})
-
-			var stdout bytes.Buffer
-			stderr := newCLIVisualTerminal(120)
-			err := f.runWithWriters("", &stdout, stderr, "task", "run", f.taskID)
-			require.ErrorIs(t, err, checkpointErr)
-			assert.True(t, reaped)
-
-			visible := stderr.Visible()
-			assert.Contains(t, visible, "ext pid fail line 01")
-			assert.Contains(t, visible, "ext pid fail partial 11")
-			assert.Contains(t, visible, "  ✗ Conflict resolver terminated by signal (")
-			assert.Contains(t, visible, "  ✓ Captured agent usage and costs")
-
-			assert.Equal(t, 1, f.syncGit.rollbacks)
-			assert.False(t, f.syncGit.mergeActive)
-			assert.Equal(t, initialHead, f.checkout.head)
-			assert.Equal(t, initialRemote, f.remoteHead())
-			saved, item := f.loadFinalTask(f.taskID)
-			assert.Equal(t, taskmodel.StatusInProgress, item.Status)
-			assert.Nil(t, saved.ActiveSyncConflict)
-			sync := latestExternalBranchSync(t, saved)
-			require.NotNil(t, sync.Rollback)
-			assert.Nil(t, sync.LocalCommit)
-			assert.Nil(t, sync.Push)
-			require.NotNil(t, sync.ConflictResolution)
-			assert.Equal(t, 6666, sync.ConflictResolution.Execution.ChildPID)
-			require.IsType(t, &work.ExitedProcess{}, sync.ConflictResolution.Execution.Process)
-			assert.Equal(t, -1, *sync.ConflictResolution.Execution.Process.(*work.ExitedProcess).Code)
-			assert.NotNil(t, sync.ConflictResolution.Execution.Usage)
-
-			require.NoError(t, state.SetMemoryDataWriteError(f.paths, nil))
-			f.mustExecute("task", "edit", f.taskID, "--title", "Unlocked after external resolver PID failure")
+	t.Run("external resolver PID checkpoint failure keeps ownership during cleanup, rolls back, and records exit and usage", func(t *testing.T) {
+		f := newDeliveredSyncFixture(t)
+		initialHead := f.checkout.head
+		initialRemote := f.remoteHead()
+		f.configureAgentProfiles(agent.AgentDefaults{Implementer: "impl-codex", SyncConflictResolver: "sync-codex"}, map[string]agent.Profile{
+			"impl-codex": {Harness: "codex", Model: "gpt-5"},
+			"sync-codex": {Harness: "codex", Model: "gpt-5"},
 		})
+		f.syncGit.behind = true
+		f.syncGit.conflicts = []string{"conflict.txt"}
+		f.forceInteractiveReviewOutput(120)
+		f.options.Dependencies.CaptureUsage = aCapturedResolverUsage
+
+		checkpointErr := errors.New("external resolver pid checkpoint unavailable")
+		failure := f.withPIDCheckpointFailureOutput(f.taskID, checkpointErr, numberedLines("ext pid fail line", 10), "ext pid fail partial 11")
+
+		var stdout bytes.Buffer
+		stderr := newCLIVisualTerminal(120)
+		err := f.runWithWriters("", &stdout, stderr, "task", "run", f.taskID)
+		require.ErrorIs(t, err, checkpointErr)
+
+		visible := stderr.Visible()
+		assert.Contains(t, visible, "ext pid fail line 01")
+		assert.Contains(t, visible, "ext pid fail partial 11")
+		assert.Contains(t, visible, "  ✗ Conflict resolver terminated by signal (")
+		assert.Contains(t, visible, "  ✓ Captured agent usage and costs")
+
+		assert.Equal(t, 1, f.syncGit.rollbacks)
+		assert.False(t, f.syncGit.mergeActive)
+		assert.Equal(t, initialHead, f.checkout.head)
+		assert.Equal(t, initialRemote, f.remoteHead())
+		saved, item := f.loadFinalTask(f.taskID)
+		assert.Equal(t, taskmodel.StatusInProgress, item.Status)
+		assert.Nil(t, saved.ActiveSyncConflict)
+		sync := latestExternalBranchSync(t, saved)
+		require.NotNil(t, sync.Rollback)
+		assert.Nil(t, sync.LocalCommit)
+		assert.Nil(t, sync.Push)
+		require.NotNil(t, sync.ConflictResolution)
+		assert.Equal(t, failure.pid, sync.ConflictResolution.Execution.ChildPID)
+		require.IsType(t, &work.ExitedProcess{}, sync.ConflictResolution.Execution.Process)
+		assert.Equal(t, -1, *sync.ConflictResolution.Execution.Process.(*work.ExitedProcess).Code)
+		assert.NotNil(t, sync.ConflictResolution.Execution.Usage)
+
+		f.mustExecute("task", "edit", f.taskID, "--title", "Unlocked after external resolver PID failure")
 	})
 }
 

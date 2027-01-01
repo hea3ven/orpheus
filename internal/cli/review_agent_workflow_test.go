@@ -287,7 +287,7 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		assertTaskNotPublished(t, loaded, item)
 	})
 
-	t.Run("PID checkpoint save failure with killed child reports checkpoint error not signal", func(t *testing.T) {
+	t.Run("PID checkpoint save failure keeps ownership during cleanup and reports checkpoint error not signal", func(t *testing.T) {
 		f := newCommandWorkflow(t).withTaskRunner()
 		id, _ := f.withCapturedImplementation()
 		f.configureAgentProfiles(
@@ -296,19 +296,7 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		)
 		f.pipelines("standard", map[string][]map[string]any{"standard": {{"kind": "agent_review", "name": "ai-review"}}})
 		checkpointErr := errors.New("pid checkpoint store unavailable")
-		f.rejectWorkWrite(id, checkpointErr, func(w *work.Workflow) bool {
-			p, ok := w.LastPhase().(*work.ReviewPhase)
-			if !ok || len(p.Steps) == 0 {
-				return false
-			}
-			step, ok := p.Steps[len(p.Steps)-1].(*work.AgentReviewStep)
-			if !ok {
-				return false
-			}
-			_, stillRunning := step.Execution.Process.(*work.RunningProcess)
-			return stillRunning && step.Execution.ChildPID > 0
-		})
-		f.options.Dependencies.AgentLauncher = killOnStartErrorLauncher{pid: 6666}
+		failure := f.withPIDCheckpointFailure(id, checkpointErr)
 
 		_, stderr, err := f.runError("", "task", "run", id)
 
@@ -324,10 +312,14 @@ func TestIntegrationWorkflowAgentReviewFailureDiagnosticsPreventUnverifiedApprov
 		phase := loaded.Work.ActiveWorkflow().LastPhase().(*work.ReviewPhase)
 		require.Len(t, phase.Steps, 1)
 		step := phase.Steps[0].(*work.AgentReviewStep)
+		assert.Equal(t, failure.pid, step.Execution.ChildPID)
 		assert.IsType(t, &work.InterruptedProcess{}, step.Execution.Process)
 		assert.Nil(t, step.CheckoutVerifiedAt)
 		assert.Nil(t, step.Verdict)
 		assertTaskNotPublished(t, loaded, item)
+
+		// Ownership is released once task run returns.
+		f.mustExecute("task", "edit", id, "--title", "Unlocked after reviewer PID failure")
 	})
 
 	t.Run("post-execution cancellation after submitted verdict reports canceled not missing verdict", func(t *testing.T) {
@@ -446,20 +438,6 @@ func (l unresolvedExitLauncher) Run(_ context.Context, _ agentexec.Command, opts
 	}
 	if l.onRun != nil {
 		l.onRun()
-	}
-	return nil
-}
-
-type killOnStartErrorLauncher struct{ pid int }
-
-func (l killOnStartErrorLauncher) Run(_ context.Context, _ agentexec.Command, opts agentexec.LaunchOptions) error {
-	if opts.OnStart != nil {
-		if err := opts.OnStart(l.pid); err != nil {
-			if opts.OnExit != nil {
-				opts.OnExit(agentexec.ProcessExit{PID: l.pid, Code: -1, At: time.Now().UTC()})
-			}
-			return err
-		}
 	}
 	return nil
 }
