@@ -42,15 +42,15 @@ func logReset(ctx context.Context, dir, mode, commit string) {
 
 // Use stable messages when the exit code alone cannot distinguish a
 // mutation from a no-op or a failure before the change.
-func runWithStableMessages(ctx context.Context, dir, operation string, args ...string) (CommandResult, error) {
-	return runCommandResult(ctx, loggerFromContext(ctx), operation, Command{
-		Directory: dir, Args: args, Environment: map[string]string{"LANGUAGE": "C"},
+func (c Commands) runWithStableMessages(ctx context.Context, dir, operation string, args ...string) (commandResult, error) {
+	return c.runCommandResult(ctx, loggerFromContext(ctx), operation, gitCommand{
+		directory: dir, args: args, environment: map[string]string{"LANGUAGE": "C"},
 	})
 }
 
-func runClean(ctx context.Context, dir, operation string, options ...string) (string, error) {
+func (c Commands) runClean(ctx context.Context, dir, operation string, options ...string) (string, error) {
 	args := append([]string{"clean", "-fd"}, options...)
-	result, err := runWithStableMessages(ctx, dir, operation, args...)
+	result, err := c.runWithStableMessages(ctx, dir, operation, args...)
 	output := combineCommandOutput(result)
 	// An empty clean or a skipped nested repository removes nothing. Never
 	// include the names of removed files in diagnostics.

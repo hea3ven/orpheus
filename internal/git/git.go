@@ -7,74 +7,37 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
-	"slices"
 	"strings"
 
 	"github.com/hea3ven/orpheus/internal/logging"
 	"github.com/hea3ven/orpheus/internal/pathutil"
+	"github.com/hea3ven/orpheus/internal/procenv"
 )
 
-// Commands executes semantic Git commands using the context's diagnostics.
-type Commands struct{}
-
-type loggerContextKey struct{}
-type commandRunnerContextKey struct{}
-
-// Command describes one Git subprocess invocation.
-type Command struct {
-	Directory string
-	Args      []string
-	Input     string
-	// Environment overrides individual variables without discarding the runner's
-	// configured environment. Nil preserves the runner's ordinary inheritance.
+// Commands executes semantic Git commands using the configured environment and
+// context diagnostics.
+type Commands struct {
+	// Environment is the process environment supplied to Git. Nil inherits the
+	// host process environment; non-nil isolates both executable lookup and
+	// child variables from the host.
 	Environment map[string]string
 }
 
-// CommandResult contains the captured output from one Git command.
-type CommandResult struct {
-	Stdout string
-	Stderr string
+type loggerContextKey struct{}
+
+// gitCommand describes one Git subprocess invocation.
+type gitCommand struct {
+	directory   string
+	args        []string
+	input       string
+	environment map[string]string
 }
 
-// CommandRunner executes Git commands. Production uses the local Git binary;
-// tests can inject a recording runner to exercise orchestration decisions.
-type CommandRunner interface {
-	Run(context.Context, Command) (CommandResult, error)
-}
-
-// CommandExitError supplies a Git command exit code to injected runners.
-type CommandExitError struct {
-	Code int
-	Err  error
-}
-
-func (err CommandExitError) Error() string {
-	if err.Err != nil {
-		return err.Err.Error()
-	}
-	return fmt.Sprintf("git command exited with status %d", err.Code)
-}
-
-func (err CommandExitError) Unwrap() error {
-	return err.Err
-}
-
-// ExitCode returns the command exit code.
-func (err CommandExitError) ExitCode() int {
-	return err.Code
-}
-
-// ContextWithRunner returns a child context that runs Git commands through runner.
-func ContextWithRunner(ctx context.Context, runner CommandRunner) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if runner == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, commandRunnerContextKey{}, runner)
+// commandResult contains the captured output from one Git command.
+type commandResult struct {
+	stdout string
+	stderr string
 }
 
 // ContextWithLogger returns a child context that enables safe Git command diagnostics.
@@ -94,14 +57,6 @@ func loggerFromContext(ctx context.Context) *slog.Logger {
 	}
 	logger, _ := ctx.Value(loggerContextKey{}).(*slog.Logger)
 	return logger
-}
-
-func runnerFromContext(ctx context.Context) CommandRunner {
-	if ctx == nil {
-		return nil
-	}
-	runner, _ := ctx.Value(commandRunnerContextKey{}).(CommandRunner)
-	return runner
 }
 
 var (
@@ -126,7 +81,7 @@ func (c Commands) RepositoryRoot(ctx context.Context, inputPath string) (string,
 		return "", fmt.Errorf("inspect git repository: %w: path is required", ErrNotRepository)
 	}
 
-	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), inputPath, "rev_parse_root", "rev-parse", "--show-toplevel")
+	output, err := c.runGitContextLogger(ctx, loggerFromContext(ctx), inputPath, "rev_parse_root", "rev-parse", "--show-toplevel")
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return "", fmt.Errorf("inspect git repository at %q: run git rev-parse: %w", inputPath, err)
@@ -152,7 +107,7 @@ func (c Commands) RepositoryRoot(ctx context.Context, inputPath string) (string,
 }
 
 func (c Commands) Remotes(ctx context.Context, root string) ([]Remote, error) {
-	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), root, "list_remotes", "config", "--get-regexp", `^remote\..*\.url$`)
+	output, err := c.runGitContextLogger(ctx, loggerFromContext(ctx), root, "list_remotes", "config", "--get-regexp", `^remote\..*\.url$`)
 	if err != nil {
 		if strings.TrimSpace(output) == "" {
 			return nil, ErrNoRemote
@@ -202,7 +157,7 @@ func remoteNameFromConfigKey(key string) (string, bool) {
 }
 
 func (c Commands) OriginHEADBranch(ctx context.Context, root string) (string, error) {
-	output, err := runGitContextLogger(ctx, loggerFromContext(ctx), root, "origin_head", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	output, err := c.runGitContextLogger(ctx, loggerFromContext(ctx), root, "origin_head", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", fmt.Errorf("read origin/HEAD: %w", err)
 	}
@@ -220,30 +175,29 @@ func (c Commands) OriginHEADBranch(ctx context.Context, root string) (string, er
 	return branch, nil
 }
 
-func runGitContext(ctx context.Context, dir string, args ...string) (string, error) {
-	return runGitContextLogger(ctx, loggerFromContext(ctx), dir, gitOperationName(args), args...)
+func (c Commands) runGitContext(ctx context.Context, dir string, args ...string) (string, error) {
+	return c.runGitContextLogger(ctx, loggerFromContext(ctx), dir, gitOperationName(args), args...)
 }
 
-func runGitContextLogger(ctx context.Context, logger *slog.Logger, dir string, operation string, args ...string) (string, error) {
-	return runCommand(ctx, logger, operation, Command{Directory: dir, Args: args})
+func (c Commands) runGitContextLogger(ctx context.Context, logger *slog.Logger, dir string, operation string, args ...string) (string, error) {
+	return c.runCommand(ctx, logger, operation, gitCommand{directory: dir, args: args})
 }
 
-func runCommand(ctx context.Context, logger *slog.Logger, operation string, command Command) (string, error) {
-	result, err := runCommandResult(ctx, logger, operation, command)
+func (c Commands) runCommand(ctx context.Context, logger *slog.Logger, operation string, command gitCommand) (string, error) {
+	result, err := c.runCommandResult(ctx, logger, operation, command)
 	return combineCommandOutput(result), err
 }
 
-func runCommandResult(ctx context.Context, logger *slog.Logger, operation string, command Command) (CommandResult, error) {
+func (c Commands) runCommandResult(ctx context.Context, logger *slog.Logger, operation string, command gitCommand) (commandResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	span := logging.Start(ctx, logger, "git command",
 		slog.String("component", "git"),
 		slog.String("operation", operation),
-		slog.String("cwd", command.Directory),
+		slog.String("cwd", command.directory),
 	)
-	runner := runnerFromContext(ctx)
-	if runner == nil {
-		runner = systemCommandRunner{}
-	}
-	result, err := runner.Run(ctx, command)
+	result, err := c.execCommand(ctx, command)
 	finishAttrs := gitExitAttrs(err)
 	if err != nil && expectedGitAbsence(operation, combineCommandOutput(result), err) {
 		span.Finish(ctx, logging.StatusExpectedAbsence, finishAttrs...)
@@ -253,48 +207,39 @@ func runCommandResult(ctx context.Context, logger *slog.Logger, operation string
 	return result, err
 }
 
-// NewCommandRunner constructs the concrete Git process adapter. A nil environment
-// inherits the caller's environment; an explicit one isolates tooling checkouts.
-func NewCommandRunner(environment []string) CommandRunner {
-	return systemCommandRunner{environment: slices.Clone(environment)}
+func (c Commands) commandEnvironment(overrides map[string]string) map[string]string {
+	if len(overrides) == 0 {
+		return c.Environment
+	}
+	return procenv.Merge(c.Environment, overrides)
 }
 
-type systemCommandRunner struct{ environment []string }
-
-func (runner systemCommandRunner) Run(ctx context.Context, command Command) (CommandResult, error) {
-	process := exec.CommandContext(ctx, "git", command.Args...)
-	process.Dir = command.Directory
-	process.Env = runner.environment
-	if len(command.Environment) > 0 {
-		base := runner.environment
-		if base == nil {
-			base = os.Environ()
-		}
-		process.Env = slices.Clone(base)
-		for key, value := range command.Environment {
-			process.Env = slices.DeleteFunc(process.Env, func(entry string) bool {
-				return strings.HasPrefix(entry, key+"=")
-			})
-			process.Env = append(process.Env, key+"="+value)
-		}
+func (c Commands) execCommand(ctx context.Context, command gitCommand) (commandResult, error) {
+	env := c.commandEnvironment(command.environment)
+	binary, err := procenv.LookPath(env, "git")
+	if err != nil {
+		return commandResult{}, err
 	}
-	process.Stdin = strings.NewReader(command.Input)
+	process := exec.CommandContext(ctx, binary, command.args...)
+	process.Dir = command.directory
+	process.Env = procenv.Entries(env)
+	process.Stdin = strings.NewReader(command.input)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	process.Stdout = &stdout
 	process.Stderr = &stderr
-	err := process.Run()
-	return CommandResult{Stdout: stdout.String(), Stderr: stderr.String()}, err
+	err = process.Run()
+	return commandResult{stdout: stdout.String(), stderr: stderr.String()}, err
 }
 
-func combineCommandOutput(result CommandResult) string {
-	output := result.Stdout
-	if result.Stderr != "" {
+func combineCommandOutput(result commandResult) string {
+	output := result.stdout
+	if result.stderr != "" {
 		if output != "" && !strings.HasSuffix(output, "\n") {
 			output += "\n"
 		}
-		output += result.Stderr
+		output += result.stderr
 	}
 	return output
 }

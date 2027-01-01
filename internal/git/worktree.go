@@ -13,13 +13,13 @@ import (
 	"github.com/hea3ven/orpheus/internal/pathutil"
 )
 
-func (Commands) CheckRefFormat(ctx context.Context, dir, ref string) error {
-	output, err := runGitContext(ctx, dir, "check-ref-format", ref)
+func (c Commands) CheckRefFormat(ctx context.Context, dir, ref string) error {
+	output, err := c.runGitContext(ctx, dir, "check-ref-format", ref)
 	return worktreeCommandError(output, err)
 }
 
-func (Commands) RemoteURL(ctx context.Context, dir, remote string) (string, error) {
-	output, err := runGitContext(ctx, dir, "remote", "get-url", remote)
+func (c Commands) RemoteURL(ctx context.Context, dir, remote string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "remote", "get-url", remote)
 	return strings.TrimSpace(output), worktreeCommandError(output, err)
 }
 
@@ -30,8 +30,8 @@ func worktreeCommandError(output string, err error) error {
 	return err
 }
 
-func validateBranchRef(ctx context.Context, dir string, label string, branch string) error {
-	return CheckBranchRef(ctx, Commands{}, dir, label, branch)
+func (c Commands) validateBranchRef(ctx context.Context, dir string, label string, branch string) error {
+	return CheckBranchRef(ctx, c, dir, label, branch)
 }
 
 func CheckBranchRef(ctx context.Context, commands interface {
@@ -61,8 +61,8 @@ func isPseudoRevision(branch string) bool {
 	}
 }
 
-func (Commands) RefCommit(ctx context.Context, dir string, ref string) (string, error) {
-	output, err := runGitContext(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
+func (c Commands) RefCommit(ctx context.Context, dir string, ref string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("resolve ref: %w%s", err, gitOutputSuffix(output))
 	}
@@ -73,8 +73,8 @@ func (Commands) RefCommit(ctx context.Context, dir string, ref string) (string, 
 	return commit, nil
 }
 
-func (Commands) LocalBranchExists(ctx context.Context, repoRoot string, branch string) (bool, error) {
-	output, err := runGitContext(ctx, repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+func (c Commands) LocalBranchExists(ctx context.Context, repoRoot string, branch string) (bool, error) {
+	output, err := c.runGitContext(ctx, repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	if err == nil {
 		return true, nil
 	}
@@ -84,8 +84,8 @@ func (Commands) LocalBranchExists(ctx context.Context, repoRoot string, branch s
 	return false, fmt.Errorf("check local branch %q: %w%s", branch, err, gitOutputSuffix(output))
 }
 
-func (Commands) FetchBranch(ctx context.Context, repoRoot string, branch string) error {
-	output, err := runGitContext(ctx, repoRoot, "fetch", "origin", branch)
+func (c Commands) FetchBranch(ctx context.Context, repoRoot string, branch string) error {
+	output, err := c.runGitContext(ctx, repoRoot, "fetch", "origin", branch)
 	if err != nil {
 		return fmt.Errorf("fetch origin/%s: %w%s", branch, err, gitOutputSuffix(output))
 	}
@@ -94,7 +94,7 @@ func (Commands) FetchBranch(ctx context.Context, repoRoot string, branch string)
 
 func (c Commands) FetchTaskBranch(ctx context.Context, repoRoot string, branch string) (bool, error) {
 	remoteHead := "refs/heads/" + branch
-	output, err := runGitContext(ctx, repoRoot, "ls-remote", "--exit-code", "origin", remoteHead)
+	output, err := c.runGitContext(ctx, repoRoot, "ls-remote", "--exit-code", "origin", remoteHead)
 	if err != nil {
 		if gitExitCode(err) == 2 {
 			return false, nil
@@ -106,7 +106,7 @@ func (c Commands) FetchTaskBranch(ctx context.Context, repoRoot string, branch s
 	}
 
 	refspec := fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", branch, branch)
-	output, err = runGitContext(ctx, repoRoot, "fetch", "origin", refspec)
+	output, err = c.runGitContext(ctx, repoRoot, "fetch", "origin", refspec)
 	if err != nil {
 		return false, fmt.Errorf("fetch origin/%s: %w%s", branch, err, gitOutputSuffix(output))
 	}
@@ -118,7 +118,7 @@ func (c Commands) FetchTaskBranch(ctx context.Context, repoRoot string, branch s
 	return true, nil
 }
 
-func checkoutBranch(ctx context.Context, dir, branch, trackingRef string, options ...string) (string, error) {
+func (c Commands) checkoutBranch(ctx context.Context, dir, branch, trackingRef string, options ...string) (string, error) {
 	args := append([]string{"checkout"}, options...)
 	created := trackingRef != ""
 	confirmation := "Switched to branch '" + branch + "'"
@@ -131,7 +131,7 @@ func checkoutBranch(ctx context.Context, dir, branch, trackingRef string, option
 
 	// Git confirms a switch before running post-checkout, whose failure
 	// affects the exit code but does not undo the switch.
-	result, err := runWithStableMessages(ctx, dir, "checkout", args...)
+	result, err := c.runWithStableMessages(ctx, dir, "checkout", args...)
 	output := combineCommandOutput(result)
 	for line := range strings.SplitSeq(output, "\n") {
 		if line == confirmation {
@@ -149,7 +149,7 @@ func (c Commands) CheckoutTrackingBranch(ctx context.Context, repoRoot string, d
 	}
 
 	if branchExists {
-		output, err := checkoutBranch(ctx, repoRoot, defaultBranch, "", "--no-guess")
+		output, err := c.checkoutBranch(ctx, repoRoot, defaultBranch, "", "--no-guess")
 		if err != nil {
 			return fmt.Errorf("checkout default branch %q: %w%s", defaultBranch, err, gitOutputSuffix(output))
 		}
@@ -157,15 +157,15 @@ func (c Commands) CheckoutTrackingBranch(ctx context.Context, repoRoot string, d
 	}
 
 	remoteBranch := "origin/" + defaultBranch
-	output, err := checkoutBranch(ctx, repoRoot, defaultBranch, remoteBranch)
+	output, err := c.checkoutBranch(ctx, repoRoot, defaultBranch, remoteBranch)
 	if err != nil {
 		return fmt.Errorf("checkout default branch %q from %s: %w%s", defaultBranch, remoteBranch, err, gitOutputSuffix(output))
 	}
 	return nil
 }
 
-func (Commands) CheckoutBranch(ctx context.Context, repoRoot string, branch string) error {
-	output, err := checkoutBranch(ctx, repoRoot, branch, "")
+func (c Commands) CheckoutBranch(ctx context.Context, repoRoot string, branch string) error {
+	output, err := c.checkoutBranch(ctx, repoRoot, branch, "")
 	if err != nil {
 		return fmt.Errorf("checkout task branch %q: %w%s", branch, err, gitOutputSuffix(output))
 	}
@@ -187,12 +187,12 @@ func (c Commands) HasWorkingTreeChanges(ctx context.Context, dir string) (bool, 
 
 // StageAll stages tracked modifications, tracked deletions, and untracked
 // non-ignored files in dir using Git's normal ignore rules.
-func (Commands) StageAll(ctx context.Context, dir string) error {
+func (c Commands) StageAll(ctx context.Context, dir string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContext(ctx, dir, "add", "--all")
+	output, err := c.runGitContext(ctx, dir, "add", "--all")
 	if err != nil {
 		return fmt.Errorf("stage changes: %w%s", err, gitOutputSuffix(output))
 	}
@@ -200,12 +200,12 @@ func (Commands) StageAll(ctx context.Context, dir string) error {
 }
 
 // HeadCommit returns the current HEAD commit SHA without mutating the repository.
-func (Commands) HeadCommit(ctx context.Context, dir string) (string, error) {
+func (c Commands) HeadCommit(ctx context.Context, dir string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	output, err := runGitContext(ctx, dir, "rev-parse", "HEAD")
+	output, err := c.runGitContext(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("read HEAD commit: %w%s", err, gitOutputSuffix(output))
 	}
@@ -221,6 +221,7 @@ func (Commands) HeadCommit(ctx context.Context, dir string) (string, error) {
 type UnconfirmedPushError struct {
 	err         error
 	dir, branch string
+	commands    Commands
 }
 
 func (e UnconfirmedPushError) Error() string { return e.err.Error() }
@@ -228,7 +229,7 @@ func (e UnconfirmedPushError) Unwrap() error { return e.err }
 
 // Resolve reads back the exact remote ref whose push response was lost.
 func (e UnconfirmedPushError) Resolve(ctx context.Context, previous, expected string) (string, error) {
-	head, err := remoteHead(ctx, e.dir, e.branch)
+	head, err := e.commands.remoteHead(ctx, e.dir, e.branch)
 	if err == nil && head == expected && head != previous {
 		logPush(ctx, e.dir, e.branch, head)
 	}
@@ -236,7 +237,7 @@ func (e UnconfirmedPushError) Resolve(ctx context.Context, previous, expected st
 }
 
 // PushTaskBranch pushes a task branch to origin.
-func (Commands) PushTaskBranch(ctx context.Context, dir string, branch string) error {
+func (c Commands) PushTaskBranch(ctx context.Context, dir string, branch string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -244,27 +245,27 @@ func (Commands) PushTaskBranch(ctx context.Context, dir string, branch string) e
 	if branch == "" {
 		return errors.New("task branch is required")
 	}
-	if err := validateBranchRef(ctx, dir, "task branch", branch); err != nil {
+	if err := c.validateBranchRef(ctx, dir, "task branch", branch); err != nil {
 		return err
 	}
 
 	refspec := "refs/heads/" + branch + ":refs/heads/" + branch
-	result, err := runCommandResult(ctx, loggerFromContext(ctx), "push", Command{
-		Directory: dir, Args: []string{"push", "--porcelain", "-u", "origin", refspec},
+	result, err := c.runCommandResult(ctx, loggerFromContext(ctx), "push", gitCommand{
+		directory: dir, args: []string{"push", "--porcelain", "-u", "origin", refspec},
 	})
 	if err != nil {
 		err = fmt.Errorf("push task branch %q to origin: %w%s", branch, err, gitOutputSuffix(combineCommandOutput(result)))
 	}
 	// A followed tag may fail independently. Trust only the task ref's
 	// porcelain status on stdout, never progress or hook output on stderr.
-	switch pushRefStatus(result.Stdout, refspec) {
+	switch pushRefStatus(result.stdout, refspec) {
 	case " ", "*", "+":
 		logPush(ctx, dir, branch, "")
 	case "=": // Already up to date.
 	default:
 		// Even '!' can mean the remote failed to report its result.
 		if err != nil {
-			return UnconfirmedPushError{err: err, dir: dir, branch: branch}
+			return UnconfirmedPushError{err: err, dir: dir, branch: branch, commands: c}
 		}
 	}
 	return err
@@ -280,16 +281,16 @@ func pushRefStatus(stdout, refspec string) string {
 	return ""
 }
 
-func (Commands) VerifyRef(ctx context.Context, repoRoot string, ref string) error {
-	output, err := runGitContext(ctx, repoRoot, "show-ref", "--verify", "--quiet", ref)
+func (c Commands) VerifyRef(ctx context.Context, repoRoot string, ref string) error {
+	output, err := c.runGitContext(ctx, repoRoot, "show-ref", "--verify", "--quiet", ref)
 	if err == nil {
 		return nil
 	}
 	return fmt.Errorf("verify fetched ref %q: %w%s", ref, err, gitOutputSuffix(output))
 }
 
-func (Commands) CreateBranch(ctx context.Context, repoRoot string, branch string, startPoint string) error {
-	output, err := runGitContext(ctx, repoRoot, "branch", branch, startPoint)
+func (c Commands) CreateBranch(ctx context.Context, repoRoot string, branch string, startPoint string) error {
+	output, err := c.runGitContext(ctx, repoRoot, "branch", branch, startPoint)
 	if err != nil {
 		return fmt.Errorf("create task branch %q from %q: %w%s", branch, startPoint, err, gitOutputSuffix(output))
 	}
@@ -299,15 +300,15 @@ func (Commands) CreateBranch(ctx context.Context, repoRoot string, branch string
 
 var worktreeCheckoutComplete = regexp.MustCompile(`(?m)^HEAD is now at [0-9a-f]{4,64}( |$)`)
 
-func (Commands) AddWorktree(ctx context.Context, repoRoot string, path string, branch string) error {
+func (c Commands) AddWorktree(ctx context.Context, repoRoot string, path string, branch string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create deterministic worktree parent for %q: %w", path, err)
 	}
 
-	result, err := runWithStableMessages(ctx, repoRoot, "worktree", "worktree", "add", path, branch)
+	result, err := c.runWithStableMessages(ctx, repoRoot, "worktree", "worktree", "add", path, branch)
 	// Git retains the populated worktree if post-checkout fails. Only the
 	// completed reset on stdout confirms this, not "Preparing worktree".
-	if err == nil || worktreeCheckoutComplete.MatchString(result.Stdout) {
+	if err == nil || worktreeCheckoutComplete.MatchString(result.stdout) {
 		logMutation(ctx, repoRoot, "add_worktree", "worktree created", slog.String("worktree", path), slog.String("branch", branch))
 	}
 	if err != nil {
@@ -316,8 +317,8 @@ func (Commands) AddWorktree(ctx context.Context, repoRoot string, path string, b
 	return nil
 }
 
-func (Commands) WorktreeRoot(ctx context.Context, inputPath string) (string, error) {
-	output, err := runGitContext(ctx, inputPath, "rev-parse", "--show-toplevel")
+func (c Commands) WorktreeRoot(ctx context.Context, inputPath string) (string, error) {
+	output, err := c.runGitContext(ctx, inputPath, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", fmt.Errorf("read Git worktree root: %w%s", err, gitOutputSuffix(output))
 	}
@@ -336,8 +337,8 @@ func (Commands) WorktreeRoot(ctx context.Context, inputPath string) (string, err
 	return canonicalRoot, nil
 }
 
-func (Commands) CommonDir(ctx context.Context, dir string) (string, error) {
-	output, err := runGitContext(ctx, dir, "rev-parse", "--git-common-dir")
+func (c Commands) CommonDir(ctx context.Context, dir string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", fmt.Errorf("read Git common dir: %w%s", err, gitOutputSuffix(output))
 	}
@@ -356,8 +357,8 @@ func (Commands) CommonDir(ctx context.Context, dir string) (string, error) {
 	return canonicalCommonDir, nil
 }
 
-func (Commands) CurrentBranch(ctx context.Context, dir string) (string, error) {
-	output, err := runGitContext(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+func (c Commands) CurrentBranch(ctx context.Context, dir string) (string, error) {
+	output, err := c.runGitContext(ctx, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("read current branch: %w%s", err, gitOutputSuffix(output))
 	}

@@ -3,12 +3,15 @@
 package git_test
 
 import (
-	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	gitmeta "github.com/hea3ven/orpheus/internal/git"
+	"github.com/hea3ven/orpheus/internal/procenv"
+	"github.com/hea3ven/orpheus/internal/testguard"
+	"github.com/hea3ven/orpheus/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,12 +44,12 @@ func TestIntegrationAdapterContractRemoveWorktreeDoesNotForceOrDeleteTheBranch(t
 			case "untracked":
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("keep me"), 0o644))
 			}
-			ctx := t.Context()
+			commands := gitmeta.Commands{}
 			if kind == "last-minute" {
-				ctx = gitmeta.ContextWithRunner(ctx, editBeforeRemoval{t: t, path: tracked})
+				commands = gitmeta.Commands{Environment: wrapGitBeforeWorktreeRemoval(t, dir, tracked)}
 			}
 			before := runGit(t, dir, "status", "--porcelain=v1", "--ignored=matching")
-			err := (gitmeta.Commands{}).RemoveWorktree(ctx, dir, dir)
+			err := commands.RemoveWorktree(t.Context(), dir, dir)
 			if kind == "clean" || kind == "ignored" {
 				require.NoError(t, err)
 				assert.NoDirExists(t, dir)
@@ -72,15 +75,20 @@ func TestIntegrationAdapterContractRemoveWorktreeDoesNotForceOrDeleteTheBranch(t
 	}
 }
 
-type editBeforeRemoval struct {
-	t    *testing.T
-	path string
-}
-
-func (r editBeforeRemoval) Run(ctx context.Context, command gitmeta.Command) (gitmeta.CommandResult, error) {
-	require.Equal(r.t, []string{"worktree", "remove", command.Directory}, command.Args)
-	require.NoError(r.t, os.WriteFile(r.path, []byte("edited\n"), 0o644))
-	return gitmeta.NewCommandRunner(nil).Run(ctx, command)
+func wrapGitBeforeWorktreeRemoval(t *testing.T, worktreeDir, trackedFile string) map[string]string {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapperDir := testutil.CanonicalTempDir(t)
+	script := "#!/bin/sh\n" +
+		"if [ \"$#\" -ne 3 ] || [ \"$1\" != worktree ] || [ \"$2\" != remove ] || [ \"$3\" != " + shellQuote(worktreeDir) + " ]; then\n" +
+		"  printf 'unexpected git args: %s\\n' \"$*\" >&2\n" +
+		"  exit 99\n" +
+		"fi\n" +
+		"printf 'edited\\n' > " + shellQuote(trackedFile) + "\n" +
+		"exec " + shellQuote(realGit) + " \"$@\"\n"
+	require.NoError(t, testguard.WriteExecutable(filepath.Join(wrapperDir, "git"), []byte(script)))
+	return procenv.Merge(nil, map[string]string{"PATH": wrapperDir})
 }
 func assertFileContent(t *testing.T, path, want string) {
 	t.Helper()

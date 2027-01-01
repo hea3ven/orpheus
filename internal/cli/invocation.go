@@ -93,29 +93,34 @@ func newInvocationDependenciesWithPaths(
 func resolveDependencies(overrides Dependencies, logger *slog.Logger, environment map[string]string) Dependencies {
 	resolved := overrides
 	resolved.Terminal = resolved.Terminal.withDefaults()
-	resolveGitDependencies(&resolved)
+	resolveGitDependencies(&resolved, environment)
 	resolveTaskSourceDependencies(&resolved, logger, environment)
 	resolveRuntimeDependencies(&resolved, logger, environment)
 	return resolved
 }
 
-func resolveGitDependencies(d *Dependencies) {
-	d.RepositoryRegistrationGit = cmp.Or[RepositoryRegistrationGit](d.RepositoryRegistrationGit, gitmeta.Commands{})
-	d.RepositoryRemovalGit = cmp.Or[RepositoryRemovalGit](d.RepositoryRemovalGit, localCheckout{})
-	d.SyncGit = cmp.Or[branchsync.Git](d.SyncGit, localCheckout{})
-	d.CleanupGit = cmp.Or[tasktarget.CleanupGit](d.CleanupGit, localCheckout{})
-	d.FinalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, localCheckout{})
+func resolveGitDependencies(d *Dependencies, environment map[string]string) {
+	commands := gitmeta.Commands{Environment: environment}
+	checkout := localCheckout{Commands: commands}
+	d.RepositoryRegistrationGit = cmp.Or[RepositoryRegistrationGit](d.RepositoryRegistrationGit, commands)
+	d.RepositoryRemovalGit = cmp.Or[RepositoryRemovalGit](d.RepositoryRemovalGit, checkout)
+	d.SyncGit = cmp.Or[branchsync.Git](d.SyncGit, checkout)
+	d.CleanupGit = cmp.Or[tasktarget.CleanupGit](d.CleanupGit, checkout)
+	d.FinalizationGit = cmp.Or[delivery.Git](d.FinalizationGit, checkout)
 	if d.DirectPublicationGit == nil {
 		if direct, ok := d.FinalizationGit.(delivery.DirectGit); ok {
 			d.DirectPublicationGit = direct
 		} else {
-			d.DirectPublicationGit = localCheckout{}
+			d.DirectPublicationGit = checkout
 		}
 	}
-	d.DispatchGit = cmp.Or[preparation.Git](d.DispatchGit, localCheckout{})
-	d.OutputGit = cmp.Or[implementation.OutputGit](d.OutputGit, gitmeta.Commands{})
-	d.AgentGit = cmp.Or[implementation.CompletionGit](d.AgentGit, gitmeta.Commands{})
-	d.ReviewCandidateGit = cmp.Or[review.ReviewCandidateGit](d.ReviewCandidateGit, gitmeta.Commands{})
+	d.DispatchGit = cmp.Or[preparation.Git](d.DispatchGit, checkout)
+	d.OutputGit = cmp.Or[implementation.OutputGit](d.OutputGit, commands)
+	d.AgentGit = cmp.Or[implementation.CompletionGit](d.AgentGit, commands)
+	d.ReviewCandidateGit = cmp.Or[review.ReviewCandidateGit](d.ReviewCandidateGit, commands)
+	if d.DoctorEffects.SyncGit == nil {
+		d.DoctorEffects.SyncGit = d.SyncGit
+	}
 }
 
 func resolveTaskSourceDependencies(d *Dependencies, logger *slog.Logger, environment map[string]string) {

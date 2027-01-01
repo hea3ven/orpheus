@@ -42,7 +42,7 @@ type CommandOptions struct {
 
 func normalizePhaseOptions(opts PhaseOptions) PhaseOptions {
 	if opts.CandidateGit == nil {
-		opts.CandidateGit = gitmeta.Commands{}
+		opts.CandidateGit = gitmeta.Commands{Environment: opts.Environment}
 	}
 	return opts
 }
@@ -56,7 +56,7 @@ func normalizePipelineRunOptions(opts pipelineRunOptions) pipelineRunOptions {
 		opts.Presentation.Stderr = io.Discard
 	}
 	if opts.CandidateGit == nil {
-		opts.CandidateGit = gitmeta.Commands{}
+		opts.CandidateGit = gitmeta.Commands{Environment: opts.Environment}
 	}
 	return opts
 }

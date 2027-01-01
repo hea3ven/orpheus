@@ -19,8 +19,8 @@ type Worktree struct {
 	LockReason         string
 }
 
-func (Commands) Worktrees(ctx context.Context, repoRoot string) ([]Worktree, error) {
-	output, err := runGitContext(ctx, repoRoot, "worktree", "list", "--porcelain", "-z")
+func (c Commands) Worktrees(ctx context.Context, repoRoot string) ([]Worktree, error) {
+	output, err := c.runGitContext(ctx, repoRoot, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("list registered worktrees: %w%s", err, gitOutputSuffix(output))
 	}
@@ -53,16 +53,16 @@ func (Commands) Worktrees(ctx context.Context, repoRoot string) ([]Worktree, err
 	return result, nil
 }
 
-func (Commands) RemoveWorktree(ctx context.Context, dir, path string) error {
-	output, err := runGitContext(ctx, dir, "worktree", "remove", path)
+func (c Commands) RemoveWorktree(ctx context.Context, dir, path string) error {
+	output, err := c.runGitContext(ctx, dir, "worktree", "remove", path)
 	if err == nil {
 		logMutation(ctx, dir, "remove_worktree", "worktree removed", slog.String("worktree", path))
 	}
 	return worktreeCommandError(output, err)
 }
 
-func (Commands) CheckoutTaskBranchNoOverwriteIgnore(ctx context.Context, repoRoot, branch string) error {
-	output, err := checkoutBranch(ctx, repoRoot, branch, "", "--no-overwrite-ignore")
+func (c Commands) CheckoutTaskBranchNoOverwriteIgnore(ctx context.Context, repoRoot, branch string) error {
+	output, err := c.checkoutBranch(ctx, repoRoot, branch, "", "--no-overwrite-ignore")
 	if err != nil {
 		return fmt.Errorf("checkout task branch %q without overwriting ignored files: %w%s", branch, err, gitOutputSuffix(output))
 	}
@@ -75,14 +75,14 @@ func (c Commands) CheckoutDefaultBranchNoOverwriteIgnore(ctx context.Context, re
 		return err
 	}
 	if branchExists {
-		output, err := checkoutBranch(ctx, repoRoot, defaultBranch, "", "--no-overwrite-ignore", "--no-guess")
+		output, err := c.checkoutBranch(ctx, repoRoot, defaultBranch, "", "--no-overwrite-ignore", "--no-guess")
 		if err != nil {
 			return fmt.Errorf("checkout default branch %q without overwriting ignored files: %w%s", defaultBranch, err, gitOutputSuffix(output))
 		}
 		return nil
 	}
 	remoteBranch := "origin/" + defaultBranch
-	output, err := checkoutBranch(ctx, repoRoot, defaultBranch, remoteBranch, "--no-overwrite-ignore")
+	output, err := c.checkoutBranch(ctx, repoRoot, defaultBranch, remoteBranch, "--no-overwrite-ignore")
 	if err != nil {
 		return fmt.Errorf("checkout default branch %q from %s without overwriting ignored files: %w%s", defaultBranch, remoteBranch, err, gitOutputSuffix(output))
 	}
@@ -91,12 +91,12 @@ func (c Commands) CheckoutDefaultBranchNoOverwriteIgnore(ctx context.Context, re
 
 // checkRepoRootIgnoredObstructions refuses destination-root migration when an
 // ignored file or directory in repoPath collides with any path tracked by targetCommit.
-func (Commands) CheckRepoRootIgnoredObstructions(ctx context.Context, repoPath, targetCommit string) error {
-	ignoredFilesOutput, err := runGitContext(ctx, repoPath, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+func (c Commands) CheckRepoRootIgnoredObstructions(ctx context.Context, repoPath, targetCommit string) error {
+	ignoredFilesOutput, err := c.runGitContext(ctx, repoPath, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
 	if err != nil {
 		return fmt.Errorf("inspect ignored files in repository root: %w%s", err, gitOutputSuffix(ignoredFilesOutput))
 	}
-	ignoredDirsOutput, err := runGitContext(ctx, repoPath, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+	ignoredDirsOutput, err := c.runGitContext(ctx, repoPath, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
 	if err != nil {
 		return fmt.Errorf("inspect ignored directories in repository root: %w%s", err, gitOutputSuffix(ignoredDirsOutput))
 	}
@@ -105,7 +105,7 @@ func (Commands) CheckRepoRootIgnoredObstructions(ctx context.Context, repoPath, 
 	if len(ignoredFiles) == 0 && len(ignoredEntries) == 0 {
 		return nil
 	}
-	targetFiles, targetDirs, err := targetTreePaths(ctx, repoPath, targetCommit)
+	targetFiles, targetDirs, err := c.targetTreePaths(ctx, repoPath, targetCommit)
 	if err != nil {
 		return err
 	}
@@ -116,8 +116,8 @@ func (Commands) CheckRepoRootIgnoredObstructions(ctx context.Context, repoPath, 
 	return fmt.Errorf("cannot migrate workflow reset to repository root: ignored path(s) in repository root would be overwritten by reset baseline: %s", strings.Join(obstructed, ", "))
 }
 
-func targetTreePaths(ctx context.Context, repoPath, targetCommit string) (map[string]bool, map[string]bool, error) {
-	output, err := runGitContext(ctx, repoPath, "ls-tree", "-r", "-z", "--name-only", targetCommit)
+func (c Commands) targetTreePaths(ctx context.Context, repoPath, targetCommit string) (map[string]bool, map[string]bool, error) {
+	output, err := c.runGitContext(ctx, repoPath, "ls-tree", "-r", "-z", "--name-only", targetCommit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("inspect reset baseline paths at %s: %w%s", targetCommit, err, gitOutputSuffix(output))
 	}

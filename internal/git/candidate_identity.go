@@ -20,13 +20,13 @@ func (c Commands) CheckoutIdentity(ctx context.Context, dir string) (CheckoutIde
 	if err != nil {
 		return CheckoutIdentity{}, err
 	}
-	ref, err := runCommandResult(ctx, loggerFromContext(ctx), "candidate_head_ref", Command{
-		Directory: dir, Args: []string{"symbolic-ref", "--quiet", "HEAD"},
+	ref, err := c.runCommandResult(ctx, loggerFromContext(ctx), "candidate_head_ref", gitCommand{
+		directory: dir, args: []string{"symbolic-ref", "--quiet", "HEAD"},
 	})
 	if err != nil && gitExitCode(err) != 1 {
 		return CheckoutIdentity{}, fmt.Errorf("read candidate HEAD attachment: %w: %s", err, strings.TrimSpace(combineCommandOutput(ref)))
 	}
-	return CheckoutIdentity{Commit: head, Ref: strings.TrimSpace(ref.Stdout)}, nil
+	return CheckoutIdentity{Commit: head, Ref: strings.TrimSpace(ref.stdout)}, nil
 }
 
 // RestoreCheckoutIdentity restores only the captured branch (or detached HEAD),
@@ -44,14 +44,14 @@ func (c Commands) RestoreCheckoutIdentity(ctx context.Context, dir string, ident
 	if root != dir {
 		return fmt.Errorf("review checkout was redirected from %q to %q; refusing restoration", dir, root)
 	}
-	ignored, err := protectedIgnoredReviewFiles(ctx, dir, identity.Commit)
+	ignored, err := c.protectedIgnoredReviewFiles(ctx, dir, identity.Commit)
 	if err != nil {
 		return err
 	}
 	if err := c.restoreReviewHEAD(ctx, dir, identity); err != nil {
 		return err
 	}
-	if output, err := runGitContext(ctx, dir, "reset", "--hard", identity.Commit, "--"); err != nil {
+	if output, err := c.runGitContext(ctx, dir, "reset", "--hard", identity.Commit, "--"); err != nil {
 		return fmt.Errorf("restore review checkout: %w: %s", err, strings.TrimSpace(output))
 	}
 	logReset(ctx, dir, "hard", identity.Commit)
@@ -62,7 +62,7 @@ func (c Commands) RestoreCheckoutIdentity(ctx context.Context, dir string, ident
 	for _, path := range ignored {
 		args = append(args, "-e", "/"+escape.Replace(path))
 	}
-	if output, err := runClean(ctx, dir, "clean_untracked", args...); err != nil {
+	if output, err := c.runClean(ctx, dir, "clean_untracked", args...); err != nil {
 		return fmt.Errorf("clean review checkout: %w: %s", err, strings.TrimSpace(output))
 	}
 	return nil
@@ -70,7 +70,7 @@ func (c Commands) RestoreCheckoutIdentity(ctx context.Context, dir string, ident
 
 func (c Commands) restoreReviewHEAD(ctx context.Context, dir string, identity CheckoutIdentity) error {
 	if identity.Ref == "" {
-		if _, err := runGitContext(ctx, dir, "update-ref", "--no-deref", "HEAD", identity.Commit); err != nil {
+		if _, err := c.runGitContext(ctx, dir, "update-ref", "--no-deref", "HEAD", identity.Commit); err != nil {
 			return fmt.Errorf("restore detached review HEAD: %w", err)
 		}
 		return nil
@@ -79,13 +79,13 @@ func (c Commands) restoreReviewHEAD(ctx context.Context, dir string, identity Ch
 	if err != nil {
 		return err
 	}
-	if _, err := runGitContext(ctx, dir, "update-ref", identity.Ref, identity.Commit, current); err != nil {
+	if _, err := c.runGitContext(ctx, dir, "update-ref", identity.Ref, identity.Commit, current); err != nil {
 		return fmt.Errorf("restore review branch: %w", err)
 	}
 	if current != identity.Commit {
 		logMutation(ctx, dir, "restore_branch", "review branch restored", slog.String("branch", strings.TrimPrefix(identity.Ref, "refs/heads/")), commitAttr(identity.Commit))
 	}
-	if _, err := runGitContext(ctx, dir, "symbolic-ref", "HEAD", identity.Ref); err != nil {
+	if _, err := c.runGitContext(ctx, dir, "symbolic-ref", "HEAD", identity.Ref); err != nil {
 		return fmt.Errorf("restore review HEAD attachment: %w", err)
 	}
 	return nil
@@ -93,15 +93,15 @@ func (c Commands) restoreReviewHEAD(ctx context.Context, dir string, identity Ch
 
 // A hard reset may overwrite ignored files that obstruct its target. Refuse
 // these collisions before touching refs, the index, or the checkout.
-func protectedIgnoredReviewFiles(ctx context.Context, dir, commit string) ([]string, error) {
-	ignored, err := runGitContext(ctx, dir, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+func (c Commands) protectedIgnoredReviewFiles(ctx context.Context, dir, commit string) ([]string, error) {
+	ignored, err := c.runGitContext(ctx, dir, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("inspect ignored files before rollback: %w", err)
 	}
 	if ignored == "" {
 		return nil, nil
 	}
-	tree, err := runGitContext(ctx, dir, "ls-tree", "-r", "--name-only", "-z", commit)
+	tree, err := c.runGitContext(ctx, dir, "ls-tree", "-r", "--name-only", "-z", commit)
 	if err != nil {
 		return nil, fmt.Errorf("inspect rollback target: %w", err)
 	}
