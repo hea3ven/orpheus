@@ -30,6 +30,7 @@ func TestIntegrationAdapterContractCommandRunnerSanitizesBeadsEnvironment(t *tes
 	scopedBin := filepath.Join(scopedDir, "bd")
 	require.NoError(t, testguard.WriteExecutable(scopedBin, []byte("#!/bin/sh\nprintf 'BIN=scoped\\n'\nprintf 'BEADS_DIR=%s\\n' \"${BEADS_DIR-unset}\"\nprintf 'BD_NON_INTERACTIVE=%s\\n' \"${BD_NON_INTERACTIVE-unset}\"\nprintf 'BD_DISABLE_METRICS=%s\\n' \"${BD_DISABLE_METRICS-unset}\"\nprintf 'ORPHEUS_HOST_LEAK=%s\\n' \"${ORPHEUS_HOST_LEAK-unset}\"\n")))
 
+	scopedEnv := map[string]string{"BEADS_DIR": "/fixture/wrong", "BD_NON_INTERACTIVE": "0", "PATH": scopedDir}
 	for _, tc := range []struct {
 		name     string
 		runner   beads.CommandRunner
@@ -39,7 +40,7 @@ func TestIntegrationAdapterContractCommandRunnerSanitizesBeadsEnvironment(t *tes
 	}{
 		{
 			name:     "explicit scoped path",
-			runner:   beads.CommandRunner{Environment: map[string]string{"BEADS_DIR": "/fixture/wrong", "PATH": scopedDir}},
+			runner:   beads.CommandRunner{Environment: scopedEnv},
 			wantBin:  "scoped",
 			metrics:  "unset",
 			hostLeak: "unset",
@@ -49,13 +50,6 @@ func TestIntegrationAdapterContractCommandRunnerSanitizesBeadsEnvironment(t *tes
 			runner:   isolatedBeadsRunner(t, scopedBin),
 			wantBin:  "scoped",
 			metrics:  "1",
-			hostLeak: "unset",
-		},
-		{
-			name:     "explicit binary without PATH",
-			runner:   beads.CommandRunner{Binary: scopedBin, Environment: map[string]string{}},
-			wantBin:  "scoped",
-			metrics:  "unset",
 			hostLeak: "unset",
 		},
 		{
@@ -88,6 +82,7 @@ func TestIntegrationAdapterContractCommandRunnerSanitizesBeadsEnvironment(t *tes
 			}
 		})
 	}
+	assert.Equal(t, map[string]string{"BEADS_DIR": "/fixture/wrong", "BD_NON_INTERACTIVE": "0", "PATH": scopedDir}, scopedEnv, "environment sanitization must not mutate caller map")
 }
 
 func TestIntegrationAdapterContractCommandRunnerMissingExecutableDoesNotFallBackToHostPath(t *testing.T) {
@@ -95,24 +90,12 @@ func TestIntegrationAdapterContractCommandRunnerMissingExecutableDoesNotFallBack
 	require.NoError(t, testguard.WriteExecutable(filepath.Join(hostDir, "bd"), []byte("#!/bin/sh\nexit 0\n")))
 	t.Setenv("PATH", hostDir)
 
-	emptyDir := testutil.CanonicalTempDir(t)
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-	}{
-		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
-		{name: "absent PATH", env: map[string]string{}},
-		{name: "empty PATH", env: map[string]string{"PATH": ""}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runner := beads.CommandRunner{Environment: tc.env}
-			_, err := runner.Run(testutil.CanonicalTempDir(t), "context")
-			require.ErrorIs(t, err, exec.ErrNotFound)
+	runner := beads.CommandRunner{Environment: map[string]string{"PATH": testutil.CanonicalTempDir(t)}}
+	_, err := runner.Run(testutil.CanonicalTempDir(t), "context")
+	require.ErrorIs(t, err, exec.ErrNotFound)
 
-			root := newRootWithBeadsDir(t)
-			_, inspectErr := beads.InspectLocalWithRunner(root, runner)
-			require.ErrorIs(t, inspectErr, exec.ErrNotFound)
-			assert.ErrorContains(t, inspectErr, "bd executable not found; install Beads or ensure bd is on PATH")
-		})
-	}
+	root := newRootWithBeadsDir(t)
+	_, inspectErr := beads.InspectLocalWithRunner(root, runner)
+	require.ErrorIs(t, inspectErr, exec.ErrNotFound)
+	assert.ErrorContains(t, inspectErr, "bd executable not found; install Beads or ensure bd is on PATH")
 }

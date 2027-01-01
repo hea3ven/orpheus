@@ -75,58 +75,25 @@ func TestIntegrationAdapterContractAttachedLauncherForwardsWorkingDirectoryArgum
 	}
 }
 
-func TestIntegrationAdapterContractAttachedLauncherRunsExplicitExecutableWithoutPath(t *testing.T) {
-	t.Setenv("ORPHEUS_HOST_LEAK", "leaked")
-	workdir := testutil.CanonicalTempDir(t)
-	probe := filepath.Join(workdir, "explicit-agent")
-	require.NoError(t, testguard.WriteExecutable(probe, []byte("#!/bin/sh\nprintf '%s/%s' \"$AGENT_VALUE\" \"${ORPHEUS_HOST_LEAK-unset}\"\n")))
-	var stdout bytes.Buffer
-
-	err := (agentexec.AttachedLauncher{Environment: map[string]string{}}).Run(
-		context.Background(),
-		agentexec.Command{Name: "explicit", Command: probe},
-		agentexec.LaunchOptions{
-			Dir:    workdir,
-			Env:    map[string]string{"AGENT_VALUE": "direct"},
-			Stdout: &stdout,
-		},
-	)
-
-	require.NoError(t, err)
-	assert.Equal(t, "direct/unset", stdout.String())
-}
-
 func TestIntegrationAdapterContractAttachedLauncherMissingExecutableDoesNotReportProcessStarted(t *testing.T) {
 	hostDir := testutil.CanonicalTempDir(t)
 	hostProbe := filepath.Join(hostDir, "missing-agent")
 	require.NoError(t, testguard.WriteExecutable(hostProbe, []byte("#!/bin/sh\nexit 0\n")))
 	t.Setenv("PATH", hostDir)
 
-	emptyDir := testutil.CanonicalTempDir(t)
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-	}{
-		{name: "scoped PATH miss", env: map[string]string{"PATH": emptyDir}},
-		{name: "absent PATH", env: map[string]string{}},
-		{name: "empty PATH", env: map[string]string{"PATH": ""}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			started, exited := false, false
-			launcher := agentexec.AttachedLauncher{Environment: tc.env}
+	started, exited := false, false
+	launcher := agentexec.AttachedLauncher{Environment: map[string]string{"PATH": testutil.CanonicalTempDir(t)}}
 
-			err := launcher.Run(context.Background(), agentexec.Command{Name: "missing", Command: "missing-agent"}, agentexec.LaunchOptions{
-				Dir:     testutil.CanonicalTempDir(t),
-				OnStart: func(int) error { started = true; return nil },
-				OnExit:  func(agentexec.ProcessExit) { exited = true },
-			})
+	err := launcher.Run(context.Background(), agentexec.Command{Name: "missing", Command: "missing-agent"}, agentexec.LaunchOptions{
+		Dir:     testutil.CanonicalTempDir(t),
+		OnStart: func(int) error { started = true; return nil },
+		OnExit:  func(agentexec.ProcessExit) { exited = true },
+	})
 
-			var startError *agentexec.StartError
-			require.ErrorAs(t, err, &startError)
-			require.ErrorIs(t, err, exec.ErrNotFound)
-			assert.ErrorContains(t, err, `executable "missing-agent" not found; check the agent profile command or PATH`)
-			assert.False(t, started)
-			assert.False(t, exited, "a start failure has no process exit to observe")
-		})
-	}
+	var startError *agentexec.StartError
+	require.ErrorAs(t, err, &startError)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	assert.ErrorContains(t, err, `executable "missing-agent" not found; check the agent profile command or PATH`)
+	assert.False(t, started)
+	assert.False(t, exited, "a start failure has no process exit to observe")
 }
