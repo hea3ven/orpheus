@@ -66,18 +66,17 @@ contents visible in the scenario even when a helper handles setup or readback.
 
 ## Asserting workflow outcomes
 
-Look at command output, state reloaded from the store, or the inputs and effects
-observed at an in-memory collaborator seam. When a behavior spans CLI
-orchestration and a concrete disk, SQLite, session-log, OS-path, Git, or
-process boundary, assert the CLI orchestration and seam inputs/outputs in
-`*_workflow_test.go` and assert the concrete boundary directly in the owning
-package's `*_adapter_test.go` adapter-contract tests. For example, a launch or
-doctor workflow can assert the options passed to `CaptureUsage`,
-`InspectResumeSession`, or `DoctorEffects.SameSession` and whose usage was
-saved; real session-file, SQLite, or canonical-path inspection belongs in
-`internal/agent/*_adapter_test.go`, and real OS XDG path resolution belongs in
-`*_adapter_test.go`. Two other useful patterns:
+Choose the observation that would expose the regression: command output,
+reloaded state, or an external effect. For example, a cancellation workflow can
+check whose usage was saved without rechecking every launch option from the
+profile selection workflow. Real session-file, SQLite, and OS-path behavior
+belongs in the owning package's adapter contracts.
 
+- **Attached agents:** While the in-memory launcher handles a failed PID
+  checkpoint, try a competing edit and verify that Orpheus still holds task
+  ownership. A flag set by the launcher itself cannot prove a child was reaped;
+  the [launcher adapter test](../agentexec/launcher_adapter_test.go) checks the
+  real process.
 - **Interruption and retry:** Inject the fault at the fact being saved or
   reported, not at “the third save.” In [checkout recovery](review_checkout_workflow_test.go),
   a failed recovery receipt write leaves the checkout restored without recording

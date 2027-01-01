@@ -10,6 +10,7 @@ Scope:
 - If bead $1 is an epic without children, first reach shared understanding of the child tasks that need to be created. After I approve creating those tasks, review each newly proposed/created task one by one until each is complete, actionable and has the correct dependencies.
 - Evaluate whether each reviewed bead has enough context to be actionable.
 - Focus on product decisions, module responsibilities, interfaces, data flow, ownership, sequencing, and dependencies.
+- Separate new outcomes from behavior to preserve. Existing tests can satisfy preservation criteria. Require a new test only when you can name a regression the existing suite would miss; don't turn each criterion into a test per consumer.
 - Once shared understanding is reached and I approve the proposed changes, update only the bead contents/descriptions. Do not claim, assign, prioritize, close, defer, or change bead status.
 
 Avoid:
