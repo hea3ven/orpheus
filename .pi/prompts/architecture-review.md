@@ -43,7 +43,7 @@ This is **not** a general bug, style, lint, or security review. Mention implemen
    - **Data ownership & consistency**: state changes, transactions, caches, events, retries, and failure boundaries have clear ownership.
    - **Evolution & reversibility**: design supports likely future changes without broad rewrites; complexity is justified by current constraints.
    - **Cross-cutting concerns**: configuration, logging, metrics, auth, errors, and concurrency are placed consistently rather than scattered.
-   - **Test architecture**: tests reinforce contracts and boundaries rather than coupling to incidental implementation details.
+   - **Test architecture**: check who tests each shared rule and what distinct failures its consumers catch. Look for complexity moved into fixtures or repeated scenarios, not just production code. Apply the [test ownership guide](../../docs/developer/testing.md#test-value-and-ownership).
 
 4. **Make findings evidence-based**
    - Cite concrete files, packages, functions, or dependency relationships.

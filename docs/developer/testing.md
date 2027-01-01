@@ -16,7 +16,15 @@ Orpheus prioritizes observable behavior over implementation details: CLI workflo
 ## Test value and ownership
 
 **Start with what must be true. What could go wrong, and which assertion would catch it?**
-Choose the simplest test that can distinguish the right outcome from that failure:
+
+For a behavior-preserving refactor, start with the existing suite. Before
+adding or requesting a test, table row, or assertion, look across commands,
+packages, and test lanes. Name a plausible regression the existing assertions
+would miss. If they already catch it, no new test is needed. A mock that
+bypasses the decision under test can reveal a real gap.
+
+When there is a gap, extend the existing owner or choose the simplest test
+that distinguishes the right outcome from that failure:
 
 | If the question is about… | Test it by… |
 |---|---|
@@ -33,16 +41,28 @@ work or a real host boundary; if a defensive check or branch cannot be reached
 that way, remove the unreachable code instead of writing a unit test to force
 it.
 
-Extend the existing test when it owns the same behavior. Use a table for inputs
-that share an operation and assertions; keep separate tests for distinct rules
-or journeys. When requesting another test, name the regression the existing
-assertions would miss. When consolidating, name the test that retains each
-consequential assertion in the change summary.
+Give each shared rule **one primary test owner**. For example, `procenv` owns
+the edge cases of executable lookup. An adapter can prove it respects the
+invocation's PATH by checking which executable runs when the host PATH offers
+a different one. Repeat missing or empty PATH cases there only if the adapter
+can treat them differently.
 
-Two tests can run the same code and catch different bugs. An unchanged task
-does not show whether Orpheus asked the backend to remove a nonexistent blocker;
-the request must exclude that ID. Coverage can point to a case worth inspecting,
-but neither overlap nor test counts determine which tests to keep.
+Choose cases by distinct failure or consequence. A failed PID checkpoint can
+prevent delivery in one phase and require rollback in another. Keep both
+outcomes, but don't multiply them by every presentation mode unless that
+interaction matters. Use a table when the operation and checks are the same;
+keep distinct journeys readable on their own.
+
+When moving, removing, or consolidating tests, **preserve contracts, not
+individual assertions**. Name the surviving test for each consequential behavior in the
+change summary. Drop duplicate checks and details of removed collaborators.
+Two tests can run the same code and catch different bugs: an unchanged task
+does not prove the backend request excluded a nonexistent blocker.
+
+Review new fixtures and repeated setup as part of the cost of a refactor.
+Prefer reusing a simple fixture to copying it or building a configurable test
+framework. Coverage, line counts, and test counts can guide inspection, but
+they don't decide which tests to keep.
 
 Test the [supported operating model](../../AGENTS.md#operator-responsibility-and-supported-workflows)
 through normal CLI workflows (or concrete adapter contracts where a host
@@ -86,6 +106,9 @@ Use these checks when designing assertions:
 Fakes replace external effects, not the production decision under test. A fake
 that returns a terminal workflow outcome cannot prove that workflow, and a no-op
 collaborator cannot prove a concrete filesystem or process isolation boundary.
+Don't assert flags set unconditionally by the fake or count internal calls.
+Check counts and order when they protect a real guarantee, such as retrying
+without a second push or persisting a PID before accepting agent writes.
 
 Assert operator-facing output, returned errors, persisted audit events, and usage
 records when they are part of the contract. Do not test diagnostic logging,
@@ -165,9 +188,8 @@ SQLite, session logs, OS paths, Git, or child processes), split it rather than
 letting a workflow test touch the host:
 
 1. In `internal/cli/*_workflow_test.go` (`//go:build workflow`), use in-memory
-   stores and collaborator seams to assert CLI orchestration, command output,
-   persisted workflow state, and the exact inputs and outputs exchanged across
-   the seam.
+   stores and collaborators to check the relevant command output, persisted
+   state, or inputs and effects at the boundary.
 2. In the owning package's `*_adapter_test.go` (`//go:build adapter`,
    `TestIntegrationAdapterContract…`), call the concrete boundary directly to
    assert the disk, SQLite, session-log, OS-path, Git, or process contract.
