@@ -38,16 +38,59 @@ const (
 	ControlBandOutside     ControlBandPosition = "out"
 )
 
+// Experiment section names in report display order.
+const (
+	ExperimentSectionTaskThroughput       = "Task throughput"
+	ExperimentSectionTaskConsumption      = "Task consumption"
+	ExperimentSectionImplementation       = "Implementation"
+	ExperimentSectionReview               = "Review"
+	ExperimentSectionSyncConflictResolver = "Sync conflict resolver"
+)
+
+// ExperimentArmParticipation records per-arm completed and role-participating task counts.
+type ExperimentArmParticipation struct {
+	Selected            int
+	ImplementationTasks int
+	ReviewedTasks       int
+	AIReviewedTasks     int
+	SyncConflictTasks   int
+}
+
+// Participation returns the completed and role-participating task counts for one arm summary.
+func (s GroupSummary) Participation() ExperimentArmParticipation {
+	return ExperimentArmParticipation{
+		Selected:            s.Selected,
+		ImplementationTasks: s.Implementation.Role.Tasks,
+		ReviewedTasks:       s.Review.ReviewedTasks,
+		AIReviewedTasks:     s.Review.AIReviewedTasks,
+		SyncConflictTasks:   s.SyncConflict.Tasks,
+	}
+}
+
+// ExperimentArmMetric captures one arm's stats for a single experiment report metric.
+type ExperimentArmMetric struct {
+	Section         string
+	Label           string
+	ApplicableLabel string
+	RoleScoped      bool
+	Unit            ExperimentMetricUnit
+	Stats           ExperimentMetricArmStats
+}
+
 // ExperimentMetricArmStats captures one arm's distribution for one numeric metric.
 type ExperimentMetricArmStats struct {
-	Selected   int
-	Applicable int
-	Known      int
-	Mean       float64
-	Median     float64
-	P75        float64
-	HasSD      bool
-	SD         float64
+	Selected     int
+	Applicable   int
+	Known        int
+	HasTotal     bool
+	TotalPartial bool
+	Total        int64
+	Mean         float64
+	Median       float64
+	P75          float64
+	HasSD        bool
+	SD           float64
+	CostBases    CostBases
 }
 
 // ExperimentNumericComparison compares one numeric metric for a variant against a control.
@@ -55,6 +98,7 @@ type ExperimentNumericComparison struct {
 	Section         string
 	Label           string
 	ApplicableLabel string
+	RoleScoped      bool
 	Unit            ExperimentMetricUnit
 	Control         ExperimentMetricArmStats
 	Variant         ExperimentMetricArmStats
@@ -94,11 +138,13 @@ type ExperimentArmReport struct {
 
 // ExperimentVariantComparison compares one observed non-control arm against a period's control.
 type ExperimentVariantComparison struct {
-	ControlName string
-	VariantName string
-	Metrics     []ExperimentNumericComparison
-	Repaired    ExperimentRateComparison
-	FirstPass   ExperimentRateComparison
+	ControlName          string
+	VariantName          string
+	ControlParticipation ExperimentArmParticipation
+	VariantParticipation ExperimentArmParticipation
+	Metrics              []ExperimentNumericComparison
+	Repaired             ExperimentRateComparison
+	FirstPass            ExperimentRateComparison
 }
 
 // ExperimentPeriodBlock holds the arm summaries, exclusions, and comparisons for one period.
@@ -240,21 +286,54 @@ func sortExperimentArms(arms []ExperimentArmReport) {
 	})
 }
 
+// ExperimentMetrics returns the ordered primary experiment report metrics for one arm summary.
+func ExperimentMetrics(s GroupSummary) []ExperimentArmMetric {
+	return []ExperimentArmMetric{
+		{Section: ExperimentSectionTaskThroughput, Label: "Full task time", Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Full)},
+		{Section: ExperimentSectionTaskThroughput, Label: "Implementation lifecycle", ApplicableLabel: "built", Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Flow)},
+		{Section: ExperimentSectionTaskThroughput, Label: "Agent time", ApplicableLabel: "with execs", Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Agent)},
+
+		{Section: ExperimentSectionTaskConsumption, Label: "Tokens", ApplicableLabel: "with execs", Unit: ExperimentMetricTokens, Stats: tokenArmStats(s.Tokens)},
+		{Section: ExperimentSectionTaskConsumption, Label: "Cost", ApplicableLabel: "with execs", Unit: ExperimentMetricMicroUSD, Stats: costArmStats(s.Cost)},
+
+		{Section: ExperimentSectionImplementation, Label: "Elapsed time", ApplicableLabel: "built", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Implementation.Role.Elapsed)},
+		{Section: ExperimentSectionImplementation, Label: "Agent time", ApplicableLabel: "built", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Implementation.Role.Agent)},
+		{Section: ExperimentSectionImplementation, Label: "Tool time", ApplicableLabel: "built", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Implementation.Role.Tools)},
+		{Section: ExperimentSectionImplementation, Label: "Tokens", ApplicableLabel: "built", RoleScoped: true, Unit: ExperimentMetricTokens, Stats: tokenArmStats(s.Implementation.Role.Tokens)},
+		{Section: ExperimentSectionImplementation, Label: "Cost", ApplicableLabel: "built", RoleScoped: true, Unit: ExperimentMetricMicroUSD, Stats: costArmStats(s.Implementation.Role.Cost)},
+
+		{Section: ExperimentSectionReview, Label: "Attempts", ApplicableLabel: "reviewed", RoleScoped: true, Unit: ExperimentMetricCount, Stats: intArmStats(s.Review.AttemptCounts)},
+		{Section: ExperimentSectionReview, Label: "Elapsed time", ApplicableLabel: "AI-reviewed", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Review.AIRole.Elapsed)},
+		{Section: ExperimentSectionReview, Label: "Agent time", ApplicableLabel: "AI-reviewed", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Review.AIRole.Agent)},
+		{Section: ExperimentSectionReview, Label: "Tool time", ApplicableLabel: "AI-reviewed", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.Review.AIRole.Tools)},
+		{Section: ExperimentSectionReview, Label: "Tokens", ApplicableLabel: "AI-reviewed", RoleScoped: true, Unit: ExperimentMetricTokens, Stats: tokenArmStats(s.Review.AIRole.Tokens)},
+		{Section: ExperimentSectionReview, Label: "Cost", ApplicableLabel: "AI-reviewed", RoleScoped: true, Unit: ExperimentMetricMicroUSD, Stats: costArmStats(s.Review.AIRole.Cost)},
+
+		{Section: ExperimentSectionSyncConflictResolver, Label: "Elapsed time", ApplicableLabel: "with sync", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.SyncConflict.Elapsed)},
+		{Section: ExperimentSectionSyncConflictResolver, Label: "Agent time", ApplicableLabel: "with sync", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.SyncConflict.Agent)},
+		{Section: ExperimentSectionSyncConflictResolver, Label: "Tool time", ApplicableLabel: "with sync", RoleScoped: true, Unit: ExperimentMetricDuration, Stats: durationArmStats(s.SyncConflict.Tools)},
+		{Section: ExperimentSectionSyncConflictResolver, Label: "Tokens", ApplicableLabel: "with sync", RoleScoped: true, Unit: ExperimentMetricTokens, Stats: tokenArmStats(s.SyncConflict.Tokens)},
+		{Section: ExperimentSectionSyncConflictResolver, Label: "Cost", ApplicableLabel: "with sync", RoleScoped: true, Unit: ExperimentMetricMicroUSD, Stats: costArmStats(s.SyncConflict.Cost)},
+	}
+}
+
 func compareExperimentArms(control ExperimentArmReport, variant ExperimentArmReport) ExperimentVariantComparison {
 	cs, vs := control.Summary, variant.Summary
+	ctrlMetrics := ExperimentMetrics(cs)
+	varMetrics := ExperimentMetrics(vs)
+	metrics := make([]ExperimentNumericComparison, len(ctrlMetrics))
+	for i := range ctrlMetrics {
+		cm := ctrlMetrics[i]
+		metrics[i] = compareNumericMetric(cm, varMetrics[i].Stats)
+	}
 	return ExperimentVariantComparison{
-		ControlName: control.Name,
-		VariantName: variant.Name,
-		Metrics: []ExperimentNumericComparison{
-			compareNumericMetric("Speed", "Flow", "built", ExperimentMetricDuration, durationArmStats(cs.Flow), durationArmStats(vs.Flow)),
-			compareNumericMetric("Speed", "Working", "with execs", ExperimentMetricDuration, durationArmStats(cs.Working), durationArmStats(vs.Working)),
-			compareNumericMetric("Review and effort", "Review", "reviewed", ExperimentMetricDuration, durationArmStats(cs.ReviewIntervals), durationArmStats(vs.ReviewIntervals)),
-			compareNumericMetric("Review and effort", "Executions", "", ExperimentMetricCount, intArmStats(cs.ExecutionCounts), intArmStats(vs.ExecutionCounts)),
-			compareNumericMetric("Consumption", "Tokens", "with execs", ExperimentMetricTokens, tokenArmStats(cs.Tokens), tokenArmStats(vs.Tokens)),
-			compareNumericMetric("Consumption", "Cost", "with execs", ExperimentMetricMicroUSD, costArmStats(cs.Cost), costArmStats(vs.Cost)),
-		},
-		Repaired:  compareRateMetric("Repaired", cs.Review.RepairedTasks, cs.Selected, vs.Review.RepairedTasks, vs.Selected),
-		FirstPass: compareRateMetric("First pass", cs.Review.FirstPassTasks, cs.Review.ReviewedTasks, vs.Review.FirstPassTasks, vs.Review.ReviewedTasks),
+		ControlName:          control.Name,
+		VariantName:          variant.Name,
+		ControlParticipation: cs.Participation(),
+		VariantParticipation: vs.Participation(),
+		Metrics:              metrics,
+		Repaired:             compareRateMetric("Repaired", cs.Review.RepairedTasks, cs.Selected, vs.Review.RepairedTasks, vs.Selected),
+		FirstPass:            compareRateMetric("First pass", cs.Review.FirstPassTasks, cs.Review.ReviewedTasks, vs.Review.FirstPassTasks, vs.Review.ReviewedTasks),
 	}
 }
 
@@ -276,6 +355,8 @@ func intArmStats(s IntSummary) ExperimentMetricArmStats {
 		Selected:   s.Selected,
 		Applicable: s.Applicable,
 		Known:      s.Known,
+		HasTotal:   true,
+		Total:      int64(s.Total),
 		Mean:       s.Mean,
 		Median:     s.Median,
 		P75:        s.P75,
@@ -286,43 +367,48 @@ func intArmStats(s IntSummary) ExperimentMetricArmStats {
 
 func tokenArmStats(s TokenSummary) ExperimentMetricArmStats {
 	return ExperimentMetricArmStats{
-		Selected:   s.Selected,
-		Applicable: s.Applicable,
-		Known:      s.Complete,
-		Mean:       s.Mean,
-		Median:     s.Median,
-		P75:        s.P75,
-		HasSD:      s.HasSD,
-		SD:         s.SD,
+		Selected:     s.Selected,
+		Applicable:   s.Applicable,
+		Known:        s.Complete,
+		HasTotal:     s.HasTotal,
+		TotalPartial: s.TotalPartial,
+		Total:        s.KnownTotal,
+		Mean:         s.Mean,
+		Median:       s.Median,
+		P75:          s.P75,
+		HasSD:        s.HasSD,
+		SD:           s.SD,
 	}
 }
 
 func costArmStats(s CostSummary) ExperimentMetricArmStats {
 	return ExperimentMetricArmStats{
-		Selected:   s.Selected,
-		Applicable: s.Applicable,
-		Known:      s.Complete,
-		Mean:       s.MeanMicroUSD,
-		Median:     s.MedianMicroUSD,
-		P75:        s.P75MicroUSD,
-		HasSD:      s.HasSD,
-		SD:         s.SDMicroUSD,
+		Selected:     s.Selected,
+		Applicable:   s.Applicable,
+		Known:        s.Complete,
+		HasTotal:     s.HasTotal,
+		TotalPartial: s.TotalPartial,
+		Total:        s.KnownTotalMicroUSD,
+		Mean:         s.MeanMicroUSD,
+		Median:       s.MedianMicroUSD,
+		P75:          s.P75MicroUSD,
+		HasSD:        s.HasSD,
+		SD:           s.SDMicroUSD,
+		CostBases:    s.Bases,
 	}
 }
 
 func compareNumericMetric(
-	section string,
-	label string,
-	applicableLabel string,
-	unit ExperimentMetricUnit,
-	control ExperimentMetricArmStats,
+	controlMetric ExperimentArmMetric,
 	variant ExperimentMetricArmStats,
 ) ExperimentNumericComparison {
+	control := controlMetric.Stats
 	comp := ExperimentNumericComparison{
-		Section:         section,
-		Label:           label,
-		ApplicableLabel: applicableLabel,
-		Unit:            unit,
+		Section:         controlMetric.Section,
+		Label:           controlMetric.Label,
+		ApplicableLabel: controlMetric.ApplicableLabel,
+		RoleScoped:      controlMetric.RoleScoped,
+		Unit:            controlMetric.Unit,
 		Control:         control,
 		Variant:         variant,
 	}

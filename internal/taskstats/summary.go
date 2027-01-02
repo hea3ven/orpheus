@@ -72,6 +72,7 @@ type CostSummary struct {
 type RoleSummary struct {
 	Tasks      int
 	Executions int
+	Elapsed    DurationSummary
 	Working    DurationSummary
 	Agent      DurationSummary
 	Tools      DurationSummary
@@ -93,6 +94,7 @@ type ImplementationSummary struct {
 type ReviewSummary struct {
 	ReviewedTasks           int
 	Attempts                int
+	AttemptCounts           IntSummary
 	AIReviewedTasks         int
 	ManualOnlyTasks         int
 	ChecksOnlyTasks         int
@@ -186,11 +188,13 @@ func summarizeReview(observations []TaskObservation, aiRole RoleSummary, reviewD
 		ReviewDuration: reviewDuration,
 		AIRole:         aiRole,
 	}
+	attemptValues := make([]int, 0, len(observations))
 	cycleValues := make([]int, 0, len(observations))
 	for _, obs := range observations {
 		r := obs.Review
 		if r.Reviewed {
 			rev.ReviewedTasks++
+			attemptValues = append(attemptValues, r.Attempts)
 		}
 		rev.Attempts += r.Attempts
 		if r.AIReviewed {
@@ -218,6 +222,7 @@ func summarizeReview(observations []TaskObservation, aiRole RoleSummary, reviewD
 		rev.RepeatReviews += r.RepeatReviews
 		cycleValues = append(cycleValues, r.RepairCycles)
 	}
+	rev.AttemptCounts = summarizeInts(len(observations), attemptValues)
 	rev.RepairCycles = summarizeInts(len(observations), cycleValues)
 	return rev
 }
@@ -225,6 +230,7 @@ func summarizeReview(observations []TaskObservation, aiRole RoleSummary, reviewD
 func summarizeUsage(observations []TaskObservation, pick func(TaskObservation) UsageObservation) RoleSummary {
 	selected := len(observations)
 	role := RoleSummary{
+		Elapsed: DurationSummary{Selected: selected},
 		Working: DurationSummary{Selected: selected},
 		Agent:   DurationSummary{Selected: selected},
 		Tools:   DurationSummary{Selected: selected},
@@ -232,7 +238,7 @@ func summarizeUsage(observations []TaskObservation, pick func(TaskObservation) U
 		Cost:    CostSummary{Selected: selected},
 	}
 
-	var workingVals, agentVals, toolVals []time.Duration
+	var elapsedVals, workingVals, agentVals, toolVals []time.Duration
 	var completeTokens, completeCosts []float64
 
 	for _, obs := range observations {
@@ -241,6 +247,7 @@ func summarizeUsage(observations []TaskObservation, pick func(TaskObservation) U
 			role.Tasks++
 			role.Executions += u.Executions
 		}
+		elapsedVals = collectDuration(&role.Elapsed, elapsedVals, u.Elapsed)
 		workingVals = collectDuration(&role.Working, workingVals, u.Working)
 		agentVals = collectDuration(&role.Agent, agentVals, u.Agent)
 		toolVals = collectDuration(&role.Tools, toolVals, u.Tools)
@@ -248,6 +255,7 @@ func summarizeUsage(observations []TaskObservation, pick func(TaskObservation) U
 		completeCosts = collectCost(&role.Cost, completeCosts, u)
 	}
 
+	finishDurationSummary(&role.Elapsed, elapsedVals)
 	finishDurationSummary(&role.Working, workingVals)
 	finishDurationSummary(&role.Agent, agentVals)
 	finishDurationSummary(&role.Tools, toolVals)

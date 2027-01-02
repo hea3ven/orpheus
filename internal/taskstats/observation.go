@@ -74,6 +74,7 @@ func (b CostBases) IsMixed() bool {
 type UsageObservation struct {
 	Executions int
 
+	Elapsed DurationValue
 	Working DurationValue
 	Agent   DurationValue
 	Tools   DurationValue
@@ -601,6 +602,7 @@ func observeUsage(execs []taskstate.AgentExecution) UsageObservation {
 	}
 	obs := UsageObservation{
 		Executions:       len(execs),
+		Elapsed:          DurationValue{Applicable: true},
 		Working:          DurationValue{Applicable: true},
 		Agent:            DurationValue{Applicable: true},
 		Tools:            DurationValue{Applicable: true},
@@ -608,12 +610,19 @@ func observeUsage(execs []taskstate.AgentExecution) UsageObservation {
 		CostApplicable:   true,
 	}
 
+	var elapsed time.Duration
+	elapsedAllKnown := true
 	var workingMS, toolMS, agentMS int64
 	timingAllKnown := true
 	tokensMeasured := 0
 	costMeasured := 0
 
 	for _, exec := range execs {
+		if dur, ok := exec.ObservedDuration(); ok {
+			elapsed += dur
+		} else {
+			elapsedAllKnown = false
+		}
 		if exec.Timing == nil || exec.Timing.WorkingMillis < 0 || exec.Timing.ToolMillis < 0 || exec.Timing.WorkingMillis < exec.Timing.ToolMillis {
 			timingAllKnown = false
 		} else {
@@ -632,6 +641,9 @@ func observeUsage(execs []taskstate.AgentExecution) UsageObservation {
 		}
 	}
 
+	if elapsedAllKnown {
+		obs.Elapsed = DurationValue{Applicable: true, Known: true, Value: elapsed}
+	}
 	if timingAllKnown {
 		obs.Working = DurationValue{Applicable: true, Known: true, Value: time.Duration(workingMS) * time.Millisecond}
 		obs.Tools = DurationValue{Applicable: true, Known: true, Value: time.Duration(toolMS) * time.Millisecond}
