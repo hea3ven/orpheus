@@ -39,16 +39,23 @@ func renderExperimentComparisonDetail(
 	comp taskstats.ExperimentVariantComparison,
 	periodSuffix string,
 ) error {
+	lastSection := ""
 	for _, m := range comp.Metrics {
-		heading := fmt.Sprintf("--detail  %s vs %s · %s%s", comp.VariantName, comp.ControlName, m.Label, periodSuffix)
-		if _, err := io.WriteString(output, "\n"); err != nil {
-			return err
+		if m.Section != lastSection {
+			lastSection = m.Section
+			heading := fmt.Sprintf("--detail  %s vs %s · %s%s", comp.VariantName, comp.ControlName, m.Section, periodSuffix)
+			if _, err := io.WriteString(output, "\n"); err != nil {
+				return err
+			}
+			if err := writeWrappedLine(output, width, heading); err != nil {
+				return err
+			}
 		}
-		if err := writeWrappedLine(output, width, heading); err != nil {
+		if err := writeWrappedIndentedLine(output, width, "  ", m.Label); err != nil {
 			return err
 		}
 		for _, line := range experimentMetricDetailLines(comp.ControlName, comp.VariantName, m) {
-			if err := writeWrappedIndentedLine(output, width, "  ", line); err != nil {
+			if err := writeWrappedIndentedLine(output, width, "    ", line); err != nil {
 				return err
 			}
 		}
@@ -170,7 +177,21 @@ func renderExperimentArmSupportingDetail(
 	if err := writeWrappedLine(output, width, heading); err != nil {
 		return err
 	}
-	for _, line := range experimentArmSupportingLines(arm.Summary, includePrimary) {
+	if includePrimary {
+		if err := renderExperimentArmPrimaryDistributions(output, width, arm.Summary); err != nil {
+			return err
+		}
+		if err := writeWrappedIndentedLine(output, width, "  ", "Supporting"); err != nil {
+			return err
+		}
+		for _, line := range experimentArmSupportingLines(arm.Summary, true) {
+			if err := writeWrappedIndentedLine(output, width, "    ", line); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, line := range experimentArmSupportingLines(arm.Summary, false) {
 		if err := writeWrappedIndentedLine(output, width, "  ", line); err != nil {
 			return err
 		}
@@ -178,23 +199,101 @@ func renderExperimentArmSupportingDetail(
 	return nil
 }
 
-func experimentArmSupportingLines(s taskstats.GroupSummary, includePrimary bool) []string {
-	lines := make([]string, 0, 12)
-	if includePrimary {
-		lines = append(lines,
-			formatDurationWithSDLine("Flow", s.Flow, "built"),
-			formatDurationWithSDLine("Working", s.Working, "with executions"),
-			formatDurationWithSDLine("Review intervals", s.ReviewIntervals, "reviewed"),
-			formatIntWithSDLine("Executions", s.ExecutionCounts),
-			formatTokenDistributionWithSDLine("Tokens", s.Tokens, "with executions"),
-			formatCostDistributionWithSDLine("Cost", s.Cost, "with executions"),
+func renderExperimentArmPrimaryDistributions(output io.Writer, width int, s taskstats.GroupSummary) error {
+	lastSection := ""
+	for _, m := range taskstats.ExperimentMetrics(s) {
+		if m.Section != lastSection {
+			lastSection = m.Section
+			if err := writeWrappedIndentedLine(output, width, "  ", m.Section); err != nil {
+				return err
+			}
+		}
+		if err := writeWrappedIndentedLine(output, width, "    ", formatExperimentArmPrimaryLine(m)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func formatExperimentArmPrimaryLine(m taskstats.ExperimentArmMetric) string {
+	st := m.Stats
+	switch m.Unit {
+	case taskstats.ExperimentMetricCount:
+		return fmt.Sprintf(
+			"%s total %d · mean %s · median %s · p75 %s · SD %s · %s",
+			m.Label,
+			st.Total,
+			formatExperimentCount(st.Mean, st.Known > 0),
+			formatExperimentCount(st.Median, st.Known > 0),
+			formatExperimentCount(st.P75, st.Known > 0),
+			formatExperimentCount(st.SD, st.HasSD),
+			formatStatsDetailCoverage(st.Known, st.Applicable, st.Selected, m.ApplicableLabel),
+		)
+	case taskstats.ExperimentMetricTokens:
+		return fmt.Sprintf(
+			"%s · SD %s",
+			formatTokenDistributionLine(m.Label, tokenSummaryFromArmStats(st), m.ApplicableLabel),
+			formatStatsCompactFloatTokens(st.SD, st.HasSD),
+		)
+	case taskstats.ExperimentMetricMicroUSD:
+		return fmt.Sprintf(
+			"%s · SD %s",
+			formatCostDistributionLine(m.Label, costSummaryFromArmStats(st), m.ApplicableLabel),
+			formatStatsDetailCost(st.SD, st.HasSD),
+		)
+	default:
+		return fmt.Sprintf(
+			"%s mean %s · median %s · p75 %s · SD %s · %s",
+			m.Label,
+			formatExperimentCompactValue(m.Unit, st.Mean, st.Known > 0),
+			formatExperimentCompactValue(m.Unit, st.Median, st.Known > 0),
+			formatExperimentCompactValue(m.Unit, st.P75, st.Known > 0),
+			formatExperimentCompactValue(m.Unit, st.SD, st.HasSD),
+			formatStatsDetailCoverage(st.Known, st.Applicable, st.Selected, m.ApplicableLabel),
 		)
 	}
-	lines = append(lines,
-		formatDurationWithSDLine("Full", s.Full, ""),
-		formatDurationWithSDLine("Agent", s.Agent, "with executions"),
+}
+
+func tokenSummaryFromArmStats(st taskstats.ExperimentMetricArmStats) taskstats.TokenSummary {
+	return taskstats.TokenSummary{
+		Selected:     st.Selected,
+		Applicable:   st.Applicable,
+		Complete:     st.Known,
+		HasTotal:     st.HasTotal,
+		TotalPartial: st.TotalPartial,
+		KnownTotal:   st.Total,
+		Mean:         st.Mean,
+		Median:       st.Median,
+		P75:          st.P75,
+		HasSD:        st.HasSD,
+		SD:           st.SD,
+	}
+}
+
+func costSummaryFromArmStats(st taskstats.ExperimentMetricArmStats) taskstats.CostSummary {
+	return taskstats.CostSummary{
+		Selected:           st.Selected,
+		Applicable:         st.Applicable,
+		Complete:           st.Known,
+		HasTotal:           st.HasTotal,
+		TotalPartial:       st.TotalPartial,
+		KnownTotalMicroUSD: st.Total,
+		MeanMicroUSD:       st.Mean,
+		MedianMicroUSD:     st.Median,
+		P75MicroUSD:        st.P75,
+		HasSD:              st.HasSD,
+		SDMicroUSD:         st.SD,
+		Bases:              st.CostBases,
+	}
+}
+
+func experimentArmSupportingLines(s taskstats.GroupSummary, includePrimary bool) []string {
+	lines := []string{
+		formatDurationWithSDLine("Working", s.Working, "with executions"),
 		formatDurationWithSDLine("Tools", s.Tools, "with executions"),
-	)
+		formatDurationWithSDLine("Review intervals", s.ReviewIntervals, "reviewed"),
+		formatIntWithSDLine("Executions", s.ExecutionCounts, ""),
+	}
 	rev := s.Review
 	participation := fmt.Sprintf(
 		"Reviewed %d/%d · AI-reviewed %d · manual-only %d",
@@ -224,6 +323,24 @@ func experimentArmSupportingLines(s taskstats.GroupSummary, includePrimary bool)
 			formatTokenDistributionLine("Known tokens", s.Tokens, "with executions"),
 			formatCostDistributionLine("Known cost", s.Cost, "with executions"),
 		)
+		if s.Implementation.Role.Tasks > 0 {
+			lines = append(lines,
+				formatTokenDistributionLine("Implementation known tokens", s.Implementation.Role.Tokens, "built"),
+				formatCostDistributionLine("Implementation known cost", s.Implementation.Role.Cost, "built"),
+			)
+		}
+		if s.Review.AIRole.Tasks > 0 {
+			lines = append(lines,
+				formatTokenDistributionLine("AI review known tokens", s.Review.AIRole.Tokens, "AI-reviewed"),
+				formatCostDistributionLine("AI review known cost", s.Review.AIRole.Cost, "AI-reviewed"),
+			)
+		}
+		if s.SyncConflict.Tasks > 0 {
+			lines = append(lines,
+				formatTokenDistributionLine("Sync conflict resolver known tokens", s.SyncConflict.Tokens, "with sync"),
+				formatCostDistributionLine("Sync conflict resolver known cost", s.SyncConflict.Cost, "with sync"),
+			)
+		}
 	}
 	return lines
 }
@@ -240,32 +357,15 @@ func formatDurationWithSDLine(label string, s taskstats.DurationSummary, applica
 	)
 }
 
-func formatIntWithSDLine(label string, s taskstats.IntSummary) string {
+func formatIntWithSDLine(label string, s taskstats.IntSummary, applicableLabel string) string {
 	return fmt.Sprintf(
-		"%s total %d · mean %s · median %s · p75 %s · SD %s · %d/%d",
+		"%s total %d · mean %s · median %s · p75 %s · SD %s · %s",
 		label,
 		s.Total,
 		formatExperimentCount(s.Mean, s.Known > 0),
 		formatExperimentCount(s.Median, s.Known > 0),
 		formatExperimentCount(s.P75, s.Known > 0),
 		formatExperimentCount(s.SD, s.HasSD),
-		s.Known,
-		s.Selected,
-	)
-}
-
-func formatTokenDistributionWithSDLine(label string, s taskstats.TokenSummary, applicableLabel string) string {
-	return fmt.Sprintf(
-		"%s · SD %s",
-		formatTokenDistributionLine(label, s, applicableLabel),
-		formatStatsCompactFloatTokens(s.SD, s.HasSD),
-	)
-}
-
-func formatCostDistributionWithSDLine(label string, s taskstats.CostSummary, applicableLabel string) string {
-	return fmt.Sprintf(
-		"%s · SD %s",
-		formatCostDistributionLine(label, s, applicableLabel),
-		formatStatsDetailCost(s.SDMicroUSD, s.HasSD),
+		formatStatsDetailCoverage(s.Known, s.Applicable, s.Selected, applicableLabel),
 	)
 }

@@ -823,6 +823,8 @@ type statsSyncSpec struct {
 	end          time.Time
 	tokens       int64
 	costMicroUSD int64
+	workMin      int64
+	toolMin      int64
 }
 
 func newStatsWork(
@@ -923,14 +925,20 @@ func newStatsWork(
 					Checkpoint: workmodel.BranchSyncCheckpoint{LocalHead: "h1", RemoteHead: "h1", MergeSource: "dest"},
 					ConflictResolution: &workmodel.ConflictResolution{
 						Files: []string{"file.go"},
-						Execution: workmodel.AgentExecution{
-							Harness:   sync.harness,
-							Model:     sync.model,
-							StartedAt: sync.start,
-							Process:   &workmodel.ExitedProcess{At: sync.end, Code: &exitZero},
-							Usage:     &workmodel.Usage{TotalTokens: sync.tokens},
-							Cost:      &workmodel.UsageCost{Kind: workmodel.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: sync.costMicroUSD},
-						},
+						Execution: func() workmodel.AgentExecution {
+							exec := workmodel.AgentExecution{
+								Harness:   sync.harness,
+								Model:     sync.model,
+								StartedAt: sync.start,
+								Process:   &workmodel.ExitedProcess{At: sync.end, Code: &exitZero},
+								Usage:     &workmodel.Usage{TotalTokens: sync.tokens},
+								Cost:      &workmodel.UsageCost{Kind: workmodel.UsageCostKindEstimatedAPIEquivalent, Currency: "USD", AmountMicroUSD: sync.costMicroUSD},
+							}
+							if sync.workMin > 0 || sync.toolMin > 0 {
+								exec.Timing = &workmodel.ExecutionTiming{WorkingMillis: sync.workMin * 60_000, ToolMillis: sync.toolMin * 60_000}
+							}
+							return exec
+						}(),
 					},
 					LocalCommit: &workmodel.BranchSyncCommit{Head: "h2", ObservedAt: sync.end.Add(time.Second)},
 					Push:        &workmodel.BranchSyncPush{ObservedAt: sync.end.Add(2 * time.Second)},

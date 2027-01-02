@@ -134,52 +134,179 @@ func renderExperimentRawSummaryBlock(
 	if err := writeWrappedLine(output, width, formatExperimentSubtitle(block.Arms, false)); err != nil {
 		return err
 	}
+	if _, err := io.WriteString(output, "\n"); err != nil {
+		return err
+	}
 	return renderExperimentRawArmsTable(output, width, block.Arms)
 }
 
+type experimentRawRow struct {
+	section string
+	metric  string
+	values  []string
+}
+
 func renderExperimentRawArmsTable(output io.Writer, width int, arms []taskstats.ExperimentArmReport) error {
-	cols := []statsColumn{
-		{Header: "Arm", Wrappable: true},
-		{Header: "Done", RightAlign: true},
-		{Header: "Flow", RightAlign: true},
-		{Header: "Working", RightAlign: true},
-		{Header: "Review", RightAlign: true},
-		{Header: "Execs", RightAlign: true},
-		{Header: "Tokens", RightAlign: true},
-		{Header: "Cost", RightAlign: true},
-		{Header: "Repaired", RightAlign: true},
+	armMetrics := make([][]taskstats.ExperimentArmMetric, len(arms))
+	for i, arm := range arms {
+		armMetrics[i] = taskstats.ExperimentMetrics(arm.Summary)
 	}
-	rows := make([][]string, 0, len(arms))
-	var flowCov, workCov, revCov, tokCov, costCov []string
-	for _, arm := range arms {
-		s := arm.Summary
-		rows = append(rows, []string{
-			arm.Name,
-			strconv.Itoa(s.Selected),
-			formatStatsCompactDuration(s.Flow.Mean, s.Flow.Known > 0),
-			formatStatsCompactDuration(s.Working.Mean, s.Working.Known > 0),
-			formatStatsCompactDuration(s.ReviewIntervals.Mean, s.ReviewIntervals.Known > 0),
-			formatExperimentCount(s.ExecutionCounts.Mean, s.ExecutionCounts.Known > 0),
-			formatStatsCompactFloatTokens(s.Tokens.Mean, s.Tokens.Complete > 0),
-			formatStatsCompactCost(s.Cost.MeanMicroUSD, s.Cost.Complete > 0),
-			formatStatsFraction(s.Review.RepairedTasks, s.Selected),
-		})
-		flowCov = appendCoverageNote(flowCov, arm.Name, s.Flow.Known, s.Flow.Applicable, s.Flow.Selected, "built")
-		workCov = appendCoverageNote(workCov, arm.Name, s.Working.Known, s.Working.Applicable, s.Working.Selected, "with execs")
-		revCov = appendCoverageNote(revCov, arm.Name, s.ReviewIntervals.Known, s.ReviewIntervals.Applicable, s.ReviewIntervals.Selected, "reviewed")
-		tokCov = appendCoverageNote(tokCov, arm.Name, s.Tokens.Complete, s.Tokens.Applicable, s.Tokens.Selected, "with execs")
-		costCov = appendCoverageNote(costCov, arm.Name, s.Cost.Complete, s.Cost.Applicable, s.Cost.Selected, "with execs")
+	template := armMetrics[0]
+	rows := make([]experimentRawRow, len(template))
+	for i, m := range template {
+		vals := make([]string, len(arms))
+		for a := range arms {
+			st := armMetrics[a][i].Stats
+			vals[a] = formatExperimentCompactValue(m.Unit, st.Mean, st.Known > 0)
+		}
+		rows[i] = experimentRawRow{section: m.Section, metric: m.Label, values: vals}
 	}
-	if err := renderStatsTable(output, width, cols, rows); err != nil {
+
+	participants := make([]experimentNamedParticipation, len(arms))
+	for i, arm := range arms {
+		participants[i] = experimentNamedParticipation{name: arm.Name, participation: arm.Summary.Participation()}
+	}
+	sectionHeadings := experimentSectionHeadings(participants)
+	var err error
+	if fitsExperimentRawInline(width, arms, rows) {
+		err = writeInlineExperimentRawTable(output, width, arms, sectionHeadings, rows)
+	} else {
+		err = writeNarrowExperimentRawTable(output, width, arms, sectionHeadings, rows)
+	}
+	if err != nil {
 		return err
 	}
-	var coverage []string
-	coverage = appendGroupedCoverageNotes(coverage, "Flow", flowCov)
-	coverage = appendGroupedCoverageNotes(coverage, "Working", workCov)
-	coverage = appendGroupedCoverageNotes(coverage, "Review", revCov)
-	coverage = appendGroupedCoverageNotes(coverage, "Tokens", tokCov)
-	coverage = appendGroupedCoverageNotes(coverage, "Cost", costCov)
-	return writeStatsNotes(output, width, coverage, nil)
+	return writeExperimentRawFooter(output, width, arms, armMetrics)
+}
+
+func fitsExperimentRawInline(width int, arms []taskstats.ExperimentArmReport, rows []experimentRawRow) bool {
+	const gap = 2
+	colWidths := experimentRawColumnWidths(arms, rows)
+	total := gap * (len(colWidths) - 1)
+	for _, w := range colWidths {
+		total += w
+	}
+	return total <= width
+}
+
+func experimentRawColumnWidths(arms []taskstats.ExperimentArmReport, rows []experimentRawRow) []int {
+	widths := make([]int, len(arms)+1)
+	widths[0] = displayWidth("Metric")
+	for i, arm := range arms {
+		widths[i+1] = displayWidth(arm.Name)
+	}
+	for _, row := range rows {
+		widths[0] = max(widths[0], displayWidth("  "+row.metric))
+		for i, val := range row.values {
+			widths[i+1] = max(widths[i+1], displayWidth(val))
+		}
+	}
+	return widths
+}
+
+func writeInlineExperimentRawTable(
+	output io.Writer,
+	width int,
+	arms []taskstats.ExperimentArmReport,
+	sectionHeadings map[string]string,
+	rows []experimentRawRow,
+) error {
+	const gap = 2
+	cols := make([]statsColumn, len(arms)+1)
+	headers := make([]string, len(arms)+1)
+	cols[0] = statsColumn{Header: "Metric"}
+	headers[0] = "Metric"
+	for i, arm := range arms {
+		cols[i+1] = statsColumn{Header: arm.Name, RightAlign: true}
+		headers[i+1] = arm.Name
+	}
+	widths := experimentRawColumnWidths(arms, rows)
+	if err := renderAlignedStatsRow(output, cols, headers, widths, gap); err != nil {
+		return err
+	}
+	lastSection := ""
+	for _, row := range rows {
+		if row.section != lastSection {
+			if lastSection != "" {
+				if _, err := io.WriteString(output, "\n"); err != nil {
+					return err
+				}
+			}
+			lastSection = row.section
+			if err := writeWrappedLine(output, width, sectionHeadings[row.section]); err != nil {
+				return err
+			}
+		}
+		cells := append([]string{"  " + row.metric}, row.values...)
+		if err := renderAlignedStatsRow(output, cols, cells, widths, gap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeNarrowExperimentRawTable(
+	output io.Writer,
+	width int,
+	arms []taskstats.ExperimentArmReport,
+	sectionHeadings map[string]string,
+	rows []experimentRawRow,
+) error {
+	lastSection := ""
+	for _, row := range rows {
+		if row.section != lastSection {
+			if lastSection != "" {
+				if _, err := io.WriteString(output, "\n"); err != nil {
+					return err
+				}
+			}
+			lastSection = row.section
+			if err := writeWrappedLine(output, width, sectionHeadings[row.section]); err != nil {
+				return err
+			}
+		}
+		parts := make([]string, len(arms))
+		for i, arm := range arms {
+			parts[i] = fmt.Sprintf("%s %s", arm.Name, row.values[i])
+		}
+		line := fmt.Sprintf("%s: %s", row.metric, strings.Join(parts, " · "))
+		if err := writeWrappedIndentedLine(output, width, "  ", line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeExperimentRawFooter(
+	output io.Writer,
+	width int,
+	arms []taskstats.ExperimentArmReport,
+	armMetrics [][]taskstats.ExperimentArmMetric,
+) error {
+	if _, err := io.WriteString(output, "\n"); err != nil {
+		return err
+	}
+	template := armMetrics[0]
+	entries := make([]experimentCoverageEntry, 0)
+	for i, m := range template {
+		armStats := make([]experimentNamedArmStats, len(arms))
+		for a, arm := range arms {
+			armStats[a] = experimentNamedArmStats{name: arm.Name, stats: armMetrics[a][i].Stats}
+		}
+		if entry, ok := buildExperimentCoverageEntry(m.Section, m.Label, m.ApplicableLabel, m.RoleScoped, armStats); ok {
+			entries = append(entries, entry)
+		}
+	}
+	for _, line := range collapseExperimentCoverageNotes(entries) {
+		if err := writeWrappedLine(output, width, line); err != nil {
+			return err
+		}
+	}
+	repParts := make([]string, len(arms))
+	for i, arm := range arms {
+		repParts[i] = fmt.Sprintf("%s %s", arm.Name, formatStatsFraction(arm.Summary.Review.RepairedTasks, arm.Summary.Selected))
+	}
+	return writeWrappedLine(output, width, "Repaired: "+strings.Join(repParts, " · "))
 }
 
 func renderExperimentComparisonsBlock(
@@ -257,11 +384,15 @@ func renderExperimentScorecard(
 		})
 	}
 
+	sectionHeadings := experimentSectionHeadings([]experimentNamedParticipation{
+		{name: comp.ControlName, participation: comp.ControlParticipation},
+		{name: comp.VariantName, participation: comp.VariantParticipation},
+	})
 	var err error
 	if inlinePlot {
-		err = writeInlineExperimentScorecard(output, comp.ControlName, comp.VariantName, plotHeader, rows)
+		err = writeInlineExperimentScorecard(output, width, comp.ControlName, comp.VariantName, plotHeader, sectionHeadings, rows)
 	} else {
-		err = writeNarrowExperimentScorecard(output, width, comp.ControlName, comp.VariantName, plotHeader, rows)
+		err = writeNarrowExperimentScorecard(output, width, comp.ControlName, comp.VariantName, plotHeader, sectionHeadings, rows)
 	}
 	if err != nil {
 		return false, err
@@ -271,9 +402,11 @@ func renderExperimentScorecard(
 
 func writeInlineExperimentScorecard(
 	output io.Writer,
+	width int,
 	controlName string,
 	variantName string,
 	plotHeader string,
+	sectionHeadings map[string]string,
 	rows []experimentScorecardRow,
 ) error {
 	const gap = 2
@@ -290,7 +423,7 @@ func writeInlineExperimentScorecard(
 		widths[i] = displayWidth(col.Header)
 	}
 	for _, row := range rows {
-		cells := []string{row.metric, row.controlValue, row.variantValue, row.liftText, row.plotText, row.controlPos}
+		cells := []string{"  " + row.metric, row.controlValue, row.variantValue, row.liftText, row.plotText, row.controlPos}
 		for i, cell := range cells {
 			widths[i] = max(widths[i], displayWidth(cell))
 		}
@@ -303,12 +436,17 @@ func writeInlineExperimentScorecard(
 	lastSection := ""
 	for _, row := range rows {
 		if row.section != lastSection {
+			if lastSection != "" {
+				if _, err := io.WriteString(output, "\n"); err != nil {
+					return err
+				}
+			}
 			lastSection = row.section
-			if _, err := io.WriteString(output, row.section+"\n"); err != nil {
+			if err := writeWrappedLine(output, width, sectionHeadings[row.section]); err != nil {
 				return err
 			}
 		}
-		cells := []string{row.metric, row.controlValue, row.variantValue, row.liftText, row.plotText, row.controlPos}
+		cells := []string{"  " + row.metric, row.controlValue, row.variantValue, row.liftText, row.plotText, row.controlPos}
 		if err := renderAlignedStatsRow(output, cols, cells, widths, gap); err != nil {
 			return err
 		}
@@ -322,6 +460,7 @@ func writeNarrowExperimentScorecard(
 	controlName string,
 	variantName string,
 	plotHeader string,
+	sectionHeadings map[string]string,
 	rows []experimentScorecardRow,
 ) error {
 	if err := writeWrappedLine(output, width, fmt.Sprintf("%s vs %s (plot range: %s)", variantName, controlName, strings.TrimSpace(plotHeader))); err != nil {
@@ -330,16 +469,21 @@ func writeNarrowExperimentScorecard(
 	lastSection := ""
 	for _, row := range rows {
 		if row.section != lastSection {
+			if lastSection != "" {
+				if _, err := io.WriteString(output, "\n"); err != nil {
+					return err
+				}
+			}
 			lastSection = row.section
-			if err := writeWrappedLine(output, width, row.section); err != nil {
+			if err := writeWrappedLine(output, width, sectionHeadings[row.section]); err != nil {
 				return err
 			}
 		}
-		line := fmt.Sprintf("  %s: %s -> %s (%s)", row.metric, row.controlValue, row.variantValue, row.liftText)
+		line := fmt.Sprintf("%s: %s -> %s (%s)", row.metric, row.controlValue, row.variantValue, row.liftText)
 		if row.controlPos != "-" {
 			line += " · control " + row.controlPos
 		}
-		if err := writeWrappedLine(output, width, line); err != nil {
+		if err := writeWrappedIndentedLine(output, width, "  ", line); err != nil {
 			return err
 		}
 		if row.plotText != "-" {
@@ -352,13 +496,20 @@ func writeNarrowExperimentScorecard(
 }
 
 func writeExperimentScorecardFooter(output io.Writer, width int, comp taskstats.ExperimentVariantComparison) error {
+	if _, err := io.WriteString(output, "\n"); err != nil {
+		return err
+	}
+	entries := make([]experimentCoverageEntry, 0)
 	for _, m := range comp.Metrics {
-		if m.Control.Known == m.Control.Selected && m.Variant.Known == m.Variant.Selected {
-			continue
+		armStats := []experimentNamedArmStats{
+			{name: comp.ControlName, stats: m.Control},
+			{name: comp.VariantName, stats: m.Variant},
 		}
-		ctrlCov := formatExperimentCompactCoverage(comp.ControlName, m.Control, m.ApplicableLabel)
-		varCov := formatExperimentCompactCoverage(comp.VariantName, m.Variant, m.ApplicableLabel)
-		line := fmt.Sprintf("%s measured: %s · %s", m.Label, ctrlCov, varCov)
+		if entry, ok := buildExperimentCoverageEntry(m.Section, m.Label, m.ApplicableLabel, m.RoleScoped, armStats); ok {
+			entries = append(entries, entry)
+		}
+	}
+	for _, line := range collapseExperimentCoverageNotes(entries) {
 		if err := writeWrappedLine(output, width, line); err != nil {
 			return err
 		}
@@ -372,12 +523,148 @@ func writeExperimentScorecardFooter(output io.Writer, width int, comp taskstats.
 	return writeWrappedLine(output, width, repLine)
 }
 
-func formatExperimentCompactCoverage(armName string, stats taskstats.ExperimentMetricArmStats, applicableLabel string) string {
-	base := fmt.Sprintf("%s %d/%d", armName, stats.Known, stats.Selected)
-	if stats.Applicable < stats.Selected && applicableLabel != "" {
-		return fmt.Sprintf("%s (%d %s)", base, stats.Applicable, applicableLabel)
+type experimentNamedParticipation struct {
+	name          string
+	participation taskstats.ExperimentArmParticipation
+}
+
+type experimentSectionArm struct {
+	name       string
+	selected   int
+	primary    int
+	aiReviewed int
+}
+
+func experimentSectionHeadings(arms []experimentNamedParticipation) map[string]string {
+	implArms := make([]experimentSectionArm, len(arms))
+	revArms := make([]experimentSectionArm, len(arms))
+	syncArms := make([]experimentSectionArm, len(arms))
+	for i, arm := range arms {
+		p := arm.participation
+		implArms[i] = experimentSectionArm{name: arm.name, selected: p.Selected, primary: p.ImplementationTasks}
+		revArms[i] = experimentSectionArm{name: arm.name, selected: p.Selected, primary: p.ReviewedTasks, aiReviewed: p.AIReviewedTasks}
+		syncArms[i] = experimentSectionArm{name: arm.name, selected: p.Selected, primary: p.SyncConflictTasks}
 	}
-	return base
+	return map[string]string{
+		taskstats.ExperimentSectionTaskThroughput:       taskstats.ExperimentSectionTaskThroughput,
+		taskstats.ExperimentSectionTaskConsumption:      taskstats.ExperimentSectionTaskConsumption,
+		taskstats.ExperimentSectionImplementation:       formatExperimentSectionHeading(taskstats.ExperimentSectionImplementation, implArms),
+		taskstats.ExperimentSectionReview:               formatExperimentSectionHeading(taskstats.ExperimentSectionReview, revArms),
+		taskstats.ExperimentSectionSyncConflictResolver: formatExperimentSectionHeading(taskstats.ExperimentSectionSyncConflictResolver, syncArms),
+	}
+}
+
+func formatExperimentSectionHeading(section string, arms []experimentSectionArm) string {
+	if section == taskstats.ExperimentSectionReview {
+		differs := false
+		for _, arm := range arms {
+			if arm.primary != arm.aiReviewed {
+				differs = true
+				break
+			}
+		}
+		if differs {
+			revParts := make([]string, len(arms))
+			aiParts := make([]string, len(arms))
+			for i, arm := range arms {
+				revParts[i] = fmt.Sprintf("%s %d/%d", arm.name, arm.primary, arm.selected)
+				aiParts[i] = fmt.Sprintf("%s %d/%d", arm.name, arm.aiReviewed, arm.selected)
+			}
+			return fmt.Sprintf("%s (reviewed: %s · AI: %s)", section, strings.Join(revParts, ", "), strings.Join(aiParts, ", "))
+		}
+	}
+	parts := make([]string, len(arms))
+	for i, arm := range arms {
+		parts[i] = fmt.Sprintf("%s %d/%d", arm.name, arm.primary, arm.selected)
+	}
+	return fmt.Sprintf("%s (%s)", section, strings.Join(parts, " · "))
+}
+
+type experimentNamedArmStats struct {
+	name  string
+	stats taskstats.ExperimentMetricArmStats
+}
+
+type experimentCoverageEntry struct {
+	section string
+	metric  string
+	text    string
+}
+
+func buildExperimentCoverageEntry(
+	section string,
+	metric string,
+	applicableLabel string,
+	roleScoped bool,
+	arms []experimentNamedArmStats,
+) (experimentCoverageEntry, bool) {
+	needsNote := false
+	for _, arm := range arms {
+		if roleScoped {
+			if arm.stats.Known < arm.stats.Applicable {
+				needsNote = true
+				break
+			}
+		} else if arm.stats.Known < arm.stats.Selected {
+			needsNote = true
+			break
+		}
+	}
+	if !needsNote {
+		return experimentCoverageEntry{}, false
+	}
+	parts := make([]string, len(arms))
+	for i, arm := range arms {
+		if roleScoped {
+			parts[i] = fmt.Sprintf("%s %d/%d", arm.name, arm.stats.Known, arm.stats.Applicable)
+		} else {
+			parts[i] = formatExperimentTaskCoverage(arm.name, arm.stats, applicableLabel)
+		}
+	}
+	return experimentCoverageEntry{
+		section: section,
+		metric:  metric,
+		text:    strings.Join(parts, " · "),
+	}, true
+}
+
+func formatExperimentTaskCoverage(armName string, stats taskstats.ExperimentMetricArmStats, applicableLabel string) string {
+	if stats.Applicable < stats.Selected && applicableLabel != "" {
+		return fmt.Sprintf("%s %d/%d (%d/%d %s)", armName, stats.Known, stats.Applicable, stats.Applicable, stats.Selected, applicableLabel)
+	}
+	return fmt.Sprintf("%s %d/%d", armName, stats.Known, stats.Selected)
+}
+
+func collapseExperimentCoverageNotes(entries []experimentCoverageEntry) []string {
+	type groupKey struct {
+		section string
+		text    string
+	}
+	type groupedNote struct {
+		section string
+		metrics []string
+		text    string
+	}
+	index := map[groupKey]int{}
+	groups := make([]groupedNote, 0, len(entries))
+	for _, entry := range entries {
+		key := groupKey{section: entry.section, text: entry.text}
+		if idx, ok := index[key]; ok {
+			groups[idx].metrics = append(groups[idx].metrics, entry.metric)
+			continue
+		}
+		index[key] = len(groups)
+		groups = append(groups, groupedNote{
+			section: entry.section,
+			metrics: []string{entry.metric},
+			text:    entry.text,
+		})
+	}
+	lines := make([]string, len(groups))
+	for i, g := range groups {
+		lines[i] = fmt.Sprintf("%s · %s measured: %s", g.section, strings.Join(g.metrics, ", "), g.text)
+	}
+	return lines
 }
 
 func experimentPlotScale(exp *taskstats.ExperimentReport) (float64, bool) {
@@ -445,7 +732,7 @@ func experimentScorecardNonPlotWidth(comp taskstats.ExperimentVariantComparison,
 	wLift := displayWidth("Lift")
 	wPos := displayWidth("Control")
 	for _, m := range comp.Metrics {
-		wMetric = max(wMetric, displayWidth(m.Label))
+		wMetric = max(wMetric, displayWidth("  "+m.Label))
 		wControl = max(wControl, displayWidth(formatExperimentCompactValue(m.Unit, m.Control.Mean, m.Control.Known > 0)))
 		wVariant = max(wVariant, displayWidth(formatExperimentCompactValue(m.Unit, m.Variant.Mean, m.Variant.Known > 0)))
 		wLift = max(wLift, displayWidth(formatExperimentLiftCell(m)))

@@ -691,20 +691,56 @@ orpheus task stats --experiment my_experiment --control baseline --detail
   the control arm is present, Orpheus shows raw arm summaries instead of
   fabricating a baseline. With `--group day|week|month`, each period compares
   only against that period's own control.
-- **Metrics and spread:** Each observed variant is compared independently
-  against the control on per-task means of `Flow`, `Working`, `Review`,
-  `Executions`, `Tokens`, and `Cost`, showing signed relative lift and a
+- **Report structure and scopes:** Compact comparisons, control-free raw arm
+  summaries, and `--detail` break metrics into five ordered sections so
+  operators can separate end-to-end task outcomes from individual agent roles:
+  - **Task throughput:** whole-task `Full task time` (task creation to closure),
+    `Implementation lifecycle` (first implementation launch to closure,
+    including external review; called `Flow` in other views), and whole-task
+    `Agent time` across all participating roles.
+  - **Task consumption:** whole-task `Tokens` and estimated USD `Cost` across
+    all participating roles.
+  - **Implementation:** per-task sums across all implementation runs (including
+    retries, repairs, and resets) for `Elapsed time`, `Agent time`, `Tool time`,
+    `Tokens`, and `Cost`.
+  - **Review:** `Attempts` (internal review rounds, including manual and
+    checks-only rounds; multiple reviewers in one round count as one attempt)
+    alongside AI reviewer `Elapsed time`, `Agent time`, `Tool time`, `Tokens`,
+    and `Cost`.
+  - **Sync conflict resolver:** per-task sums across terminal sync-conflict
+    resolver executions for `Elapsed time`, `Agent time`, `Tool time`, `Tokens`,
+    and `Cost`.
+- **Denominators and coverage:** Role metrics are summed per task before
+  computing arm means, and role averages include only tasks where that role
+  participated (for example, if 2 of 10 tasks used the sync conflict resolver at
+  `$5` each, its mean is `$5` with participation shown as `2/10`). Each role
+  section heading displays per-arm participation; `Review` distinguishes
+  `reviewed` tasks (the denominator for `Attempts`) from `AI`-reviewed tasks
+  (the denominator for AI review timing and consumption) whenever they differ.
+  Role `Elapsed time` sums each execution's launch-to-exit duration (excluding
+  gaps between executions), so concurrent agent executions contribute their
+  individual durations rather than a wall-clock span. Missing or incomplete
+  measurements remain distinct from measured zeros (`-` vs `0s`, `0`, `$0.00`),
+  do not contribute to the corresponding mean, and appear in section-attributed
+  measurement coverage notes.
+- **Comparisons and spread:** Each observed variant is compared independently
+  against the control on per-task means, showing signed relative lift and a
   zero-centered variant `+/- 1 SD` spread plot (using sample standard deviation)
   plus an `in`/`out` indicator for whether the control mean falls within the
   variant band (including endpoints). Zero-valued control means show absolute
   change without percentage lift or relative plot; arms with fewer than two
   observations omit SD, bands, or the `in`/`out` indicator as appropriate.
   Rates (`Repaired`, and `First pass` in `--detail`) show counts and signed
-  percentage-point (`pp`) differences. `--detail` adds per-arm counts, means,
-  medians, sample SDs, absolute and relative band limits, `Full`/`Agent`/`Tools`
-  timings, review outcomes, repeat-review counts, and pricing bases.
-- **Interpretation:** Negative lift means less time, effort, or consumption,
-  not necessarily worse quality. The `+/- 1 SD` band describes observed task
+  percentage-point (`pp`) differences. `--detail` adds per-section distributions
+  (per-arm counts, participation, means, medians, sample SDs, and absolute and
+  relative band limits), supporting whole-task `Working`, `Tools`, `Review
+  intervals`, and `Executions` distributions, review outcomes, repeat-review
+  counts, known totals, and pricing bases.
+- **Interpretation:** Comparing role sections alongside task totals shows both
+  the direct effect on a targeted activity (such as AI review under
+  `review_scope`) and downstream consequences on implementation or whole-task
+  time and cost. Negative lift means less time, effort, or consumption, not
+  necessarily worse quality. The `+/- 1 SD` band describes observed task
   variation—it is not a confidence interval or statistical significance test.
 
 ### Time and token interpretation
